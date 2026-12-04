@@ -31,6 +31,8 @@ import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.ui.credentials.CredentialsScreen
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -47,6 +49,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowBiometricManager
 import org.robolectric.shadows.ShadowToast
+import kotlin.time.Duration.Companion.seconds
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [33], application = TestApp::class)
@@ -60,6 +63,17 @@ class CredentialBiometricUnlockTest {
     fun setUp() {
         application = ApplicationProvider.getApplicationContext()
         WorkManagerTestInitHelper.initializeTestWorkManager(application)
+    }
+
+    @After
+    fun tearDown() {
+        dev.zophop.domain.engine.ExecutionJobRegistry.cancelAllJobs()
+        runBlocking {
+            withTimeoutOrNull(2.seconds) {
+                MainViewModel.awaitPendingMutationsForTest()
+            } ?: MainViewModel.cancelPendingMutationsForTest()
+        }
+        dev.zophop.domain.engine.ActiveExecutionTracker.clearAll()
     }
 
     private fun configureBiometricEnvironment(
@@ -363,11 +377,14 @@ class CredentialBiometricUnlockTest {
         composeTestRule.waitForIdle()
 
         val hideSecretNode = composeTestRule.onNodeWithContentDescription("Hide secret value")
+        hideSecretNode.performScrollTo()
         hideSecretNode.assertIsDisplayed()
         hideSecretNode.performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithContentDescription("View secret value").assertIsDisplayed()
+        val reHiddenNode = composeTestRule.onNodeWithContentDescription("View secret value")
+        reHiddenNode.performScrollTo()
+        reHiddenNode.assertIsDisplayed()
     }
 
     @Test

@@ -35,6 +35,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -56,6 +57,13 @@ class MainViewModelTest {
 
     @After
     fun tearDown() {
+        dev.zophop.domain.engine.ExecutionJobRegistry.cancelAllJobs()
+        viewModel.cancelViewModelScopeForTest()
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.withTimeoutOrNull(2.seconds) {
+                MainViewModel.awaitPendingMutationsForTest()
+            } ?: MainViewModel.cancelPendingMutationsForTest()
+        }
         dev.zophop.domain.engine.ActiveExecutionTracker.clearAll()
         Dispatchers.resetMain()
     }
@@ -162,8 +170,12 @@ class MainViewModelTest {
 
             // Verify persisted values reload cleanly across ViewModel instances
             val reloadedViewModel = MainViewModel(application)
-            assertEquals("DARK", reloadedViewModel.uiState.value.themeMode)
-            assertEquals("OCEAN_CYAN", reloadedViewModel.uiState.value.themePalette)
+            try {
+                assertEquals("DARK", reloadedViewModel.uiState.value.themeMode)
+                assertEquals("OCEAN_CYAN", reloadedViewModel.uiState.value.themePalette)
+            } finally {
+                reloadedViewModel.cancelViewModelScopeForTest()
+            }
 
             // Unknown values safely normalize to defaults
             viewModel.updateThemeMode("INVALID_MODE")

@@ -122,4 +122,44 @@ class ExecutionJobRegistryTest {
             assertTrue("Expected max concurrent <= 2, was ${maxObserved.get()}", maxObserved.get() <= 2)
             assertEquals(0, active.get())
         }
+
+    @Test
+    fun testExecutionConcurrencyGate_higherLimitReleaseDoesNotOverWakeLowerLimitWaiters() =
+        runTest {
+            val highLimitStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseHighLimit = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val executionOrder = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+            val highLimitJob =
+                launch {
+                    ExecutionConcurrencyGate.withPermit(maxParallel = { 3 }) {
+                        highLimitStarted.complete(Unit)
+                        releaseHighLimit.await()
+                    }
+                }
+            highLimitStarted.await()
+
+            val permit1 = ExecutionConcurrencyGate.reservePermit(1)
+            val permit2 = ExecutionConcurrencyGate.reservePermit(1)
+            val lowJob1 =
+                launch {
+                    ExecutionConcurrencyGate.withReservedPermit(permit1, maxParallel = { 1 }) {
+                        delay(20.milliseconds)
+                        executionOrder.add("FIRST")
+                    }
+                }
+            val lowJob2 =
+                launch {
+                    ExecutionConcurrencyGate.withReservedPermit(permit2, maxParallel = { 1 }) {
+                        executionOrder.add("SECOND")
+                    }
+                }
+
+            releaseHighLimit.complete(Unit)
+            highLimitJob.join()
+            lowJob1.join()
+            lowJob2.join()
+
+            assertEquals(listOf("FIRST", "SECOND"), executionOrder)
+        }
 }

@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.engine.plugin.CredentialSpecRegistry
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
@@ -100,7 +101,9 @@ fun CredentialBottomSheet(
         remember {
             CredentialSpecRegistry(context)
         }
-    var credentialSpecs by remember { mutableStateOf<List<dev.zophop.plugin.api.CredentialSpec>>(emptyList()) }
+    var credentialSpecs by remember {
+        mutableStateOf(BuiltInPluginRegistry.getBuiltInCredentialSpecs())
+    }
     var availableCredentialTypeIds by remember { mutableStateOf<Set<String>?>(null) }
 
     LaunchedEffect(pluginRefreshTick) {
