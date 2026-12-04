@@ -5,6 +5,7 @@ import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.engine.plugin.ExternalPluginExecutor
 import dev.zophop.domain.engine.plugin.ExternalPluginRegistry
 import dev.zophop.plugin.api.NodeExecutor
+import dev.zophop.plugin.api.UrlSecurityValidator
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -14,6 +15,8 @@ open class NodeExecutorFactory(
             .Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
+            .dns(UrlSecurityValidator.createSsrfDns())
+            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor())
             .build(),
     private val credentialRepository: CredentialRepository? = null,
     private val pluginRegistry: ExternalPluginRegistry? = null,

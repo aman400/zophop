@@ -40,6 +40,7 @@ import dev.zophop.domain.model.Workflow
 import dev.zophop.domain.model.WorkflowConnection
 import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.ui.preconditions.PreconditionCardItem
+import dev.zophop.ui.preconditions.PreconditionChainNodeItem
 import dev.zophop.ui.preconditions.PreconditionExecutionStepperBottomSheet
 import dev.zophop.ui.preconditions.PreconditionsScreen
 import dev.zophop.ui.workflows.NodeExecutionStepper
@@ -892,5 +893,288 @@ class WorkflowExecutionUiOverlapTest {
         assertTrue("Expected Edit icon not to be clipped", (editBounds.right - editBounds.left).value >= 16f)
         assertTrue("Expected Delete icon not to be clipped", (deleteBounds.right - deleteBounds.left).value >= 16f)
         assertStrictlyLeftOf("editBounds", editBounds, "deleteBounds", deleteBounds)
+    }
+
+    @Test
+    fun preconditionChainNodeItem_longRootNameAndActionButtons_doNotOverlapOnNarrowScreen() {
+        val rootNode =
+            WorkflowNode(
+                id = "chain_root_battery",
+                name = "Battery & Power Condition Check",
+                type = NodeType.BATTERY_CHECK,
+                isEnabled = true,
+                configJson = "{}",
+            )
+
+        composeTestRule.setContent {
+            Box(modifier = Modifier.width(300.dp)) {
+                PreconditionChainNodeItem(
+                    node = rootNode,
+                    index = 0,
+                    isRootNode = true,
+                    isLast = false,
+                    isTesting = false,
+                    isMissingPlugin = true,
+                    onEdit = {},
+                    onDelete = {},
+                    onMoveUp = {},
+                    onMoveDown = {},
+                )
+            }
+        }
+
+        val titleBounds =
+            composeTestRule
+                .onNodeWithText("1. Battery & Power Condition Check", useUnmergedTree = true)
+                .bounds()
+        val rootBounds = composeTestRule.onNodeWithText("ROOT", useUnmergedTree = true).bounds()
+        val subtitleBounds =
+            composeTestRule
+                .onNodeWithText(WorkflowUiHelper.getNodeTitle(NodeType.BATTERY_CHECK), useUnmergedTree = true)
+                .bounds()
+        val editBounds = composeTestRule.onNodeWithContentDescription("Edit Step", useUnmergedTree = true).bounds()
+        val optionsBounds = composeTestRule.onNodeWithContentDescription("Options", useUnmergedTree = true).bounds()
+        val missingBounds =
+            composeTestRule
+                .onNodeWithText("Plugin not installed (${NodeType.BATTERY_CHECK})", useUnmergedTree = true)
+                .bounds()
+
+        assertStrictlyLeftOf("titleBounds", titleBounds, "editBounds", editBounds)
+        assertStrictlyLeftOf("rootBounds", rootBounds, "editBounds", editBounds)
+        assertNoOverlap("titleBounds", titleBounds, "rootBounds", rootBounds)
+        assertNoOverlap("titleBounds", titleBounds, "subtitleBounds", subtitleBounds)
+        assertNoOverlap("rootBounds", rootBounds, "subtitleBounds", subtitleBounds)
+        assertStrictlyAbove("titleBounds", titleBounds, "subtitleBounds", subtitleBounds)
+        assertStrictlyLeftOf("subtitleBounds", subtitleBounds, "editBounds", editBounds)
+        assertStrictlyAbove("subtitleBounds", subtitleBounds, "missingBounds", missingBounds)
+        assertStrictlyLeftOf("editBounds", editBounds, "optionsBounds", optionsBounds)
+    }
+
+    @Test
+    fun preconditionChainNodeItem_extraLongName_wrapsRootBadgeToNextLineWithoutOverlappingActions() {
+        val rootNode =
+            WorkflowNode(
+                id = "chain_root_very_long",
+                name = "Battery & Power Condition Check With Extra Long Descriptive Step Label For Narrow Viewports",
+                type = NodeType.BATTERY_CHECK,
+                isEnabled = true,
+                configJson = "{}",
+            )
+
+        composeTestRule.setContent {
+            Box(modifier = Modifier.width(220.dp)) {
+                PreconditionChainNodeItem(
+                    node = rootNode,
+                    index = 0,
+                    isRootNode = true,
+                    isLast = false,
+                    isTesting = false,
+                    isMissingPlugin = false,
+                    onEdit = {},
+                    onDelete = {},
+                    onMoveUp = {},
+                    onMoveDown = {},
+                )
+            }
+        }
+
+        val titleBounds =
+            composeTestRule
+                .onNodeWithText(
+                    "1. Battery & Power Condition Check With Extra Long Descriptive Step Label For Narrow Viewports",
+                    useUnmergedTree = true,
+                ).bounds()
+        val rootBounds = composeTestRule.onNodeWithText("ROOT", useUnmergedTree = true).bounds()
+        val subtitleBounds =
+            composeTestRule
+                .onNodeWithText(WorkflowUiHelper.getNodeTitle(NodeType.BATTERY_CHECK), useUnmergedTree = true)
+                .bounds()
+        val editBounds = composeTestRule.onNodeWithContentDescription("Edit Step", useUnmergedTree = true).bounds()
+        val optionsBounds = composeTestRule.onNodeWithContentDescription("Options", useUnmergedTree = true).bounds()
+
+        assertStrictlyLeftOf("titleBounds", titleBounds, "editBounds", editBounds)
+        assertStrictlyLeftOf("rootBounds", rootBounds, "editBounds", editBounds)
+        assertNoOverlap("titleBounds", titleBounds, "rootBounds", rootBounds)
+        assertStrictlyAbove("rootBounds", rootBounds, "subtitleBounds", subtitleBounds)
+        assertStrictlyLeftOf("subtitleBounds", subtitleBounds, "editBounds", editBounds)
+        assertStrictlyLeftOf("editBounds", editBounds, "optionsBounds", optionsBounds)
+    }
+
+    @Test
+    fun preconditionChainNodeItem_shortRootName_sitsSideBySideWithRootBadgeWithoutOverlap() {
+        val rootNode =
+            WorkflowNode(
+                id = "chain_root_vpn",
+                name = "VPN",
+                type = NodeType.VPN_CHECK,
+                isEnabled = true,
+                configJson = "{}",
+            )
+
+        composeTestRule.setContent {
+            Box(modifier = Modifier.width(300.dp)) {
+                PreconditionChainNodeItem(
+                    node = rootNode,
+                    index = 0,
+                    isRootNode = true,
+                    isLast = true,
+                    isTesting = false,
+                    onEdit = {},
+                    onDelete = {},
+                    onMoveUp = {},
+                    onMoveDown = {},
+                )
+            }
+        }
+
+        val titleBounds = composeTestRule.onNodeWithText("1. VPN", useUnmergedTree = true).bounds()
+        val rootBounds = composeTestRule.onNodeWithText("ROOT", useUnmergedTree = true).bounds()
+        val editBounds = composeTestRule.onNodeWithContentDescription("Edit Step", useUnmergedTree = true).bounds()
+        val optionsBounds = composeTestRule.onNodeWithContentDescription("Options", useUnmergedTree = true).bounds()
+
+        assertStrictlyLeftOf("titleBounds", titleBounds, "rootBounds", rootBounds)
+        assertStrictlyLeftOf("rootBounds", rootBounds, "editBounds", editBounds)
+        assertStrictlyLeftOf("editBounds", editBounds, "optionsBounds", optionsBounds)
+    }
+
+    @Test
+    fun nodeExecutionStepper_queuedStepWithFutureAndPastCountdown_displaysNonNegativeCountdownAndNoOverlap() {
+        val now = System.currentTimeMillis()
+        val steps =
+            listOf(
+                NodeExecutionStep(
+                    nodeId = "n1",
+                    nodeName = "SMS Trigger",
+                    nodeType = NodeType.SMS_TRIGGER,
+                    state = NodeStepState.SUCCESS,
+                    executedAt = now - 5_000L,
+                    durationMs = 40L,
+                ),
+                NodeExecutionStep(
+                    nodeId = "n2",
+                    nodeName = "Webhook Delivery Action With Long Name",
+                    nodeType = NodeType.HTTP_ACTION,
+                    state = NodeStepState.FAILED,
+                    logMessage = "Precondition queued: Waiting for internet",
+                    executedAt = now,
+                    durationMs = 150L,
+                    isQueueWaiting = true,
+                    queueDeadlineMs = now + 300_000L,
+                    nextRetryAtMs = now + 25_000L,
+                ),
+                NodeExecutionStep(
+                    nodeId = "n3",
+                    nodeName = "Past Timer Queued Node",
+                    nodeType = NodeType.NTFY_ACTION,
+                    state = NodeStepState.EXECUTING,
+                    logMessage = "Checking readiness...",
+                    executedAt = now,
+                    isQueueWaiting = true,
+                    queueDeadlineMs = now + 300_000L,
+                    nextRetryAtMs = now - 10_000L,
+                ),
+            )
+
+        composeTestRule.setContent {
+            Box(modifier = Modifier.width(300.dp)) {
+                NodeExecutionStepper(steps = steps)
+            }
+        }
+
+        val step2Title =
+            composeTestRule.onNodeWithText("Webhook Delivery Action With Long Name", useUnmergedTree = true).bounds()
+        val step2Chip =
+            composeTestRule.onNodeWithText("Retry in ", substring = true, useUnmergedTree = true).bounds()
+        val step2Timer =
+            composeTestRule.onNodeWithText("Next retry in ", substring = true, useUnmergedTree = true).bounds()
+        val step2Log =
+            composeTestRule.onNodeWithText("Precondition queued: Waiting for internet", useUnmergedTree = true).bounds()
+
+        assertStrictlyLeftOf("step2Title", step2Title, "step2Chip", step2Chip)
+        assertStrictlyAbove("step2Title", step2Title, "step2Timer", step2Timer)
+        assertStrictlyAbove("step2Timer", step2Timer, "step2Log", step2Log)
+
+        composeTestRule.onNodeWithText("Retrying...", useUnmergedTree = true).assertExists()
+        composeTestRule.onNodeWithText("Retrying now...", useUnmergedTree = true).assertExists()
+        composeTestRule.onNodeWithText("Retry in -", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Next retry in -", substring = true, useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun queuedWorkflowLogCard_and_activeExecutionBanner_showNonNegativeCountdownWithoutOverlap() {
+        val now = System.currentTimeMillis()
+        val sampleWorkflow =
+            Workflow(
+                id = "WF-CD-UI",
+                name = "Queued Countdown Workflow",
+                description = "Sample",
+                isEnabled = true,
+                nodes = emptyList(),
+                connections = emptyList(),
+            )
+        val queuedSteps =
+            listOf(
+                NodeExecutionStep(
+                    nodeId = "n1",
+                    nodeName = "HTTP Request",
+                    nodeType = NodeType.HTTP_ACTION,
+                    state = NodeStepState.FAILED,
+                    logMessage = "Waiting for server",
+                    isQueueWaiting = true,
+                    queueDeadlineMs = now + 300_000L,
+                    nextRetryAtMs = now + 45_000L,
+                ),
+            )
+        val queuedLog =
+            WorkflowExecutionLogEntity(
+                id = "LOG-CD-1",
+                workflowId = sampleWorkflow.id,
+                status = "QUEUED",
+                timestamp = now - 60_000L,
+                logs = queuedSteps.toJsonString(),
+                errorReason = "Waiting for server",
+            )
+        val activeState =
+            ActiveExecutionState(
+                workflowId = sampleWorkflow.id,
+                workflowName = sampleWorkflow.name,
+                isExecuting = true,
+                steps =
+                    listOf(
+                        NodeExecutionStep(
+                            nodeId = "n1",
+                            nodeName = "HTTP Request",
+                            nodeType = NodeType.HTTP_ACTION,
+                            state = NodeStepState.EXECUTING,
+                            logMessage = "Waiting for connection",
+                            isQueueWaiting = true,
+                            nextRetryAtMs = now + 30_000L,
+                        ),
+                    ),
+            )
+
+        composeTestRule.setContent {
+            Column(modifier = Modifier.width(320.dp)) {
+                ActiveExecutionBanner(
+                    activeState = activeState,
+                    onViewSheet = {},
+                    onCancelExecution = {},
+                )
+                WorkflowLogsBottomSheet(
+                    workflow = sampleWorkflow,
+                    logsFlow = flowOf(listOf(queuedLog)),
+                    onClearLogs = {},
+                    onRetryQueuedWorkflow = {},
+                    onCancelQueuedWorkflowLog = {},
+                    initialTab = 1,
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeTestRule.onAllNodesWithText("Next retry in ", substring = true, useUnmergedTree = true).let { nodes ->
+            assertTrue("Expected countdown in both ActiveExecutionBanner and QueuedWorkflowLogCard", nodes.fetchSemanticsNodes().size >= 2)
+        }
+        composeTestRule.onNodeWithText("Steps (1)", useUnmergedTree = true).assertExists()
     }
 }

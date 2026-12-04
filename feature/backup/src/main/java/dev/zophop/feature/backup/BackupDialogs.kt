@@ -79,12 +79,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.core.ui.components.NoSwipeBottomSheet
 import dev.zophop.data.PreconditionEntity
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.Workflow
 import kotlinx.coroutines.launch
+import java.io.File
 import java.io.IOException
 
 @Composable
@@ -204,7 +206,7 @@ fun ExportBackupBottomSheet(
         )
     }
 
-    var encryptSecrets by remember { mutableStateOf(false) }
+    var encryptSecrets by remember { mutableStateOf(true) }
     var pinOrPassword by remember { mutableStateOf("") }
     var confirmPinOrPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
@@ -448,15 +450,36 @@ fun ExportBackupBottomSheet(
                     OutlinedButton(
                         onClick = {
                             handleExport { json ->
-                                val intent =
-                                    Intent(Intent.ACTION_SEND).apply {
-                                        type = "application/json"
-                                        putExtra(Intent.EXTRA_TEXT, json)
-                                        putExtra(Intent.EXTRA_TITLE, "ZopHop Backup")
+                                val shareResult =
+                                    runCatching {
+                                        val backupsDir = File(context.cacheDir, "backups").apply { mkdirs() }
+                                        backupsDir.listFiles()?.forEach { it.delete() }
+                                        val backupFile =
+                                            File(backupsDir, "zophop_backup_${System.currentTimeMillis()}.json")
+                                        backupFile.writeText(json)
+                                        val uri =
+                                            FileProvider.getUriForFile(
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                backupFile,
+                                            )
+                                        val intent =
+                                            Intent(Intent.ACTION_SEND).apply {
+                                                type = "application/json"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                putExtra(Intent.EXTRA_SUBJECT, "ZopHop Backup")
+                                                putExtra(Intent.EXTRA_TITLE, "ZopHop Backup")
+                                                clipData = ClipData.newRawUri("ZopHop Backup", uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                        context.startActivity(Intent.createChooser(intent, "Share ZopHop Backup"))
                                     }
-                                context.startActivity(Intent.createChooser(intent, "Share ZopHop Backup"))
-                                onExportFinished(json)
-                                onDismiss()
+                                if (shareResult.isSuccess) {
+                                    onExportFinished(json)
+                                    onDismiss()
+                                } else {
+                                    errorMessage = shareResult.exceptionOrNull()?.message ?: "Failed to share backup file"
+                                }
                             }
                         },
                         enabled = !isGenerating && totalSelected > 0,

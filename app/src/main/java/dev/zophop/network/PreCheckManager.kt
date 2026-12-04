@@ -4,8 +4,10 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import dev.zophop.data.DeliveryNode
+import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.domain.engine.HttpHeaderUtils
 import dev.zophop.plugin.api.ExecutionLogFormatter
+import dev.zophop.plugin.api.UrlSecurityValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -30,6 +32,20 @@ open class PreCheckManager(
     private val okHttpClient: OkHttpClient =
         OkHttpClient
             .Builder()
+            .dns(
+                UrlSecurityValidator.createSsrfDns {
+                    context?.let {
+                        runCatching { EncryptedSettingsRepository(it).getSettings().allowInsecureHttp }.getOrDefault(false)
+                    } ?: false
+                },
+            )
+            .addNetworkInterceptor(
+                UrlSecurityValidator.createSsrfNetworkInterceptor {
+                    context?.let {
+                        runCatching { EncryptedSettingsRepository(it).getSettings().allowInsecureHttp }.getOrDefault(false)
+                    } ?: false
+                },
+            )
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .build(),
@@ -98,6 +114,10 @@ open class PreCheckManager(
                     "${serverUrl.trimEnd('/')}/v1/health"
                 }
 
+            val allowPrivateHttp =
+                context?.let {
+                    runCatching { EncryptedSettingsRepository(it).getSettings().allowInsecureHttp }.getOrDefault(false)
+                } ?: false
             val parsedUrl = target.toHttpUrlOrNull()
             when {
                 target.isBlank() || parsedUrl == null || (parsedUrl.scheme != "http" && parsedUrl.scheme != "https") -> {
@@ -106,6 +126,10 @@ open class PreCheckManager(
                 }
                 parsedUrl.username.isNotEmpty() || parsedUrl.password.isNotEmpty() -> {
                     PreCheckResult.Failed("Invalid target URL: embedded credentials are not allowed")
+                }
+                !UrlSecurityValidator.isValidUrl(target, allowPrivateHttp) -> {
+                    val safeTarget = ExecutionLogFormatter.redactUrl(target)
+                    PreCheckResult.Failed("Target URL blocked by security policy: $safeTarget")
                 }
                 else -> executeCustomHealthRequest(parsedUrl, method, headers, expectedStatus, isCustomEndpoint)
             }

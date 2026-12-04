@@ -1,5 +1,6 @@
 package dev.zophop.ui.workflows
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -64,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -71,6 +73,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.zophop.core.ui.components.BiometricAuthHelper
 
 private const val MAX_DIRECT_QUICK_CHIPS = 5
 private const val QUICK_CHIPS_PREVIEW_COUNT = 4
@@ -210,7 +213,9 @@ fun AutocompleteTextField(
     availableVariables: List<String> = emptyList(),
     insertRawVariable: Boolean = false,
     isSecret: Boolean = false,
+    isLockEnabled: Boolean = false,
 ) {
+    val context = LocalContext.current
     var showSearchSheet by remember { mutableStateOf(value = false) }
     var passwordVisible by remember { mutableStateOf(!isSecret) }
 
@@ -302,7 +307,23 @@ fun AutocompleteTextField(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (isSecret) {
                                 IconButton(
-                                    onClick = { passwordVisible = !passwordVisible },
+                                    onClick = {
+                                        if (passwordVisible) {
+                                            passwordVisible = false
+                                        } else if (isLockEnabled) {
+                                            BiometricAuthHelper.requestBiometricUnlock(
+                                                context = context,
+                                                title = "Unlock Secret Field",
+                                                subtitle = "Authenticate using biometrics or device PIN/pattern to view secret value",
+                                                onSuccess = { passwordVisible = true },
+                                                onError = { message ->
+                                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                                },
+                                            )
+                                        } else {
+                                            passwordVisible = true
+                                        }
+                                    },
                                     modifier = Modifier.size(28.dp),
                                 ) {
                                     Icon(

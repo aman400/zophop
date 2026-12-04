@@ -30,12 +30,22 @@ class BootReceiver : BroadcastReceiver() {
     @Inject
     lateinit var workflowQueueManager: WorkflowQueueManager
 
+    companion object {
+        private val SUPPORTED_ACTIONS =
+            setOf(
+                Intent.ACTION_BOOT_COMPLETED,
+                Intent.ACTION_MY_PACKAGE_REPLACED,
+                "android.intent.action.QUICKBOOT_POWERON",
+                "com.htc.intent.action.QUICKBOOT_POWERON",
+            )
+    }
+
     @Suppress("TooGenericExceptionCaught")
     override fun onReceive(
         context: Context,
         intent: Intent,
     ) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        if (intent.action !in SUPPORTED_ACTIONS) return
 
         val appContext = context.applicationContext ?: context
         val pendingResult = goAsync()
@@ -46,14 +56,19 @@ class BootReceiver : BroadcastReceiver() {
                     SmsForwarderService.startService(appContext)
                 }
 
-                if (settings.isEnabled || settings.globalWorkflowsEnabled) {
+                if (settings.isEnabled) {
                     forwardingManager.scheduleWorkManagerRetry()
+                }
+                if (settings.globalWorkflowsEnabled) {
+                    WorkflowQueueManager.scheduleWorkManagerRetry(appContext)
+                }
+                if (settings.isEnabled || settings.globalWorkflowsEnabled) {
                     withTimeoutOrNull(8_000.milliseconds) {
                         if (settings.isEnabled) {
                             forwardingManager.processPendingQueue()
                         }
                         if (settings.globalWorkflowsEnabled) {
-                            workflowQueueManager.processQueuedWorkflows()
+                            workflowQueueManager.processQueuedWorkflows(ignoreBackoff = true)
                         }
                     }
                 }

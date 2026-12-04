@@ -158,6 +158,10 @@ class SmtpClient(
         val tlsSocket = sslSocketFactory.createSocket(underlying, host.trim(), port, true)
         tlsSocket.soTimeout = timeoutMs
         if (tlsSocket is SSLSocket) {
+            tlsSocket.sslParameters =
+                tlsSocket.sslParameters.apply {
+                    endpointIdentificationAlgorithm = "HTTPS"
+                }
             tlsSocket.startHandshake()
         }
         return tlsSocket

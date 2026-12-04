@@ -435,7 +435,13 @@ class BluetoothCheckExecutor : NodeExecutor {
         val bondedDevices = adapter.bondedDevices ?: emptySet()
         val gattConnected = bm.getConnectedDevices(BluetoothProfile.GATT)
         if (gattConnected.isNotEmpty()) {
-            val dev = gattConnected.first()
+            val matchedGatt =
+                if (targetDeviceName.isNotBlank()) {
+                    gattConnected.firstOrNull { it.name?.contains(targetDeviceName, ignoreCase = true) == true }
+                } else {
+                    null
+                }
+            val dev = matchedGatt ?: gattConnected.first()
             return BluetoothState(true, true, dev.name ?: "Unknown Device", dev.address ?: "none", bondedDevices.size, hasPerm)
         }
 
@@ -461,7 +467,7 @@ class BluetoothCheckExecutor : NodeExecutor {
     @SuppressLint("MissingPermission")
     private fun findMatchingOrFirstDevice(bondedDevices: Set<BluetoothDevice>, targetName: String): BluetoothDevice? =
         if (targetName.isNotEmpty()) {
-            bondedDevices.firstOrNull { it.name?.contains(targetName, ignoreCase = true) == true } ?: bondedDevices.firstOrNull()
+            bondedDevices.firstOrNull { it.name?.contains(targetName, ignoreCase = true) == true }
         } else {
             bondedDevices.firstOrNull()
         }
@@ -637,19 +643,18 @@ class BatteryCheckExecutor : NodeExecutor {
             context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         } catch (_: SecurityException) {
             null
-        }
-
-        if (batteryIntent == null) {
-            return BatteryState(100, false, "NOT_CHARGING")
-        }
+        } ?: return BatteryState(-1, false, "UNKNOWN")
 
         val level = batteryIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = batteryIntent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        if (level < 0 || scale <= 0) {
+            return BatteryState(-1, false, "UNKNOWN")
+        }
         val status = batteryIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
 
         val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
         val statusStr = resolveBatteryStatus(status)
-        val percent = if (level >= 0 && scale > 0) (level * 100) / scale else 100
+        val percent = (level * 100) / scale
 
         return BatteryState(percent, isCharging, statusStr)
     }
@@ -668,6 +673,8 @@ class BatteryCheckExecutor : NodeExecutor {
         requireCharging: Boolean,
         isCharging: Boolean,
     ): String? = when {
+        percent < 0 ->
+            "Battery check failed: Unable to read device battery state"
         percent < minPercent ->
             "Battery check failed: Current battery is $percent% (requires at least $minPercent%)"
         requireCharging && !isCharging ->

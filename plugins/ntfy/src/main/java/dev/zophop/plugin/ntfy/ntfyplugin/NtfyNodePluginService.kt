@@ -17,6 +17,7 @@ import dev.zophop.plugin.api.INodePluginService
 import dev.zophop.plugin.api.NodeCategory
 import dev.zophop.plugin.api.NodePluginManifest
 import dev.zophop.plugin.api.NodePluginModule
+import dev.zophop.plugin.api.UrlSecurityValidator
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -118,15 +119,23 @@ class NtfyNodePluginService : Service() {
     private val okHttpClient =
         OkHttpClient
             .Builder()
+            .dns(UrlSecurityValidator.createSsrfDns { true })
+            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor { true })
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .build()
 
     private val binder =
         object : INodePluginService.Stub() {
-            override fun getPluginApiVersion(): Int = 1
+            override fun getPluginApiVersion(): Int {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return 1
+            }
 
-            override fun getManifests(): List<NodePluginManifest> = NtfyPluginModule.getManifests()
+            override fun getManifests(): List<NodePluginManifest> {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return NtfyPluginModule.getManifests()
+            }
 
             override fun executeNode(
                 nodeId: String,
@@ -144,7 +153,15 @@ class NtfyNodePluginService : Service() {
             }
 
             private fun dispatchNtfyRequest(params: NtfyServiceParams): String {
-                val targetUrl = "${params.serverUrl}/${params.topic}"
+                val targetUrl =
+                    if (params.topic.isNotBlank()) {
+                        "${params.serverUrl}/${params.topic}"
+                    } else {
+                        params.serverUrl
+                    }
+                if (!UrlSecurityValidator.isValidUrl(targetUrl, allowInsecurePrivateHttp = true)) {
+                    return fail("Invalid or insecure ntfy URL")
+                }
                 val cleanToken = sanitizeControlChars(params.token)
                 val explicitSecrets = listOfNotNull(cleanToken.takeIf { it.isNotBlank() }, params.token.takeIf { it.isNotBlank() }).distinct()
 
@@ -234,9 +251,12 @@ private fun parseNtfyServiceParams(
     val config = parseJsonConfig(configJson)
     val inputCtx = parseJsonConfig(inputContextJson)
 
-    val credServerUrl = inputCtx.optString("cred_serverUrl", "")
-    val credToken = inputCtx.optString("cred_token", "")
-    val credTopic = inputCtx.optString("cred_topic", "")
+    val credServerUrl =
+        inputCtx.optString("_cred_serverUrl", "").ifBlank { inputCtx.optString("cred_serverUrl", "") }
+    val credToken =
+        inputCtx.optString("_cred_token", "").ifBlank { inputCtx.optString("cred_token", "") }
+    val credTopic =
+        inputCtx.optString("_cred_topic", "").ifBlank { inputCtx.optString("cred_topic", "") }
 
     val serverUrl =
         config

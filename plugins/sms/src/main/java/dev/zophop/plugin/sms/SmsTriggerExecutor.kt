@@ -11,9 +11,8 @@ import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.plugin.api.ExecutionLogFormatter
 import dev.zophop.plugin.api.NodeExecutionResult
 import dev.zophop.plugin.api.NodeExecutor
+import dev.zophop.plugin.api.RegexSafety
 import kotlinx.serialization.json.JsonObject
-import java.util.regex.Pattern
-import java.util.regex.PatternSyntaxException
 
 /**
  * Strategy executor for [NodeType.SMS_TRIGGER].
@@ -122,9 +121,9 @@ private fun matchesSenderAllowlist(
     return patterns.any { pattern ->
         try {
             val normalized = STANDALONE_WILDCARD_REGEX.replace(pattern, ".*")
-            val regex = Pattern.compile(normalized, Pattern.CASE_INSENSITIVE)
-            regex.matcher(sender).find()
-        } catch (_: PatternSyntaxException) {
+            val regex = RegexSafety.safeCompile(normalized, setOf(RegexOption.IGNORE_CASE))
+            RegexSafety.safeContainsMatchIn(regex, sender)
+        } catch (_: IllegalArgumentException) {
             false
         }
     }
@@ -136,21 +135,21 @@ private fun matchesKeywordRegex(
 ): Boolean {
     if (keywordRegex.isBlank() || keywordRegex == ".*") return true
     return try {
-        val regex = Pattern.compile(keywordRegex, Pattern.CASE_INSENSITIVE or Pattern.DOTALL)
-        regex.matcher(body).find()
-    } catch (_: PatternSyntaxException) {
+        val regex =
+            RegexSafety.safeCompile(
+                keywordRegex,
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+            )
+        RegexSafety.safeContainsMatchIn(regex, body)
+    } catch (_: IllegalArgumentException) {
         false
     }
 }
 
 private fun checkKeywordRegexValidity(keywordRegex: String): String? {
     if (keywordRegex.isBlank() || keywordRegex == ".*") return null
-    return try {
-        Pattern.compile(keywordRegex, Pattern.CASE_INSENSITIVE or Pattern.DOTALL)
-        null
-    } catch (e: PatternSyntaxException) {
-        "Invalid keyword regex: ${e.message}"
-    }
+    val error = RegexSafety.validatePattern(keywordRegex)
+    return if (error != null) "Invalid keyword regex: $error" else null
 }
 
 private fun populateSmsContext(

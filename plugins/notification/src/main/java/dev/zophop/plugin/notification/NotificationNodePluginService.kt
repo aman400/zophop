@@ -1,9 +1,13 @@
 package dev.zophop.plugin.notification
 
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Binder
 import android.os.IBinder
+import android.os.Process
 import android.provider.Settings
 import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.domain.model.optString
@@ -16,12 +20,11 @@ import dev.zophop.plugin.api.NodeExecutionResult
 import dev.zophop.plugin.api.NodeExecutor
 import dev.zophop.plugin.api.NodePluginManifest
 import dev.zophop.plugin.api.NodePluginModule
+import dev.zophop.plugin.api.RegexSafety
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
-import java.util.regex.Pattern
-import java.util.regex.PatternSyntaxException
 
 class NotificationTriggerExecutor : NodeExecutor {
     override suspend fun execute(
@@ -43,7 +46,12 @@ private fun checkNotificationPermission(appContext: Context?): String? {
     val flat =
         Settings.Secure
             .getString(appContext.contentResolver, "enabled_notification_listeners")
-    val hasPermission = flat != null && flat.contains(pkg)
+    val hasPermission =
+        flat
+            ?.split(":")
+            ?.any { entry ->
+                ComponentName.unflattenFromString(entry.trim())?.packageName == pkg
+            } == true
     return if (!hasPermission) {
         "Missing Notification Listener Service permission (Notification Access)"
     } else {
@@ -93,9 +101,9 @@ private fun anyFilterMatches(
     filters.any { filter ->
         try {
             val normalized = STANDALONE_WILDCARD_REGEX.replace(filter, ".*")
-            val regex = Pattern.compile(normalized, Pattern.CASE_INSENSITIVE)
-            regex.matcher(packageName).find()
-        } catch (_: PatternSyntaxException) {
+            val regex = RegexSafety.safeCompile(normalized, setOf(RegexOption.IGNORE_CASE))
+            RegexSafety.safeContainsMatchIn(regex, packageName)
+        } catch (_: IllegalArgumentException) {
             false
         }
     }
@@ -108,9 +116,9 @@ private fun matchesTextRegex(
     if (textRegex == ".*") return true
     val content = "$title $text"
     return try {
-        val regex = Pattern.compile(textRegex, Pattern.CASE_INSENSITIVE)
-        regex.matcher(content).find()
-    } catch (_: PatternSyntaxException) {
+        val regex = RegexSafety.safeCompile(textRegex, setOf(RegexOption.IGNORE_CASE))
+        RegexSafety.safeContainsMatchIn(regex, content)
+    } catch (_: IllegalArgumentException) {
         false
     }
 }
@@ -138,10 +146,9 @@ object NotificationPluginModule : NodePluginModule {
         val config = parseConfig(configJson)
         val textRegex = config.optString("textRegex", ".*").trim()
         if (textRegex.isNotBlank() && textRegex != ".*") {
-            try {
-                Pattern.compile(textRegex)
-            } catch (e: PatternSyntaxException) {
-                return "Invalid text regex filter: ${e.message}"
+            val error = RegexSafety.validatePattern(textRegex)
+            if (error != null) {
+                return "Invalid text regex filter: $error"
             }
         }
         return null
@@ -200,21 +207,41 @@ object NotificationPluginModule : NodePluginModule {
 class NotificationNodePluginService : Service() {
     private val binder =
         object : INodePluginService.Stub() {
-            override fun getPluginApiVersion(): Int = 1
+            override fun getPluginApiVersion(): Int {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return 1
+            }
 
-            override fun getManifests(): List<NodePluginManifest> = NotificationPluginModule.getManifests()
+            override fun getManifests(): List<NodePluginManifest> {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return NotificationPluginModule.getManifests()
+            }
 
             override fun executeNode(
                 nodeId: String,
                 configJson: String,
                 inputContextJson: String,
-            ): String =
-                buildJsonObject {
+            ): String {
+                if (!isTrustedCaller()) {
+                    return buildJsonObject {
+                        put("isSuccess", false)
+                        put("errorReason", "Unauthorized caller")
+                    }.toString()
+                }
+                return buildJsonObject {
                     put("isSuccess", true)
                     put("outputPort", "main")
                     put("logMessage", "Notification plugin executed")
                 }.toString()
+            }
         }
+
+    private fun isTrustedCaller(): Boolean {
+        val callingUid = Binder.getCallingUid()
+        val myUid = Process.myUid()
+        if (callingUid == myUid) return true
+        return packageManager.checkSignatures(myUid, callingUid) == PackageManager.SIGNATURE_MATCH
+    }
 
     override fun onBind(intent: Intent?): IBinder = binder
 }

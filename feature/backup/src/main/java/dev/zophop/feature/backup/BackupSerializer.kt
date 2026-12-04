@@ -147,8 +147,8 @@ object BackupSerializer {
         }
         if (isPreconditionObject(obj)) {
             val prec = parsePreconditionEntity(obj)
-            val hasEncrypted = prec.headers.contains(PasswordBasedEncryption.PREFIX) ||
-                prec.pipelineJson.contains(PasswordBasedEncryption.PREFIX)
+            val hasEncrypted = PasswordBasedEncryption.containsEncryptedPasswordPayload(prec.headers) ||
+                PasswordBasedEncryption.containsEncryptedPasswordPayload(prec.pipelineJson)
             return ParsedBackupData(
                 preconditions = listOf(prec),
                 isEncrypted = hasEncrypted,
@@ -191,8 +191,8 @@ object BackupSerializer {
                     bundle.credentials.any { it.dataMap.values.any { v -> PasswordBasedEncryption.isEncryptedWithPassword(v) } } ||
                     normalizedWorkflows.any { workflowHasEncryptedSecrets(it) } ||
                     normalizedPreconditions.any {
-                        it.headers.contains(PasswordBasedEncryption.PREFIX) ||
-                            it.pipelineJson.contains(PasswordBasedEncryption.PREFIX)
+                        PasswordBasedEncryption.containsEncryptedPasswordPayload(it.headers) ||
+                            PasswordBasedEncryption.containsEncryptedPasswordPayload(it.pipelineJson)
                     }
 
             return ParsedBackupData(
@@ -234,8 +234,8 @@ object BackupSerializer {
             credentials.any { it.dataMap.values.any { v -> PasswordBasedEncryption.isEncryptedWithPassword(v) } } ||
             workflows.any { workflowHasEncryptedSecrets(it) } ||
             preconditions.any {
-                it.headers.contains(PasswordBasedEncryption.PREFIX) ||
-                    it.pipelineJson.contains(PasswordBasedEncryption.PREFIX)
+                PasswordBasedEncryption.containsEncryptedPasswordPayload(it.headers) ||
+                    PasswordBasedEncryption.containsEncryptedPasswordPayload(it.pipelineJson)
             }
 
         return ParsedBackupData(
@@ -268,8 +268,8 @@ object BackupSerializer {
         val hasEncrypted = credentials.any { it.dataMap.values.any { v -> PasswordBasedEncryption.isEncryptedWithPassword(v) } } ||
             workflows.any { workflowHasEncryptedSecrets(it) } ||
             preconditions.any {
-                it.headers.contains(PasswordBasedEncryption.PREFIX) ||
-                    it.pipelineJson.contains(PasswordBasedEncryption.PREFIX)
+                PasswordBasedEncryption.containsEncryptedPasswordPayload(it.headers) ||
+                    PasswordBasedEncryption.containsEncryptedPasswordPayload(it.pipelineJson)
             }
 
         return ParsedBackupData(
@@ -978,10 +978,11 @@ object BackupSerializer {
         wf.nodes.any { nodeHasEncryptedSecrets(it) }
 
     private fun nodeHasEncryptedSecrets(node: WorkflowNode): Boolean =
-        node.configJson.contains(PasswordBasedEncryption.PREFIX) ||
+        PasswordBasedEncryption.containsEncryptedPasswordPayload(node.configJson) ||
             node.preconditions.any { prec ->
                 when (prec) {
-                    is Precondition.HealthCheck -> prec.headers.contains(PasswordBasedEncryption.PREFIX)
+                    is Precondition.HealthCheck ->
+                        PasswordBasedEncryption.containsEncryptedPasswordPayload(prec.headers)
                     is Precondition.ChainCheck -> prec.nodes.any { nodeHasEncryptedSecrets(it) }
                     else -> false
                 }

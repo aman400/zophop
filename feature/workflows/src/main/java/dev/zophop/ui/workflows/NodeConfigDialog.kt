@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -94,6 +95,7 @@ fun NodeConfigBottomSheet(
     hasNotificationListenerPermission: Boolean = true,
     hasPostNotificationsPermission: Boolean = true,
     hasSmsPermission: Boolean = true,
+    isLockEnabled: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (WorkflowNode) -> Unit,
     onSaveCredential: ((Credential) -> Unit)? = null,
@@ -367,10 +369,11 @@ fun NodeConfigBottomSheet(
                     pluginManifest = pluginManifest,
                     configStateMap = configStateMap,
                     availableVariables = availableVariables,
-                    selectedCredential = selectedCred,
                     onFieldChange = { key, newValue ->
                         configStateMap = configStateMap + (key to newValue)
                     },
+                    selectedCredential = selectedCred,
+                    isLockEnabled = isLockEnabled,
                 )
 
                 if (canShowPreconditionsGuard) {
@@ -391,6 +394,7 @@ fun NodeConfigBottomSheet(
     if (showCreateCredSheet) {
         CredentialBottomSheet(
             credential = null,
+            isLockEnabled = isLockEnabled,
             onDismiss = { showCreateCredSheet = false },
             onSave = { newCred ->
                 onSaveCredential?.invoke(newCred)
@@ -498,6 +502,7 @@ private fun RenderDynamicConfigField(
     onValueChange: (String) -> Unit,
     availableVariables: List<String> = emptyList(),
     selectedCredential: Credential? = null,
+    isLockEnabled: Boolean = false,
 ) {
     when (field.key) {
         "packageFilter" -> {
@@ -519,6 +524,7 @@ private fun RenderDynamicConfigField(
                 onValueChange = onValueChange,
                 availableVariables = availableVariables,
                 selectedCredential = selectedCredential,
+                isLockEnabled = isLockEnabled,
             )
         }
     }
@@ -531,6 +537,7 @@ private fun RenderGenericField(
     onValueChange: (String) -> Unit,
     availableVariables: List<String>,
     selectedCredential: Credential?,
+    isLockEnabled: Boolean = false,
 ) {
     when (field) {
         is dev.zophop.plugin.api.ConfigFieldSpec.TextField -> {
@@ -540,6 +547,7 @@ private fun RenderGenericField(
                 onValueChange = onValueChange,
                 availableVariables = availableVariables,
                 selectedCredential = selectedCredential,
+                isLockEnabled = isLockEnabled,
             )
         }
         is dev.zophop.plugin.api.ConfigFieldSpec.DropdownField -> {
@@ -556,6 +564,7 @@ private fun RenderGenericField(
                 onValueChange = onValueChange,
                 availableVariables = availableVariables,
                 selectedCredential = selectedCredential,
+                isLockEnabled = isLockEnabled,
             )
         }
     }
@@ -568,6 +577,7 @@ private fun RenderTextFieldConfig(
     onValueChange: (String) -> Unit,
     availableVariables: List<String>,
     selectedCredential: Credential?,
+    isLockEnabled: Boolean = false,
 ) {
     val isVariableField =
         (field.key.equals("variable", ignoreCase = true) ||
@@ -597,6 +607,7 @@ private fun RenderTextFieldConfig(
             availableVariables = availableVariables,
             insertRawVariable = isVariableField,
             isSecret = isTokenField,
+            isLockEnabled = isLockEnabled,
         )
 
         if (isTokenField && selectedCredential != null) {
@@ -688,6 +699,7 @@ private fun RenderCodeTemplateConfig(
     onValueChange: (String) -> Unit,
     availableVariables: List<String>,
     selectedCredential: Credential? = null,
+    isLockEnabled: Boolean = false,
 ) {
     if (field.key.contains("headers", ignoreCase = true)) {
         HeaderInputEditor(
@@ -695,12 +707,14 @@ private fun RenderCodeTemplateConfig(
             onHeadersChanged = onValueChange,
             availableVariables = availableVariables,
             attachedCredential = selectedCredential,
+            isLockEnabled = isLockEnabled,
         )
     } else if (field.key.contains("queryParam", ignoreCase = true) || field.key.equals("params", ignoreCase = true)) {
         QueryParamsInputEditor(
             queryParamsString = currentVal,
             onQueryParamsChanged = onValueChange,
             availableVariables = availableVariables,
+            isLockEnabled = isLockEnabled,
         )
     } else if (field.isTestField || field.key.startsWith("test", ignoreCase = true)) {
         InfoTooltipField(
@@ -724,6 +738,7 @@ private fun RenderCodeTemplateConfig(
             maxLength = field.maxLength,
             availableVariables = availableVariables,
             insertRawVariable = false,
+            isLockEnabled = isLockEnabled,
         )
     }
 }
@@ -845,6 +860,7 @@ private fun NodeConfigDynamicSchemaSections(
     availableVariables: List<String>,
     onFieldChange: (String, String) -> Unit,
     selectedCredential: Credential? = null,
+    isLockEnabled: Boolean = false,
 ) {
     if (pluginManifest == null || pluginManifest.configSchema.isEmpty()) return
 
@@ -860,6 +876,7 @@ private fun NodeConfigDynamicSchemaSections(
             availableVariables = availableVariables,
             onFieldChange = onFieldChange,
             selectedCredential = selectedCredential,
+            isLockEnabled = isLockEnabled,
         )
     }
 
@@ -881,6 +898,7 @@ private fun NodeConfigMainFieldsSection(
     availableVariables: List<String>,
     onFieldChange: (String, String) -> Unit,
     selectedCredential: Credential? = null,
+    isLockEnabled: Boolean = false,
 ) {
     if (mainFields.isEmpty()) return
     Column(
@@ -899,6 +917,7 @@ private fun NodeConfigMainFieldsSection(
                 onValueChange = { newValue -> onFieldChange(field.key, newValue) },
                 availableVariables = availableVariables,
                 selectedCredential = selectedCredential,
+                isLockEnabled = isLockEnabled,
             )
         }
     }
@@ -1331,7 +1350,7 @@ private fun NodeConfigPreconditionsSection(
             CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     attachedVaultPrecIds.forEach { precId ->
@@ -1347,6 +1366,8 @@ private fun NodeConfigPreconditionsSection(
                                         style = MaterialTheme.typography.labelSmall,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 },
                                 leadingIcon = {
@@ -1399,7 +1420,7 @@ private fun NodeConfigPreconditionsSection(
                                             },
                                     ),
                                 border = null,
-                                modifier = Modifier.height(28.dp),
+                                modifier = Modifier.heightIn(min = 30.dp),
                             )
                         }
                     }

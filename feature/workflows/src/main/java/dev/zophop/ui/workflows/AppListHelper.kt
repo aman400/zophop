@@ -55,16 +55,28 @@ object AppListHelper {
         context: Context,
         packageName: String,
     ): Boolean {
-        if (packageName.isBlank() || packageName == ".*" || packageName.contains("*")) return true
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))
+        if (packageName.isBlank()) return true
+        val entries =
+            packageName
+                .split(",", "\n")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        if (entries.isEmpty()) return true
+        return entries.any { entry ->
+            if (entry == ".*" || entry.contains("*")) {
+                true
             } else {
-                context.packageManager.getApplicationInfo(packageName, 0)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        context.packageManager.getApplicationInfo(entry, PackageManager.ApplicationInfoFlags.of(0))
+                    } else {
+                        context.packageManager.getApplicationInfo(entry, 0)
+                    }
+                    true
+                } catch (_: Exception) {
+                    false
+                }
             }
-            true
-        } catch (_: Exception) {
-            false
         }
     }
 

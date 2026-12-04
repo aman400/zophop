@@ -2,6 +2,7 @@ package dev.zophop.plugin.gotify
 
 import android.content.Context
 import dev.zophop.data.CredentialRepository
+import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.domain.model.optInt
 import dev.zophop.domain.model.optString
@@ -10,9 +11,9 @@ import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.plugin.api.ExecutionLogFormatter
 import dev.zophop.plugin.api.NodeExecutionResult
 import dev.zophop.plugin.api.NodeExecutor
+import dev.zophop.plugin.api.UrlSecurityValidator
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -36,19 +37,26 @@ class GotifyActionExecutor(
         if (params.serverUrl.isBlank()) {
             return NodeExecutionResult.Failed("Gotify serverUrl is empty")
         }
-        return sendGotifyMessage(params)
+        val allowPrivateHttp =
+            appContext?.let {
+                runCatching { EncryptedSettingsRepository(it).getSettings().allowInsecureHttp }.getOrDefault(false)
+            } ?: false
+        return sendGotifyMessage(params, allowPrivateHttp)
     }
 
-    private fun sendGotifyMessage(params: GotifyParams): NodeExecutionResult {
+    private fun sendGotifyMessage(
+        params: GotifyParams,
+        allowPrivateHttp: Boolean,
+    ): NodeExecutionResult {
         val cleanToken = params.appToken.replace(Regex("[\\r\\n\\u0000]"), "").trim()
         val encodedToken = java.net.URLEncoder.encode(cleanToken, Charsets.UTF_8.name())
-        val baseMessageUrl = "${params.serverUrl}/message"
-        val parsedBase = baseMessageUrl.toHttpUrlOrNull()
-        if (parsedBase != null && (parsedBase.username.isNotEmpty() || parsedBase.password.isNotEmpty())) {
-            return NodeExecutionResult.Failed("Invalid Gotify URL: embedded credentials are not allowed")
+        val targetUrl = "${params.serverUrl}/message"
+        if (!UrlSecurityValidator.isValidUrl(targetUrl, allowPrivateHttp)) {
+            return NodeExecutionResult.Failed(
+                "Invalid or insecure Gotify URL (HTTPS required, no embedded credentials or restricted addresses)",
+            )
         }
-        val targetUrl = if (cleanToken.isNotBlank()) "$baseMessageUrl?token=$encodedToken" else baseMessageUrl
-        val safeBaseUrl = ExecutionLogFormatter.redactUrl(baseMessageUrl)
+        val safeBaseUrl = ExecutionLogFormatter.redactUrl(targetUrl)
         val explicitSecrets = listOfNotNull(cleanToken.takeIf { it.isNotBlank() }, encodedToken.takeIf { it.isNotBlank() })
         val authMode = if (cleanToken.isNotBlank()) "X-Gotify-Key ***" else "None"
         val jsonBody =

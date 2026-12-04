@@ -27,15 +27,23 @@ android {
 
     signingConfigs {
         create("release") {
-            val keystoreFile = System.getenv("KEYSTORE_FILE") ?: "release.keystore"
+            val keystoreFile = System.getenv("KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+            val storePasswordEnv = System.getenv("KEYSTORE_PASSWORD")
+            val keyAliasEnv = System.getenv("KEY_ALIAS")
+            val keyPasswordEnv = System.getenv("KEY_PASSWORD") ?: storePasswordEnv
             val storeFileObj =
-                file(keystoreFile).takeIf { it.exists() }
-                    ?: rootProject.file(keystoreFile)
-            if (storeFileObj.exists()) {
+                keystoreFile?.let { path ->
+                    file(path).takeIf { it.exists() } ?: rootProject.file(path).takeIf { it.exists() }
+                }
+            if (storeFileObj != null &&
+                !storePasswordEnv.isNullOrEmpty() &&
+                !keyAliasEnv.isNullOrEmpty() &&
+                !keyPasswordEnv.isNullOrEmpty()
+            ) {
                 storeFile = storeFileObj
-                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "zophop_secret"
-                keyAlias = System.getenv("KEY_ALIAS") ?: "zophop_key"
-                keyPassword = System.getenv("KEY_PASSWORD") ?: System.getenv("KEYSTORE_PASSWORD") ?: "zophop_secret"
+                storePassword = storePasswordEnv
+                keyAlias = keyAliasEnv
+                keyPassword = keyPasswordEnv
             }
         }
     }
@@ -55,7 +63,9 @@ android {
                 "proguard-rules.pro",
             )
             val releaseSigning = signingConfigs.getByName("release")
-            signingConfig = if (releaseSigning.storeFile?.exists() == true) releaseSigning else signingConfigs.getByName("debug")
+            if (releaseSigning.storeFile?.exists() == true) {
+                signingConfig = releaseSigning
+            }
         }
     }
 

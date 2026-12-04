@@ -37,6 +37,7 @@ class WorkflowCancelReceiver : BroadcastReceiver() {
         if (intent == null || context == null) return
         if (intent.action == "dev.zophop.ACTION_CANCEL_WORKFLOW") {
             val workflowId = intent.getStringExtra("workflow_id")
+            val executionId = intent.getStringExtra("execution_id")
             val notificationId = intent.getIntExtra("notification_id", -1)
 
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -44,12 +45,17 @@ class WorkflowCancelReceiver : BroadcastReceiver() {
                 nm?.cancel(notificationId)
             }
             val jobCancelled =
-                if (!workflowId.isNullOrBlank()) {
-                    nm?.cancel(workflowId.hashCode())
-                    ExecutionJobRegistry.cancelJob(workflowId)
-                } else {
-                    ExecutionJobRegistry.cancelAllJobs()
-                    false
+                when {
+                    !executionId.isNullOrBlank() ->
+                        ExecutionJobRegistry.cancelExecutionJob(executionId, fallbackWorkflowId = workflowId)
+                    !workflowId.isNullOrBlank() -> {
+                        nm?.cancel(workflowId.hashCode())
+                        ExecutionJobRegistry.cancelJob(workflowId)
+                    }
+                    else -> {
+                        ExecutionJobRegistry.cancelAllJobs()
+                        false
+                    }
                 }
 
             val appContext = context.applicationContext ?: context
@@ -63,18 +69,28 @@ class WorkflowCancelReceiver : BroadcastReceiver() {
                 try {
                     if (jobCancelled) {
                         // Allow the cancelled coroutine's NonCancellable finalize block to persist step logs first,
-                        // then clean up any lingering QUEUED/RUNNING rows for this workflow.
+                        // then clean up any lingering QUEUED/RUNNING rows for this execution/workflow.
                         delay(150.milliseconds)
                     } else if (!workflowId.isNullOrBlank()) {
-                        ActiveExecutionTracker.removeExecution(workflowId)
+                        if (!ExecutionJobRegistry.isJobRunning(workflowId)) {
+                            ActiveExecutionTracker.removeExecution(workflowId)
+                        }
                     } else {
                         ActiveExecutionTracker.clearAll()
                     }
-                    WorkflowQueueManager.cancelPendingLogsForWorkflow(
-                        workflowRepository = workflowRepository,
-                        workflowId = workflowId,
-                        reason = "Execution cancelled from notification by user",
-                    )
+                    if (!executionId.isNullOrBlank()) {
+                        WorkflowQueueManager.cancelPendingLogById(
+                            workflowRepository = workflowRepository,
+                            executionId = executionId,
+                            reason = "Execution cancelled from notification by user",
+                        )
+                    } else {
+                        WorkflowQueueManager.cancelPendingLogsForWorkflow(
+                            workflowRepository = workflowRepository,
+                            workflowId = workflowId,
+                            reason = "Execution cancelled from notification by user",
+                        )
+                    }
                 } catch (_: Exception) {
                 } finally {
                     pendingResult?.finish()

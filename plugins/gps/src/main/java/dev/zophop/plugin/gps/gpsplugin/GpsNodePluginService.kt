@@ -5,7 +5,9 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
+import android.os.Binder
 import android.os.IBinder
+import android.os.Process
 import dev.zophop.plugin.api.ConfigFieldSpec
 import dev.zophop.plugin.api.INodePluginService
 import dev.zophop.plugin.api.NodeCategory
@@ -46,62 +48,80 @@ object GpsPluginModule : NodePluginModule {
 class GpsNodePluginService : Service() {
     private val binder =
         object : INodePluginService.Stub() {
-            override fun getPluginApiVersion(): Int = 1
+            override fun getPluginApiVersion(): Int {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return 1
+            }
 
-            override fun getManifests(): List<NodePluginManifest> = GpsPluginModule.getManifests()
+            override fun getManifests(): List<NodePluginManifest> {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return GpsPluginModule.getManifests()
+            }
 
             @android.annotation.SuppressLint("MissingPermission")
             override fun executeNode(
                 nodeId: String,
                 configJson: String,
                 inputContextJson: String,
-            ): String {
+            ): String =
+                if (!isTrustedCaller()) {
+                    fail("Unauthorized caller")
+                } else {
+                    executeLocationLookup()
+                }
+
+            @android.annotation.SuppressLint("MissingPermission")
+            private fun executeLocationLookup(): String {
                 val hasLocationPerm =
                     checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
                         checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 val locationManager = getSystemService(LOCATION_SERVICE) as? LocationManager
-
-                if (!hasLocationPerm || locationManager == null) {
-                    val msg = if (!hasLocationPerm) {
-                        "Location permissions (ACCESS_FINE_LOCATION or ACCESS_COARSE_LOCATION) not granted in GPS Plugin App"
-                    } else {
-                        "LocationManager unavailable"
-                    }
-                    return fail(msg)
-                }
-
                 val location =
-                    try {
-                        locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                            ?: locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-                            ?: locationManager.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER)
-                    } catch (_: SecurityException) {
+                    if (hasLocationPerm && locationManager != null) {
+                        try {
+                            locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                                ?: locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                                ?: locationManager.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER)
+                        } catch (_: SecurityException) {
+                            null
+                        }
+                    } else {
                         null
                     }
 
-                val lat = location?.latitude?.toString() ?: "0.0"
-                val lon = location?.longitude?.toString() ?: "0.0"
-                val acc = location?.accuracy?.toString() ?: "0.0"
-                val mapsUrl = "https://maps.google.com/?q=$lat,$lon"
+                return when {
+                    !hasLocationPerm ->
+                        fail("Location permissions (ACCESS_FINE_LOCATION or ACCESS_COARSE_LOCATION) not granted in GPS Plugin App")
+                    locationManager == null ->
+                        fail("LocationManager unavailable")
+                    location == null ->
+                        fail("Unable to determine device location (no cached GPS or network fix available)")
+                    else -> {
+                        val lat = location.latitude.toString()
+                        val lon = location.longitude.toString()
+                        val acc = location.accuracy.toString()
+                        val mapsUrl = "https://maps.google.com/?q=$lat,$lon"
 
-                val outputMap =
-                    buildJsonObject {
-                        put("latitude", lat)
-                        put("longitude", lon)
-                        put("accuracy", acc)
-                        put("maps_url", mapsUrl)
+                        val outputMap =
+                            buildJsonObject {
+                                put("latitude", lat)
+                                put("longitude", lon)
+                                put("accuracy", acc)
+                                put("maps_url", mapsUrl)
+                            }
+
+                        buildJsonObject {
+                            put("isSuccess", true)
+                            put("outputPort", "main")
+                            put("logMessage", "Location: ($lat, $lon)")
+                            put("outputDataMap", outputMap)
+                            put("latitude", lat)
+                            put("longitude", lon)
+                            put("accuracy", acc)
+                            put("maps_url", mapsUrl)
+                        }.toString()
                     }
-
-                return buildJsonObject {
-                    put("isSuccess", true)
-                    put("outputPort", "main")
-                    put("logMessage", "Location: ($lat, $lon)")
-                    put("outputDataMap", outputMap)
-                    put("latitude", lat)
-                    put("longitude", lon)
-                    put("accuracy", acc)
-                    put("maps_url", mapsUrl)
-                }.toString()
+                }
             }
 
             private fun fail(reason: String) =
@@ -110,6 +130,13 @@ class GpsNodePluginService : Service() {
                     put("errorReason", reason)
                 }.toString()
         }
+
+    private fun isTrustedCaller(): Boolean {
+        val callingUid = Binder.getCallingUid()
+        val myUid = Process.myUid()
+        if (callingUid == myUid) return true
+        return packageManager.checkSignatures(myUid, callingUid) == PackageManager.SIGNATURE_MATCH
+    }
 
     override fun onBind(intent: Intent?): IBinder = binder
 }

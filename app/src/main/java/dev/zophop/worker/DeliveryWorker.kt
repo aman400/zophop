@@ -26,13 +26,22 @@ class DeliveryWorker @AssistedInject constructor(
     override suspend fun doWork(): Result =
         withContext(Dispatchers.IO) {
             try {
-                forwardingManager.processPendingQueue()
-                workflowQueueManager.processQueuedWorkflows()
+                val mode = inputData.getString(KEY_QUEUE_MODE) ?: MODE_ALL
+                val hasRemainingWorkflowQueue =
+                    if (mode == MODE_ALL || mode == MODE_WORKFLOW_QUEUE) {
+                        workflowQueueManager.processQueuedWorkflowsForWorker()
+                    } else {
+                        false
+                    }
+                val hasPendingMessages =
+                    if (mode == MODE_ALL || mode == MODE_LEGACY_SMS) {
+                        forwardingManager.processPendingQueue(fromWorker = true)
+                        database.messageDao().getPendingMessages().isNotEmpty()
+                    } else {
+                        false
+                    }
 
-                val pendingMessages = database.messageDao().getPendingMessages()
-                val queuedWorkflowLogs = database.workflowDao().getQueuedWorkflowLogs()
-
-                if (pendingMessages.isNotEmpty() || queuedWorkflowLogs.isNotEmpty()) {
+                if (hasPendingMessages || hasRemainingWorkflowQueue) {
                     Result.retry()
                 } else {
                     Result.success()
@@ -48,4 +57,11 @@ class DeliveryWorker @AssistedInject constructor(
                 Result.retry()
             }
         }
+
+    companion object {
+        const val KEY_QUEUE_MODE = "queue_mode"
+        const val MODE_ALL = "all"
+        const val MODE_WORKFLOW_QUEUE = "workflow_queue"
+        const val MODE_LEGACY_SMS = "legacy_sms"
+    }
 }

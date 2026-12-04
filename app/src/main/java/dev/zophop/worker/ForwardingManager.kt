@@ -8,6 +8,7 @@ import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.workDataOf
 import dev.zophop.data.AppDatabase
 import dev.zophop.data.AppSettings
 import dev.zophop.data.DeliveryNode
@@ -33,6 +34,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -47,6 +49,8 @@ class ForwardingManager(
 ) {
     private val mutex = Mutex()
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val deliveredNodeIdsByMessageId = ConcurrentHashMap<String, MutableSet<String>>()
+    private val inFlightMessageIds = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile private var isPollingActive = false
     private var pollingJob: Job? = null
@@ -73,65 +77,90 @@ class ForwardingManager(
             entity
         }
 
-    suspend fun processPendingQueue(): Unit =
+    suspend fun processPendingQueue(fromWorker: Boolean = false): Unit =
         withContext(Dispatchers.IO) {
-            mutex.withLock {
-                try {
-                    val settings = settingsRepository.getSettings()
+            val snapshot =
+                mutex.withLock {
+                    try {
+                        val settings = settingsRepository.getSettings()
 
-                    // Run auto-clear if enabled
-                    if (settings.autoClearEnabled && settings.autoClearMinutes > 0) {
-                        val cutoff = System.currentTimeMillis() - (settings.autoClearMinutes * 60 * 1000L)
-                        messageDao.deleteMessagesOlderThan(cutoff)
-                    }
-
-                    if (!settings.isEnabled) {
-                        return@withLock
-                    }
-
-                    val pending = messageDao.getPendingMessages()
-                    if (pending.isEmpty()) {
-                        return@withLock
-                    }
-
-                    val activeNodes = settings.activeNodes.filter { it.isEnabled && it.serverUrl.isNotBlank() }
-                    if (activeNodes.isEmpty()) {
-                        return@withLock
-                    }
-
-                    val now = System.currentTimeMillis()
-                    val expiryMillis = settings.expiryMinutes * 60 * 1000L
-
-                    var hasUnsentFailures = false
-
-                    for (msg in pending) {
-                        if (processSinglePendingMessage(msg, settings, now, expiryMillis, activeNodes)) {
-                            hasUnsentFailures = true
+                        // Run auto-clear if enabled
+                        if (settings.autoClearEnabled && settings.autoClearMinutes > 0) {
+                            val cutoff = System.currentTimeMillis() - (settings.autoClearMinutes * 60 * 1000L)
+                            messageDao.deleteMessagesOlderThan(cutoff)
                         }
-                    }
 
-                    if (hasUnsentFailures) {
-                        startActiveQueuePolling()
-                        if (workManager != null) {
-                            scheduleWorkManagerRetry()
+                        if (!settings.isEnabled) {
+                            return@withLock null
                         }
+
+                        val pending = messageDao.getPendingMessages()
+                        if (pending.isEmpty()) {
+                            return@withLock null
+                        }
+
+                        val activeNodes = settings.activeNodes.filter { it.isEnabled && it.serverUrl.isNotBlank() }
+                        if (activeNodes.isEmpty()) {
+                            return@withLock null
+                        }
+
+                        val claimed =
+                            pending.filter { msg ->
+                                inFlightMessageIds.add(msg.id)
+                            }
+                        if (claimed.isEmpty()) {
+                            return@withLock null
+                        }
+                        Triple(settings, activeNodes, claimed)
+                    } catch (e: SQLException) {
+                        Log.e(TAG, "Database error in processPendingQueue", e)
+                        null
+                    } catch (e: IllegalStateException) {
+                        Log.e(TAG, "State error in processPendingQueue", e)
+                        null
+                    } catch (e: IOException) {
+                        Log.e(TAG, "IO error in processPendingQueue", e)
+                        null
                     }
-                } catch (e: SQLException) {
-                    Log.e(TAG, "Database error in processPendingQueue", e)
-                } catch (e: IllegalStateException) {
-                    Log.e(TAG, "State error in processPendingQueue", e)
-                } catch (e: IOException) {
-                    Log.e(TAG, "IO error in processPendingQueue", e)
+                } ?: return@withContext
+
+            val (settings, activeNodes, claimedMessages) = snapshot
+            try {
+                val now = System.currentTimeMillis()
+                val expiryMillis = settings.expiryMinutes * 60 * 1000L
+                var hasUnsentFailures = false
+
+                for (msg in claimedMessages) {
+                    if (processSinglePendingMessage(msg, settings, now, expiryMillis, activeNodes, fromWorker)) {
+                        hasUnsentFailures = true
+                    }
                 }
+
+                if (hasUnsentFailures) {
+                    startActiveQueuePolling()
+                    if (!fromWorker && workManager != null) {
+                        scheduleWorkManagerRetry()
+                    }
+                }
+            } catch (e: SQLException) {
+                Log.e(TAG, "Database error in processPendingQueue", e)
+            } catch (e: IllegalStateException) {
+                Log.e(TAG, "State error in processPendingQueue", e)
+            } catch (e: IOException) {
+                Log.e(TAG, "IO error in processPendingQueue", e)
+            } finally {
+                claimedMessages.forEach { inFlightMessageIds.remove(it.id) }
             }
         }
 
+    @Suppress("LongParameterList")
     private suspend fun processSinglePendingMessage(
         msg: MessageEntity,
         settings: AppSettings,
         now: Long,
         expiryMillis: Long,
         activeNodes: List<DeliveryNode>,
+        fromWorker: Boolean,
     ): Boolean {
         val current = isMessageValidForDelivery(
             messageDao.getMessageById(msg.id),
@@ -148,12 +177,19 @@ class ForwardingManager(
             template = settings.customMessageTemplate,
         )
 
-        val deliveryResult = deliverToNodes(current, formattedPayload, activeNodes, settings.allowInsecureHttp)
+        val deliveryResult =
+            deliverToNodes(
+                current = current,
+                formattedPayload = formattedPayload,
+                activeNodes = activeNodes,
+                allowInsecureHttp = settings.allowInsecureHttp,
+                fromWorker = fromWorker,
+            )
         return if (deliveryResult.allDelivered) {
-            handleDeliverySuccess(current)
+            handleDeliverySuccess(deliveryResult.updatedEntity)
             false
         } else {
-            handleDeliveryFailure(current, settings.maxRetries, deliveryResult)
+            handleDeliveryFailure(deliveryResult.updatedEntity, settings.maxRetries, deliveryResult)
             true
         }
     }
@@ -174,12 +210,20 @@ class ForwardingManager(
                 } else {
                     "Expired after $expiryMinutes minutes (Queue timeout reached)"
                 }
-            messageDao.updateMessage(current.copy(status = MessageStatus.EXPIRED, body = null, errorMessage = note))
+            messageDao.updateMessage(
+                current.copy(
+                    status = MessageStatus.EXPIRED,
+                    body = null,
+                    errorMessage = note,
+                    deliveredNodeIds = "",
+                ),
+            )
+            deliveredNodeIdsByMessageId.remove(current.id)
             context?.let { ctx ->
                 SmsForwarderService.updateNotificationStatus(
                     ctx,
-                    "⚠️ Queue Timeout Reached",
-                    "Message from ${current.sender} expired after $expiryMinutes min waiting in queue",
+                    "Couldn't deliver message",
+                    "Message from ${current.sender} timed out after waiting $expiryMinutes min",
                 )
             }
             return null
@@ -192,12 +236,28 @@ class ForwardingManager(
         formattedPayload: String,
         activeNodes: List<DeliveryNode>,
         allowInsecureHttp: Boolean,
+        fromWorker: Boolean,
     ): DeliveryResult {
         var allNodesDelivered = true
         val nodeNotes = mutableListOf<String>()
         val preCheckFailures = mutableListOf<String>()
+        val persistedIds =
+            current.deliveredNodeIds
+                .split(",")
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toList()
+        val deliveredNodes =
+            deliveredNodeIdsByMessageId
+                .computeIfAbsent(current.id) { ConcurrentHashMap.newKeySet() }
+                .apply { addAll(persistedIds) }
+        var latestEntity = current
 
         for (node in activeNodes) {
+            if (deliveredNodes.contains(node.id)) {
+                continue
+            }
             if (preCheckManager != null) {
                 val nodeCheck = preCheckManager.verifyNodePreChecks(node)
                 if (nodeCheck is PreCheckResult.Failed) {
@@ -212,28 +272,42 @@ class ForwardingManager(
             context?.let { ctx ->
                 SmsForwarderService.updateNotificationStatus(
                     ctx,
-                    "🚀 Executing Forwarding Trigger",
-                    "Forwarding SMS from ${current.sender} to ${node.name}...",
+                    "Sending message",
+                    "Forwarding message from ${current.sender} to ${node.name}...",
                 )
             }
 
-            val nodeDelivered = attemptNodeDelivery(node, current.sender, formattedPayload, allowInsecureHttp, nodeNotes)
-            if (!nodeDelivered) {
+            val maxAttempts = if (fromWorker) 1 else 4
+            val nodeDelivered =
+                attemptNodeDelivery(
+                    node = node,
+                    sender = current.sender,
+                    payload = formattedPayload,
+                    allowInsecureHttp = allowInsecureHttp,
+                    nodeNotes = nodeNotes,
+                    maxImmediateAttempts = maxAttempts,
+                )
+            if (nodeDelivered) {
+                deliveredNodes.add(node.id)
+                latestEntity = latestEntity.copy(deliveredNodeIds = deliveredNodes.joinToString(","))
+                messageDao.updateMessage(latestEntity)
+            } else {
                 allNodesDelivered = false
             }
         }
 
-        return DeliveryResult(allNodesDelivered, nodeNotes, preCheckFailures)
+        return DeliveryResult(allNodesDelivered, nodeNotes, preCheckFailures, latestEntity)
     }
 
+    @Suppress("LongParameterList")
     private suspend fun attemptNodeDelivery(
         node: DeliveryNode,
         sender: String,
         payload: String,
         allowInsecureHttp: Boolean,
         nodeNotes: MutableList<String>,
+        maxImmediateAttempts: Int,
     ): Boolean {
-        val maxImmediateAttempts = 4
         for (attempt in 1..maxImmediateAttempts) {
             val result = ntfyClient.postMessage(
                 serverUrl = node.serverUrl,
@@ -258,19 +332,21 @@ class ForwardingManager(
     }
 
     private suspend fun handleDeliverySuccess(current: MessageEntity) {
+        deliveredNodeIdsByMessageId.remove(current.id)
         val deliveredEntity = current.copy(
             status = MessageStatus.DELIVERED,
             body = null, // Delete body immediately on delivery
             retryCount = current.retryCount + 1,
             errorMessage = null,
+            deliveredNodeIds = "",
         )
         messageDao.updateMessage(deliveredEntity)
 
         context?.let { ctx ->
             SmsForwarderService.updateNotificationStatus(
                 ctx,
-                "✅ Forwarding Trigger Executed",
-                "Successfully delivered SMS from ${current.sender} to target nodes",
+                "Message delivered",
+                "Forwarded message from ${current.sender}",
             )
             scope.launch {
                 delayProvider(4000L)
@@ -317,20 +393,20 @@ class ForwardingManager(
             if (isThrottled) {
                 SmsForwarderService.updateNotificationStatus(
                     ctx,
-                    "⏳ Waiting on Pre-Condition",
-                    "SMS from $sender: Waiting for ${result.preCheckFailures.joinToString(", ")}",
+                    "Waiting to send",
+                    "Message from $sender is waiting for: ${result.preCheckFailures.joinToString(", ")}",
                 )
             } else if (status == MessageStatus.QUEUED) {
                 SmsForwarderService.updateNotificationStatus(
                     ctx,
-                    "🔄 Retrying Forwarding Trigger",
-                    "SMS from $sender: Attempt $retryCount of $maxRetries",
+                    "Trying again",
+                    "Resending message from $sender (attempt $retryCount of $maxRetries)",
                 )
             } else {
                 SmsForwarderService.updateNotificationStatus(
                     ctx,
-                    "❌ Forwarding Trigger Failed",
-                    "Failed to deliver SMS from $sender: ${result.nodeNotes.joinToString("; ")}",
+                    "Delivery failed",
+                    "Couldn't send message from $sender: ${result.nodeNotes.joinToString("; ")}",
                 )
                 scope.launch {
                     delayProvider(5000L)
@@ -360,15 +436,12 @@ class ForwardingManager(
                         }
                         val settings = settingsRepository.getSettings()
                         val queuedCount = pending.count { it.status == MessageStatus.QUEUED }
-                        val firstQueued = pending.firstOrNull { it.status == MessageStatus.QUEUED }
                         context?.let { ctx ->
                             if (queuedCount > 0) {
-                                val waitingDesc = firstQueued?.errorMessage?.takeIf { it.isNotBlank() }
-                                    ?: "Waiting for preconditions to resolve"
                                 SmsForwarderService.updateNotificationStatus(
                                     ctx,
-                                    "⏳ Pending Queue: $queuedCount waiting",
-                                    "$waitingDesc (Timeout: ${settings.expiryMinutes}m)",
+                                    "$queuedCount ${if (queuedCount == 1) "message" else "messages"} waiting",
+                                    "Waiting to retry (expires after ${settings.expiryMinutes}m)",
                                 )
                             }
                         }
@@ -392,15 +465,22 @@ class ForwardingManager(
                 messageDao.getMessageById(messageId)
                     ?: return@withContext Result.failure(IllegalArgumentException("Message log not found"))
 
-            val rawBody = current.body ?: "Retry delivery for message from ${current.sender}"
+            val rawBody =
+                current.body
+                    ?: return@withContext Result.failure(
+                        IllegalStateException("Message body is no longer available for retry"),
+                    )
 
-            // Reset status to QUEUED and timestamp to now so expiry timer resets
+            deliveredNodeIdsByMessageId.remove(messageId)
+            // Reset status to QUEUED, retryCount to 0, and timestamp to now so expiry timer and retry budget reset
             val resetEntity =
                 current.copy(
                     receivedAt = System.currentTimeMillis(),
                     body = rawBody,
                     status = MessageStatus.QUEUED,
+                    retryCount = 0,
                     errorMessage = "Retrying message delivery...",
+                    deliveredNodeIds = "",
                 )
             messageDao.updateMessage(resetEntity)
 
@@ -416,6 +496,7 @@ class ForwardingManager(
             val workRequest =
                 OneTimeWorkRequestBuilder<DeliveryWorker>()
                     .setConstraints(constraints)
+                    .setInputData(workDataOf(DeliveryWorker.KEY_QUEUE_MODE to DeliveryWorker.MODE_LEGACY_SMS))
                     .setBackoffCriteria(
                         BackoffPolicy.EXPONENTIAL,
                         10_000L,
@@ -430,122 +511,9 @@ class ForwardingManager(
         }
     }
 
-    suspend fun sendTestMessage(): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            val settings = settingsRepository.getSettings()
-            val activeNodes = settings.activeNodes.filter { it.isEnabled && it.serverUrl.isNotBlank() }
-            if (activeNodes.isEmpty()) {
-                return@withContext Result.failure(IllegalArgumentException("No active target nodes configured"))
-            }
-
-            val testSender = "ZopHop Test"
-            val testBody = "Test message from ZopHop app"
-
-            val formattedPayload =
-                MessageTemplateParser.formatPayload(
-                    sender = testSender,
-                    body = testBody,
-                    senderRegex = settings.senderRegex,
-                    bodyParseRegex = settings.bodyParseRegex,
-                    template = settings.customMessageTemplate,
-                )
-
-            var overallSuccess = true
-            val errors = mutableListOf<String>()
-
-            context?.let { ctx ->
-                SmsForwarderService.updateNotificationStatus(
-                    ctx,
-                    "🚀 Executing Test Trigger",
-                    "Sending test ping to target delivery nodes...",
-                )
-            }
-
-            for (node in activeNodes) {
-                if (preCheckManager != null) {
-                    val nodeCheck = preCheckManager.verifyNodePreChecks(node)
-                    if (nodeCheck is PreCheckResult.Failed) {
-                        overallSuccess = false
-                        errors.add("${node.name} throttled: ${nodeCheck.reason}")
-                        continue
-                    }
-                }
-
-                val result =
-                    ntfyClient.postMessage(
-                        serverUrl = node.serverUrl,
-                        topic = node.topic,
-                        token = node.token,
-                        sender = testSender,
-                        body = formattedPayload,
-                        allowInsecurePrivateHttp = settings.allowInsecureHttp,
-                        serverType = node.serverType,
-                    )
-
-                if (result.isFailure) {
-                    overallSuccess = false
-                    errors.add("${node.name}: ${result.exceptionOrNull()?.message}")
-                }
-            }
-
-            val isThrottled = errors.any { it.contains("throttled") }
-            val status =
-                if (overallSuccess) {
-                    MessageStatus.DELIVERED
-                } else if (isThrottled) {
-                    MessageStatus.QUEUED
-                } else {
-                    MessageStatus.FAILED
-                }
-
-            val errorSummary =
-                if (errors.isNotEmpty()) {
-                    if (isThrottled) "⏳ Waiting for Pre-Conditions: " + errors.joinToString("; ") else errors.joinToString("; ")
-                } else {
-                    null
-                }
-
-            val testMsg =
-                MessageEntity(
-                    id = UUID.randomUUID().toString(),
-                    sender = testSender,
-                    body = null, // Do not store body
-                    receivedAt = System.currentTimeMillis(),
-                    status = status,
-                    errorMessage = errorSummary,
-                )
-            messageDao.insertMessage(testMsg)
-            messageDao.purgeOldEvents(50)
-
-            context?.let { ctx ->
-                if (overallSuccess) {
-                    SmsForwarderService.updateNotificationStatus(
-                        ctx,
-                        "✅ Test Trigger Executed",
-                        "Test ping successfully delivered to target nodes",
-                    )
-                } else if (isThrottled) {
-                    SmsForwarderService.updateNotificationStatus(
-                        ctx,
-                        "⏳ Waiting on Pre-Condition",
-                        "Test ping waiting for pre-conditions",
-                    )
-                } else {
-                    SmsForwarderService.updateNotificationStatus(
-                        ctx,
-                        "❌ Test Trigger Failed",
-                        "Test ping failed: ${errorSummary ?: "Pre-check or server error"}",
-                    )
-                }
-                delayProvider(4000L)
-                SmsForwarderService.resetToDefaultStatus(ctx)
-            }
-
-            if (overallSuccess) Result.success(Unit) else Result.failure(Exception(errorSummary ?: "Test failed"))
-        }
-
     suspend fun clearAllEvents() =
         withContext(Dispatchers.IO) {
+            deliveredNodeIdsByMessageId.clear()
             messageDao.clearAllEvents()
         }
 
@@ -553,6 +521,7 @@ class ForwardingManager(
         val allDelivered: Boolean,
         val nodeNotes: List<String>,
         val preCheckFailures: List<String>,
+        val updatedEntity: MessageEntity,
     )
 
     companion object {

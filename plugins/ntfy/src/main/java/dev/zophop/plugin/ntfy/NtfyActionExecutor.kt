@@ -2,6 +2,7 @@ package dev.zophop.plugin.ntfy
 
 import android.content.Context
 import dev.zophop.data.CredentialRepository
+import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
@@ -9,7 +10,7 @@ import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.plugin.api.ExecutionLogFormatter
 import dev.zophop.plugin.api.NodeExecutionResult
 import dev.zophop.plugin.api.NodeExecutor
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import dev.zophop.plugin.api.UrlSecurityValidator
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -33,14 +34,22 @@ class NtfyActionExecutor(
         if (params.serverUrl.isBlank() || params.topic.isBlank()) {
             return NodeExecutionResult.Failed("Ntfy serverUrl or topic is empty")
         }
-        return sendNtfyMessage(params)
+        val allowPrivateHttp =
+            appContext?.let {
+                runCatching { EncryptedSettingsRepository(it).getSettings().allowInsecureHttp }.getOrDefault(false)
+            } ?: false
+        return sendNtfyMessage(params, allowPrivateHttp)
     }
 
-    private fun sendNtfyMessage(params: NtfyParams): NodeExecutionResult {
+    private fun sendNtfyMessage(
+        params: NtfyParams,
+        allowPrivateHttp: Boolean,
+    ): NodeExecutionResult {
         val targetUrl = "${params.serverUrl}/${params.topic}"
-        val parsedUrl = targetUrl.toHttpUrlOrNull()
-        if (parsedUrl != null && (parsedUrl.username.isNotEmpty() || parsedUrl.password.isNotEmpty())) {
-            return NodeExecutionResult.Failed("Invalid ntfy URL: embedded credentials are not allowed")
+        if (!UrlSecurityValidator.isValidUrl(targetUrl, allowPrivateHttp)) {
+            return NodeExecutionResult.Failed(
+                "Invalid or insecure ntfy URL (HTTPS required, no embedded credentials or restricted addresses)",
+            )
         }
         val cleanToken = sanitizeControlChars(params.token)
         val explicitSecrets = listOfNotNull(cleanToken.takeIf { it.isNotBlank() }, params.token.takeIf { it.isNotBlank() }).distinct()

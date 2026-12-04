@@ -1,6 +1,7 @@
 package dev.zophop.network
 
 import dev.zophop.data.ServerType
+import dev.zophop.plugin.api.UrlSecurityValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -26,6 +27,8 @@ class OkHttpNtfyClient(
     private val client: OkHttpClient =
         OkHttpClient
             .Builder()
+            .dns(UrlSecurityValidator.createSsrfDns { true })
+            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor { true })
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
@@ -56,18 +59,7 @@ class OkHttpNtfyClient(
 
                 when (serverType) {
                     ServerType.GOTIFY -> {
-                        val encodedToken =
-                            if (safeToken.isNotBlank()) {
-                                java.net.URLEncoder.encode(safeToken, Charsets.UTF_8.name())
-                            } else {
-                                ""
-                            }
-                        val fullUrl =
-                            if (encodedToken.isNotBlank()) {
-                                "$baseUrl/message?token=$encodedToken"
-                            } else {
-                                "$baseUrl/message"
-                            }
+                        val fullUrl = "$baseUrl/message"
 
                         if (!UrlValidator.isValidUrl(fullUrl, allowInsecurePrivateHttp)) {
                             return@withContext Result.failure(

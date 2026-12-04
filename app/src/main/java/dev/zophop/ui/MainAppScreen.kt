@@ -51,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +77,8 @@ import dev.zophop.ui.workflows.TestRunLogBottomSheet
 import dev.zophop.ui.workflows.WorkflowEditorScreen
 import dev.zophop.ui.workflows.WorkflowLogsBottomSheet
 import dev.zophop.ui.workflows.WorkflowsListScreen
+import dev.zophop.ui.workflows.formatCountdownDuration
+import dev.zophop.ui.workflows.rememberCountdownSeconds
 
 enum class AppTab {
     WORKFLOWS,
@@ -110,10 +113,10 @@ fun MainAppScreen(
     hasNotificationPermission: Boolean,
     onRequestNotificationPermission: () -> Unit,
 ) {
-    var selectedTab by remember { mutableStateOf(AppTab.WORKFLOWS) }
+    var selectedTab by rememberSaveable { mutableStateOf(AppTab.WORKFLOWS) }
     var activeEditingWorkflow by remember { mutableStateOf<Workflow?>(null) }
     var activeLogsWorkflow by remember { mutableStateOf<Workflow?>(null) }
-    var activeLogsInitialTab by remember { mutableIntStateOf(0) }
+    var activeLogsInitialTab by rememberSaveable { mutableIntStateOf(0) }
     var activeEditingPrecondition by remember { mutableStateOf<PreconditionEntity?>(null) }
     var showAddPreconditionScreen by remember { mutableStateOf(false) }
     var activeCreatePreconditionCallback by remember { mutableStateOf<((PreconditionEntity) -> Unit)?>(null) }
@@ -134,7 +137,7 @@ fun MainAppScreen(
 
     androidx.compose.runtime.LaunchedEffect(uiState.selectedWorkflowForLogs) {
         if (uiState.selectedWorkflowForLogs != null) {
-            activeLogsInitialTab = 0
+            activeLogsInitialTab = uiState.selectedWorkflowLogsInitialTab
             activeLogsWorkflow = uiState.selectedWorkflowForLogs
             viewModel.clearSelectedWorkflowForLogs()
         }
@@ -199,6 +202,7 @@ fun MainAppScreen(
                     hasNotificationListenerPermission = uiState.hasNotificationListenerPermission,
                     hasPostNotificationsPermission = hasNotificationPermission,
                     hasSmsPermission = hasSmsPermission,
+                    isLockEnabled = uiState.lockCredentialsWithBiometric,
                     onBack = { activeEditingWorkflow = null },
                     onSaveWorkflow = { updated ->
                         viewModel.saveWorkflow(updated)
@@ -233,6 +237,7 @@ fun MainAppScreen(
                     queuedMessages = queuedMessages,
                     onRetryQueuedWorkflow = { log -> viewModel.retryQueuedWorkflow(log) },
                     onCancelQueuedWorkflowLog = { id -> viewModel.cancelQueuedWorkflowExecution(id) },
+                    onRetryQueuedMessage = { id -> viewModel.retryMessage(id) { _, _ -> } },
                     onCancelQueuedMessage = { id -> viewModel.deleteQueuedMessage(id) },
                     onProcessQueueNow = { viewModel.processQueueNow() },
                     initialTab = destination.initialTab,
@@ -243,6 +248,7 @@ fun MainAppScreen(
                 PreconditionEditorScreen(
                     precondition = destination.precondition,
                     credentials = credentials,
+                    isLockEnabled = uiState.lockCredentialsWithBiometric,
                     onTestPreconditionWithProgress = { entity, onProgress, onResult ->
                         viewModel.testPreconditionWithProgress(entity, onProgress, onResult)
                     },
@@ -326,6 +332,7 @@ fun MainAppScreen(
                                     },
                                     onEditPrecondition = { activeEditingPrecondition = it },
                                     onProcessQueueNow = { viewModel.processQueueNow() },
+                                    isLockEnabled = uiState.lockCredentialsWithBiometric,
                                 )
                             }
                         }
@@ -351,6 +358,7 @@ fun MainAppScreen(
         PreconditionEditorScreen(
             precondition = null,
             credentials = credentials,
+            isLockEnabled = uiState.lockCredentialsWithBiometric,
             onTestPreconditionWithProgress = { entity, onProgress, onResult ->
                 viewModel.testPreconditionWithProgress(entity, onProgress, onResult)
             },
@@ -623,6 +631,22 @@ internal fun ActiveExecutionBanner(
     val isQueuedState =
         activeStep?.isQueueWaiting == true ||
             activeStep?.nodeId?.startsWith("queue_waiting") == true
+    val countdownSec =
+        rememberCountdownSeconds(
+            targetAtMs =
+                activeStep?.nextRetryAtMs?.takeIf {
+                    isQueuedState || activeStep.state == NodeStepState.EXECUTING
+                },
+        )
+    val subtitleText =
+        when {
+            countdownSec != null && countdownSec > 0L ->
+                "Next retry in ${formatCountdownDuration(countdownSec)} • ${activeStep?.logMessage.orEmpty()}"
+            countdownSec != null ->
+                "Retrying now... • ${activeStep?.logMessage.orEmpty()}"
+            else ->
+                activeStep?.logMessage ?: "Running..."
+        }
 
     Surface(
         modifier =
@@ -668,7 +692,7 @@ internal fun ActiveExecutionBanner(
                         color = if (isQueuedState) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onTertiaryContainer,
                     )
                     Text(
-                        text = activeStep?.logMessage ?: "Running...",
+                        text = subtitleText,
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -738,6 +762,7 @@ private fun MainTabContent(
     onViewQueue: (Workflow) -> Unit,
     onEditPrecondition: (PreconditionEntity) -> Unit,
     onProcessQueueNow: (() -> Unit)? = null,
+    isLockEnabled: Boolean = false,
 ) {
     when (selectedTab) {
         AppTab.WORKFLOWS -> {
@@ -760,6 +785,7 @@ private fun MainTabContent(
                 onProcessQueueNow = onProcessQueueNow,
                 onRetryQueuedWorkflow = { log -> viewModel.retryQueuedWorkflow(log) },
                 onCancelQueuedWorkflowLog = { id -> viewModel.cancelQueuedWorkflowExecution(id) },
+                onRetryQueuedMessage = { id -> viewModel.retryMessage(id) { _, _ -> } },
                 onCancelQueuedMessage = { id -> viewModel.deleteQueuedMessage(id) },
                 onRetryWorkflowFromFailedNode = { wf, failedNodeId, originalLogId, onProgress, onResult ->
                     viewModel.retryWorkflowFromFailedNode(wf, failedNodeId, originalLogId, onProgress, onResult)
@@ -771,6 +797,7 @@ private fun MainTabContent(
                 preconditions = preconditions,
                 credentials = credentials,
                 workflows = workflows,
+                isLockEnabled = isLockEnabled,
                 onSavePrecondition = { prec -> viewModel.savePrecondition(prec) },
                 onDeletePrecondition = { id -> viewModel.deletePrecondition(id) },
                 onTestPreconditionWithProgress = { entity, onProgress, onResult ->
