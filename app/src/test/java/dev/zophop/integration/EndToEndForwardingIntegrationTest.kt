@@ -211,7 +211,8 @@ class EndToEndForwardingIntegrationTest {
 
             assertEquals(1, capturedRequests.size)
             val req = capturedRequests[0]
-            assertEquals("https://gotify.my-domain.com/message?token=AppToken12345", req.url.toString())
+            assertEquals("https://gotify.my-domain.com/message", req.url.toString())
+            assertEquals("AppToken12345", req.header("X-Gotify-Key"))
 
             val jsonObj = parseJsonObjectSafe(capturedBodies[0])
             assertEquals("Google Verification Code", jsonObj.optString("title"))

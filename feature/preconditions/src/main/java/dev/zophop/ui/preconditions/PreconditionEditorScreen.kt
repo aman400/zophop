@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -96,6 +97,7 @@ fun PreconditionEditorScreen(
     precondition: PreconditionEntity?,
     credentials: List<Credential> = emptyList(),
     workflows: List<Workflow> = emptyList(),
+    isLockEnabled: Boolean = false,
     onTestPreconditionWithProgress: ((PreconditionEntity, (List<NodeExecutionStep>) -> Unit, (PreconditionResult) -> Unit) -> Unit)? = null,
     onCancelTestPrecondition: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -397,6 +399,7 @@ fun PreconditionEditorScreen(
         onDismissSaveConfirm = { showSaveConfirmDialog = false },
         editingChainNode = editingChainNode,
         credentials = credentials,
+        isLockEnabled = isLockEnabled,
         onDismissEditNode = { editingChainNode = null },
         onSaveEditNode = { updated ->
             chainNodes = chainNodes.map { if (it.id == updated.id) updated else it }
@@ -572,6 +575,7 @@ private fun PreconditionEditorDialogHost(
     onDismissSaveConfirm: () -> Unit,
     editingChainNode: WorkflowNode?,
     credentials: List<Credential>,
+    isLockEnabled: Boolean = false,
     onDismissEditNode: () -> Unit,
     onSaveEditNode: (WorkflowNode) -> Unit,
     showAddNodeDialog: Boolean,
@@ -624,6 +628,7 @@ private fun PreconditionEditorDialogHost(
     PreconditionNodeConfigWrapper(
         node = editingChainNode,
         credentials = credentials,
+        isLockEnabled = isLockEnabled,
         onDismiss = onDismissEditNode,
         onSave = onSaveEditNode,
     )
@@ -965,12 +970,11 @@ private fun PreconditionEditorTopBar(
 ) {
     TopAppBar(
         title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(if (isEditing) "Edit Precondition" else "Add Precondition")
-            }
+            Text(
+                text = if (isEditing) "Edit Precondition" else "Add Precondition",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         },
         navigationIcon = {
             IconButton(
@@ -987,7 +991,7 @@ private fun PreconditionEditorTopBar(
             ) {
                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Save")
+                Text("Save", maxLines = 1, softWrap = false)
             }
             Spacer(modifier = Modifier.width(8.dp))
         },
@@ -1004,8 +1008,9 @@ private fun PreconditionEditorFabs(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         ExtendedFloatingActionButton(
             onClick = onTestClick,
@@ -1016,15 +1021,29 @@ private fun PreconditionEditorFabs(
                     Icon(Icons.Default.PlayArrow, contentDescription = "Test")
                 }
             },
-            text = { Text(if (isTesting) "Verifying..." else "Test") },
+            text = {
+                Text(
+                    text = if (isTesting) "Verifying..." else "Test",
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            },
             containerColor = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
         )
 
+        Spacer(modifier = Modifier.weight(1f))
+
         ExtendedFloatingActionButton(
             onClick = onAddStepClick,
             icon = { Icon(Icons.Default.Add, contentDescription = "Add Step") },
-            text = { Text("Add Step") },
+            text = {
+                Text(
+                    text = "Add Step",
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            },
             containerColor = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         )
@@ -1324,6 +1343,7 @@ private fun PreconditionSaveConfirmDialogWrapper(
 private fun PreconditionNodeConfigWrapper(
     node: WorkflowNode?,
     credentials: List<Credential>,
+    isLockEnabled: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (WorkflowNode) -> Unit,
 ) {
@@ -1333,6 +1353,7 @@ private fun PreconditionNodeConfigWrapper(
         credentials = credentials,
         vaultPreconditions = emptyList(),
         showPreconditionsGuard = false,
+        isLockEnabled = isLockEnabled,
         onDismiss = onDismiss,
         onSave = onSave,
     )

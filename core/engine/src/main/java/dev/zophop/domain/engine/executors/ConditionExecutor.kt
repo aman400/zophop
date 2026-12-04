@@ -8,7 +8,7 @@ import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.plugin.api.ExecutionLogFormatter
 import dev.zophop.plugin.api.NodeExecutionResult
 import dev.zophop.plugin.api.NodeExecutor
-import java.util.regex.Pattern
+import dev.zophop.plugin.api.RegexSafety
 
 /**
  * Strategy executor for [NodeType.CONDITION].
@@ -70,13 +70,15 @@ class ConditionExecutor : NodeExecutor {
             "ENDS_WITH" -> actualValue.endsWith(targetValue, ignoreCase = true)
             "REGEX_MATCH" ->
                 try {
-                    Pattern.compile(targetValue, Pattern.CASE_INSENSITIVE or Pattern.DOTALL).matcher(actualValue).find()
+                    val compiled = RegexSafety.safeCompile(targetValue, setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                    RegexSafety.safeContainsMatchIn(compiled, actualValue)
                 } catch (_: Exception) {
                     false
                 }
             "NOT_REGEX_MATCH", "!REGEX_MATCH" ->
                 try {
-                    !Pattern.compile(targetValue, Pattern.CASE_INSENSITIVE or Pattern.DOTALL).matcher(actualValue).find()
+                    val compiled = RegexSafety.safeCompile(targetValue, setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                    !RegexSafety.safeContainsMatchIn(compiled, actualValue)
                 } catch (_: Exception) {
                     false
                 }

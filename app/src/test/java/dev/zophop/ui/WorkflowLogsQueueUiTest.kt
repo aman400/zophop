@@ -444,4 +444,50 @@ class WorkflowLogsQueueUiTest {
             id != null && Regex("^[A-Z0-9]{8}$").matches(id),
         )
     }
+
+    @Test
+    fun workflowLogsBottomSheet_queueTab_retriesQueuedMessageViaIconWithoutConflictingWithWorkflowRetry() {
+        val queuedLog =
+            WorkflowExecutionLogEntity(
+                id = "log-q-retry",
+                workflowId = sampleWorkflow.id,
+                status = "QUEUED",
+                timestamp = System.currentTimeMillis() - 60_000L,
+                logs = "[]",
+                errorReason = "Waiting for internet",
+            )
+        val queuedMessage =
+            MessageEntity(
+                id = "msg-q-retry",
+                sender = "+15559990000",
+                body = "OTP 112233",
+                receivedAt = System.currentTimeMillis() - 120_000L,
+                status = "QUEUED",
+                retryCount = 1,
+                errorMessage = "HTTP 503",
+            )
+
+        var retriedWorkflowLogId: String? = null
+        var retriedMessageId: String? = null
+
+        composeTestRule.setContent {
+            WorkflowLogsBottomSheet(
+                workflow = sampleWorkflow,
+                logsFlow = flowOf(listOf(queuedLog)),
+                onClearLogs = {},
+                queuedMessages = listOf(queuedMessage),
+                initialTab = 1,
+                onRetryQueuedWorkflow = { retriedWorkflowLogId = it.id },
+                onRetryQueuedMessage = { retriedMessageId = it },
+                onDismiss = {},
+            )
+        }
+
+        composeTestRule.onNodeWithContentDescription("Retry message").assertExists().performClick()
+        assertEquals("msg-q-retry", retriedMessageId)
+        assertEquals(null, retriedWorkflowLogId)
+
+        composeTestRule.onNodeWithText("Retry").assertExists().performClick()
+        assertEquals("log-q-retry", retriedWorkflowLogId)
+    }
 }

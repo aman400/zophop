@@ -42,6 +42,8 @@ interface WorkflowRepository {
     suspend fun deleteExecutionLogById(id: String)
 
     suspend fun clearLogsForWorkflow(workflowId: String)
+
+    suspend fun purgeOldTerminalExecutionLogs(keepCount: Int = 100) {}
 }
 
 class RoomWorkflowRepository(
@@ -61,7 +63,7 @@ class RoomWorkflowRepository(
                         node.copy(
                             preconditions =
                                 node.preconditions.map { prec ->
-                                    val latestEntity = precMap[prec.id] ?: precMap.values.find { it.type == prec.type.name }
+                                    val latestEntity = precMap[prec.id]
                                     latestEntity?.toDomain() ?: prec
                                 },
                         )
@@ -128,5 +130,9 @@ class RoomWorkflowRepository(
 
     override suspend fun clearLogsForWorkflow(workflowId: String) {
         workflowDao.clearLogsForWorkflow(workflowId)
+    }
+
+    override suspend fun purgeOldTerminalExecutionLogs(keepCount: Int) {
+        workflowDao.purgeOldTerminalExecutionLogs(keepCount)
     }
 }

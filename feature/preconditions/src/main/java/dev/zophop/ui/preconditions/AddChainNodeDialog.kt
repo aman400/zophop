@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.zophop.core.ui.components.NoSwipeBottomSheet
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
@@ -102,13 +103,16 @@ fun AddChainNodeDialog(
                     Modifier
                         .fillMaxWidth()
                         .padding(top = 16.dp, bottom = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Default.Close, contentDescription = "Close")
@@ -225,7 +229,7 @@ fun NodeSelectionCard(
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
             )
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = manifest.displayName,
                     style = MaterialTheme.typography.titleMedium,
@@ -270,7 +274,7 @@ fun NodeSelectionCard(
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                 )
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = WorkflowUiHelper.getNodeTitle(type),
                         style = MaterialTheme.typography.titleMedium,

@@ -7,25 +7,38 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.zophop.data.CredentialRepository
+import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.domain.engine.NodeExecutorFactory
 import dev.zophop.domain.engine.PreconditionEvaluator
 import dev.zophop.domain.engine.WorkflowEngine
 import dev.zophop.domain.engine.plugin.ExternalPluginRegistry
+import dev.zophop.plugin.api.UrlSecurityValidator
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
 @Module
 @InstallIn(SingletonComponent::class)
 object EngineModule {
-    @Provides
-    @Singleton
-    fun providePreconditionEvaluator(
-        @ApplicationContext context: Context,
-        credentialRepository: CredentialRepository,
-    ): PreconditionEvaluator =
-        PreconditionEvaluator(
-            context = context,
-            credentialRepository = credentialRepository,
-        )
+    private fun createEngineHttpClient(
+        context: Context,
+        timeoutSeconds: Long,
+    ): OkHttpClient {
+        val allowPrivate = {
+            try {
+                EncryptedSettingsRepository(context).getSettings().allowInsecureHttp
+            } catch (_: Exception) {
+                false
+            }
+        }
+        return OkHttpClient
+            .Builder()
+            .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .dns(UrlSecurityValidator.createSsrfDns(allowPrivate))
+            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor(allowPrivate))
+            .build()
+    }
 
     @Provides
     @Singleton
@@ -35,11 +48,27 @@ object EngineModule {
 
     @Provides
     @Singleton
+    fun providePreconditionEvaluator(
+        @ApplicationContext context: Context,
+        credentialRepository: CredentialRepository,
+        externalPluginRegistry: ExternalPluginRegistry,
+    ): PreconditionEvaluator =
+        PreconditionEvaluator(
+            context = context,
+            okHttpClient = createEngineHttpClient(context, timeoutSeconds = 5),
+            credentialRepository = credentialRepository,
+            externalPluginRegistry = externalPluginRegistry,
+        )
+
+    @Provides
+    @Singleton
     fun provideNodeExecutorFactory(
+        @ApplicationContext context: Context,
         credentialRepository: CredentialRepository,
         externalPluginRegistry: ExternalPluginRegistry,
     ): NodeExecutorFactory =
         NodeExecutorFactory(
+            okHttpClient = createEngineHttpClient(context, timeoutSeconds = 10),
             credentialRepository = credentialRepository,
             pluginRegistry = externalPluginRegistry,
         )

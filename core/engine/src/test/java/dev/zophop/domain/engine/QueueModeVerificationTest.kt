@@ -17,6 +17,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -513,5 +514,96 @@ class QueueModeVerificationTest {
         // Exactly 2 attempts: attempt 1 (initial failure) + attempt 2 (after 10s countdown)
         assertEquals("Must only evaluate at interval boundaries, not every second", 2, httpAttempts.get())
         assertEquals("Must have counted 10 seconds of delay ticks", 10, ticksWaited)
+    }
+
+    @Test
+    fun testQueueMode_failedProbeDuringQueueWait_preservesIsQueueWaitingAndDeadlineUntilResolved() = runTest {
+        val preconditionAttempts = AtomicInteger(0)
+
+        val mockHttpClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                if (url.contains("health")) {
+                    val count = preconditionAttempts.incrementAndGet()
+                    val code = if (count >= 3) 200 else 503
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(code)
+                        .message(if (code == 200) "OK" else "Unavailable")
+                        .body("{}".toResponseBody())
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("{}".toResponseBody())
+                        .build()
+                }
+            }
+            .build()
+
+        val evaluator = PreconditionEvaluator(
+            context = null,
+            okHttpClient = mockHttpClient,
+            delayDuration = { /* fast test execution */ },
+        )
+        val engine = WorkflowEngine(
+            preconditionEvaluator = evaluator,
+            executorFactory = NodeExecutorFactory(okHttpClient = mockHttpClient),
+        )
+
+        val trigger = WorkflowNode(id = "trig_1", name = "Manual Trigger", type = NodeType.MANUAL_TRIGGER)
+        val actionNode = WorkflowNode(
+            id = "action_1",
+            name = "HTTP Dispatch",
+            type = NodeType.HTTP_ACTION,
+            configJson = """{"url":"https://api.example.com/send","method":"POST"}""",
+            preconditions = listOf(
+                Precondition.HealthCheck(
+                    id = "health_probe_wait",
+                    isEnabled = true,
+                    targetUrl = "https://health.example.com/probe",
+                    expectedStatus = 200,
+                    onFailureAction = PreconditionFailurePolicy.QUEUE,
+                    queueTimeoutMinutes = 5,
+                    retryIntervalSeconds = 1,
+                    retryStrategy = RetryStrategy.FIXED,
+                ),
+            ),
+        )
+        val workflow = Workflow(
+            id = "wf_queue_step_flag",
+            name = "Queue Flag Retention",
+            isEnabled = true,
+            nodes = listOf(trigger, actionNode),
+            connections = listOf(WorkflowConnection("trig_1", "action_1")),
+        )
+
+        val capturedSnapshots = mutableListOf<List<NodeExecutionStep>>()
+        val result = engine.executeWorkflowWithProgress(
+            workflow = workflow,
+            context = ExecutionContext(),
+            appContext = null,
+            startNodeId = null,
+            onStepUpdate = { steps -> capturedSnapshots.add(steps) },
+        )
+
+        assertTrue(result is WorkflowExecutionResult.Success)
+        val waitingSnapshots = capturedSnapshots.filter { snapshot ->
+            snapshot.any { it.nodeId == "action_1" && it.state == NodeStepState.EXECUTING && it.logMessage.contains("Queued") }
+        }
+        assertTrue("Expected queue waiting snapshots during failed probe attempts", waitingSnapshots.isNotEmpty())
+        assertTrue(
+            "Every queue waiting snapshot must preserve isQueueWaiting=true and non-null queueDeadlineMs",
+            waitingSnapshots.all { snapshot ->
+                val actionStep = snapshot.first { it.nodeId == "action_1" }
+                actionStep.isQueueWaiting && actionStep.queueDeadlineMs != null
+            },
+        )
+        val finalActionStep = (result as WorkflowExecutionResult.Success).steps.first { it.nodeId == "action_1" }
+        assertFalse(finalActionStep.isQueueWaiting)
     }
 }

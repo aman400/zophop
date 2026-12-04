@@ -5,7 +5,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Binder
 import android.os.IBinder
+import android.os.Process
 import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
@@ -17,12 +19,11 @@ import dev.zophop.plugin.api.NodeExecutionResult
 import dev.zophop.plugin.api.NodeExecutor
 import dev.zophop.plugin.api.NodePluginManifest
 import dev.zophop.plugin.api.NodePluginModule
+import dev.zophop.plugin.api.RegexSafety
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
-import java.util.regex.Pattern
-import java.util.regex.PatternSyntaxException
 
 object SmsPluginModule : NodePluginModule {
     override val moduleId: String = "sms-plugin-module"
@@ -129,15 +130,27 @@ object SmsPluginModule : NodePluginModule {
 class SmsNodePluginService : Service() {
     private val binder =
         object : INodePluginService.Stub() {
-            override fun getPluginApiVersion(): Int = 1
+            override fun getPluginApiVersion(): Int {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return 1
+            }
 
-            override fun getManifests(): List<NodePluginManifest> = SmsPluginModule.getManifests()
+            override fun getManifests(): List<NodePluginManifest> {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return SmsPluginModule.getManifests()
+            }
 
             override fun executeNode(
                 nodeId: String,
                 configJson: String,
                 inputContextJson: String,
             ): String {
+                if (!isTrustedCaller()) {
+                    return buildJsonObject {
+                        put("isSuccess", false)
+                        put("errorReason", "Unauthorized caller")
+                    }.toString()
+                }
                 val typeId = parseJsonObjectSafe(configJson).optString("typeId", "")
                 val permissionName =
                     when {
@@ -163,6 +176,13 @@ class SmsNodePluginService : Service() {
             }
         }
 
+    private fun isTrustedCaller(): Boolean {
+        val callingUid = Binder.getCallingUid()
+        val myUid = Process.myUid()
+        if (callingUid == myUid) return true
+        return packageManager.checkSignatures(myUid, callingUid) == PackageManager.SIGNATURE_MATCH
+    }
+
     override fun onBind(intent: Intent?): IBinder = binder
 }
 
@@ -182,12 +202,8 @@ private fun validateRegexPattern(
     name: String,
 ): String? {
     if (pattern.isBlank() || pattern == ".*") return null
-    return try {
-        Pattern.compile(pattern)
-        null
-    } catch (e: PatternSyntaxException) {
-        "Invalid $name regex: ${e.message}"
-    }
+    val error = RegexSafety.validatePattern(pattern)
+    return if (error != null) "Invalid $name regex: $error" else null
 }
 
 private fun validateSendSmsConfig(config: JsonObject): String? {

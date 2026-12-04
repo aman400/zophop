@@ -5,7 +5,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import dev.zophop.data.CredentialRepository
@@ -16,12 +15,18 @@ import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.plugin.api.ExecutionLogFormatter
 import dev.zophop.plugin.api.NodeExecutionResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val TAG = "WorkflowEngine"
@@ -93,6 +98,8 @@ data class NodeExecutionStep(
     val retriedInExecutionId: String? = null,
     val isQueueWaiting: Boolean = false,
     val queueDeadlineMs: Long? = null,
+    val outputPort: String = "main",
+    val nextRetryAtMs: Long? = null,
 )
 
 fun List<NodeExecutionStep>.isWaitingInQueue(): Boolean =
@@ -140,6 +147,13 @@ open class WorkflowEngine(
     private val credentialRepository: CredentialRepository? = null,
     private val executorFactory: NodeExecutorFactory = NodeExecutorFactory(credentialRepository = credentialRepository),
 ) {
+    private val countdownScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val countdownClearJobs = ConcurrentHashMap<Int, Pair<Any, Job>>()
+
+    private fun cancelCountdownClearJob(notificationId: Int) {
+        countdownClearJobs.remove(notificationId)?.second?.cancel()
+    }
+
     private fun getNotificationIcon(): Int =
         dev.zophop.core.engine.R.drawable.ic_notification
 
@@ -151,7 +165,12 @@ open class WorkflowEngine(
         statusText: String,
         isFinished: Boolean = false,
         isSuccess: Boolean = true,
+        isQueued: Boolean = false,
+        isWorkflowComplete: Boolean = true,
+        nextRetryAtMs: Long? = null,
+        subText: String? = null,
     ) {
+        if (execContext?.get("_suppress_notifications") as? Boolean == true) return
         val showNotif = execContext?.get("show_workflow_notifications") as? Boolean
             ?: run {
                 try {
@@ -168,6 +187,7 @@ open class WorkflowEngine(
         ensureNotificationChannel(nm, channelId)
 
         val workflowId = execContext?.getString("workflow_id", "") ?: ""
+        val executionId = execContext?.getString("execution_id", "") ?: ""
         val openAppIntent = Intent().apply {
             setClassName(context, "dev.zophop.ui.MainActivity")
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -182,17 +202,22 @@ open class WorkflowEngine(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val deferFailureNotif = execContext?.get("_defer_failure_notification") as? Boolean == true
+
         try {
             if (isFinished) {
                 showFinishedNotification(
-                    context,
-                    nm,
-                    channelId,
-                    notificationId,
-                    workflowName,
-                    statusText,
-                    isSuccess,
-                    pendingOpenIntent,
+                    ctx = context,
+                    nm = nm,
+                    channelId = channelId,
+                    notificationId = notificationId,
+                    workflowName = workflowName,
+                    statusText = statusText,
+                    isSuccess = isSuccess,
+                    isQueued = isQueued,
+                    isWorkflowComplete = isWorkflowComplete,
+                    deferFailureNotification = deferFailureNotif,
+                    pendingOpenIntent = pendingOpenIntent,
                 )
             } else {
                 showOngoingNotification(
@@ -203,7 +228,10 @@ open class WorkflowEngine(
                     workflowName,
                     statusText,
                     workflowId,
+                    executionId,
                     pendingOpenIntent,
+                    nextRetryAtMs,
+                    subText,
                 )
             }
         } catch (_: SecurityException) {
@@ -211,19 +239,18 @@ open class WorkflowEngine(
     }
 
     private fun ensureNotificationChannel(nm: NotificationManager, channelId: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                channelId,
-                "Workflow Execution Progress",
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = "Shows live status notifications during workflow execution"
-                setShowBadge(false)
-            }
-            nm.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            channelId,
+            "Workflow Updates",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Shows live progress, retry timers, and alerts for your workflows"
+            setShowBadge(false)
         }
+        nm.createNotificationChannel(channel)
     }
 
+    @Suppress("LongParameterList")
     private fun showFinishedNotification(
         ctx: Context,
         nm: NotificationManager,
@@ -232,26 +259,26 @@ open class WorkflowEngine(
         workflowName: String,
         statusText: String,
         isSuccess: Boolean,
+        isQueued: Boolean,
+        isWorkflowComplete: Boolean,
+        deferFailureNotification: Boolean,
         pendingOpenIntent: PendingIntent,
     ) {
+        cancelCountdownClearJob(notificationId)
         val isCancelled = statusText.contains("Cancelled", ignoreCase = true)
-        if (isSuccess || isCancelled) {
+        val isFailureOutcome = !isSuccess && !isCancelled && !isQueued
+        if (!isFailureOutcome || deferFailureNotification || !isWorkflowComplete) {
             nm.cancel(notificationId)
             return
         }
 
-        val sanitizedStatus = ExecutionLogFormatter.redactSecrets(statusText)
-        val cleanReason = sanitizedStatus.lineSequence().firstOrNull()?.trim() ?: "Execution failed"
-        val content = when {
-            cleanReason.startsWith("⏳ Queued") || cleanReason.startsWith("❌ Failed") -> cleanReason
-            sanitizedStatus.contains("queued", ignoreCase = true) -> "⏳ Queued: $cleanReason"
-            else -> "❌ Failed: $cleanReason"
-        }
+        val content = WorkflowNotificationFormatter.formatTerminalFailureMessage(statusText)
 
         val notification = NotificationCompat.Builder(ctx, channelId)
             .setSmallIcon(getNotificationIcon())
             .setContentTitle(workflowName)
             .setContentText(content)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(content))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(pendingOpenIntent)
@@ -265,6 +292,7 @@ open class WorkflowEngine(
         nm.notify(notificationId, notification)
     }
 
+    @Suppress("LongParameterList")
     private fun showOngoingNotification(
         ctx: Context,
         nm: NotificationManager,
@@ -273,12 +301,19 @@ open class WorkflowEngine(
         workflowName: String,
         statusText: String,
         workflowId: String,
+        executionId: String,
         pendingOpenIntent: PendingIntent,
+        nextRetryAtMs: Long? = null,
+        subText: String? = null,
     ) {
+        cancelCountdownClearJob(notificationId)
         val cancelIntent = Intent().apply {
             setClassName(ctx, "dev.zophop.receiver.WorkflowCancelReceiver")
             action = "dev.zophop.ACTION_CANCEL_WORKFLOW"
             putExtra("workflow_id", workflowId)
+            if (executionId.isNotBlank()) {
+                putExtra("execution_id", executionId)
+            }
             putExtra("notification_id", notificationId)
         }
         val pendingCancelIntent = PendingIntent.getBroadcast(
@@ -288,21 +323,93 @@ open class WorkflowEngine(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val cleanContent = ExecutionLogFormatter.redactSecrets(statusText).lineSequence().firstOrNull()?.trim() ?: "Running..."
+        val rawCleanContent =
+            ExecutionLogFormatter.redactSecrets(statusText).lineSequence().firstOrNull()?.trim() ?: "Running..."
+        val nowMs = System.currentTimeMillis()
+        val remainingMs = if (nextRetryAtMs != null) nextRetryAtMs - nowMs else 0L
+        val cleanContent =
+            if (nextRetryAtMs != null && remainingMs <= 1_000L) {
+                "Checking conditions soon..."
+            } else {
+                rawCleanContent
+            }
+        val builder =
+            buildOngoingNotificationBuilder(
+                ctx = ctx,
+                channelId = channelId,
+                workflowName = workflowName,
+                cleanContent = cleanContent,
+                pendingOpenIntent = pendingOpenIntent,
+                pendingCancelIntent = pendingCancelIntent,
+                subText = subText,
+            )
 
-        val notification = NotificationCompat.Builder(ctx, channelId)
+        if (nextRetryAtMs != null && remainingMs > 1_000L) {
+            builder
+                .setWhen(nextRetryAtMs)
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+                .setChronometerCountDown(true)
+                .setTimeoutAfter(remainingMs)
+            val clearToken = Any()
+            val clearDelayMs = (remainingMs - 400L).coerceAtLeast(0L)
+            val clearJob =
+                countdownScope.launch {
+                    delay(clearDelayMs.milliseconds)
+                    val isStillCurrent = countdownClearJobs[notificationId]?.first === clearToken
+                    if (isActive && isStillCurrent) {
+                        countdownClearJobs.remove(notificationId)
+                        val settledBuilder =
+                            buildOngoingNotificationBuilder(
+                                ctx = ctx,
+                                channelId = channelId,
+                                workflowName = workflowName,
+                                cleanContent = "Checking conditions soon...",
+                                pendingOpenIntent = pendingOpenIntent,
+                                pendingCancelIntent = pendingCancelIntent,
+                                subText = subText,
+                            )
+                        try {
+                            nm.notify(notificationId, settledBuilder.build())
+                        } catch (_: SecurityException) {
+                        }
+                    }
+                }
+            countdownClearJobs[notificationId] = clearToken to clearJob
+        }
+
+        nm.notify(notificationId, builder.build())
+    }
+
+    @Suppress("LongParameterList")
+    private fun buildOngoingNotificationBuilder(
+        ctx: Context,
+        channelId: String,
+        workflowName: String,
+        cleanContent: String,
+        pendingOpenIntent: PendingIntent,
+        pendingCancelIntent: PendingIntent,
+        subText: String? = null,
+    ): NotificationCompat.Builder {
+        val builder = NotificationCompat.Builder(ctx, channelId)
             .setSmallIcon(getNotificationIcon())
             .setContentTitle(workflowName)
             .setContentText(cleanContent)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(cleanContent))
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(pendingOpenIntent)
             .setAutoCancel(true)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", pendingCancelIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .build()
+            .setUsesChronometer(false)
+            .setChronometerCountDown(false)
+            .setShowWhen(false)
 
-        nm.notify(notificationId, notification)
+        if (!subText.isNullOrBlank()) {
+            builder.setSubText(subText)
+        }
+        return builder
     }
 
     open suspend fun executeWorkflow(
@@ -320,12 +427,19 @@ open class WorkflowEngine(
         startNodeId: String? = null,
         onStepUpdate: (List<NodeExecutionStep>) -> Unit,
     ): WorkflowExecutionResult = withContext(Dispatchers.IO) {
-        val notifId = workflow.id.hashCode()
+        val executionId = context.getString("execution_id", "")
+        val suppressActiveTracker = context.get("_suppress_active_tracker") as? Boolean == true
+        val notifId =
+            if (executionId.isNotBlank()) {
+                "${workflow.id}:$executionId".hashCode()
+            } else {
+                workflow.id.hashCode()
+            }
         val steps = workflow.nodes.map {
             NodeExecutionStep(nodeId = it.id, nodeName = it.name, nodeType = it.type, state = NodeStepState.PENDING)
         }.toMutableList()
 
-        notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = true)
+        notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = true, suppressTracker = suppressActiveTracker)
 
         if (!workflow.isEnabled) {
             steps.indices.forEach { steps[it] = steps[it].copy(state = NodeStepState.SKIPPED) }
@@ -336,7 +450,7 @@ open class WorkflowEngine(
                 logs = listOf("Workflow is disabled"),
                 steps = steps.toList(),
             )
-            notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = false, result = failResult)
+            notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = false, result = failResult, suppressTracker = suppressActiveTracker)
             return@withContext failResult
         }
 
@@ -349,7 +463,14 @@ open class WorkflowEngine(
             if (context.get("timestamp") == null) {
                 context.set("timestamp", System.currentTimeMillis().toString())
             }
-            postProgressNotification(appContext, context, notifId, workflow.name, "Starting workflow execution...", isFinished = false)
+            postProgressNotification(
+                appContext,
+                context,
+                notifId,
+                workflow.name,
+                WorkflowNotificationFormatter.STARTING_STATUS,
+                isFinished = false,
+            )
 
             val triggerNodes = resolveTriggerNodes(workflow, startNodeId)
             if (triggerNodes.isEmpty()) {
@@ -363,53 +484,224 @@ open class WorkflowEngine(
                     logs = logs,
                     steps = steps.toList(),
                 )
-                notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = false, result = failResult)
+                notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = false, result = failResult, suppressTracker = suppressActiveTracker)
                 return@withContext failResult
             }
 
-            val visitedNodeIds = mutableSetOf<String>()
-            val queue = ArrayDeque<Pair<WorkflowNode, String>>()
-            triggerNodes.filter { it.isEnabled }.forEach { trigger ->
-                queue.add(trigger to "main")
-            }
-
-            while (queue.isNotEmpty()) {
-                ensureActive()
-                val (currentNode, _) = queue.removeFirst()
-                if (visitedNodeIds.contains(currentNode.id)) continue
-                visitedNodeIds.add(currentNode.id)
-
-                val earlyExit = processNode(
-                    currentNode = currentNode,
-                    workflow = workflow,
-                    context = context,
-                    appContext = appContext,
-                    notifId = notifId,
-                    logs = logs,
-                    steps = steps,
-                    onStepUpdate = onStepUpdate,
-                    queue = queue,
-                )
-                if (earlyExit != null) return@withContext earlyExit
-            }
-
-            logs.add("Completed workflow '${workflow.name}' successfully.")
-            postProgressNotification(
-                appContext,
-                context,
-                notifId,
-                workflow.name,
-                "Workflow completed successfully",
-                isFinished = true,
-                isSuccess = true,
-            )
-            val successResult = WorkflowExecutionResult.Success(workflowId = workflow.id, logs = logs, steps = steps.toList())
-            notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = false, result = successResult)
-            successResult
+            val graphState = executeDagBfs(workflow, triggerNodes, context, appContext, notifId, logs, steps, onStepUpdate)
+            finalizeWorkflowExecution(workflow, graphState, logs, steps, notifId, appContext, context, onStepUpdate)
         } catch (e: CancellationException) {
             Log.i(TAG, "Workflow execution manually cancelled by user: ${e.message}", e)
             handleCancellation(workflow, logs, steps, notifId, appContext, context, onStepUpdate)
         }
+    }
+
+    private data class GraphExecutionState(
+        val reachableNodeIds: Set<String> = emptySet(),
+        val failureOutcomes: MutableList<WorkflowExecutionResult> = mutableListOf(),
+        var ignoredResult: WorkflowExecutionResult.Ignored? = null,
+        var executedNonIgnoredBranches: Int = 0,
+    )
+
+    private suspend fun executeDagBfs(
+        workflow: Workflow,
+        triggerNodes: List<WorkflowNode>,
+        context: ExecutionContext,
+        appContext: Context?,
+        notifId: Int,
+        logs: MutableList<String>,
+        steps: MutableList<NodeExecutionStep>,
+        onStepUpdate: (List<NodeExecutionStep>) -> Unit,
+    ): GraphExecutionState {
+        val reachableNodeIds = computeReachableNodeIds(workflow, triggerNodes)
+        val incomingByTarget =
+            workflow.connections
+                .filter { it.fromNodeId in reachableNodeIds && it.fromNodeId != it.toNodeId }
+                .groupBy { it.toNodeId }
+
+        val visitedNodeIds = mutableSetOf<String>()
+        val firedTargetIds = triggerNodes.map { it.id }.toMutableSet()
+        val queue = ArrayDeque<WorkflowNode>()
+        triggerNodes.filter { it.isEnabled }.forEach { queue.addLast(it) }
+        val deferredNodes = linkedMapOf<String, WorkflowNode>()
+        val state = GraphExecutionState(reachableNodeIds = reachableNodeIds)
+
+        while (queue.isNotEmpty() || deferredNodes.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            if (queue.isEmpty()) {
+                val nextReady = selectNextDeferredJoinNode(deferredNodes, incomingByTarget, steps)
+                deferredNodes.remove(nextReady.id)
+                if (nextReady.id in firedTargetIds) {
+                    queue.addLast(nextReady)
+                } else {
+                    visitedNodeIds.add(nextReady.id)
+                }
+            } else {
+                val currentNode = queue.removeFirst()
+                val canExecuteNow = currentNode.id !in visitedNodeIds
+                val activePredecessors = incomingByTarget[currentNode.id].orEmpty().map { it.fromNodeId }.distinct()
+                val hasPendingPredecessor =
+                    canExecuteNow &&
+                        activePredecessors.size > 1 &&
+                        activePredecessors.any { predId ->
+                            val stepState = steps.firstOrNull { it.nodeId == predId }?.state
+                            predId !in visitedNodeIds && (stepState == NodeStepState.PENDING || stepState == NodeStepState.EXECUTING)
+                        }
+                if (hasPendingPredecessor && queue.isNotEmpty()) {
+                    deferredNodes[currentNode.id] = currentNode
+                } else if (canExecuteNow) {
+                    visitedNodeIds.add(currentNode.id)
+                    val nodeOutcome =
+                        processNode(
+                            currentNode = currentNode,
+                            workflow = workflow,
+                            context = context,
+                            appContext = appContext,
+                            notifId = notifId,
+                            logs = logs,
+                            steps = steps,
+                            onStepUpdate = onStepUpdate,
+                            queue = queue,
+                            firedTargetIds = firedTargetIds,
+                        )
+                    recordNodeOutcome(nodeOutcome, state)
+                }
+            }
+        }
+        return state
+    }
+
+    private fun selectNextDeferredJoinNode(
+        deferredNodes: LinkedHashMap<String, WorkflowNode>,
+        incomingByTarget: Map<String, List<dev.zophop.domain.model.WorkflowConnection>>,
+        steps: List<NodeExecutionStep>,
+    ): WorkflowNode {
+        val settledNode =
+            deferredNodes.values.firstOrNull { candidate ->
+                val preds = incomingByTarget[candidate.id].orEmpty().map { it.fromNodeId }.distinct()
+                preds.all { predId ->
+                    val s = steps.firstOrNull { it.nodeId == predId }?.state
+                    s != NodeStepState.PENDING && s != NodeStepState.EXECUTING
+                }
+            }
+        return settledNode ?: deferredNodes.values.first()
+    }
+
+    private fun recordNodeOutcome(
+        nodeOutcome: WorkflowExecutionResult?,
+        state: GraphExecutionState,
+    ) {
+        when (nodeOutcome) {
+            null -> state.executedNonIgnoredBranches++
+            is WorkflowExecutionResult.Ignored -> {
+                if (state.ignoredResult == null) {
+                    state.ignoredResult = nodeOutcome
+                }
+            }
+            is WorkflowExecutionResult.PreconditionFailed,
+            is WorkflowExecutionResult.Failed -> {
+                state.failureOutcomes.add(nodeOutcome)
+            }
+            else -> {}
+        }
+    }
+
+    private fun computeReachableNodeIds(
+        workflow: Workflow,
+        triggerNodes: List<WorkflowNode>,
+    ): Set<String> {
+        val visited = mutableSetOf<String>()
+        val bfs = ArrayDeque<String>()
+        triggerNodes.forEach {
+            if (visited.add(it.id)) bfs.addLast(it.id)
+        }
+        while (bfs.isNotEmpty()) {
+            val id = bfs.removeFirst()
+            for (conn in workflow.connections) {
+                if (conn.fromNodeId == id && visited.add(conn.toNodeId)) {
+                    bfs.addLast(conn.toNodeId)
+                }
+            }
+        }
+        return visited
+    }
+
+    private fun finalizeWorkflowExecution(
+        workflow: Workflow,
+        state: GraphExecutionState,
+        logs: MutableList<String>,
+        steps: MutableList<NodeExecutionStep>,
+        notifId: Int,
+        appContext: Context?,
+        context: ExecutionContext,
+        onStepUpdate: (List<NodeExecutionStep>) -> Unit,
+    ): WorkflowExecutionResult {
+        val suppressTracker = context.get("_suppress_active_tracker") as? Boolean == true
+        val precFailures = state.failureOutcomes.filterIsInstance<WorkflowExecutionResult.PreconditionFailed>()
+        val nodeFailures = state.failureOutcomes.filterIsInstance<WorkflowExecutionResult.Failed>()
+
+        val result: WorkflowExecutionResult =
+            when {
+                precFailures.isNotEmpty() -> {
+                    val primary = precFailures.firstOrNull { it.shouldQueue && !it.isQueueTimeout } ?: precFailures.first()
+                    markPendingStepsSkipped(steps, "Skipped due to upstream failure", state.reachableNodeIds)
+                    val isActiveQueue = primary.shouldQueue && !primary.isQueueTimeout
+                    val isComplete = isReachableWorkflowComplete(steps, state.reachableNodeIds)
+                    postProgressNotification(
+                        context = appContext,
+                        execContext = context,
+                        notificationId = notifId,
+                        workflowName = workflow.name,
+                        statusText = primary.reason,
+                        isFinished = true,
+                        isSuccess = false,
+                        isQueued = isActiveQueue,
+                        isWorkflowComplete = isComplete,
+                    )
+                    primary.copy(logs = logs, steps = steps.toList())
+                }
+                nodeFailures.isNotEmpty() -> {
+                    val primary = nodeFailures.first()
+                    markPendingStepsSkipped(steps, "Skipped due to upstream failure", state.reachableNodeIds)
+                    val isComplete = isReachableWorkflowComplete(steps, state.reachableNodeIds)
+                    postProgressNotification(
+                        context = appContext,
+                        execContext = context,
+                        notificationId = notifId,
+                        workflowName = workflow.name,
+                        statusText = primary.reason,
+                        isFinished = true,
+                        isSuccess = false,
+                        isWorkflowComplete = isComplete,
+                    )
+                    primary.copy(logs = logs, steps = steps.toList())
+                }
+                state.executedNonIgnoredBranches == 0 && state.ignoredResult != null -> {
+                    markPendingStepsSkipped(steps, "Skipped due to filtered-out trigger", state.reachableNodeIds)
+                    cancelCountdownClearJob(notifId)
+                    appContext?.let { ctx ->
+                        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        nm?.cancel(notifId)
+                    }
+                    state.ignoredResult!!.copy(steps = steps.toList())
+                }
+                else -> {
+                    markPendingStepsSkipped(steps, "Skipped (branch not taken)", state.reachableNodeIds)
+                    logs.add("Completed workflow '${workflow.name}' successfully.")
+                    postProgressNotification(
+                        appContext,
+                        context,
+                        notifId,
+                        workflow.name,
+                        "Workflow completed successfully",
+                        isFinished = true,
+                        isSuccess = true,
+                    )
+                    WorkflowExecutionResult.Success(workflowId = workflow.id, logs = logs, steps = steps.toList())
+                }
+            }
+        notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = false, result = result, suppressTracker = suppressTracker)
+        return result
     }
 
     private fun resolveTriggerNodes(workflow: Workflow, startNodeId: String?): List<WorkflowNode> {
@@ -433,8 +725,10 @@ open class WorkflowEngine(
         logs: MutableList<String>,
         steps: MutableList<NodeExecutionStep>,
         onStepUpdate: (List<NodeExecutionStep>) -> Unit,
-        queue: ArrayDeque<Pair<WorkflowNode, String>>,
+        queue: ArrayDeque<WorkflowNode>,
+        firedTargetIds: MutableSet<String>,
     ): WorkflowExecutionResult? {
+        val suppressTracker = context.get("_suppress_active_tracker") as? Boolean == true
         val nodeStartTime = System.currentTimeMillis()
         updateStep(
             workflow = workflow,
@@ -444,16 +738,16 @@ open class WorkflowEngine(
             message = "Executing node...",
             executedAt = nodeStartTime,
             onStepUpdate = onStepUpdate,
+            suppressTracker = suppressTracker,
         )
         postProgressNotification(
             appContext,
             context,
             notifId,
             workflow.name,
-            "Executing step: '${currentNode.name}'",
+            WorkflowNotificationFormatter.formatStepExecutingStatus(currentNode.name),
             isFinished = false,
         )
-        delay(200.milliseconds)
 
         if (!currentNode.isEnabled) {
             val duration = (System.currentTimeMillis() - nodeStartTime).coerceAtLeast(0L)
@@ -466,9 +760,10 @@ open class WorkflowEngine(
                 message = "Node disabled",
                 durationMs = duration,
                 onStepUpdate = onStepUpdate,
+                suppressTracker = suppressTracker,
             )
             if (!currentNode.type.contains("CONDITION", ignoreCase = true)) {
-                enqueueOutgoingNodes(workflow, currentNode.id, "main", queue)
+                enqueueOutgoingNodes(workflow, currentNode.id, "main", queue, firedTargetIds)
             }
             return null
         }
@@ -493,13 +788,13 @@ open class WorkflowEngine(
                     workflow = workflow,
                     context = context,
                     appContext = appContext,
-                    notifId = notifId,
                     logs = logs,
                     steps = steps,
                     nodeStartTime = nodeStartTime,
                     preconditionNote = precOutcome.summarySection,
                     onStepUpdate = onStepUpdate,
                     queue = queue,
+                    firedTargetIds = firedTargetIds,
                 )
             }
         }
@@ -526,6 +821,7 @@ open class WorkflowEngine(
         nodeStartTime: Long,
         onStepUpdate: (List<NodeExecutionStep>) -> Unit,
     ): PreconditionEvalOutcome {
+        val suppressTracker = context.get("_suppress_active_tracker") as? Boolean == true
         var inQueueWait = false
         val passedDeadlineMs = context.get("_queue_deadline_ms") as? Long
         val inferredDeadlineMs =
@@ -534,17 +830,21 @@ open class WorkflowEngine(
                     .filter { it.isEnabled && it.onFailureAction.contains("QUEUE", ignoreCase = true) }
                     .maxOfOrNull { it.queueTimeoutMinutes.coerceAtLeast(1) }
                     ?.let { nodeStartTime + it * 60_000L }
+        var lastNotifiedTimerKey: Pair<String, Long?>? = null
+        var lastNextRetryAtMs: Long? = null
         val stepUpdateCallback: (List<NodeExecutionStep>) -> Unit = { chainSteps ->
             val activeStep = chainSteps.lastOrNull()
             when {
                 activeStep?.nodeId?.startsWith("queue_waiting") == true || activeStep?.isQueueWaiting == true -> {
                     inQueueWait = true
                 }
-                activeStep?.nodeId?.startsWith("queue_resolved") == true -> {
+                activeStep?.nodeId?.startsWith("queue_resolved") == true ||
+                    activeStep?.nodeId?.startsWith("queue_timeout_") == true -> {
                     inQueueWait = false
                 }
             }
-            val isWaitingInQueue = inQueueWait && activeStep?.state != NodeStepState.FAILED
+            val isWaitingInQueue = inQueueWait
+            lastNextRetryAtMs = activeStep?.nextRetryAtMs ?: lastNextRetryAtMs?.takeIf { isWaitingInQueue && it > System.currentTimeMillis() }
             val stepDesc = activeStep?.let { " [${it.nodeName}: ${it.logMessage}]" } ?: ""
             updateStep(
                 workflow = workflow,
@@ -554,84 +854,57 @@ open class WorkflowEngine(
                 message = "Evaluating preconditions$stepDesc",
                 isQueueWaiting = isWaitingInQueue,
                 queueDeadlineMs = if (isWaitingInQueue) inferredDeadlineMs else null,
+                nextRetryAtMs = activeStep?.nextRetryAtMs,
                 onStepUpdate = onStepUpdate,
+                suppressTracker = suppressTracker,
             )
 
             if (activeStep != null) {
-                postProgressNotification(
-                    appContext,
-                    context,
-                    notifId,
-                    workflow.name,
-                    formatPreconditionNotificationStatus(activeStep, currentNode.name),
-                    isFinished = false,
-                )
+                val retrySubText = WorkflowNotificationFormatter.extractRetrySubText(activeStep.nodeId, activeStep.nodeName)
+                val timerKey = activeStep.nodeId to activeStep.nextRetryAtMs
+                val shouldSkipDuplicateTimerTick =
+                    activeStep.nextRetryAtMs != null && timerKey == lastNotifiedTimerKey
+                if (!shouldSkipDuplicateTimerTick) {
+                    lastNotifiedTimerKey = timerKey
+                    postProgressNotification(
+                        appContext,
+                        context,
+                        notifId,
+                        workflow.name,
+                        formatPreconditionNotificationStatus(activeStep, currentNode.name),
+                        isFinished = false,
+                        nextRetryAtMs = activeStep.nextRetryAtMs,
+                        subText = retrySubText,
+                    )
+                }
             }
         }
+        val singleAttemptQueueProbe = context.get("_single_attempt_queue_probe") as? Boolean == true
         val precResult =
-            if (passedDeadlineMs != null) {
-                preconditionEvaluator.evaluateAllWithDeadline(currentNode.preconditions, passedDeadlineMs, stepUpdateCallback)
+            if (passedDeadlineMs != null || singleAttemptQueueProbe) {
+                preconditionEvaluator.evaluateAllWithDeadline(
+                    preconditions = currentNode.preconditions,
+                    queueDeadlineMs = passedDeadlineMs,
+                    onStepUpdate = stepUpdateCallback,
+                    singleAttemptQueueProbe = singleAttemptQueueProbe,
+                )
             } else {
                 preconditionEvaluator.evaluateAll(currentNode.preconditions, stepUpdateCallback)
             }
 
         if (precResult is PreconditionResult.Failed) {
-            val duration = (System.currentTimeMillis() - nodeStartTime).coerceAtLeast(0L)
-            val failReason = ExecutionLogFormatter.redactSecrets(precResult.reason)
-            val isActiveQueue = precResult.shouldQueue && !precResult.isQueueTimeout
-            val logPrefix = if (isActiveQueue) "⏸️ Precondition Queued" else "⏳ Precondition Failed"
-            logs.add("$logPrefix for node '${currentNode.name}': $failReason")
-            val summaryLine = if (isActiveQueue) "Precondition queued: $failReason" else "Precondition failed: $failReason"
-            val traceBlock = formatPreconditionTrace(precResult.steps)
-            val stepMessage =
-                if (traceBlock != null) {
-                    "$summaryLine\n--- Precondition Checks (${precResult.steps.size}) ---\n$traceBlock"
-                } else {
-                    summaryLine
-                }
-            updateStep(
+            return handlePreconditionFailure(
+                currentNode = currentNode,
                 workflow = workflow,
-                steps = steps,
-                nodeId = currentNode.id,
-                newState = NodeStepState.FAILED,
-                error = failReason,
-                message = stepMessage,
-                durationMs = duration,
-                onStepUpdate = onStepUpdate,
-            )
-
-            steps.forEachIndexed { i, s ->
-                if ((s.state == NodeStepState.PENDING || s.state == NodeStepState.EXECUTING) && s.nodeId != currentNode.id) {
-                    steps[i] = steps[i].copy(state = NodeStepState.SKIPPED, logMessage = "Skipped due to upstream failure")
-                }
-            }
-            val notifTitle =
-                if (isActiveQueue) {
-                    "⏳ Queued: $failReason"
-                } else {
-                    "❌ Failed: $failReason"
-                }
-            postProgressNotification(
-                appContext,
-                context,
-                notifId,
-                workflow.name,
-                notifTitle,
-                isFinished = true,
-                isSuccess = false,
-            )
-            val precFailResult = WorkflowExecutionResult.PreconditionFailed(
-                workflowId = workflow.id,
-                nodeId = currentNode.id,
-                nodeName = currentNode.name,
-                reason = failReason,
                 logs = logs,
-                steps = steps.toList(),
-                shouldQueue = precResult.shouldQueue,
-                isQueueTimeout = precResult.isQueueTimeout,
+                steps = steps,
+                nodeStartTime = nodeStartTime,
+                precResult = precResult,
+                inferredDeadlineMs = inferredDeadlineMs,
+                lastNextRetryAtMs = lastNextRetryAtMs,
+                onStepUpdate = onStepUpdate,
+                suppressTracker = suppressTracker,
             )
-            notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = false, result = precFailResult)
-            return PreconditionEvalOutcome.Halted(precFailResult)
         }
         val passedSteps = (precResult as? PreconditionResult.Passed)?.steps.orEmpty()
         val passedSummary =
@@ -639,6 +912,60 @@ open class WorkflowEngine(
                 "--- Preconditions Passed (${passedSteps.size}) ---\n$trace"
             }
         return PreconditionEvalOutcome.Passed(passedSummary)
+    }
+
+    @Suppress("LongParameterList")
+    private fun handlePreconditionFailure(
+        currentNode: WorkflowNode,
+        workflow: Workflow,
+        logs: MutableList<String>,
+        steps: MutableList<NodeExecutionStep>,
+        nodeStartTime: Long,
+        precResult: PreconditionResult.Failed,
+        inferredDeadlineMs: Long?,
+        lastNextRetryAtMs: Long?,
+        onStepUpdate: (List<NodeExecutionStep>) -> Unit,
+        suppressTracker: Boolean,
+    ): PreconditionEvalOutcome.Halted {
+        val duration = (System.currentTimeMillis() - nodeStartTime).coerceAtLeast(0L)
+        val failReason = ExecutionLogFormatter.redactSecrets(precResult.reason)
+        val isActiveQueue = precResult.shouldQueue && !precResult.isQueueTimeout
+        val logPrefix = if (isActiveQueue) "⏸️ Precondition Queued" else "⏳ Precondition Failed"
+        logs.add("$logPrefix for node '${currentNode.name}': $failReason")
+        val summaryLine = if (isActiveQueue) "Precondition queued: $failReason" else "Precondition failed: $failReason"
+        val traceBlock = formatPreconditionTrace(precResult.steps)
+        val stepMessage =
+            if (traceBlock != null) {
+                "$summaryLine\n--- Precondition Checks (${precResult.steps.size}) ---\n$traceBlock"
+            } else {
+                summaryLine
+            }
+        updateStep(
+            workflow = workflow,
+            steps = steps,
+            nodeId = currentNode.id,
+            newState = NodeStepState.FAILED,
+            error = failReason,
+            message = stepMessage,
+            durationMs = duration,
+            isQueueWaiting = isActiveQueue,
+            queueDeadlineMs = if (isActiveQueue) inferredDeadlineMs else null,
+            nextRetryAtMs = if (isActiveQueue) lastNextRetryAtMs else null,
+            onStepUpdate = onStepUpdate,
+            suppressTracker = suppressTracker,
+        )
+
+        val precFailResult = WorkflowExecutionResult.PreconditionFailed(
+            workflowId = workflow.id,
+            nodeId = currentNode.id,
+            nodeName = currentNode.name,
+            reason = failReason,
+            logs = logs,
+            steps = steps.toList(),
+            shouldQueue = precResult.shouldQueue,
+            isQueueTimeout = precResult.isQueueTimeout,
+        )
+        return PreconditionEvalOutcome.Halted(precFailResult)
     }
 
     private fun formatPreconditionTrace(precSteps: List<NodeExecutionStep>): String? {
@@ -653,35 +980,26 @@ open class WorkflowEngine(
         activeStep: NodeExecutionStep,
         nodeName: String,
     ): String =
-        when {
-            activeStep.nodeId.startsWith("queue_waiting") -> {
-                val cleanMsg = activeStep.logMessage.lineSequence().firstOrNull()?.trim()
-                if (!cleanMsg.isNullOrBlank()) "⏳ Queued: $cleanMsg" else "⏳ Queued: Waiting for preconditions..."
-            }
-            activeStep.nodeId.startsWith("retry_delay") -> {
-                "🔄 Retrying '$nodeName' (Attempt ${activeStep.nodeName.filter { it.isDigit() || it == '/' }})..."
-            }
-            activeStep.nodeId.startsWith("queue_resolved") -> {
-                "✅ Conditions met. Resuming '$nodeName'..."
-            }
-            else -> {
-                "Checking preconditions for '$nodeName'..."
-            }
-        }
+        WorkflowNotificationFormatter.formatPreconditionStatus(
+            stepNodeId = activeStep.nodeId,
+            nodeName = nodeName,
+            logMessage = activeStep.logMessage,
+        )
 
     private suspend fun executeNodeLogic(
         currentNode: WorkflowNode,
         workflow: Workflow,
         context: ExecutionContext,
         appContext: Context?,
-        notifId: Int,
         logs: MutableList<String>,
         steps: MutableList<NodeExecutionStep>,
         nodeStartTime: Long,
         preconditionNote: String?,
         onStepUpdate: (List<NodeExecutionStep>) -> Unit,
-        queue: ArrayDeque<Pair<WorkflowNode, String>>,
+        queue: ArrayDeque<WorkflowNode>,
+        firedTargetIds: MutableSet<String>,
     ): WorkflowExecutionResult? {
+        val suppressTracker = context.get("_suppress_active_tracker") as? Boolean == true
         val executor = try {
             executorFactory.getExecutor(currentNode.type)
         } catch (e: IllegalArgumentException) {
@@ -696,26 +1014,15 @@ open class WorkflowEngine(
                 message = e.message.orEmpty(),
                 durationMs = duration,
                 onStepUpdate = onStepUpdate,
+                suppressTracker = suppressTracker,
             )
-            markPendingStepsSkipped(steps, "Skipped due to disabled or unknown node type")
-            postProgressNotification(
-                appContext,
-                context,
-                notifId,
-                workflow.name,
-                "Failed at step '${currentNode.name}': ${e.message}",
-                isFinished = true,
-                isSuccess = false,
-            )
-            val failResult = WorkflowExecutionResult.Failed(
+            return WorkflowExecutionResult.Failed(
                 workflowId = workflow.id,
                 nodeId = currentNode.id,
                 reason = e.message ?: "Unknown node type",
                 logs = logs,
                 steps = steps.toList(),
             )
-            notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = false, result = failResult)
-            return failResult
         }
 
         val result = executor.execute(currentNode, context, appContext)
@@ -730,21 +1037,15 @@ open class WorkflowEngine(
                     newState = NodeStepState.SKIPPED,
                     message = result.reason,
                     durationMs = duration,
+                    outputPort = "ignored",
                     onStepUpdate = onStepUpdate,
+                    suppressTracker = suppressTracker,
                 )
-                markPendingStepsSkipped(steps, "Skipped due to filtered-out trigger")
-                // Dismiss the ongoing notification immediately — no retry, no history.
-                appContext?.let { ctx ->
-                    val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                    nm?.cancel(notifId)
-                }
-                val ignoredResult = WorkflowExecutionResult.Ignored(
+                WorkflowExecutionResult.Ignored(
                     workflowId = workflow.id,
                     reason = result.reason,
                     steps = steps.toList(),
                 )
-                notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = false, result = ignoredResult)
-                ignoredResult
             }
             is NodeExecutionResult.Failed -> {
                 val safeReason = ExecutionLogFormatter.redactSecrets(result.reason)
@@ -763,27 +1064,17 @@ open class WorkflowEngine(
                     error = safeReason,
                     message = fullFailLog,
                     durationMs = duration,
+                    outputPort = "failed",
                     onStepUpdate = onStepUpdate,
+                    suppressTracker = suppressTracker,
                 )
-                markPendingStepsSkipped(steps, "Skipped due to upstream failure")
-                postProgressNotification(
-                    appContext,
-                    context,
-                    notifId,
-                    workflow.name,
-                    "Failed at step '${currentNode.name}': $safeReason",
-                    isFinished = true,
-                    isSuccess = false,
-                )
-                val failResult = WorkflowExecutionResult.Failed(
+                WorkflowExecutionResult.Failed(
                     workflowId = workflow.id,
                     nodeId = currentNode.id,
                     reason = safeReason,
                     logs = logs,
                     steps = steps.toList(),
                 )
-                notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = false, result = failResult)
-                failResult
             }
             is NodeExecutionResult.Success -> {
                 val safeLogMsg = ExecutionLogFormatter.redactSecrets(result.logMessage)
@@ -801,9 +1092,11 @@ open class WorkflowEngine(
                     newState = NodeStepState.SUCCESS,
                     message = fullSuccessLog,
                     durationMs = duration,
+                    outputPort = result.outputPort,
                     onStepUpdate = onStepUpdate,
+                    suppressTracker = suppressTracker,
                 )
-                enqueueOutgoingNodes(workflow, currentNode.id, result.outputPort, queue)
+                enqueueOutgoingNodes(workflow, currentNode.id, result.outputPort, queue, firedTargetIds)
                 null
             }
         }
@@ -813,7 +1106,8 @@ open class WorkflowEngine(
         workflow: Workflow,
         fromNodeId: String,
         outputPort: String,
-        queue: ArrayDeque<Pair<WorkflowNode, String>>,
+        queue: ArrayDeque<WorkflowNode>,
+        firedTargetIds: MutableSet<String>,
     ) {
         val outgoing = workflow.connections.filter {
             it.fromNodeId == fromNodeId &&
@@ -822,14 +1116,37 @@ open class WorkflowEngine(
         for (conn in outgoing) {
             val nextNode = workflow.nodes.find { it.id == conn.toNodeId }
             if (nextNode != null) {
-                queue.add(nextNode to conn.inputPort)
+                firedTargetIds.add(nextNode.id)
+                queue.addLast(nextNode)
             }
         }
     }
 
-    private fun markPendingStepsSkipped(steps: MutableList<NodeExecutionStep>, reason: String) {
+    private fun isReachableWorkflowComplete(
+        steps: List<NodeExecutionStep>,
+        reachableNodeIds: Set<String>,
+    ): Boolean {
+        val relevant =
+            if (reachableNodeIds.isNotEmpty()) {
+                steps.filter { it.nodeId in reachableNodeIds }
+            } else {
+                steps
+            }
+        return relevant.isNotEmpty() &&
+            relevant.none {
+                it.state == NodeStepState.PENDING ||
+                    it.state == NodeStepState.EXECUTING ||
+                    it.isQueueWaiting
+            }
+    }
+
+    private fun markPendingStepsSkipped(
+        steps: MutableList<NodeExecutionStep>,
+        reason: String,
+        reachableNodeIds: Set<String>? = null,
+    ) {
         steps.forEachIndexed { i, s ->
-            if (s.state == NodeStepState.PENDING) {
+            if (s.state == NodeStepState.PENDING && (reachableNodeIds == null || s.nodeId in reachableNodeIds)) {
                 steps[i] = steps[i].copy(state = NodeStepState.SKIPPED, logMessage = reason)
             }
         }
@@ -841,17 +1158,21 @@ open class WorkflowEngine(
         onStepUpdate: (List<NodeExecutionStep>) -> Unit,
         isExecuting: Boolean = true,
         result: WorkflowExecutionResult? = null,
+        suppressTracker: Boolean = false,
     ) {
-        ActiveExecutionTracker.updateExecution(
-            workflowId = workflow.id,
-            workflowName = workflow.name,
-            steps = steps,
-            isExecuting = isExecuting,
-            result = result,
-        )
+        if (!suppressTracker) {
+            ActiveExecutionTracker.updateExecution(
+                workflowId = workflow.id,
+                workflowName = workflow.name,
+                steps = steps,
+                isExecuting = isExecuting,
+                result = result,
+            )
+        }
         onStepUpdate(steps)
     }
 
+    @Suppress("LongParameterList")
     private fun updateStep(
         workflow: Workflow,
         steps: MutableList<NodeExecutionStep>,
@@ -864,7 +1185,10 @@ open class WorkflowEngine(
         retriedInExecutionId: String? = null,
         isQueueWaiting: Boolean = false,
         queueDeadlineMs: Long? = null,
+        outputPort: String? = null,
+        nextRetryAtMs: Long? = null,
         onStepUpdate: (List<NodeExecutionStep>) -> Unit,
+        suppressTracker: Boolean = false,
     ) {
         val idx = steps.indexOfFirst { it.nodeId == nodeId }
         if (idx != -1) {
@@ -878,8 +1202,10 @@ open class WorkflowEngine(
                 retriedInExecutionId = retriedInExecutionId ?: existing.retriedInExecutionId,
                 isQueueWaiting = isQueueWaiting,
                 queueDeadlineMs = queueDeadlineMs ?: existing.queueDeadlineMs,
+                outputPort = outputPort ?: existing.outputPort,
+                nextRetryAtMs = if (isQueueWaiting || newState == NodeStepState.EXECUTING) nextRetryAtMs else null,
             )
-            notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = true)
+            notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = true, suppressTracker = suppressTracker)
         }
     }
 
@@ -892,6 +1218,7 @@ open class WorkflowEngine(
         context: ExecutionContext,
         onStepUpdate: (List<NodeExecutionStep>) -> Unit,
     ): WorkflowExecutionResult {
+        val suppressTracker = context.get("_suppress_active_tracker") as? Boolean == true
         logs.add("🛑 Workflow execution manually cancelled by user.")
         steps.forEachIndexed { i, s ->
             when (s.state) {
@@ -922,7 +1249,37 @@ open class WorkflowEngine(
             isSuccess = false,
         )
         val cancelResult = WorkflowExecutionResult.Cancelled(workflowId = workflow.id, logs = logs, steps = steps.toList())
-        notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = false, result = cancelResult)
+        notifyStepUpdate(workflow, steps.toList(), onStepUpdate, isExecuting = false, result = cancelResult, suppressTracker = suppressTracker)
         return cancelResult
+    }
+
+    companion object {
+        fun computeReachableNodeIds(workflow: Workflow, startNodeId: String? = null): Set<String> {
+            val startNodes = if (!startNodeId.isNullOrBlank()) workflow.nodes.filter { it.id == startNodeId } else emptyList()
+            val triggerNodes = workflow.nodes.filter { it.type.contains("TRIGGER", ignoreCase = true) }
+            val entryNodes =
+                when {
+                    startNodes.isNotEmpty() -> startNodes
+                    triggerNodes.isNotEmpty() -> triggerNodes
+                    else ->
+                        workflow.nodes.filter { node ->
+                            workflow.connections.none { conn -> conn.toNodeId == node.id }
+                        }.ifEmpty { workflow.nodes.take(1) }
+                }
+            val visited = mutableSetOf<String>()
+            val bfs = ArrayDeque<String>()
+            entryNodes.forEach {
+                if (visited.add(it.id)) bfs.addLast(it.id)
+            }
+            while (bfs.isNotEmpty()) {
+                val id = bfs.removeFirst()
+                for (conn in workflow.connections) {
+                    if (conn.fromNodeId == id && visited.add(conn.toNodeId)) {
+                        bfs.addLast(conn.toNodeId)
+                    }
+                }
+            }
+            return visited
+        }
     }
 }

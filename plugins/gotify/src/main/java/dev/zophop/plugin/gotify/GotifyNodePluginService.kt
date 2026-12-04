@@ -2,7 +2,10 @@ package dev.zophop.plugin.gotify
 
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Binder
 import android.os.IBinder
+import android.os.Process
 import dev.zophop.domain.model.optInt
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
@@ -16,6 +19,7 @@ import dev.zophop.plugin.api.NodeCategory
 import dev.zophop.plugin.api.NodeExecutor
 import dev.zophop.plugin.api.NodePluginManifest
 import dev.zophop.plugin.api.NodePluginModule
+import dev.zophop.plugin.api.UrlSecurityValidator
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -210,21 +214,32 @@ class GotifyNodePluginService : Service() {
     private val okHttpClient =
         OkHttpClient
             .Builder()
+            .dns(UrlSecurityValidator.createSsrfDns { true })
+            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor { true })
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .build()
 
     private val binder =
         object : INodePluginService.Stub() {
-            override fun getPluginApiVersion(): Int = 1
+            override fun getPluginApiVersion(): Int {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return 1
+            }
 
-            override fun getManifests(): List<NodePluginManifest> = GotifyPluginModule.getManifests()
+            override fun getManifests(): List<NodePluginManifest> {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return GotifyPluginModule.getManifests()
+            }
 
             override fun executeNode(
                 nodeId: String,
                 configJson: String,
                 inputContextJson: String,
             ): String {
+                if (!isTrustedCaller()) {
+                    return fail("Unauthorized caller")
+                }
                 val params = parseGotifyServiceParams(configJson, inputContextJson)
                 if (params.serverUrl.isBlank()) {
                     return fail("Gotify serverUrl is empty")
@@ -240,12 +255,10 @@ class GotifyNodePluginService : Service() {
                     } else {
                         ""
                     }
-                val targetUrl =
-                    if (encodedToken.isNotBlank()) {
-                        "${params.serverUrl}/message?token=$encodedToken"
-                    } else {
-                        "${params.serverUrl}/message"
-                    }
+                val targetUrl = "${params.serverUrl}/message"
+                if (!UrlSecurityValidator.isValidUrl(targetUrl, allowInsecurePrivateHttp = true)) {
+                    return fail("Invalid or insecure Gotify URL")
+                }
                 val jsonBody =
                     buildJsonObject {
                         put("title", params.title)
@@ -298,6 +311,21 @@ class GotifyNodePluginService : Service() {
                 }.toString()
         }
 
+    private fun isTrustedCaller(): Boolean {
+        val callingUid = Binder.getCallingUid()
+        val myUid = Process.myUid()
+        return if (callingUid == myUid) {
+            true
+        } else {
+            val sigMatch = packageManager.checkSignatures(myUid, callingUid) == PackageManager.SIGNATURE_MATCH
+            val callingPackages = if (sigMatch) packageManager.getPackagesForUid(callingUid) else null
+            !callingPackages.isNullOrEmpty() &&
+                callingPackages.all { pkg ->
+                    packageManager.checkSignatures(packageName, pkg) == PackageManager.SIGNATURE_MATCH
+                }
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder = binder
 }
 
@@ -318,8 +346,10 @@ private fun parseGotifyServiceParams(
     val config = parseConfig(configJson)
     val inputCtx = parseConfig(inputContextJson)
 
-    val credServerUrl = inputCtx.optString("cred_serverUrl", "")
-    val credAppToken = inputCtx.optString("cred_appToken", "")
+    val credServerUrl =
+        inputCtx.optString("_cred_serverUrl", "").ifBlank { inputCtx.optString("cred_serverUrl", "") }
+    val credAppToken =
+        inputCtx.optString("_cred_appToken", "").ifBlank { inputCtx.optString("cred_appToken", "") }
 
     val serverUrl =
         config

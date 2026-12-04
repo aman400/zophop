@@ -18,6 +18,7 @@ import dev.zophop.plugin.api.NodeExecutionResult
 import dev.zophop.plugin.api.NodeExecutor
 import dev.zophop.plugin.api.NodePluginManifest
 import dev.zophop.plugin.api.NodePluginModule
+import dev.zophop.plugin.api.UrlSecurityValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
@@ -28,9 +29,17 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 class TelegramActionExecutor(
-    private val okHttpClient: OkHttpClient = OkHttpClient(),
+    private val okHttpClient: OkHttpClient =
+        OkHttpClient
+            .Builder()
+            .dns(UrlSecurityValidator.createSsrfDns())
+            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor())
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build(),
     private val credentialRepository: Any? = null,
 ) : NodeExecutor {
     override suspend fun execute(
@@ -260,11 +269,26 @@ object TelegramPluginModule : NodePluginModule {
 }
 
 class TelegramNodePluginService : Service() {
+    private val okHttpClient =
+        OkHttpClient
+            .Builder()
+            .dns(UrlSecurityValidator.createSsrfDns())
+            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor())
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+
     private val binder =
         object : INodePluginService.Stub() {
-            override fun getPluginApiVersion(): Int = 1
+            override fun getPluginApiVersion(): Int {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return 1
+            }
 
-            override fun getManifests(): List<NodePluginManifest> = TelegramPluginModule.getManifests()
+            override fun getManifests(): List<NodePluginManifest> {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return TelegramPluginModule.getManifests()
+            }
 
             override fun executeNode(
                 nodeId: String,
@@ -289,7 +313,7 @@ class TelegramNodePluginService : Service() {
                             inputMap[k] = v.optString()
                         }
                         val context = ExecutionContext(inputMap)
-                        val executor = TelegramActionExecutor()
+                        val executor = TelegramActionExecutor(okHttpClient = okHttpClient)
                         val result = executor.execute(node, context, this@TelegramNodePluginService)
                         when (result) {
                             is NodeExecutionResult.Success -> {

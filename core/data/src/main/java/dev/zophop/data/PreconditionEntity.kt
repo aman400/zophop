@@ -42,6 +42,7 @@ data class PreconditionEntity(
     @Deprecated("Unused. Only workflow execution notifications are used.")
     val showNotificationOnFailure: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis(),
+    val requiredSlot: Int = -1,
 )
 
 fun PreconditionEntity.toDomain(): Precondition =
@@ -89,6 +90,7 @@ fun PreconditionEntity.toDomain(): Precondition =
                 isEnabled = isEnabled,
                 icon = icon,
                 requiredCarrier = requiredCarrier,
+                requiredSlot = requiredSlot,
                 onFailureAction = onFailureAction,
                 maxRetries = maxRetries,
                 retryIntervalSeconds = retryIntervalSeconds,

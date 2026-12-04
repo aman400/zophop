@@ -84,6 +84,7 @@ fun QueryParamsInputEditor(
     queryParamsString: String,
     onQueryParamsChanged: (String) -> Unit,
     availableVariables: List<String> = emptyList(),
+    isLockEnabled: Boolean = false,
 ) {
     KeyValueInputEditor(
         title = "Query Parameters",
@@ -97,6 +98,7 @@ fun QueryParamsInputEditor(
         onInputChanged = onQueryParamsChanged,
         availableVariables = availableVariables,
         allowSecretToggle = true,
+        isLockEnabled = isLockEnabled,
     )
 }
 

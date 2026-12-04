@@ -46,11 +46,14 @@ class WorkflowRepositoryTest {
             limit: Int,
         ) = flowOf(logs.filter { it.workflowId == workflowId }.takeLast(limit))
 
-        override fun getQueuedWorkflowLogsFlow() = flowOf(logs.filter { it.status == "QUEUED" })
+        override fun getQueuedWorkflowLogsFlow() =
+            flowOf(logs.filter { it.status == "QUEUED" }.sortedBy { it.timestamp })
 
-        override suspend fun getQueuedWorkflowLogs() = logs.filter { it.status == "QUEUED" }
+        override suspend fun getQueuedWorkflowLogs() =
+            logs.filter { it.status == "QUEUED" }.sortedBy { it.timestamp }
 
-        override suspend fun getRunningWorkflowLogs() = logs.filter { it.status == "RUNNING" }
+        override suspend fun getRunningWorkflowLogs() =
+            logs.filter { it.status == "RUNNING" }.sortedBy { it.timestamp }
 
         override suspend fun deleteExecutionLogById(id: String) {
             logs.removeAll { it.id == id }
@@ -58,6 +61,17 @@ class WorkflowRepositoryTest {
 
         override suspend fun clearLogsForWorkflow(workflowId: String) {
             logs.removeAll { it.workflowId == workflowId && it.status != "QUEUED" }
+        }
+
+        override suspend fun purgeOldTerminalExecutionLogs(keepCount: Int) {
+            val keepIds =
+                logs
+                    .filter { it.status != "QUEUED" && it.status != "RUNNING" }
+                    .sortedByDescending { it.timestamp }
+                    .take(keepCount)
+                    .map { it.id }
+                    .toSet()
+            logs.removeAll { it.status != "QUEUED" && it.status != "RUNNING" && it.id !in keepIds }
         }
 
         override suspend fun clearAllExecutionLogs() {
@@ -154,5 +168,28 @@ class WorkflowRepositoryTest {
             assertEquals(1, wf1LogsAfterClear.size)
             assertEquals("log_queued_1", wf1LogsAfterClear[0].id)
             assertEquals(2, repo.getRecentExecutionLogsFlow(50).first().size)
+        }
+
+    @Test
+    fun testQueuedLogsOrderedFifoAndPurgePreservesQueuedAndRunningLogs() =
+        runTest {
+            val fakeDao = FakeWorkflowDao()
+            val repo = RoomWorkflowRepository(fakeDao)
+
+            repo.saveExecutionLog(WorkflowExecutionLogEntity("q_late", "wf_1", "QUEUED", logs = "[]", timestamp = 3000L))
+            repo.saveExecutionLog(WorkflowExecutionLogEntity("q_early", "wf_1", "QUEUED", logs = "[]", timestamp = 1000L))
+            repo.saveExecutionLog(WorkflowExecutionLogEntity("run_1", "wf_1", "RUNNING", logs = "[]", timestamp = 2000L))
+            repo.saveExecutionLog(WorkflowExecutionLogEntity("term_old", "wf_1", "SUCCESS", logs = "[]", timestamp = 500L))
+            repo.saveExecutionLog(WorkflowExecutionLogEntity("term_new", "wf_1", "FAILED", logs = "[]", timestamp = 4000L))
+
+            val queued = repo.getQueuedWorkflowLogs()
+            assertEquals(listOf("q_early", "q_late"), queued.map { it.id })
+
+            repo.purgeOldTerminalExecutionLogs(keepCount = 1)
+            assertNull(repo.getExecutionLogById("term_old"))
+            assertNotNull(repo.getExecutionLogById("term_new"))
+            assertNotNull(repo.getExecutionLogById("q_early"))
+            assertNotNull(repo.getExecutionLogById("q_late"))
+            assertNotNull(repo.getExecutionLogById("run_1"))
         }
 }

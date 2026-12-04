@@ -33,6 +33,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 class ExternalPluginExecutor(
@@ -222,94 +223,90 @@ class ExternalPluginExecutor(
         nodeId: String,
         configJson: String,
         inputContextJson: String,
-    ): AidlCallResult =
+    ): AidlCallResult {
+        val (service, connection) = bindForBinder(ctx, intent) ?: return AidlCallResult.Unavailable
+        return try {
+            val aidlService = aidlInterfaceResolver(service) ?: return AidlCallResult.Unavailable
+            val result = aidlService.executeNode(nodeId, configJson, inputContextJson)
+            if (result != null) AidlCallResult.Success(result) else AidlCallResult.Unavailable
+        } catch (_: RemoteException) {
+            AidlCallResult.Unavailable
+        } catch (_: SecurityException) {
+            AidlCallResult.Unavailable
+        } catch (_: IllegalStateException) {
+            AidlCallResult.Unavailable
+        } finally {
+            safeUnbind(ctx, connection)
+        }
+    }
+
+    private suspend fun bindForBinder(
+        ctx: Context,
+        intent: Intent,
+    ): Pair<IBinder, ServiceConnection>? =
         suspendCancellableCoroutine { continuation ->
-            var isResumed = false
-            val connection =
+            val resumed = AtomicBoolean(false)
+            lateinit var connection: ServiceConnection
+            connection =
                 object : ServiceConnection {
                     override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                        if (isResumed) return
-                        try {
-                            val aidlService = aidlInterfaceResolver(service)
-                            if (aidlService == null) {
-                                isResumed = true
-                                ctx.unbindService(this)
-                                continuation.resume(AidlCallResult.Unavailable)
-                                return
-                            }
-                            val result = aidlService.executeNode(nodeId, configJson, inputContextJson)
-                            isResumed = true
-                            ctx.unbindService(this)
-                            continuation.resume(
-                                if (result != null) AidlCallResult.Success(result) else AidlCallResult.Unavailable,
-                            )
-                        } catch (ignored: RemoteException) {
-                            if (!isResumed) {
-                                isResumed = true
-                                try {
-                                    ctx.unbindService(this)
-                                } catch (_: Exception) {
-                                }
-                                continuation.resume(AidlCallResult.Unavailable)
-                            }
-                        } catch (ignored: Exception) {
-                            if (!isResumed) {
-                                isResumed = true
-                                try {
-                                    ctx.unbindService(this)
-                                } catch (_: Exception) {
-                                }
-                                continuation.resume(AidlCallResult.Unavailable)
+                        if (resumed.compareAndSet(false, true) && continuation.isActive) {
+                            if (service != null) {
+                                continuation.resume(service to this)
+                            } else {
+                                safeUnbind(ctx, this)
+                                continuation.resume(null)
                             }
                         }
                     }
 
                     override fun onServiceDisconnected(name: ComponentName?) {
-                        if (!isResumed) {
-                            isResumed = true
-                            continuation.resume(AidlCallResult.Unavailable)
+                        if (resumed.compareAndSet(false, true) && continuation.isActive) {
+                            continuation.resume(null)
                         }
                     }
 
                     override fun onBindingDied(name: ComponentName?) {
-                        if (!isResumed) {
-                            isResumed = true
-                            continuation.resume(AidlCallResult.Unavailable)
+                        if (resumed.compareAndSet(false, true) && continuation.isActive) {
+                            continuation.resume(null)
                         }
                     }
 
                     override fun onNullBinding(name: ComponentName?) {
-                        if (!isResumed) {
-                            isResumed = true
-                            try {
-                                ctx.unbindService(this)
-                            } catch (_: Exception) {
-                            }
-                            continuation.resume(AidlCallResult.Unavailable)
+                        if (resumed.compareAndSet(false, true) && continuation.isActive) {
+                            safeUnbind(ctx, this)
+                            continuation.resume(null)
                         }
                     }
                 }
 
+            continuation.invokeOnCancellation {
+                if (resumed.compareAndSet(false, true)) {
+                    safeUnbind(ctx, connection)
+                }
+            }
+
             val bound =
                 try {
                     ctx.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-                } catch (ignored: SecurityException) {
+                } catch (_: SecurityException) {
+                    false
+                } catch (_: IllegalArgumentException) {
+                    false
+                } catch (_: IllegalStateException) {
                     false
                 }
 
-            if (!bound) {
-                isResumed = true
-                continuation.resume(AidlCallResult.Unavailable)
-            }
-
-            continuation.invokeOnCancellation {
-                if (!isResumed) {
-                    isResumed = true
-                    try {
-                        ctx.unbindService(connection)
-                    } catch (_: Exception) {
-                    }
-                }
+            if (!bound && resumed.compareAndSet(false, true) && continuation.isActive) {
+                continuation.resume(null)
             }
         }
+
+    private fun safeUnbind(ctx: Context, connection: ServiceConnection) {
+        try {
+            ctx.unbindService(connection)
+        } catch (_: IllegalArgumentException) {
+        } catch (_: IllegalStateException) {
+        }
+    }
 }

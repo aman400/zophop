@@ -161,7 +161,7 @@ object DatabaseEncryption {
         return try {
             val raw = cipherText.removePrefix(PREFIX)
             val combined = Base64.getDecoder().decode(raw)
-            if (combined.size <= GCM_IV_LENGTH) return cipherText
+            if (combined.size <= GCM_IV_LENGTH) return ""
 
             val iv = combined.copyOfRange(0, GCM_IV_LENGTH)
             val encryptedBytes = combined.copyOfRange(GCM_IV_LENGTH, combined.size)
@@ -173,9 +173,9 @@ object DatabaseEncryption {
             val decryptedBytes = cipher.doFinal(encryptedBytes)
             String(decryptedBytes, Charsets.UTF_8)
         } catch (_: GeneralSecurityException) {
-            cipherText
+            ""
         } catch (_: IllegalArgumentException) {
-            cipherText
+            ""
         }
     }
 

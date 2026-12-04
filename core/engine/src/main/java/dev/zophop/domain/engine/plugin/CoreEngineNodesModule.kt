@@ -28,11 +28,10 @@ import dev.zophop.plugin.api.NodeCategory
 import dev.zophop.plugin.api.NodeExecutor
 import dev.zophop.plugin.api.NodePluginManifest
 import dev.zophop.plugin.api.NodePluginModule
+import dev.zophop.plugin.api.RegexSafety
 import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.util.regex.Pattern
-import java.util.regex.PatternSyntaxException
 
 object CoreEngineNodesModule : NodePluginModule {
     override val moduleId: String = "core-engine-nodes"
@@ -708,11 +707,11 @@ object CoreEngineNodesModule : NodePluginModule {
         val regex = config.optString("regex", "").trim().ifEmpty { "\\b\\d{6}\\b" }
         val outputKey = config.optString("outputKey", "").trim().ifEmpty { "code" }
         if (regex.isBlank()) return "Regular expression pattern cannot be blank."
-        return try {
-            Pattern.compile(regex)
-            if (outputKey.isBlank()) "Output variable name cannot be blank." else null
-        } catch (e: PatternSyntaxException) {
-            "Invalid regular expression: ${e.message}"
+        val safetyError = RegexSafety.validatePattern(regex)
+        return when {
+            safetyError != null -> "Invalid regular expression: $safetyError"
+            outputKey.isBlank() -> "Output variable name cannot be blank."
+            else -> null
         }
     }
 
@@ -734,9 +733,14 @@ object CoreEngineNodesModule : NodePluginModule {
     private fun validateCondition(config: JsonObject): String? {
         val variable = config.optString("variable", "").trim().ifEmpty { "status" }
         val operator = config.optString("operator", "").trim().ifEmpty { "EQUALS" }
+        val value = config.optString("value", "")
+        val isRegexOp = operator.equals("REGEX_MATCH", ignoreCase = true) ||
+            operator.equals("NOT_REGEX_MATCH", ignoreCase = true)
+        val regexError = if (isRegexOp && value.isNotBlank()) RegexSafety.validatePattern(value) else null
         return when {
             variable.isBlank() -> "Condition variable cannot be blank."
             operator.isBlank() -> "Condition operator must be selected."
+            regexError != null -> "Invalid regular expression: $regexError"
             else -> null
         }
     }

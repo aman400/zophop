@@ -5,8 +5,10 @@ import android.content.Context
 import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import dev.zophop.data.CredentialRepository
+import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.engine.plugin.CoreEngineNodesModule
 import dev.zophop.domain.engine.plugin.ExternalPluginRegistry
@@ -17,6 +19,7 @@ import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
 import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.plugin.api.ExecutionLogFormatter
+import dev.zophop.plugin.api.UrlSecurityValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -53,6 +56,8 @@ open class PreconditionEvaluator(
             .Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
+            .dns(UrlSecurityValidator.createSsrfDns())
+            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor())
             .build(),
     private val delayDuration: suspend (kotlin.time.Duration) -> Unit = { kotlinx.coroutines.delay(it) },
     private val randomGenerator: (min: Int, max: Int) -> Int = { min, max ->
@@ -60,6 +65,7 @@ open class PreconditionEvaluator(
     },
     private val credentialRepository: CredentialRepository? = null,
     private val currentTimeMs: () -> Long = { System.currentTimeMillis() },
+    private val externalPluginRegistry: ExternalPluginRegistry? = null,
 ) {
     open suspend fun evaluateAll(
         preconditions: List<Precondition>,
@@ -70,22 +76,38 @@ open class PreconditionEvaluator(
         preconditions: List<Precondition>,
         queueDeadlineMs: Long?,
         onStepUpdate: ((List<NodeExecutionStep>) -> Unit)? = null,
-    ): PreconditionResult = evaluateAllInternal(preconditions, emptySet(), onStepUpdate, queueDeadlineMs = queueDeadlineMs)
+        singleAttemptQueueProbe: Boolean = false,
+    ): PreconditionResult =
+        evaluateAllInternal(
+            preconditions = preconditions,
+            callStack = emptySet(),
+            onStepUpdate = onStepUpdate,
+            queueDeadlineMs = queueDeadlineMs,
+            singleAttemptQueueProbe = singleAttemptQueueProbe,
+        )
 
+    @Suppress("LongParameterList")
     internal suspend fun evaluateAllInternal(
         preconditions: List<Precondition>,
         callStack: Set<String>,
         onStepUpdate: ((List<NodeExecutionStep>) -> Unit)? = null,
         queueDeadlineMs: Long? = null,
+        singleAttemptQueueProbe: Boolean = false,
     ): PreconditionResult =
         withContext(Dispatchers.IO) {
             val accumulatedSteps = mutableListOf<NodeExecutionStep>()
             for (precondition in preconditions) {
                 val result =
-                    evaluateInternal(precondition, callStack, onStepUpdate = { precSteps ->
-                        val liveList = accumulatedSteps + precSteps
-                        onStepUpdate?.invoke(liveList)
-                    }, queueDeadlineMs = queueDeadlineMs)
+                    evaluateInternal(
+                        precondition = precondition,
+                        callStack = callStack,
+                        onStepUpdate = { precSteps ->
+                            val liveList = accumulatedSteps + precSteps
+                            onStepUpdate?.invoke(liveList)
+                        },
+                        queueDeadlineMs = queueDeadlineMs,
+                        singleAttemptQueueProbe = singleAttemptQueueProbe,
+                    )
                 when (result) {
                     is PreconditionResult.Passed -> {
                         accumulatedSteps.addAll(result.steps)
@@ -111,11 +133,13 @@ open class PreconditionEvaluator(
         onStepUpdate: ((List<NodeExecutionStep>) -> Unit)? = null,
     ): PreconditionResult = evaluateInternal(precondition, emptySet(), onStepUpdate, queueDeadlineMs = null)
 
+    @Suppress("LongParameterList")
     internal suspend fun evaluateInternal(
         precondition: Precondition,
         callStack: Set<String>,
         onStepUpdate: ((List<NodeExecutionStep>) -> Unit)? = null,
         queueDeadlineMs: Long? = null,
+        singleAttemptQueueProbe: Boolean = false,
     ): PreconditionResult =
         withContext(Dispatchers.IO) {
             if (!precondition.isEnabled) {
@@ -154,11 +178,49 @@ open class PreconditionEvaluator(
             if (result is PreconditionResult.Failed && isRetryPolicy && precondition.maxRetries > 0) {
                 result = evaluateRetryPolicy(precondition, nextStack, result, onStepUpdate)
             } else if (result is PreconditionResult.Failed && isQueuePolicy) {
-                result = evaluateQueuePolicy(precondition, nextStack, result, onStepUpdate, queueDeadlineMs)
+                result =
+                    if (singleAttemptQueueProbe) {
+                        handleSingleAttemptQueueProbe(precondition, result, queueDeadlineMs)
+                    } else {
+                        evaluateQueuePolicy(precondition, nextStack, result, onStepUpdate, queueDeadlineMs)
+                    }
             }
 
             result
         }
+
+    private fun handleSingleAttemptQueueProbe(
+        precondition: Precondition,
+        result: PreconditionResult.Failed,
+        queueDeadlineMs: Long?,
+    ): PreconditionResult.Failed {
+        val isExpired = queueDeadlineMs != null && currentTimeMs() >= queueDeadlineMs
+        if (!isExpired) {
+            return PreconditionResult.Failed(
+                reason = result.reason,
+                steps = result.steps,
+                shouldQueue = true,
+                isQueueTimeout = false,
+            )
+        }
+        val timeoutMsg =
+            "Precondition unsatisfied after ${precondition.queueTimeoutMinutes}m queue timeout: ${result.reason}"
+        val timeoutStep =
+            NodeExecutionStep(
+                nodeId = "queue_timeout_${precondition.id.ifBlank { precondition.type.name }}",
+                nodeName = "⚠️ Queue Timeout Exceeded",
+                nodeType = CoreEngineNodesModule.CONDITION,
+                state = NodeStepState.FAILED,
+                logMessage = timeoutMsg,
+                errorReason = timeoutMsg,
+            )
+        return PreconditionResult.Failed(
+            reason = timeoutMsg,
+            steps = result.steps + timeoutStep,
+            shouldQueue = true,
+            isQueueTimeout = true,
+        )
+    }
 
     private suspend fun evaluateRetryPolicy(
         precondition: Precondition,
@@ -182,8 +244,10 @@ open class PreconditionEvaluator(
                     randomGenerator = randomGenerator,
                 )
 
+            val nextAttemptAtMs = currentTimeMs() + intervalSec * 1000L
             for (sec in intervalSec downTo 1) {
                 currentCoroutineContext().ensureActive()
+                if (currentTimeMs() >= nextAttemptAtMs) break
                 val retryNoticeStep =
                     NodeExecutionStep(
                         nodeId = "retry_delay_$attempt",
@@ -191,6 +255,7 @@ open class PreconditionEvaluator(
                         nodeType = CoreEngineNodesModule.HTTP_ACTION,
                         state = NodeStepState.EXECUTING,
                         logMessage = "Precondition check failed (${precondition.retryStrategy} backoff). Waiting ${sec}s remaining before attempt #${attempt + 1}/${maxRetries + 1}...",
+                        nextRetryAtMs = nextAttemptAtMs,
                     )
                 val currentProgress = historySteps + retryNoticeStep
                 onStepUpdate?.invoke(currentProgress)
@@ -199,6 +264,18 @@ open class PreconditionEvaluator(
             }
 
             currentCoroutineContext().ensureActive()
+
+            onStepUpdate?.invoke(
+                historySteps +
+                    NodeExecutionStep(
+                        nodeId = "retry_checking_$attempt",
+                        nodeName = "Checking Conditions ($attempt/$maxRetries)",
+                        nodeType = CoreEngineNodesModule.HTTP_ACTION,
+                        state = NodeStepState.EXECUTING,
+                        logMessage = "Running attempt #${attempt + 1}...",
+                        nextRetryAtMs = null,
+                    ),
+            )
 
             val retryResult =
                 evaluateSingleAttempt(precondition, callStack) { attemptSteps ->
@@ -284,6 +361,18 @@ open class PreconditionEvaluator(
                 attempt++
                 currentCoroutineContext().ensureActive()
 
+                onStepUpdate?.invoke(
+                    historySteps +
+                        NodeExecutionStep(
+                            nodeId = "queue_checking_$attempt",
+                            nodeName = "Checking Conditions",
+                            nodeType = CoreEngineNodesModule.CONDITION,
+                            state = NodeStepState.EXECUTING,
+                            logMessage = "Checking if conditions are ready...",
+                            nextRetryAtMs = null,
+                        ),
+                )
+
                 val retryResult = evaluateSingleAttempt(precondition, callStack) { attemptSteps ->
                     val currentList = historySteps + attemptSteps
                     onStepUpdate?.invoke(currentList)
@@ -351,12 +440,14 @@ open class PreconditionEvaluator(
         onStepUpdate: ((List<NodeExecutionStep>) -> Unit)?,
     ): PreconditionResult.Passed? {
         val totalTimeoutSec = ((deadlineWallMs - currentTimeMs() + 999L) / 1000L).toInt().coerceAtLeast(0) + elapsedSeconds
+        val nextCheckAtMs = currentTimeMs() + nextDelaySec * 1000L
         var passedEarly: PreconditionResult.Passed? = null
         var sec = nextDelaySec
         while (sec >= 1 && passedEarly == null) {
             currentCoroutineContext().ensureActive()
-            val wallRemainingSec = ((deadlineWallMs - currentTimeMs()) / 1000L).toInt()
-            if (wallRemainingSec <= 0) break
+            val nowMs = currentTimeMs()
+            val wallRemainingSec = ((deadlineWallMs - nowMs) / 1000L).toInt()
+            if (wallRemainingSec <= 0 || nowMs >= nextCheckAtMs) break
 
             val currentQueueRemaining = minOf(
                 (totalTimeoutSec - elapsedSeconds - (nextDelaySec - sec)).coerceAtLeast(0),
@@ -375,6 +466,7 @@ open class PreconditionEvaluator(
                     nodeType = CoreEngineNodesModule.CONDITION,
                     state = NodeStepState.EXECUTING,
                     logMessage = "Waiting for $precLabel ($lastFailReason). Next check in ${sec}s ($remainingDesc timeout remaining)...",
+                    nextRetryAtMs = nextCheckAtMs,
                 )
             onStepUpdate?.invoke(historySteps + queueNoticeStep)
 
@@ -675,6 +767,8 @@ open class PreconditionEvaluator(
             delayDuration = delayDuration,
             randomGenerator = randomGenerator,
             credentialRepository = credentialRepository,
+            currentTimeMs = currentTimeMs,
+            externalPluginRegistry = externalPluginRegistry,
         ) {
             override suspend fun evaluateAll(
                 preconditions: List<Precondition>,
@@ -693,7 +787,7 @@ open class PreconditionEvaluator(
                 NodeExecutorFactory(
                     okHttpClient = okHttpClient,
                     credentialRepository = credentialRepository,
-                    pluginRegistry = context?.let { ExternalPluginRegistry(it) },
+                    pluginRegistry = externalPluginRegistry ?: context?.let { ExternalPluginRegistry(it) },
                 ),
         )
         var capturedSteps = emptyList<NodeExecutionStep>()
@@ -741,7 +835,10 @@ open class PreconditionEvaluator(
         triggerNodeType: String?,
         triggerConfig: JsonObject,
     ): ExecutionContext {
-        val testContextMap = mutableMapOf<String, Any>()
+        val testContextMap = mutableMapOf<String, Any>(
+            "_suppress_notifications" to true,
+            "_suppress_active_tracker" to true,
+        )
         for (key in triggerConfig.keys) {
             populateTestContextKey(key, triggerConfig, testContextMap)
         }
@@ -814,7 +911,8 @@ open class PreconditionEvaluator(
         is WorkflowExecutionResult.Success -> {
             val failedConditionStep = capturedSteps.firstOrNull { step ->
                 step.nodeType.contains("CONDITION", ignoreCase = true) &&
-                    (step.logMessage.contains("evaluated to FALSE", ignoreCase = true) ||
+                    (step.outputPort.equals("false", ignoreCase = true) ||
+                        step.logMessage.contains("evaluated to FALSE", ignoreCase = true) ||
                         step.logMessage.contains("(FALSE)", ignoreCase = true))
             }
             if (failedConditionStep != null) {
@@ -893,11 +991,19 @@ open class PreconditionEvaluator(
         withContext(Dispatchers.IO) {
             val trimmedUrl = check.targetUrl.trim()
             val parsedUrl = trimmedUrl.toHttpUrlOrNull()
+            val allowPrivateHttp =
+                try {
+                    context?.let { EncryptedSettingsRepository(it).getSettings().allowInsecureHttp } ?: false
+                } catch (_: Exception) {
+                    false
+                }
             when {
                 trimmedUrl.isBlank() -> PreconditionResult.Failed("Healthcheck URL is empty")
                 parsedUrl == null -> PreconditionResult.Failed("Invalid healthcheck URL")
                 parsedUrl.username.isNotEmpty() || parsedUrl.password.isNotEmpty() ->
                     PreconditionResult.Failed("Invalid healthcheck URL: embedded credentials are not allowed")
+                !UrlSecurityValidator.isValidUrl(trimmedUrl, allowPrivateHttp) ->
+                    PreconditionResult.Failed("Disallowed or insecure healthcheck URL")
                 else -> executeHealthCheckRequest(parsedUrl, check)
             }
         }
@@ -972,19 +1078,42 @@ open class PreconditionEvaluator(
         return validateSimState(ctx, check) ?: PreconditionResult.Passed()
     }
 
+    @SuppressLint("MissingPermission")
     private fun validateSimState(ctx: Context, check: Precondition.SimCheck): PreconditionResult? {
-        val hasPhoneState = androidx.core.content.ContextCompat.checkSelfPermission(
-            ctx,
-            android.Manifest.permission.READ_PHONE_STATE,
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (!hasPhoneState) return PreconditionResult.Failed("Missing Phone State Permission (READ_PHONE_STATE)")
-
+        val hasPhoneState =
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx,
+                android.Manifest.permission.READ_PHONE_STATE,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
         return when {
+            !hasPhoneState -> PreconditionResult.Failed("Missing Phone State Permission (READ_PHONE_STATE)")
             tm == null -> PreconditionResult.Failed("Telephony service unavailable")
             tm.simState != TelephonyManager.SIM_STATE_READY -> PreconditionResult.Failed("SIM card not ready")
-            check.requiredCarrier.isNotBlank() && !tm.simOperatorName.orEmpty().contains(check.requiredCarrier, ignoreCase = true) ->
+            check.requiredSlot >= 0 -> validateSlotCarrier(ctx, check)
+            check.requiredCarrier.isNotBlank() &&
+                !tm.simOperatorName.orEmpty().contains(check.requiredCarrier, ignoreCase = true) ->
                 PreconditionResult.Failed("Carrier '${tm.simOperatorName}' does not match required '${check.requiredCarrier}'")
+            else -> null
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun validateSlotCarrier(ctx: Context, check: Precondition.SimCheck): PreconditionResult? {
+        val sm = ctx.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? SubscriptionManager
+        val subInfo =
+            try {
+                sm?.getActiveSubscriptionInfoForSimSlotIndex(check.requiredSlot)
+            } catch (_: SecurityException) {
+                null
+            }
+        val slotCarrier = subInfo?.carrierName?.toString().orEmpty()
+        return when {
+            subInfo == null ->
+                PreconditionResult.Failed("No active SIM card in slot ${check.requiredSlot + 1}")
+            check.requiredCarrier.isNotBlank() &&
+                !slotCarrier.contains(check.requiredCarrier, ignoreCase = true) ->
+                PreconditionResult.Failed("Carrier '$slotCarrier' in slot ${check.requiredSlot + 1} does not match required '${check.requiredCarrier}'")
             else -> null
         }
     }
@@ -1025,15 +1154,18 @@ open class PreconditionEvaluator(
             ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
         } catch (_: SecurityException) {
             null
-        } ?: return null
+        } ?: return PreconditionResult.Failed("Unable to read device battery state")
 
         val level = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
         val scale = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1)
+        if (level < 0 || scale <= 0) {
+            return PreconditionResult.Failed("Unable to read device battery level")
+        }
         val status = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
 
         val isCharging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
             status == android.os.BatteryManager.BATTERY_STATUS_FULL
-        val percent = if (level >= 0 && scale > 0) (level * 100) / scale else 100
+        val percent = (level * 100) / scale
 
         return when {
             percent < check.minBatteryPercent ->

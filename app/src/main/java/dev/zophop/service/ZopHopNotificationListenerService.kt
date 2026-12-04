@@ -1,6 +1,7 @@
 package dev.zophop.service
 
 import android.app.Notification
+import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import dagger.hilt.android.AndroidEntryPoint
@@ -8,15 +9,20 @@ import dev.zophop.data.DefaultWorkflowInitializer
 import dev.zophop.data.SettingsRepository
 import dev.zophop.data.WorkflowExecutionLogEntity
 import dev.zophop.data.WorkflowRepository
+import dev.zophop.domain.engine.ExecutionConcurrencyGate
 import dev.zophop.domain.engine.ExecutionJobRegistry
 import dev.zophop.domain.engine.NodeExecutionStep
 import dev.zophop.domain.engine.WorkflowEngine
 import dev.zophop.domain.engine.WorkflowExecutionResult
 import dev.zophop.domain.engine.toJsonString
+import dev.zophop.domain.engine.toNodeExecutionSteps
 import dev.zophop.domain.model.generateShortWorkflowId
 import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.worker.ExecutionStepLogSync
+import dev.zophop.worker.PendingExecutionContextStore
+import dev.zophop.worker.WorkflowQueueManager
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -68,8 +74,10 @@ class ZopHopNotificationListenerService : NotificationListenerService() {
         val extras = sbn.notification?.extras ?: return null
         val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-            ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+        val text =
+            extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+                ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+                ?: extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString("\n")
 
         return if (text.isNullOrBlank()) {
             null
@@ -89,7 +97,13 @@ class ZopHopNotificationListenerService : NotificationListenerService() {
         }
         if (notifWorkflows.isEmpty()) return
 
-        val showWorkflowNotifications = settingsRepository.getSettings().showWorkflowNotifications
+        val appCtx = applicationContext ?: this
+        val contextStore = PendingExecutionContextStore(appCtx)
+
+        val settings = settingsRepository.getSettings()
+        val showWorkflowNotifications = settings.showWorkflowNotifications
+        val maxParallel = settings.maxParallelExecutions.coerceIn(1, 10)
+        val maxQueueSize = settings.maxExecutionQueueSize.coerceIn(5, 100)
         val baseContextMap = mapOf(
             "package_name" to data.packageName,
             "title" to data.title,
@@ -98,77 +112,169 @@ class ZopHopNotificationListenerService : NotificationListenerService() {
             "body" to data.text,
             "received_at" to System.currentTimeMillis(),
             "show_workflow_notifications" to showWorkflowNotifications,
+            "_defer_failure_notification" to true,
         )
 
         val jobs = mutableListOf<Job>()
         for (workflow in notifWorkflows) {
-            val workflowContext = ExecutionContext(baseContextMap)
+            if (ExecutionJobRegistry.activeExecutionCount() >= maxParallel + maxQueueSize) {
+                continue
+            }
             val executionId = generateShortWorkflowId()
+            val originTimestampMs = System.currentTimeMillis()
+            val workflowContext =
+                ExecutionContext(baseContextMap).apply {
+                    set("execution_id", executionId)
+                }
             val stepLogSync =
                 ExecutionStepLogSync(
                     executionId = executionId,
                     workflowId = workflow.id,
                     workflowRepository = workflowRepository,
                     scope = serviceScope,
-                )
-            val job = serviceScope.launch {
-                val initialLog = WorkflowExecutionLogEntity(
-                    id = executionId,
-                    workflowId = workflow.id,
-                    status = "RUNNING",
-                    timestamp = System.currentTimeMillis(),
-                    messageId = null,
-                    logs = emptyList<NodeExecutionStep>().toJsonString(),
-                    errorReason = null,
-                )
-                workflowRepository.saveExecutionLog(initialLog)
-
-                val result = workflowEngine.executeWorkflowWithProgress(
-                    workflow = workflow,
-                    context = workflowContext,
-                    appContext = applicationContext,
-                    startNodeId = null,
-                    onStepUpdate = { steps ->
-                        stepLogSync.onStepUpdate(steps)
+                    originTimestampMs = originTimestampMs,
+                    onQueuedWithRetryAt = { nextRetryAtMs ->
+                        val nowMs = System.currentTimeMillis()
+                        val delayMs =
+                            if (nextRetryAtMs != null && nextRetryAtMs > nowMs) {
+                                nextRetryAtMs - nowMs
+                            } else {
+                                10_000L
+                            }
+                        WorkflowQueueManager.scheduleRetryWakeup(
+                            context = appCtx,
+                            delayMs = delayMs,
+                            requiresNetwork = WorkflowQueueManager.requiresNetworkConstraint(workflow),
+                            replaceExistingWorkManager = true,
+                        )
                     },
+                    contextStore = contextStore,
+                    executionContext = workflowContext,
+                    maxQueueSize = maxQueueSize,
                 )
+            val job =
+                serviceScope.launch(start = CoroutineStart.LAZY) {
+                    ExecutionConcurrencyGate.withPermit(
+                        maxParallel = { settingsRepository.getSettings().maxParallelExecutions.coerceIn(1, 10) },
+                    ) {
+                        val initialQueueDeadlineMs = WorkflowQueueManager.resolveInitialQueueDeadlineMs(workflow)
+                        if (initialQueueDeadlineMs != null) {
+                            workflowContext.set("_queue_deadline_ms", initialQueueDeadlineMs)
+                        }
+                        contextStore.saveContext(
+                            executionId = executionId,
+                            workflowId = workflow.id,
+                            context = workflowContext,
+                            queueDeadlineMs = initialQueueDeadlineMs,
+                        )
+                        val initialLog = WorkflowExecutionLogEntity(
+                            id = executionId,
+                            workflowId = workflow.id,
+                            status = "RUNNING",
+                            timestamp = originTimestampMs,
+                            messageId = null,
+                            logs = emptyList<NodeExecutionStep>().toJsonString(),
+                            errorReason = null,
+                        )
+                        workflowRepository.saveExecutionLog(initialLog)
 
-                if (result is WorkflowExecutionResult.Ignored) {
-                    // Trigger filtered out the event — discard the RUNNING log, no history needed.
-                    stepLogSync.finalize(finalLog = null, deleteOnIgnored = true)
-                    return@launch
+                        val result = workflowEngine.executeWorkflowWithProgress(
+                            workflow = workflow,
+                            context = workflowContext,
+                            appContext = applicationContext,
+                            startNodeId = null,
+                            onStepUpdate = { steps ->
+                                stepLogSync.onStepUpdate(steps)
+                            },
+                        )
+
+                        if (result is WorkflowExecutionResult.Ignored) {
+                            stepLogSync.finalize(finalLog = null, deleteOnIgnored = true)
+                            return@withPermit
+                        }
+
+                        val logEntity =
+                            WorkflowQueueManager.resolvePostTriggerExecutionLog(
+                                workflow = workflow,
+                                executionId = executionId,
+                                originTimestampMs = originTimestampMs,
+                                initialLog = initialLog,
+                                result = result,
+                                workflowRepository = workflowRepository,
+                                contextStore = contextStore,
+                                maxQueueSize = maxQueueSize,
+                            )
+
+                        stepLogSync.finalize(finalLog = logEntity)
+                        val savedSteps = logEntity.logs.toNodeExecutionSteps() ?: result.steps
+                        handleNotificationWorkflowPostExecution(
+                            appCtx = appCtx,
+                            workflow = workflow,
+                            executionId = executionId,
+                            logEntity = logEntity,
+                            savedSteps = savedSteps,
+                            showWorkflowNotifications = showWorkflowNotifications,
+                            contextStore = contextStore,
+                        )
+                    }
                 }
-
-                val logEntity = createLogEntity(executionId, workflow.id, result)
-                stepLogSync.finalize(finalLog = logEntity)
-            }
-            ExecutionJobRegistry.registerJob(workflow.id, job)
+            ExecutionJobRegistry.registerExecutionJob(workflow.id, executionId, job)
+            job.start()
             jobs.add(job)
         }
         jobs.joinAll()
     }
 
-    private fun createLogEntity(executionId: String, workflowId: String, result: WorkflowExecutionResult): WorkflowExecutionLogEntity =
-        WorkflowExecutionLogEntity(
-            id = executionId,
-            workflowId = workflowId,
-            status = when (result) {
-                is WorkflowExecutionResult.Success -> "SUCCESS"
-                is WorkflowExecutionResult.PreconditionFailed ->
-                    if (result.shouldQueue && !result.isQueueTimeout) "QUEUED" else "PRECONDITION_FAILED"
-                is WorkflowExecutionResult.Failed -> "FAILED"
-                is WorkflowExecutionResult.Cancelled -> "CANCELLED"
-                is WorkflowExecutionResult.Ignored -> "IGNORED" // should never reach here
-            },
-            timestamp = System.currentTimeMillis(),
-            messageId = null,
-            logs = result.steps.toJsonString(),
-            errorReason = when (result) {
-                is WorkflowExecutionResult.Success -> null
-                is WorkflowExecutionResult.PreconditionFailed -> result.reason
-                is WorkflowExecutionResult.Failed -> result.reason
-                is WorkflowExecutionResult.Cancelled -> "Execution cancelled by user"
-                is WorkflowExecutionResult.Ignored -> result.reason
-            },
-        )
+    @Suppress("LongParameterList")
+    private suspend fun handleNotificationWorkflowPostExecution(
+        appCtx: Context,
+        workflow: dev.zophop.domain.model.Workflow,
+        executionId: String,
+        logEntity: WorkflowExecutionLogEntity,
+        savedSteps: List<NodeExecutionStep>,
+        showWorkflowNotifications: Boolean,
+        contextStore: PendingExecutionContextStore,
+    ) {
+        if (logEntity.status == "QUEUED") {
+            val nowMs = System.currentTimeMillis()
+            val savedRecord = contextStore.getRecord(executionId)
+            val stepNext =
+                savedSteps.mapNotNull { it.nextRetryAtMs?.takeIf { t -> t > nowMs } }.firstOrNull()
+            val nextRetryAtMs =
+                savedRecord?.nextRetryAtMs?.takeIf { it > nowMs }
+                    ?: stepNext
+                    ?: (nowMs + 10_000L)
+            WorkflowQueueManager.postQueuedRetryCountdownNotification(
+                context = appCtx,
+                workflowId = workflow.id,
+                executionId = executionId,
+                workflowName = workflow.name,
+                nextRetryAtMs = nextRetryAtMs,
+                attemptNumber = savedRecord?.retryAttemptCount ?: 0,
+                reason = logEntity.errorReason,
+                showNotifications = showWorkflowNotifications,
+            )
+            WorkflowQueueManager.scheduleRetryWakeup(
+                context = appCtx,
+                delayMs = nextRetryAtMs - nowMs,
+                requiresNetwork = WorkflowQueueManager.requiresNetworkConstraint(workflow),
+                replaceExistingWorkManager = true,
+            )
+        } else {
+            val hasPendingQueue =
+                workflowRepository.getQueuedWorkflowLogs().any { it.workflowId == workflow.id }
+            WorkflowQueueManager.postTerminalFailureNotificationIfNeeded(
+                context = appCtx,
+                workflowId = workflow.id,
+                executionId = executionId,
+                workflowName = workflow.name,
+                status = logEntity.status,
+                errorReason = logEntity.errorReason,
+                steps = savedSteps,
+                showNotifications = showWorkflowNotifications,
+                reachableNodeIds = WorkflowEngine.computeReachableNodeIds(workflow),
+                hasPendingQueue = hasPendingQueue,
+            )
+        }
+    }
 }

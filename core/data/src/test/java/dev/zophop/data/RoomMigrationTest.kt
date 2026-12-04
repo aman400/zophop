@@ -12,11 +12,14 @@ class RoomMigrationTest {
     @Test
     fun testMigrationConstantsAndVersion() {
         assertNotNull(MIGRATION_4_5)
+        assertNotNull(MIGRATION_5_6)
 
-        assertEquals(1, ALL_MIGRATIONS.size)
+        assertEquals(2, ALL_MIGRATIONS.size)
 
         assertEquals(4, MIGRATION_4_5.startVersion)
         assertEquals(5, MIGRATION_4_5.endVersion)
+        assertEquals(5, MIGRATION_5_6.startVersion)
+        assertEquals(6, MIGRATION_5_6.endVersion)
     }
 
     @Test
@@ -245,5 +248,93 @@ class RoomMigrationTest {
         assertEquals("default_manual_workflow", logRows[1].workflowId)
         assertTrue(logRows[0].logs.contains(logRows[1].id))
         assertTrue(!logRows[0].logs.contains(uuidExec2))
+    }
+
+    @Test
+    fun testMigration5to6ExecutesAltersWhenColumnsMissing() {
+        val executedSql = mutableListOf<String>()
+
+        val fakeDbHandler =
+            InvocationHandler { _, method, args ->
+                when (method.name) {
+                    "execSQL" -> {
+                        executedSql.add(args[0] as String)
+                        null
+                    }
+                    "query" -> {
+                        Proxy.newProxyInstance(
+                            android.database.Cursor::class.java.classLoader,
+                            arrayOf(android.database.Cursor::class.java),
+                        ) { _, cMethod, _ ->
+                            when (cMethod.name) {
+                                "getColumnIndex" -> 0
+                                "moveToNext" -> false
+                                "close" -> null
+                                else -> null
+                            }
+                        }
+                    }
+                    else -> null
+                }
+            }
+
+        val fakeDb =
+            Proxy.newProxyInstance(
+                SupportSQLiteDatabase::class.java.classLoader,
+                arrayOf(SupportSQLiteDatabase::class.java),
+                fakeDbHandler,
+            ) as SupportSQLiteDatabase
+
+        MIGRATION_5_6.migrate(fakeDb)
+
+        assertEquals(2, executedSql.size)
+        assertTrue(executedSql.any { it.contains("ALTER TABLE `preconditions` ADD COLUMN `requiredSlot`") })
+        assertTrue(executedSql.any { it.contains("ALTER TABLE `queued_messages` ADD COLUMN `deliveredNodeIds`") })
+    }
+
+    @Test
+    fun testMigration5to6SkipsAltersWhenColumnsAlreadyPresent() {
+        val executedSql = mutableListOf<String>()
+        val columns = listOf("id", "requiredSlot", "deliveredNodeIds")
+
+        val fakeDbHandler =
+            InvocationHandler { _, method, args ->
+                when (method.name) {
+                    "execSQL" -> {
+                        executedSql.add(args[0] as String)
+                        null
+                    }
+                    "query" -> {
+                        var cursorIndex = -1
+                        Proxy.newProxyInstance(
+                            android.database.Cursor::class.java.classLoader,
+                            arrayOf(android.database.Cursor::class.java),
+                        ) { _, cMethod, _ ->
+                            when (cMethod.name) {
+                                "getColumnIndex" -> 0
+                                "moveToNext" -> {
+                                    cursorIndex++
+                                    cursorIndex < columns.size
+                                }
+                                "getString" -> columns[cursorIndex]
+                                "close" -> null
+                                else -> null
+                            }
+                        }
+                    }
+                    else -> null
+                }
+            }
+
+        val fakeDb =
+            Proxy.newProxyInstance(
+                SupportSQLiteDatabase::class.java.classLoader,
+                arrayOf(SupportSQLiteDatabase::class.java),
+                fakeDbHandler,
+            ) as SupportSQLiteDatabase
+
+        MIGRATION_5_6.migrate(fakeDb)
+
+        assertEquals(0, executedSql.size)
     }
 }
