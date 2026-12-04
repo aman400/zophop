@@ -31,6 +31,7 @@ fun DynamicNodeConfigEditor(
     configJson: String,
     onConfigChanged: (String) -> Unit,
     availableVariables: List<String> = emptyList(),
+    isLockEnabled: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val currentConfig =
@@ -54,6 +55,7 @@ fun DynamicNodeConfigEditor(
                 currentConfig = currentConfig,
                 updateConfigKey = ::updateConfigKey,
                 availableVariables = availableVariables,
+                isLockEnabled = isLockEnabled,
             )
         }
     }
@@ -77,6 +79,7 @@ private fun RenderDynamicField(
     currentConfig: JsonObject,
     updateConfigKey: (String, Any) -> Unit,
     availableVariables: List<String>,
+    isLockEnabled: Boolean,
 ) {
     when (fieldSpec) {
         is ConfigFieldSpec.TextField -> {
@@ -99,6 +102,7 @@ private fun RenderDynamicField(
                 availableVariables = availableVariables,
                 insertRawVariable = false,
                 isSecret = isSecret,
+                isLockEnabled = isLockEnabled,
             )
         }
         is ConfigFieldSpec.DropdownField -> {
@@ -115,12 +119,14 @@ private fun RenderDynamicField(
                     headersString = value,
                     onHeadersChanged = { updateConfigKey(fieldSpec.key, it) },
                     availableVariables = availableVariables,
+                    isLockEnabled = isLockEnabled,
                 )
             } else if (fieldSpec.key.contains("queryParam", ignoreCase = true) || fieldSpec.key.equals("params", ignoreCase = true)) {
                 QueryParamsInputEditor(
                     queryParamsString = value,
                     onQueryParamsChanged = { updateConfigKey(fieldSpec.key, it) },
                     availableVariables = availableVariables,
+                    isLockEnabled = isLockEnabled,
                 )
             } else {
                 AutocompleteTextField(
@@ -131,6 +137,7 @@ private fun RenderDynamicField(
                     modifier = Modifier.fillMaxWidth(),
                     minLines = fieldSpec.minLines,
                     availableVariables = availableVariables,
+                    isLockEnabled = isLockEnabled,
                 )
             }
         }

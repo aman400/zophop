@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveCircleOutline
@@ -46,7 +47,9 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,6 +62,44 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.zophop.domain.engine.NodeExecutionStep
 import dev.zophop.domain.engine.NodeStepState
+import kotlinx.coroutines.delay
+import java.util.Locale
+import kotlin.time.Duration.Companion.milliseconds
+
+@Composable
+fun rememberCountdownSeconds(
+    targetAtMs: Long?,
+    currentTimeProvider: () -> Long = { System.currentTimeMillis() },
+): Long? {
+    if (targetAtMs == null) return null
+    var nowMs by remember(targetAtMs) { mutableLongStateOf(currentTimeProvider()) }
+    LaunchedEffect(targetAtMs) {
+        val startWallMs = currentTimeProvider()
+        var elapsedVirtualMs = 0L
+        while (true) {
+            val effectiveNow = maxOf(currentTimeProvider(), startWallMs + elapsedVirtualMs)
+            nowMs = effectiveNow
+            if (effectiveNow >= targetAtMs) break
+            val remainingMs = targetAtMs - effectiveNow
+            val stepMs = (((remainingMs - 1L) % 1000L) + 1L).coerceIn(50L, 1000L)
+            delay(stepMs.milliseconds)
+            elapsedVirtualMs += stepMs
+        }
+    }
+    return ((targetAtMs - nowMs + 999L) / 1000L).coerceAtLeast(0L)
+}
+
+fun formatCountdownDuration(seconds: Long): String {
+    val clamped = seconds.coerceAtLeast(0L)
+    val hours = clamped / 3600L
+    val minutes = (clamped % 3600L) / 60L
+    val secs = clamped % 60L
+    return when {
+        hours > 0L -> String.format(Locale.US, "%dh %02dm %02ds", hours, minutes, secs)
+        minutes > 0L -> String.format(Locale.US, "%dm %02ds", minutes, secs)
+        else -> "${secs}s"
+    }
+}
 
 @Composable
 fun NodeExecutionStepper(
@@ -99,6 +140,7 @@ private fun NodeExecutionStepRow(
     onRetryFromNode: ((nodeId: String) -> Unit)?,
     onShowCompleteLog: (NodeExecutionStep) -> Unit,
 ) {
+    val isWaitingInQueue = step.isQueueWaiting || step.nodeId.startsWith("queue_waiting")
     val isRetryStep = (
         step.nodeId.contains("retry", ignoreCase = true) ||
             step.nodeName.contains("Retry", ignoreCase = true) ||
@@ -106,12 +148,23 @@ private fun NodeExecutionStepRow(
     )
 
     val secRemaining = Regex("Waiting (\\d+)s remaining").find(step.logMessage)?.groupValues?.getOrNull(1)
+    val retryCountdownSec =
+        rememberCountdownSeconds(
+            targetAtMs =
+                step.nextRetryAtMs?.takeIf {
+                    isWaitingInQueue || isRetryStep || step.state == NodeStepState.EXECUTING
+                },
+        )
+    val timeoutCountdownSec =
+        rememberCountdownSeconds(
+            targetAtMs = step.queueDeadlineMs?.takeIf { isWaitingInQueue && retryCountdownSec == null },
+        )
 
     val lineColor =
         when {
             step.state == NodeStepState.SUCCESS -> MaterialTheme.colorScheme.primary
+            isWaitingInQueue || isRetryStep || step.state == NodeStepState.EXECUTING -> MaterialTheme.colorScheme.primary
             step.state == NodeStepState.FAILED -> MaterialTheme.colorScheme.error
-            isRetryStep || step.state == NodeStepState.EXECUTING -> MaterialTheme.colorScheme.primary
             step.state == NodeStepState.SKIPPED -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)
             else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
         }
@@ -154,7 +207,7 @@ private fun NodeExecutionStepRow(
 
             NodeStepDotIndicator(
                 step = step,
-                isRetryStep = isRetryStep,
+                isRetryStep = isRetryStep || isWaitingInQueue,
             )
         }
 
@@ -185,6 +238,7 @@ private fun NodeExecutionStepRow(
                                 MaterialTheme.colorScheme.primaryContainer.copy(
                                     alpha = pulseAlpha,
                                 )
+                            isWaitingInQueue -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.25f)
                             step.state == NodeStepState.FAILED -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.15f)
                             step.state == NodeStepState.SKIPPED -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f)
                             else -> MaterialTheme.colorScheme.surface
@@ -214,7 +268,9 @@ private fun NodeExecutionStepRow(
                             contentDescription = null,
                             tint =
                                 when {
-                                    step.state == NodeStepState.SUCCESS || step.state == NodeStepState.EXECUTING -> MaterialTheme.colorScheme.primary
+                                    step.state == NodeStepState.SUCCESS ||
+                                        step.state == NodeStepState.EXECUTING ||
+                                        isWaitingInQueue -> MaterialTheme.colorScheme.primary
                                     step.state == NodeStepState.FAILED -> MaterialTheme.colorScheme.error
                                     step.state == NodeStepState.SKIPPED -> MaterialTheme.colorScheme.secondary
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -239,7 +295,9 @@ private fun NodeExecutionStepRow(
                     NodeStepStatusChip(
                         step = step,
                         isRetryStep = isRetryStep,
+                        isWaitingInQueue = isWaitingInQueue,
                         secRemaining = secRemaining,
+                        retryCountdownSec = retryCountdownSec,
                     )
                 }
 
@@ -251,7 +309,11 @@ private fun NodeExecutionStepRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                NodeStepTimingRow(step = step)
+                NodeStepTimingRow(
+                    step = step,
+                    retryCountdownSec = retryCountdownSec,
+                    timeoutCountdownSec = timeoutCountdownSec,
+                )
 
                 NodeStepLogBox(step = step, onShowCompleteLog = onShowCompleteLog)
 
@@ -262,10 +324,16 @@ private fun NodeExecutionStepRow(
 }
 
 @Composable
-private fun NodeStepTimingRow(step: NodeExecutionStep) {
+private fun NodeStepTimingRow(
+    step: NodeExecutionStep,
+    retryCountdownSec: Long?,
+    timeoutCountdownSec: Long?,
+) {
     val timeStr = WorkflowUiHelper.formatExecutionTime(step.executedAt)
     val durationStr = WorkflowUiHelper.formatDuration(step.durationMs)
-    if (timeStr.isNotBlank() || durationStr.isNotBlank()) {
+    val hasTimingInfo = timeStr.isNotBlank() || durationStr.isNotBlank()
+    val hasCountdownInfo = retryCountdownSec != null || timeoutCountdownSec != null
+    if (hasTimingInfo || hasCountdownInfo) {
         FlowRow(
             modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -314,6 +382,59 @@ private fun NodeStepTimingRow(step: NodeExecutionStep) {
                     )
                 }
             }
+            if (retryCountdownSec != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.HourglassTop,
+                        contentDescription = null,
+                        modifier = Modifier.size(12.dp),
+                        tint = MaterialTheme.colorScheme.tertiary,
+                    )
+                    Text(
+                        text =
+                            if (retryCountdownSec > 0L) {
+                                "Next retry in ${formatCountdownDuration(retryCountdownSec)}"
+                            } else {
+                                "Retrying now..."
+                            },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+            } else if (timeoutCountdownSec != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.HourglassTop,
+                        contentDescription = null,
+                        modifier = Modifier.size(12.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text =
+                            if (timeoutCountdownSec > 0L) {
+                                "Timeout in ${formatCountdownDuration(timeoutCountdownSec)}"
+                            } else {
+                                "Queue timeout reached"
+                            },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }
@@ -322,10 +443,31 @@ private fun NodeStepTimingRow(step: NodeExecutionStep) {
 private fun NodeStepStatusChip(
     step: NodeExecutionStep,
     isRetryStep: Boolean,
+    isWaitingInQueue: Boolean,
     secRemaining: String?,
+    retryCountdownSec: Long?,
 ) {
     val (statusText, statusBg, statusFg) =
         when {
+            retryCountdownSec != null -> {
+                val label =
+                    if (retryCountdownSec > 0L) {
+                        "Retry in ${formatCountdownDuration(retryCountdownSec)}"
+                    } else {
+                        "Retrying..."
+                    }
+                Triple(
+                    label,
+                    MaterialTheme.colorScheme.tertiaryContainer,
+                    MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+            }
+            isWaitingInQueue ->
+                Triple(
+                    "Queued",
+                    MaterialTheme.colorScheme.tertiaryContainer,
+                    MaterialTheme.colorScheme.onTertiaryContainer,
+                )
             isRetryStep -> {
                 val label = if (secRemaining != null) "Waiting (${secRemaining}s)" else "Waiting"
                 Triple(

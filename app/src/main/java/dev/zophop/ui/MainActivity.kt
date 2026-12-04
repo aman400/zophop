@@ -104,6 +104,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        viewModel.resumePendingQueue()
         if (viewModel.uiState.value.isEnabled) {
             SmsForwarderService.startService(this)
         }

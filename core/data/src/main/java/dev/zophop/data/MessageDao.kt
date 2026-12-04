@@ -33,7 +33,13 @@ interface MessageDao {
     @Query("DELETE FROM queued_messages WHERE id = :id")
     suspend fun deleteMessage(id: String)
 
-    @Query("DELETE FROM queued_messages WHERE id NOT IN (SELECT id FROM queued_messages ORDER BY receivedAt DESC LIMIT :keepCount)")
+    @Query(
+        "DELETE FROM queued_messages " +
+            "WHERE status != 'QUEUED' " +
+            "AND id NOT IN (" +
+            "SELECT id FROM queued_messages WHERE status != 'QUEUED' ORDER BY receivedAt DESC LIMIT :keepCount" +
+            ")",
+    )
     suspend fun purgeOldEvents(keepCount: Int = 50)
 
     @Query("DELETE FROM queued_messages WHERE receivedAt < :cutoffTimestamp")

@@ -44,19 +44,48 @@
     public <init>(...);
 }
 
-# Preserve NodePluginManifest, PluginContext, and dynamic plugin API models
--keep class dev.zophop.plugin.api.** { *; }
+# Preserve AIDL / Plugin API interfaces, parcelables, and reflection helpers
+-keep class dev.zophop.plugin.api.INodePluginService { *; }
+-keep class dev.zophop.plugin.api.INodePluginService$** { *; }
+-keep class dev.zophop.plugin.api.NodePluginManifest { *; }
+-keep class dev.zophop.plugin.api.NodePluginManifest$** { *; }
+-keep class dev.zophop.plugin.api.ConfigFieldSpec { *; }
+-keep class dev.zophop.plugin.api.ConfigFieldSpec$** { *; }
+-keep class dev.zophop.plugin.api.CredentialSpec { *; }
+-keep class dev.zophop.plugin.api.CredentialSpec$** { *; }
+-keep class dev.zophop.plugin.api.NodeCategory { *; }
+-keep class dev.zophop.plugin.api.ExecutionContext { *; }
+-keep class dev.zophop.plugin.api.NodeExecutionResult { *; }
+-keep class dev.zophop.plugin.api.NodeExecutionResult$** { *; }
+-keep class dev.zophop.plugin.api.HttpCredentialAdapter { *; }
+-keep class dev.zophop.plugin.api.HttpHeaderConfigHelper { *; }
+-keep class dev.zophop.plugin.api.ExecutionLogFormatter { *; }
+-keep class dev.zophop.plugin.api.UrlSecurityValidator { *; }
+-keep class dev.zophop.plugin.api.RegexSafety { *; }
 
 # ------------------------------------------------------------------------------
 # Data Models, Domain Serialization, and Entities
 # ------------------------------------------------------------------------------
-# Keep Room entities, domain models, execution steps, and backup models used in DB / JSON
--keep class dev.zophop.data.** { *; }
--keep class dev.zophop.domain.model.** { *; }
+# Keep Room entities/DAOs/Database, Serializable models, and reflection-accessed credential APIs
+-keep @androidx.room.Entity class dev.zophop.data.** { *; }
+-keep @androidx.room.Dao interface dev.zophop.data.** { *; }
+-keep class * extends androidx.room.RoomDatabase
+-keep interface dev.zophop.data.CredentialRepository {
+    public ** getCredentialById(java.lang.String, ...);
+}
+-keepclassmembers class dev.zophop.domain.model.Credential {
+    public java.util.Map getDataMap();
+}
+-keep @kotlinx.serialization.Serializable class dev.zophop.** { *; }
+-keepclassmembers @kotlinx.serialization.Serializable class dev.zophop.** {
+    *** Companion;
+}
+-keepclasseswithmembers @kotlinx.serialization.Serializable class dev.zophop.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 -keep class dev.zophop.domain.engine.NodeExecutionStep { *; }
 -keep class dev.zophop.domain.engine.NodeExecutionStep$** { *; }
 -keep class dev.zophop.domain.engine.NodeStepState { *; }
--keep class dev.zophop.feature.backup.** { *; }
 
 # Keep AndroidX / kotlinx.serialization generated serializers
 -keepattributes *Annotation*, InnerClasses

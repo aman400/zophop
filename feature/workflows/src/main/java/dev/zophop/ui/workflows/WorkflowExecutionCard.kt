@@ -115,14 +115,27 @@ fun WorkflowExecutionCard(
                                 state = NodeStepState.FAILED,
                                 errorReason = step.errorReason ?: log.errorReason,
                                 isQueueWaiting = false,
+                                nextRetryAtMs = null,
                             )
                         } else {
-                            step
+                            step.copy(isQueueWaiting = false, nextRetryAtMs = null)
                         }
                     }
+                "SUCCESS" ->
+                    parsed.map { step -> step.copy(isQueueWaiting = false, nextRetryAtMs = null) }
                 else -> parsed
             }
         }
+
+    val queuedNextRetryAtMs =
+        remember(log.status, steps) {
+            if (log.status == "QUEUED" || log.status == "RUNNING") {
+                steps.firstNotNullOfOrNull { it.nextRetryAtMs }
+            } else {
+                null
+            }
+        }
+    val queuedCountdownSec = rememberCountdownSeconds(queuedNextRetryAtMs)
 
     val totalDurationMs =
         remember(steps) {
@@ -149,6 +162,7 @@ fun WorkflowExecutionCard(
                 status = log.status,
                 timestamp = log.timestamp,
                 totalDurationMs = totalDurationMs,
+                queuedCountdownSec = queuedCountdownSec,
                 expanded = expanded,
                 onDeleteExecution = if (log.status != "QUEUED") onDeleteExecution else null,
                 onToggleExpand = { expanded = !expanded },
@@ -285,6 +299,7 @@ private fun WorkflowExecutionCardHeader(
     status: String,
     timestamp: Long,
     totalDurationMs: Long?,
+    queuedCountdownSec: Long?,
     expanded: Boolean,
     onDeleteExecution: (() -> Unit)? = null,
     onToggleExpand: () -> Unit,
@@ -301,6 +316,28 @@ private fun WorkflowExecutionCardHeader(
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             ExecutionStatusBadge(status = status)
+
+            if (queuedCountdownSec != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = RoundedCornerShape(6.dp),
+                ) {
+                    Text(
+                        text =
+                            if (queuedCountdownSec > 0L) {
+                                "Retry in ${formatCountdownDuration(queuedCountdownSec)}"
+                            } else {
+                                "Retrying..."
+                            },
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+            }
 
             val formattedTime =
                 remember(timestamp) {

@@ -17,32 +17,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
-// Status Colors (Light Theme)
-val StatusSuccessBgLight = Color(0xFFD1FAE5)
-val StatusSuccessFgLight = Color(0xFF065F46)
-
-val StatusWarningBgLight = Color(0xFFFEF3C7)
-val StatusWarningFgLight = Color(0xFF92400E)
-
-val StatusExpiredBgLight = Color(0xFFFFEDD5)
-val StatusExpiredFgLight = Color(0xFF9A3412)
-
-val StatusErrorBgLight = Color(0xFFFEE2E2)
-val StatusErrorFgLight = Color(0xFF991B1B)
-
-// Status Colors (Dark Theme)
-val StatusSuccessBgDark = Color(0xFF064E3B)
-val StatusSuccessFgDark = Color(0xFF34D399)
-
-val StatusWarningBgDark = Color(0xFF78350F)
-val StatusWarningFgDark = Color(0xFFFBBF24)
-
-val StatusExpiredBgDark = Color(0xFF7C2D12)
-val StatusExpiredFgDark = Color(0xFFFB923C)
-
-val StatusErrorBgDark = Color(0xFF7F1D1D)
-val StatusErrorFgDark = Color(0xFFFCA5A5)
-
 // Workflow & Global Brand Color Palette (Emerald & Amber)
 val EditorPrimaryEmerald = Color(0xFF059669)
 val EditorPrimaryEmeraldDark = Color(0xFF10B981)
@@ -424,30 +398,4 @@ fun ZopHopTheme(
         themePalette = themePalette,
         content = content,
     )
-}
-
-object AppStatusColors {
-    @Composable
-    fun successColors(): Pair<Color, Color> {
-        val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
-        return if (isDark) StatusSuccessBgDark to StatusSuccessFgDark else StatusSuccessBgLight to StatusSuccessFgLight
-    }
-
-    @Composable
-    fun warningColors(): Pair<Color, Color> {
-        val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
-        return if (isDark) StatusWarningBgDark to StatusWarningFgDark else StatusWarningBgLight to StatusWarningFgLight
-    }
-
-    @Composable
-    fun expiredColors(): Pair<Color, Color> {
-        val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
-        return if (isDark) StatusExpiredBgDark to StatusExpiredFgDark else StatusExpiredBgLight to StatusExpiredFgLight
-    }
-
-    @Composable
-    fun errorColors(): Pair<Color, Color> {
-        val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
-        return if (isDark) StatusErrorBgDark to StatusErrorFgDark else StatusErrorBgLight to StatusErrorFgLight
-    }
 }

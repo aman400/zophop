@@ -1,14 +1,23 @@
 package dev.zophop.domain.engine
 
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 
 class ExecutionJobRegistryTest {
+    @After
+    fun tearDown() {
+        ExecutionJobRegistry.cancelAllJobs()
+    }
+
     @Test
     fun testRegisterAndCancelJob() =
         runTest {
@@ -66,5 +75,51 @@ class ExecutionJobRegistryTest {
             assertTrue(cancelled)
             assertTrue(job2.isCancelled)
             assertFalse(ExecutionJobRegistry.isJobRunning(workflowId))
+        }
+
+    @Test
+    fun testExecutionScopedJobs_cancelExecutionJobIsolatesSiblingExecutions() =
+        runTest {
+            val workflowId = "wf-shared"
+            val job1 = launch { delay(10_000L.milliseconds) }
+            val job2 = launch { delay(10_000L.milliseconds) }
+
+            ExecutionJobRegistry.registerExecutionJob(workflowId, "EXEC0001", job1)
+            ExecutionJobRegistry.registerExecutionJob(workflowId, "EXEC0002", job2)
+
+            assertTrue(ExecutionJobRegistry.isExecutionRunning("EXEC0001"))
+            assertTrue(ExecutionJobRegistry.isExecutionRunning("EXEC0002"))
+            assertEquals(2, ExecutionJobRegistry.activeExecutionCount())
+
+            val cancelled = ExecutionJobRegistry.cancelExecutionJob("EXEC0001", fallbackWorkflowId = workflowId)
+            assertTrue(cancelled)
+            assertTrue(job1.isCancelled)
+            assertFalse(job2.isCancelled)
+            assertFalse(ExecutionJobRegistry.isExecutionRunning("EXEC0001"))
+            assertTrue(ExecutionJobRegistry.isExecutionRunning("EXEC0002"))
+            assertEquals(1, ExecutionJobRegistry.activeExecutionCount())
+        }
+
+    @Test
+    fun testExecutionConcurrencyGate_limitsParallelExecutions() =
+        runTest {
+            val active = AtomicInteger(0)
+            val maxObserved = AtomicInteger(0)
+
+            coroutineScope {
+                repeat(8) {
+                    launch {
+                        ExecutionConcurrencyGate.withPermit(maxParallel = { 2 }) {
+                            val current = active.incrementAndGet()
+                            maxObserved.updateAndGet { prev -> maxOf(prev, current) }
+                            delay(25.milliseconds)
+                            active.decrementAndGet()
+                        }
+                    }
+                }
+            }
+
+            assertTrue("Expected max concurrent <= 2, was ${maxObserved.get()}", maxObserved.get() <= 2)
+            assertEquals(0, active.get())
         }
 }

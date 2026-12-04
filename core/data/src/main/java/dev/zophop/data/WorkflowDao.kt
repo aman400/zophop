@@ -42,13 +42,13 @@ interface WorkflowDao {
         limit: Int = 50,
     ): Flow<List<WorkflowExecutionLogEntity>>
 
-    @Query("SELECT * FROM workflow_execution_logs WHERE status = 'QUEUED' ORDER BY timestamp DESC")
+    @Query("SELECT * FROM workflow_execution_logs WHERE status = 'QUEUED' ORDER BY timestamp ASC")
     fun getQueuedWorkflowLogsFlow(): Flow<List<WorkflowExecutionLogEntity>>
 
-    @Query("SELECT * FROM workflow_execution_logs WHERE status = 'QUEUED' ORDER BY timestamp DESC")
+    @Query("SELECT * FROM workflow_execution_logs WHERE status = 'QUEUED' ORDER BY timestamp ASC")
     suspend fun getQueuedWorkflowLogs(): List<WorkflowExecutionLogEntity>
 
-    @Query("SELECT * FROM workflow_execution_logs WHERE status = 'RUNNING' ORDER BY timestamp DESC")
+    @Query("SELECT * FROM workflow_execution_logs WHERE status = 'RUNNING' ORDER BY timestamp ASC")
     suspend fun getRunningWorkflowLogs(): List<WorkflowExecutionLogEntity>
 
     @Query("DELETE FROM workflow_execution_logs WHERE id = :id")
@@ -56,6 +56,17 @@ interface WorkflowDao {
 
     @Query("DELETE FROM workflow_execution_logs WHERE workflowId = :workflowId AND status != 'QUEUED'")
     suspend fun clearLogsForWorkflow(workflowId: String)
+
+    @Query(
+        "DELETE FROM workflow_execution_logs " +
+            "WHERE status NOT IN ('QUEUED', 'RUNNING') " +
+            "AND id NOT IN (" +
+            "SELECT id FROM workflow_execution_logs " +
+            "WHERE status NOT IN ('QUEUED', 'RUNNING') " +
+            "ORDER BY timestamp DESC LIMIT :keepCount" +
+            ")",
+    )
+    suspend fun purgeOldTerminalExecutionLogs(keepCount: Int = 100)
 
     @Query("DELETE FROM workflow_execution_logs")
     suspend fun clearAllExecutionLogs()

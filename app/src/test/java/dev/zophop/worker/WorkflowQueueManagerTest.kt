@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.time.Duration.Companion.milliseconds
@@ -56,20 +57,31 @@ class WorkflowQueueManagerTest {
             flowOf(logs.filter { it.workflowId == workflowId }.takeLast(limit))
 
         override fun getQueuedWorkflowLogsFlow(): Flow<List<WorkflowExecutionLogEntity>> =
-            flowOf(logs.filter { it.status == "QUEUED" })
+            flowOf(logs.filter { it.status == "QUEUED" }.sortedBy { it.timestamp })
 
         override suspend fun getQueuedWorkflowLogs(): List<WorkflowExecutionLogEntity> =
-            logs.filter { it.status == "QUEUED" }
+            logs.filter { it.status == "QUEUED" }.sortedBy { it.timestamp }
 
         override suspend fun getRunningWorkflowLogs(): List<WorkflowExecutionLogEntity> =
-            logs.filter { it.status == "RUNNING" }
+            logs.filter { it.status == "RUNNING" }.sortedBy { it.timestamp }
 
         override suspend fun deleteExecutionLogById(id: String) {
             logs.removeAll { it.id == id }
         }
 
         override suspend fun clearLogsForWorkflow(workflowId: String) {
-            logs.removeAll { it.workflowId == workflowId }
+            logs.removeAll { it.workflowId == workflowId && it.status != "QUEUED" }
+        }
+
+        override suspend fun purgeOldTerminalExecutionLogs(keepCount: Int) {
+            val keepIds =
+                logs
+                    .filter { it.status != "QUEUED" && it.status != "RUNNING" }
+                    .sortedByDescending { it.timestamp }
+                    .take(keepCount)
+                    .map { it.id }
+                    .toSet()
+            logs.removeAll { it.status != "QUEUED" && it.status != "RUNNING" && it.id !in keepIds }
         }
 
         override suspend fun clearAllExecutionLogs() {
@@ -490,5 +502,310 @@ class WorkflowQueueManagerTest {
 
         val activeLog = dao.getExecutionLogById("ACTIVEQ1")
         assertEquals("QUEUED", activeLog?.status)
+    }
+
+    @Test
+    fun testReconcileStaleRunningLogs_preservesQueuedWhenQueueDeadlineMsSet_andDoesNotResurrectTimeout() = runTest {
+        val dao = TestWorkflowDao()
+        val repo = dev.zophop.data.RoomWorkflowRepository(dao)
+        val nowMs = 1_800_000_000_000L
+        val recentOriginMs = nowMs - 20_000L
+        val futureDeadlineMs = nowMs + 5 * 60_000L
+
+        val wf =
+            dev.zophop.domain.model.Workflow(
+                id = "WFDEADLINE",
+                name = "Deadline Flow",
+                isEnabled = true,
+                nodes =
+                    listOf(
+                        dev.zophop.domain.model.WorkflowNode(id = "trig_1", name = "SMS", type = NodeType.SMS_TRIGGER),
+                        dev.zophop.domain.model.WorkflowNode(id = "act_1", name = "HTTP", type = NodeType.HTTP_ACTION),
+                    ),
+                connections = listOf(dev.zophop.domain.model.WorkflowConnection("trig_1", "act_1")),
+            )
+        dao.insertOrUpdateWorkflow(WorkflowEntity.fromDomain(wf))
+
+        val deadlineSteps =
+            listOf(
+                NodeExecutionStep("trig_1", "SMS", NodeType.SMS_TRIGGER, NodeStepState.SUCCESS, executedAt = recentOriginMs),
+                NodeExecutionStep(
+                    "act_1",
+                    "HTTP",
+                    NodeType.HTTP_ACTION,
+                    NodeStepState.FAILED,
+                    logMessage = "HTTP 503",
+                    executedAt = recentOriginMs,
+                    isQueueWaiting = false,
+                    queueDeadlineMs = futureDeadlineMs,
+                ),
+            )
+        dao.insertExecutionLog(
+            WorkflowExecutionLogEntity(
+                id = "LOGDEAD1",
+                workflowId = "WFDEADLINE",
+                status = "RUNNING",
+                timestamp = recentOriginMs,
+                logs = deadlineSteps.toJsonString(),
+                errorReason = "HTTP 503",
+            ),
+        )
+
+        val timedOutSteps =
+            listOf(
+                NodeExecutionStep("trig_1", "SMS", NodeType.SMS_TRIGGER, NodeStepState.SUCCESS, executedAt = recentOriginMs),
+                NodeExecutionStep(
+                    "queue_timeout_1",
+                    "Queue Timeout Exceeded",
+                    "CONDITION",
+                    NodeStepState.FAILED,
+                    logMessage = "Timeout",
+                    queueDeadlineMs = futureDeadlineMs,
+                ),
+            )
+        dao.insertExecutionLog(
+            WorkflowExecutionLogEntity(
+                id = "LOGTMO01",
+                workflowId = "WFDEADLINE",
+                status = "RUNNING",
+                timestamp = recentOriginMs,
+                logs = timedOutSteps.toJsonString(),
+                errorReason = "Queue timeout exceeded",
+            ),
+        )
+
+        WorkflowQueueManager.reconcileStaleRunningLogs(repo, nowMs = nowMs)
+
+        assertEquals("QUEUED", dao.getExecutionLogById("LOGDEAD1")?.status)
+        assertEquals("FAILED", dao.getExecutionLogById("LOGTMO01")?.status)
+    }
+
+    @Test
+    fun testBuildRequeuedLogFromFailure_marksFailedStepAsQueueWaitingWithDeadline() {
+        val wf =
+            dev.zophop.domain.model.Workflow(
+                id = "WFREQ01",
+                name = "Requeue Flow",
+                isEnabled = true,
+                nodes =
+                    listOf(
+                        dev.zophop.domain.model.WorkflowNode(id = "trig_1", name = "SMS", type = NodeType.SMS_TRIGGER),
+                        dev.zophop.domain.model.WorkflowNode(id = "act_1", name = "HTTP", type = NodeType.HTTP_ACTION),
+                    ),
+                connections = listOf(dev.zophop.domain.model.WorkflowConnection("trig_1", "act_1")),
+            )
+        val failedResult =
+            dev.zophop.domain.engine.WorkflowExecutionResult.Failed(
+                workflowId = wf.id,
+                nodeId = "act_1",
+                reason = "HTTP 503 Service Unavailable",
+                logs = listOf("HTTP 503"),
+                steps =
+                    listOf(
+                        NodeExecutionStep("trig_1", "SMS", NodeType.SMS_TRIGGER, NodeStepState.SUCCESS),
+                        NodeExecutionStep("act_1", "HTTP", NodeType.HTTP_ACTION, NodeStepState.FAILED, errorReason = "HTTP 503"),
+                    ),
+            )
+        val deadlineMs = System.currentTimeMillis() + 300_000L
+
+        val log =
+            WorkflowQueueManager.buildRequeuedLogFromFailure(
+                executionId = "EXEC0001",
+                workflow = wf,
+                result = failedResult,
+                deadlineMs = deadlineMs,
+                attemptNumber = 2,
+                backoffMs = 20_000L,
+            )
+
+        assertEquals("EXEC0001", log.id)
+        assertEquals("QUEUED", log.status)
+        assertTrue(log.errorReason?.contains("Retry #2 failed: HTTP 503 Service Unavailable") == true)
+        assertTrue(log.errorReason?.contains("retrying in 20s") == true)
+        val parsedSteps = log.logs.toNodeExecutionSteps()
+        assertNotNull(parsedSteps)
+        assertFalse(parsedSteps!![0].isQueueWaiting)
+        assertTrue(parsedSteps[1].isQueueWaiting)
+        assertEquals(deadlineMs, parsedSteps[1].queueDeadlineMs)
+    }
+
+    @Test
+    fun testComputeRetryBackoffMs_growsExponentiallyAndCapsAtSixtySeconds() {
+        assertEquals(10_000L, WorkflowQueueManager.computeRetryBackoffMs(1))
+        assertEquals(20_000L, WorkflowQueueManager.computeRetryBackoffMs(2))
+        assertEquals(40_000L, WorkflowQueueManager.computeRetryBackoffMs(3))
+        assertEquals(60_000L, WorkflowQueueManager.computeRetryBackoffMs(4))
+        assertEquals(60_000L, WorkflowQueueManager.computeRetryBackoffMs(8))
+    }
+
+    @Test
+    fun testHasQueuePolicyForWorkflow_detectsQueuePolicyOnFailedOrAnyNode() {
+        val queuePrec =
+            dev.zophop.domain.model.Precondition.InternetCheck(
+                id = "net_1",
+                isEnabled = true,
+                onFailureAction = dev.zophop.domain.model.PreconditionFailurePolicy.QUEUE,
+            )
+        val failPrec =
+            dev.zophop.domain.model.Precondition.InternetCheck(
+                id = "net_2",
+                isEnabled = true,
+                onFailureAction = dev.zophop.domain.model.PreconditionFailurePolicy.FAIL_IMMEDIATELY,
+            )
+
+        val wfWithQueue =
+            dev.zophop.domain.model.Workflow(
+                id = "WFQ1",
+                name = "Queue Workflow",
+                nodes =
+                    listOf(
+                        dev.zophop.domain.model.WorkflowNode(id = "trig", name = "SMS", type = NodeType.SMS_TRIGGER),
+                        dev.zophop.domain.model.WorkflowNode(
+                            id = "act",
+                            name = "HTTP",
+                            type = NodeType.HTTP_ACTION,
+                            preconditions = listOf(queuePrec),
+                        ),
+                    ),
+            )
+        val wfWithoutQueue =
+            dev.zophop.domain.model.Workflow(
+                id = "WFQ2",
+                name = "Fail Workflow",
+                nodes =
+                    listOf(
+                        dev.zophop.domain.model.WorkflowNode(id = "trig", name = "SMS", type = NodeType.SMS_TRIGGER),
+                        dev.zophop.domain.model.WorkflowNode(
+                            id = "act",
+                            name = "HTTP",
+                            type = NodeType.HTTP_ACTION,
+                            preconditions = listOf(failPrec),
+                        ),
+                    ),
+            )
+
+        assertTrue(WorkflowQueueManager.hasQueuePolicyForWorkflow(wfWithQueue, "act"))
+        assertTrue(WorkflowQueueManager.hasQueuePolicyForWorkflow(wfWithQueue, null))
+        assertFalse(WorkflowQueueManager.hasQueuePolicyForWorkflow(wfWithoutQueue, "act"))
+    }
+
+    @Test
+    fun testHasQueuePolicyForWorkflow_checksFailedNodeSpecificallyWhenNodeExists() {
+        val queuePrec =
+            dev.zophop.domain.model.Precondition.InternetCheck(
+                id = "net_1",
+                isEnabled = true,
+                onFailureAction = dev.zophop.domain.model.PreconditionFailurePolicy.QUEUE,
+            )
+        val failPrec =
+            dev.zophop.domain.model.Precondition.InternetCheck(
+                id = "net_2",
+                isEnabled = true,
+                onFailureAction = dev.zophop.domain.model.PreconditionFailurePolicy.FAIL_IMMEDIATELY,
+            )
+        val wf =
+            dev.zophop.domain.model.Workflow(
+                id = "WFQNODE",
+                name = "Multi Node Policy",
+                nodes =
+                    listOf(
+                        dev.zophop.domain.model.WorkflowNode(id = "trig", name = "SMS", type = NodeType.SMS_TRIGGER),
+                        dev.zophop.domain.model.WorkflowNode(
+                            id = "act_queue",
+                            name = "Action 1",
+                            type = NodeType.HTTP_ACTION,
+                            preconditions = listOf(queuePrec),
+                        ),
+                        dev.zophop.domain.model.WorkflowNode(
+                            id = "act_fail",
+                            name = "Action 2",
+                            type = NodeType.NTFY_ACTION,
+                            preconditions = listOf(failPrec),
+                        ),
+                    ),
+            )
+
+        assertTrue(WorkflowQueueManager.hasQueuePolicyForWorkflow(wf, "act_queue"))
+        assertFalse(WorkflowQueueManager.hasQueuePolicyForWorkflow(wf, "act_fail"))
+    }
+
+    @Test
+    fun testIsRetryableFailureReason_distinguishesPermanentFromTransientFailures() {
+        assertFalse(WorkflowQueueManager.isRetryableFailureReason("HTTP 401 Unauthorized"))
+        assertFalse(WorkflowQueueManager.isRetryableFailureReason("HTTP 404 Not Found"))
+        assertFalse(WorkflowQueueManager.isRetryableFailureReason("HTTP 400 Bad Request"))
+        assertFalse(WorkflowQueueManager.isRetryableFailureReason("Missing plugin for node"))
+        assertFalse(WorkflowQueueManager.isRetryableFailureReason("Invalid URL configured"))
+        assertFalse(WorkflowQueueManager.isRetryableFailureReason("Workflow 'Demo' is disabled"))
+
+        assertTrue(WorkflowQueueManager.isRetryableFailureReason("HTTP 503 Service Unavailable"))
+        assertTrue(WorkflowQueueManager.isRetryableFailureReason("HTTP 500 Internal Server Error"))
+        assertTrue(WorkflowQueueManager.isRetryableFailureReason("HTTP 429 Too Many Requests"))
+        assertTrue(WorkflowQueueManager.isRetryableFailureReason("HTTP 408 Request Timeout"))
+        assertTrue(WorkflowQueueManager.isRetryableFailureReason("Connection timed out"))
+        assertTrue(WorkflowQueueManager.isRetryableFailureReason("Failed to connect to 192.168.1.50:8080"))
+    }
+
+    @Test
+    fun testRequiresNetworkConstraint_respectsHardwareLocalPreconditions() {
+        val networkWf =
+            dev.zophop.domain.model.Workflow(
+                id = "WFNET",
+                name = "Net Flow",
+                nodes =
+                    listOf(
+                        dev.zophop.domain.model.WorkflowNode(
+                            id = "act",
+                            name = "HTTP",
+                            type = NodeType.HTTP_ACTION,
+                            preconditions = listOf(dev.zophop.domain.model.Precondition.InternetCheck()),
+                        ),
+                    ),
+            )
+        val batteryWf =
+            dev.zophop.domain.model.Workflow(
+                id = "WFBAT",
+                name = "Battery Flow",
+                nodes =
+                    listOf(
+                        dev.zophop.domain.model.WorkflowNode(
+                            id = "act",
+                            name = "HTTP",
+                            type = NodeType.HTTP_ACTION,
+                            preconditions = listOf(dev.zophop.domain.model.Precondition.BatteryCheck()),
+                        ),
+                    ),
+            )
+
+        assertTrue(WorkflowQueueManager.requiresNetworkConstraint(networkWf))
+        assertFalse(WorkflowQueueManager.requiresNetworkConstraint(batteryWf))
+    }
+
+    @Test
+    fun testCancelPendingLogById_cancelsOnlyMatchingExecution() = runTest {
+        val dao = TestWorkflowDao()
+        val repo = dev.zophop.data.RoomWorkflowRepository(dao)
+        dao.insertExecutionLog(WorkflowExecutionLogEntity("EXEC_A", "WF_SHARED", "QUEUED", logs = "[]", timestamp = 1000L))
+        dao.insertExecutionLog(WorkflowExecutionLogEntity("EXEC_B", "WF_SHARED", "QUEUED", logs = "[]", timestamp = 2000L))
+
+        WorkflowQueueManager.cancelPendingLogById(repo, "EXEC_A", "Cancelled single item")
+
+        assertEquals("CANCELLED", dao.getExecutionLogById("EXEC_A")?.status)
+        assertEquals("QUEUED", dao.getExecutionLogById("EXEC_B")?.status)
+    }
+
+    @Test
+    fun testCanAdmitToQueue_enforcesMaxExecutionQueueSize() = runTest {
+        val dao = TestWorkflowDao()
+        val repo = dev.zophop.data.RoomWorkflowRepository(dao)
+        repeat(5) { idx ->
+            dao.insertExecutionLog(
+                WorkflowExecutionLogEntity("Q_$idx", "WF_CAP", "QUEUED", logs = "[]", timestamp = 1000L + idx),
+            )
+        }
+
+        assertFalse(WorkflowQueueManager.canAdmitToQueue(repo, "Q_OVER", maxQueueSize = 5))
+        assertTrue(WorkflowQueueManager.canAdmitToQueue(repo, "Q_OVER", maxQueueSize = 6))
+        assertTrue(WorkflowQueueManager.canAdmitToQueue(repo, "Q_0", maxQueueSize = 5))
     }
 }

@@ -23,9 +23,15 @@ import java.io.IOException
 class SmtpNodePluginService : Service() {
     private val binder =
         object : INodePluginService.Stub() {
-            override fun getPluginApiVersion(): Int = NodePluginManifest.CURRENT_API_VERSION
+            override fun getPluginApiVersion(): Int {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return NodePluginManifest.CURRENT_API_VERSION
+            }
 
-            override fun getManifests(): List<NodePluginManifest> = SmtpPluginModule.getManifests()
+            override fun getManifests(): List<NodePluginManifest> {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return SmtpPluginModule.getManifests()
+            }
 
             override fun executeNode(
                 nodeId: String,

@@ -148,7 +148,37 @@ private fun shortenUuidExecutionIds(db: SupportSQLiteDatabase) {
     }
 }
 
-val ALL_MIGRATIONS = arrayOf(MIGRATION_4_5)
+val MIGRATION_5_6 =
+    object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            val precColumns = queryTableColumns(db, "preconditions")
+            if ("requiredSlot" !in precColumns) {
+                db.execSQL("ALTER TABLE `preconditions` ADD COLUMN `requiredSlot` INTEGER NOT NULL DEFAULT -1")
+            }
+            val msgColumns = queryTableColumns(db, "queued_messages")
+            if ("deliveredNodeIds" !in msgColumns) {
+                db.execSQL("ALTER TABLE `queued_messages` ADD COLUMN `deliveredNodeIds` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+    }
+
+private fun queryTableColumns(
+    db: SupportSQLiteDatabase,
+    tableName: String,
+): Set<String> {
+    val existingColumns = mutableSetOf<String>()
+    db.query("PRAGMA table_info(`$tableName`)").use { cursor ->
+        val nameIndex = cursor.getColumnIndex("name")
+        while (cursor.moveToNext()) {
+            if (nameIndex != -1) {
+                existingColumns.add(cursor.getString(nameIndex))
+            }
+        }
+    }
+    return existingColumns
+}
+
+val ALL_MIGRATIONS = arrayOf(MIGRATION_4_5, MIGRATION_5_6)
 
 @Database(
     entities = [
@@ -158,7 +188,7 @@ val ALL_MIGRATIONS = arrayOf(MIGRATION_4_5)
         CredentialEntity::class,
         PreconditionEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {

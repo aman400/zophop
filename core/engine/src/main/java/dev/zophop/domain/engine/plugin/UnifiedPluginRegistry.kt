@@ -4,7 +4,7 @@ import android.content.Context
 import dev.zophop.plugin.api.NodePluginManifest
 
 open class UnifiedPluginRegistry(
-    private val context: Context?,
+    context: Context?,
 ) {
     private val externalPluginRegistry = ExternalPluginRegistry(context)
 
@@ -63,27 +63,5 @@ open class UnifiedPluginRegistry(
             if (error != null) return error
         }
         return null
-    }
-
-    open suspend fun getMissingPermissions(
-        context: Context,
-        typeId: String,
-    ): List<String> {
-        val manifest = getManifestByTypeId(typeId) ?: return emptyList()
-        val required = manifest.requiredPermissions
-        if (required.isEmpty()) return emptyList()
-
-        val missing = mutableListOf<String>()
-        for (perm in required) {
-            val granted =
-                androidx.core.content.ContextCompat.checkSelfPermission(
-                    context,
-                    perm,
-                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                missing.add(perm)
-            }
-        }
-        return missing
     }
 }

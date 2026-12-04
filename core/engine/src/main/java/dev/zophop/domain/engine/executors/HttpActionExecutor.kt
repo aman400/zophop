@@ -3,6 +3,7 @@ package dev.zophop.domain.engine.executors
 import android.content.Context
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.DatabaseEncryption
+import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.domain.engine.HttpHeaderUtils
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.model.Credential
@@ -14,6 +15,7 @@ import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.plugin.api.ExecutionLogFormatter
 import dev.zophop.plugin.api.NodeExecutionResult
 import dev.zophop.plugin.api.NodeExecutor
+import dev.zophop.plugin.api.UrlSecurityValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -81,12 +83,20 @@ class HttpActionExecutor(
         val rawTargetUrl = context.interpolate(effectiveRawUrl).trim()
         val targetUrl = appendQueryParams(rawTargetUrl, queryParams, context)
         val parsedHttpUrl = targetUrl.toHttpUrlOrNull()
+        val allowPrivateHttp =
+            try {
+                appContext?.let { EncryptedSettingsRepository(it).getSettings().allowInsecureHttp } ?: false
+            } catch (_: Exception) {
+                false
+            }
         when {
             rawTargetUrl.isBlank() -> NodeExecutionResult.Failed("HTTP URL is empty")
             parsedHttpUrl == null || (parsedHttpUrl.scheme != "https" && parsedHttpUrl.scheme != "http") ->
                 NodeExecutionResult.Failed("Invalid HTTP/HTTPS URL")
             parsedHttpUrl.username.isNotEmpty() || parsedHttpUrl.password.isNotEmpty() ->
                 NodeExecutionResult.Failed("Invalid HTTP/HTTPS URL: embedded credentials are not allowed")
+            !UrlSecurityValidator.isValidUrl(targetUrl, allowPrivateHttp) ->
+                NodeExecutionResult.Failed("Disallowed or insecure HTTP/HTTPS URL")
             else ->
                 executeHttpRequest(
                     config = config,
@@ -111,7 +121,13 @@ class HttpActionExecutor(
     ): NodeExecutionResult {
         val safeUrl = redactSensitiveUrlParams(targetUrl)
         val bodyType = config.optString("bodyType", "JSON").uppercase()
-        val interpolatedBody = context.interpolate(config.optString("bodyTemplate", ""))
+        val rawBodyTemplate = config.optString("bodyTemplate", "")
+        val interpolatedBody =
+            if (bodyType == "JSON") {
+                interpolateJsonBody(rawBodyTemplate, context)
+            } else {
+                context.interpolate(rawBodyTemplate)
+            }
         val request = buildRequest(config, targetUrl, method, bodyType, interpolatedBody, context, resolvedCred).build()
         val explicitSecrets = collectExplicitSecrets(config, parsedHttpUrl, request, context, resolvedCred)
         val reqHeadersBlock =
@@ -419,6 +435,127 @@ class HttpActionExecutor(
         if (token.isNotBlank()) {
             builder.addHeader("Authorization", "Bearer $token")
         }
+    }
+
+    private fun interpolateJsonBody(
+        template: String,
+        context: ExecutionContext,
+    ): String {
+        if (template.isEmpty()) return ""
+        val sb = StringBuilder(template.length)
+        var inString = false
+        var escaped = false
+        var i = 0
+        while (i < template.length) {
+            val nextIdx = tryInterpolatePlaceholder(template, i, inString, context, sb)
+            if (nextIdx != null) {
+                i = nextIdx
+            } else {
+                val c = template[i]
+                val state = nextJsonStringState(c, inString, escaped)
+                inString = state.first
+                escaped = state.second
+                sb.append(c)
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun tryInterpolatePlaceholder(
+        template: String,
+        index: Int,
+        inString: Boolean,
+        context: ExecutionContext,
+        sb: StringBuilder,
+    ): Int? {
+        val c = template[index]
+        return when {
+            c == '$' && template.getOrNull(index + 1) == '{' ->
+                interpolateDollarBraced(template, index, inString, context, sb)
+            c == '{' && !inString ->
+                interpolateSimpleBraced(template, index, inString = false, forbidColon = true, context = context, sb = sb)
+            c == '{' ->
+                interpolateSimpleBraced(template, index, inString = true, forbidColon = false, context = context, sb = sb)
+            else -> null
+        }
+    }
+
+    private fun interpolateDollarBraced(
+        template: String,
+        index: Int,
+        inString: Boolean,
+        context: ExecutionContext,
+        sb: StringBuilder,
+    ): Int? {
+        val close = template.indexOf('}', index + 2)
+        if (close <= index + 2) return null
+        val key = template.substring(index + 2, close)
+        val rawVal = context.get(key)?.toString()
+        if (rawVal != null) {
+            sb.append(if (inString) escapeJsonStringContent(rawVal) else rawVal)
+        } else {
+            sb.append(template, index, close + 1)
+        }
+        return close + 1
+    }
+
+    private fun interpolateSimpleBraced(
+        template: String,
+        index: Int,
+        inString: Boolean,
+        forbidColon: Boolean,
+        context: ExecutionContext,
+        sb: StringBuilder,
+    ): Int? {
+        val close = template.indexOf('}', index + 1)
+        val body = if (close > index + 1) template.substring(index + 1, close) else return null
+        val hasDisallowedChars =
+            body.any { ch ->
+                ch == '"' || ch == '{' || (forbidColon && ch == ':') || (!forbidColon && ch == ' ')
+            }
+        val rawVal = if (!hasDisallowedChars) context.get(body)?.toString() else null
+        return if (rawVal != null) {
+            sb.append(if (inString) escapeJsonStringContent(rawVal) else rawVal)
+            close + 1
+        } else {
+            null
+        }
+    }
+
+    private fun nextJsonStringState(
+        c: Char,
+        inString: Boolean,
+        escaped: Boolean,
+    ): Pair<Boolean, Boolean> =
+        when {
+            inString && escaped -> true to false
+            inString && c == '\\' -> true to true
+            inString && c == '"' -> false to false
+            !inString && c == '"' -> true to false
+            else -> inString to false
+        }
+
+    private fun escapeJsonStringContent(value: String): String {
+        val out = StringBuilder(value.length)
+        for (ch in value) {
+            when (ch) {
+                '\\' -> out.append("\\\\")
+                '"' -> out.append("\\\"")
+                '\b' -> out.append("\\b")
+                '\u000C' -> out.append("\\f")
+                '\n' -> out.append("\\n")
+                '\r' -> out.append("\\r")
+                '\t' -> out.append("\\t")
+                else ->
+                    if (ch.code < 0x20) {
+                        out.append("\\u%04x".format(ch.code))
+                    } else {
+                        out.append(ch)
+                    }
+            }
+        }
+        return out.toString()
     }
 
     private companion object {

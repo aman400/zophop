@@ -3,8 +3,8 @@ package dev.zophop.ui
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
-import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
@@ -54,8 +54,10 @@ import dev.zophop.service.SmsForwarderService
 import dev.zophop.worker.ForwardingManager
 import dev.zophop.worker.WorkflowQueueManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -97,12 +99,11 @@ data class MainUiState(
     val themePalette: String = AppThemePalette.EMERALD_AMBER.id,
     val isRegexValid: Boolean = true,
     val isUrlValid: Boolean = true,
-    val isSendingTest: Boolean = false,
     val retryingMessageId: String? = null,
-    val testResultMessage: String? = null,
     val isBatteryOptimized: Boolean = true,
     val hasNotificationListenerPermission: Boolean = false,
     val selectedWorkflowForLogs: Workflow? = null,
+    val selectedWorkflowLogsInitialTab: Int = 0,
 ) {
     val activeNodes: List<DeliveryNode>
         get() = nodes.filter { it.isEnabled && it.serverUrl.isNotBlank() }
@@ -278,7 +279,7 @@ class MainViewModel @Inject constructor(
                                     node.copy(
                                         preconditions =
                                             node.preconditions.map { prec ->
-                                                val latestEntity = precMap[prec.id] ?: precMap.values.find { it.type == prec.type.name }
+                                                val latestEntity = precMap[prec.id]
                                                 latestEntity?.toDomain() ?: prec
                                             },
                                     )
@@ -310,35 +311,6 @@ class MainViewModel @Inject constructor(
                 initialValue = emptyList(),
             )
 
-    val executionLogs: StateFlow<List<WorkflowExecutionLogEntity>> =
-        workflowRepository
-            .getRecentExecutionLogsFlow(50)
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList(),
-            )
-
-    val recentEvents: StateFlow<List<MessageEntity>> =
-        db
-            .messageDao()
-            .getRecentEventsFlow(20)
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList(),
-            )
-
-    val allEvents: StateFlow<List<MessageEntity>> =
-        db
-            .messageDao()
-            .getAllEventsFlow()
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList(),
-            )
-
     val queuedMessages: StateFlow<List<MessageEntity>> =
         db
             .messageDao()
@@ -358,15 +330,24 @@ class MainViewModel @Inject constructor(
                 initialValue = emptyList(),
             )
 
-    fun processQueueNow() {
-        viewModelScope.launch(Dispatchers.IO) {
-            forwardingManager.processPendingQueue()
+    fun resumePendingQueue() {
+        persistentMutationScope.launch {
             workflowQueueManager.processQueuedWorkflows()
         }
     }
 
+    fun processQueueNow() {
+        persistentMutationScope.launch {
+            forwardingManager.processPendingQueue()
+            workflowQueueManager.processQueuedWorkflows(ignoreBackoff = true)
+        }
+    }
+
     fun retryQueuedWorkflow(log: WorkflowExecutionLogEntity) {
-        viewModelScope.launch(Dispatchers.IO) {
+        persistentMutationScope.launch {
+            if (ExecutionJobRegistry.cancelExecutionJob(log.id, fallbackWorkflowId = log.workflowId)) {
+                kotlinx.coroutines.delay(150.milliseconds)
+            }
             val workflow = workflowRepository.getWorkflowById(log.workflowId) ?: return@launch
             val steps =
                 try {
@@ -374,78 +355,97 @@ class MainViewModel @Inject constructor(
                 } catch (_: Exception) {
                     null
                 }
+            val contextStore = dev.zophop.worker.PendingExecutionContextStore(getApplication())
+            val savedDeadlineMs = contextStore.getRecord(log.id)?.queueDeadlineMs
+            val timeoutMinutes = WorkflowQueueManager.resolveEffectiveQueueTimeoutMinutes(workflow, log, steps)
+            val deadlineMs =
+                WorkflowQueueManager.resolveQueueDeadlineMs(
+                    log = log,
+                    steps = steps,
+                    timeoutMinutes = timeoutMinutes,
+                    savedDeadlineMs = savedDeadlineMs,
+                )
+            if (System.currentTimeMillis() >= deadlineMs) {
+                WorkflowQueueManager.expireTimedOutQueuedLogs(
+                    workflowRepository = workflowRepository,
+                    context = getApplication(),
+                    contextStore = contextStore,
+                )
+                return@launch
+            }
             val failedNodeId = WorkflowQueueManager.resolveRetryStartNodeId(workflow, steps)
-            workflowRepository.deleteExecutionLogById(log.id)
             retryWorkflowFromFailedNode(
                 workflow = workflow,
                 failedNodeId = failedNodeId,
                 originalLogId = null,
                 onProgressUpdate = {},
                 onResult = {},
+                requeueDeadlineMs = deadlineMs,
+                existingQueuedLog = log,
             )
         }
     }
 
     fun cancelQueuedWorkflowExecution(logId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val log = workflowRepository.getExecutionLogById(logId)
-            if (log != null) {
-                val jobCancelled = ExecutionJobRegistry.cancelJob(log.workflowId)
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
                 val app = getApplication<Application>()
-                val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                nm?.cancel(log.workflowId.hashCode())
-                if (jobCancelled) {
-                    kotlinx.coroutines.delay(150.milliseconds)
+                val contextStore = dev.zophop.worker.PendingExecutionContextStore(app)
+                val log = workflowRepository.getExecutionLogById(logId)
+                if (log != null) {
+                    val jobCancelled =
+                        ExecutionJobRegistry.cancelExecutionJob(logId, fallbackWorkflowId = log.workflowId)
+                    val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    nm?.cancel("${log.workflowId}:$logId".hashCode())
+                    if (!ExecutionJobRegistry.isJobRunning(log.workflowId)) {
+                        nm?.cancel(log.workflowId.hashCode())
+                    }
+                    if (jobCancelled) {
+                        kotlinx.coroutines.delay(150.milliseconds)
+                    }
+                    val latestLog = workflowRepository.getExecutionLogById(logId) ?: log
+                    if (latestLog.status == "QUEUED" || latestLog.status == "RUNNING") {
+                        val cancelReason =
+                            if (latestLog.status == "QUEUED") {
+                                "Execution cancelled from queue by user"
+                            } else {
+                                "Execution cancelled by user"
+                            }
+                        WorkflowQueueManager.cancelPendingLogById(
+                            workflowRepository = workflowRepository,
+                            executionId = logId,
+                            reason = cancelReason,
+                        )
+                    }
+                    val currentActive = _activeExecutionState.value
+                    val shouldClearActive =
+                        !jobCancelled && !ExecutionJobRegistry.isJobRunning(log.workflowId)
+                    if (shouldClearActive && currentActive?.workflowId == log.workflowId && currentActive.isExecuting) {
+                        ActiveExecutionTracker.removeExecution(log.workflowId)
+                        _activeExecutionState.value = null
+                    }
+                } else {
+                    workflowRepository.deleteExecutionLogById(logId)
+                    contextStore.remove(logId)
                 }
-                val latestLog = workflowRepository.getExecutionLogById(logId) ?: log
-                if (latestLog.status == "QUEUED" || latestLog.status == "RUNNING") {
-                    val cancelReason =
-                        if (latestLog.status == "QUEUED") {
-                            "Execution cancelled from queue by user"
-                        } else {
-                            "Execution cancelled by user"
-                        }
-                    val updatedLogsJson =
-                        latestLog.logs
-                            .toNodeExecutionSteps()
-                            ?.markStepsAsCancelled(cancelReason)
-                            ?.toJsonString()
-                            ?: latestLog.logs
-                    workflowRepository.saveExecutionLog(
-                        latestLog.copy(
-                            status = "CANCELLED",
-                            logs = updatedLogsJson,
-                            errorReason = cancelReason,
-                        ),
-                    )
-                }
-                val currentActive = _activeExecutionState.value
-                if (!jobCancelled && currentActive?.workflowId == log.workflowId && currentActive.isExecuting) {
-                    ActiveExecutionTracker.removeExecution(log.workflowId)
-                    _activeExecutionState.value = null
-                }
-            } else {
-                workflowRepository.deleteExecutionLogById(logId)
             }
         }
     }
 
-    fun deleteQueuedWorkflowLog(logId: String) {
-        cancelQueuedWorkflowExecution(logId)
-    }
-
     fun deleteQueuedMessage(id: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            db.messageDao().deleteMessage(id)
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                db.messageDao().deleteMessage(id)
+            }
         }
     }
 
     init {
         loadSettings()
         checkPermissionsAndStatus()
-        viewModelScope.launch(Dispatchers.IO) {
+        persistentMutationScope.launch {
             workflowInitializer.checkAndInitialize()
-            WorkflowQueueManager.reconcileStaleRunningLogs(workflowRepository)
+            workflowQueueManager.processQueuedWorkflows()
         }
         viewModelScope.launch {
             ActiveExecutionTracker.executions.collect { executions ->
@@ -511,31 +511,36 @@ class MainViewModel @Inject constructor(
         saveCurrentSettings()
     }
 
-    fun openWorkflowLogsById(workflowId: String) {
+    fun openWorkflowLogsById(
+        workflowId: String,
+        initialTab: Int? = null,
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
             val wf = workflowRepository.getWorkflowById(workflowId)
             if (wf != null) {
-                _uiState.update { it.copy(selectedWorkflowForLogs = wf) }
+                val resolvedTab =
+                    initialTab
+                        ?: if (workflowRepository.getQueuedWorkflowLogs().any { it.workflowId == workflowId }) {
+                            1
+                        } else {
+                            0
+                        }
+                _uiState.update {
+                    it.copy(
+                        selectedWorkflowForLogs = wf,
+                        selectedWorkflowLogsInitialTab = resolvedTab,
+                    )
+                }
             }
         }
     }
 
     fun clearSelectedWorkflowForLogs() {
-        _uiState.value = _uiState.value.copy(selectedWorkflowForLogs = null)
-    }
-
-    fun toggleNode(
-        nodeId: String,
-        enabled: Boolean,
-    ) {
-        val updated = _uiState.value.nodes.map { if (it.id == nodeId) it.copy(isEnabled = enabled) else it }
-        _uiState.value = _uiState.value.copy(nodes = updated)
-        saveCurrentSettings()
-    }
-
-    fun updateAllowlist(allowlist: String) {
-        _uiState.value = _uiState.value.copy(allowlist = allowlist)
-        saveCurrentSettings()
+        _uiState.value =
+            _uiState.value.copy(
+                selectedWorkflowForLogs = null,
+                selectedWorkflowLogsInitialTab = 0,
+            )
     }
 
     fun updateKeywordRegex(regex: String) {
@@ -550,28 +555,8 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    fun updateSenderRegex(regex: String) {
-        _uiState.value = _uiState.value.copy(senderRegex = regex)
-        saveCurrentSettings()
-    }
-
-    fun updateBodyParseRegex(regex: String) {
-        _uiState.value = _uiState.value.copy(bodyParseRegex = regex)
-        saveCurrentSettings()
-    }
-
-    fun updateCustomMessageTemplate(template: String) {
-        _uiState.value = _uiState.value.copy(customMessageTemplate = template)
-        saveCurrentSettings()
-    }
-
     fun updateExpiryMinutes(expiry: String) {
         _uiState.value = _uiState.value.copy(expiryMinutes = expiry)
-        saveCurrentSettings()
-    }
-
-    fun toggleAutoClear(enabled: Boolean) {
-        _uiState.value = _uiState.value.copy(autoClearEnabled = enabled)
         saveCurrentSettings()
     }
 
@@ -647,18 +632,6 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    fun sendTestMessage() {
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isSendingTest = true, testResultMessage = null)
-            val result = forwardingManager.sendTestMessage()
-            _uiState.value =
-                _uiState.value.copy(
-                    isSendingTest = false,
-                    testResultMessage = if (result.isSuccess) "Test ping sent to active delivery nodes!" else "Failed: ${result.exceptionOrNull()?.message}",
-                )
-        }
-    }
-
     fun retryMessage(
         messageId: String,
         onResult: (Boolean, String?) -> Unit,
@@ -682,8 +655,10 @@ class MainViewModel @Inject constructor(
     }
 
     fun saveWorkflow(workflow: Workflow) {
-        viewModelScope.launch(Dispatchers.IO) {
-            workflowRepository.saveWorkflow(workflow)
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                workflowRepository.saveWorkflow(workflow)
+            }
         }
     }
 
@@ -691,23 +666,28 @@ class MainViewModel @Inject constructor(
         id: String,
         enabled: Boolean,
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val workflow = workflowRepository.getWorkflowById(id)
-            if (workflow != null && enabled) {
-                val hasNotifTrigger = workflow.nodes.any { it.type == NodeType.NOTIFICATION_TRIGGER }
-                val hasNotifPerm = checkNotificationListenerPermissionInternal()
-                if (hasNotifTrigger && !hasNotifPerm) {
-                    workflowRepository.setWorkflowEnabled(id, false)
-                    return@launch
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                val workflow = workflowRepository.getWorkflowById(id)
+                if (workflow != null && enabled) {
+                    val hasNotifTrigger = workflow.nodes.any { it.type == NodeType.NOTIFICATION_TRIGGER }
+                    val hasNotifPerm = checkNotificationListenerPermissionInternal()
+                    if (hasNotifTrigger && !hasNotifPerm) {
+                        workflowRepository.setWorkflowEnabled(id, false)
+                        return@withContext
+                    }
                 }
+                workflowRepository.setWorkflowEnabled(id, enabled)
             }
-            workflowRepository.setWorkflowEnabled(id, enabled)
         }
     }
 
     fun deleteWorkflow(id: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            workflowRepository.deleteWorkflow(id)
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                workflowRepository.deleteWorkflow(id)
+                dev.zophop.worker.PendingExecutionContextStore(getApplication()).removeForWorkflow(id)
+            }
         }
     }
 
@@ -715,37 +695,56 @@ class MainViewModel @Inject constructor(
         workflowRepository.getLogsForWorkflowFlow(workflowId)
 
     fun clearLogsForWorkflow(workflowId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            workflowRepository.clearLogsForWorkflow(workflowId)
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                workflowRepository.clearLogsForWorkflow(workflowId)
+                val queuedIds =
+                    workflowRepository
+                        .getQueuedWorkflowLogs()
+                        .filter { it.workflowId == workflowId }
+                        .map { it.id }
+                        .toSet()
+                dev.zophop.worker.PendingExecutionContextStore(getApplication())
+                    .removeNonQueuedForWorkflow(workflowId, queuedIds)
+            }
         }
     }
 
     fun deleteExecutionLog(logId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            workflowRepository.deleteExecutionLogById(logId)
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                workflowRepository.deleteExecutionLogById(logId)
+                dev.zophop.worker.PendingExecutionContextStore(getApplication()).remove(logId)
+            }
         }
     }
 
     fun cancelWorkflowExecution(workflowId: String) {
+        val activeExecutionIds = ExecutionJobRegistry.getActiveExecutionIds(workflowId)
         val jobCancelled = ExecutionJobRegistry.cancelJob(workflowId)
         val app = getApplication<Application>()
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         nm?.cancel(workflowId.hashCode())
-        viewModelScope.launch(Dispatchers.IO) {
-            if (jobCancelled) {
-                kotlinx.coroutines.delay(150.milliseconds)
-            } else {
-                val currentActive = _activeExecutionState.value
-                if (currentActive?.workflowId == workflowId && currentActive.isExecuting) {
-                    ActiveExecutionTracker.removeExecution(workflowId)
-                    _activeExecutionState.value = null
+        activeExecutionIds.forEach { execId ->
+            nm?.cancel("$workflowId:$execId".hashCode())
+        }
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                if (jobCancelled) {
+                    kotlinx.coroutines.delay(150.milliseconds)
+                } else {
+                    val currentActive = _activeExecutionState.value
+                    if (currentActive?.workflowId == workflowId && currentActive.isExecuting) {
+                        ActiveExecutionTracker.removeExecution(workflowId)
+                        _activeExecutionState.value = null
+                    }
                 }
+                WorkflowQueueManager.cancelPendingLogsForWorkflow(
+                    workflowRepository = workflowRepository,
+                    workflowId = workflowId,
+                    reason = "Execution cancelled by user",
+                )
             }
-            WorkflowQueueManager.cancelPendingLogsForWorkflow(
-                workflowRepository = workflowRepository,
-                workflowId = workflowId,
-                reason = "Execution cancelled by user",
-            )
         }
     }
 
@@ -758,26 +757,34 @@ class MainViewModel @Inject constructor(
     }
 
     fun saveCredential(credential: Credential) {
-        viewModelScope.launch(Dispatchers.IO) {
-            credentialRepository.saveCredential(credential)
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                credentialRepository.saveCredential(credential)
+            }
         }
     }
 
     fun deleteCredential(id: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            credentialRepository.deleteCredential(id)
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                credentialRepository.deleteCredential(id)
+            }
         }
     }
 
     fun savePrecondition(precondition: PreconditionEntity) {
-        viewModelScope.launch(Dispatchers.IO) {
-            preconditionRepository.savePrecondition(precondition)
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                preconditionRepository.savePrecondition(precondition)
+            }
         }
     }
 
     fun deletePrecondition(id: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            preconditionRepository.deletePrecondition(id)
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                preconditionRepository.deletePrecondition(id)
+            }
         }
     }
 
@@ -852,32 +859,48 @@ class MainViewModel @Inject constructor(
         )
     }
 
-    fun testPrecondition(
-        entity: PreconditionEntity,
-        onResult: (PreconditionResult) -> Unit,
-    ) {
-        testPreconditionWithProgress(entity, {}, onResult)
-    }
-
     fun testRunWorkflowWithProgress(
         workflow: Workflow,
         onProgressUpdate: (List<NodeExecutionStep>) -> Unit,
         onResult: (WorkflowExecutionResult) -> Unit,
     ): kotlinx.coroutines.Job = retryWorkflowFromFailedNode(workflow, null, null, onProgressUpdate, onResult)
 
+    @Suppress("LongParameterList")
     fun retryWorkflowFromFailedNode(
         workflow: Workflow,
         failedNodeId: String?,
         originalLogId: String? = null,
         onProgressUpdate: (List<NodeExecutionStep>) -> Unit,
         onResult: (WorkflowExecutionResult) -> Unit,
+        requeueDeadlineMs: Long? = null,
+        existingQueuedLog: WorkflowExecutionLogEntity? = null,
     ): kotlinx.coroutines.Job {
+        val executionId = existingQueuedLog?.id ?: generateShortWorkflowId()
+        val originTimestampMs = existingQueuedLog?.timestamp ?: System.currentTimeMillis()
+        val effectiveDeadlineMs =
+            requeueDeadlineMs ?: WorkflowQueueManager.resolveInitialQueueDeadlineMs(workflow, failedNodeId)
         val job =
-            viewModelScope.launch(Dispatchers.IO) {
-                val newExecutionId = generateShortWorkflowId()
+            persistentMutationScope.launch(
+                context = Dispatchers.IO,
+                start = kotlinx.coroutines.CoroutineStart.LAZY,
+            ) {
                 if (originalLogId != null && failedNodeId != null) {
-                    markNodeAsRetriedInOriginalLog(originalLogId, failedNodeId, newExecutionId)
+                    markNodeAsRetriedInOriginalLog(originalLogId, failedNodeId, executionId)
                 }
+
+                val context = getApplication<Application>()
+                val appContext = context.applicationContext ?: context
+                val contextStore = dev.zophop.worker.PendingExecutionContextStore(appContext)
+                val (execContext, attemptNumber) =
+                    buildRetryExecutionContext(
+                        workflow = workflow,
+                        executionId = executionId,
+                        contextStore = contextStore,
+                        requeueDeadlineMs = effectiveDeadlineMs,
+                        inPlaceQueuedId = existingQueuedLog?.id,
+                        originalLogId = originalLogId,
+                    )
+                execContext.set("execution_id", executionId)
 
                 _activeExecutionState.value =
                     ActiveExecutionState(
@@ -887,66 +910,59 @@ class MainViewModel @Inject constructor(
                         isExecuting = true,
                     )
 
+                val initialSteps =
+                    existingQueuedLog
+                        ?.logs
+                        ?.toNodeExecutionSteps()
+                        ?.map { step ->
+                            if (step.nodeId == failedNodeId || step.isQueueWaiting) {
+                                step.copy(
+                                    state = NodeStepState.EXECUTING,
+                                    isQueueWaiting = true,
+                                    queueDeadlineMs = step.queueDeadlineMs ?: effectiveDeadlineMs,
+                                    nextRetryAtMs = null,
+                                )
+                            } else {
+                                step
+                            }
+                        }.orEmpty()
                 val initialLog =
                     WorkflowExecutionLogEntity(
-                        id = newExecutionId,
+                        id = executionId,
                         workflowId = workflow.id,
                         status = "RUNNING",
-                        timestamp = System.currentTimeMillis(),
+                        timestamp = originTimestampMs,
                         messageId = null,
-                        logs = emptyList<NodeExecutionStep>().toJsonString(),
+                        logs = initialSteps.toJsonString(),
                         errorReason = null,
                     )
                 workflowRepository.saveExecutionLog(initialLog)
 
-                val context = getApplication<Application>()
-
-                val triggerNode =
-                    workflow.nodes.firstOrNull { node ->
-                        val manifest =
-                            dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
-                                .getBuiltInManifestByTypeId(node.type)
-                        manifest?.category == dev.zophop.plugin.api.NodeCategory.TRIGGER ||
-                            node.type.contains("TRIGGER", ignoreCase = true) ||
-                            workflow.connections.none { it.toNodeId == node.id }
-                    }
-                val triggerConfig = parseJsonObjectSafe(triggerNode?.configJson ?: "{}")
-
-                val testContextMap = mutableMapOf<String, Any>()
-                for ((key, value) in triggerConfig) {
-                    if (key.startsWith("test", ignoreCase = true) && key.length > 4) {
-                        val contextKey = key.substring(4).replaceFirstChar { it.lowercase() }
-                        val valStr = value.optString()
-                        if (valStr.isNotBlank()) {
-                            testContextMap[contextKey] = valStr
-                            if (contextKey == "body" || contextKey == "text") {
-                                testContextMap["body"] = valStr
-                                testContextMap["text"] = valStr
-                                testContextMap["message"] = valStr
-                                testContextMap["http_response"] = valStr
-                            }
-                            if (contextKey == "sender") {
-                                testContextMap["sender"] = valStr
-                                testContextMap["header"] = valStr
-                                testContextMap["address"] = valStr
-                            }
-                            if (contextKey == "packageName") {
-                                testContextMap["package_name"] = valStr
-                                testContextMap["package"] = valStr
-                            }
-                        }
-                    }
-                }
-
-                populateTriggerTestContext(triggerNode, triggerConfig, testContextMap)
-
-                val execContext = ExecutionContext(testContextMap)
                 val stepLogSync =
                     dev.zophop.worker.ExecutionStepLogSync(
-                        executionId = newExecutionId,
+                        executionId = executionId,
                         workflowId = workflow.id,
                         workflowRepository = workflowRepository,
-                        scope = viewModelScope,
+                        scope = persistentMutationScope,
+                        originTimestampMs = originTimestampMs,
+                        onQueuedWithRetryAt = { nextRetryAtMs ->
+                            val nowMs = System.currentTimeMillis()
+                            val delayMs =
+                                if (nextRetryAtMs != null && nextRetryAtMs > nowMs) {
+                                    nextRetryAtMs - nowMs
+                                } else {
+                                    10_000L
+                                }
+                            WorkflowQueueManager.scheduleRetryWakeup(
+                                context = appContext,
+                                delayMs = delayMs,
+                                requiresNetwork = WorkflowQueueManager.requiresNetworkConstraint(workflow, failedNodeId),
+                                replaceExistingWorkManager = true,
+                            )
+                        },
+                        contextStore = contextStore,
+                        executionContext = execContext,
+                        isAlreadyQueued = existingQueuedLog != null,
                     )
 
                 val result =
@@ -964,7 +980,7 @@ class MainViewModel @Inject constructor(
                                     isExecuting = true,
                                 )
                             viewModelScope.launch(Dispatchers.Main) {
-                                onProgressUpdate(steps)
+                                runCatching { onProgressUpdate(steps) }
                             }
                             stepLogSync.onStepUpdate(steps)
                         },
@@ -980,45 +996,315 @@ class MainViewModel @Inject constructor(
                         result = result,
                     )
 
-                val logEntity =
-                    WorkflowExecutionLogEntity(
-                        id = newExecutionId,
-                        workflowId = workflow.id,
-                        status =
-                            when (result) {
-                                is WorkflowExecutionResult.Success -> "SUCCESS"
-                                is WorkflowExecutionResult.PreconditionFailed ->
-                                    if (result.shouldQueue && !result.isQueueTimeout) "QUEUED" else "PRECONDITION_FAILED"
-                                is WorkflowExecutionResult.Failed -> "FAILED"
-                                is WorkflowExecutionResult.Cancelled -> "CANCELLED"
-                                is WorkflowExecutionResult.Ignored -> "IGNORED"
-                            },
-                        timestamp = System.currentTimeMillis(),
-                        messageId = null,
-                        logs = result.steps.toJsonString(),
-                        errorReason =
-                            when (result) {
-                                is WorkflowExecutionResult.Success -> null
-                                is WorkflowExecutionResult.PreconditionFailed -> result.reason
-                                is WorkflowExecutionResult.Failed -> result.reason
-                                is WorkflowExecutionResult.Cancelled -> "Manually cancelled by user"
-                                is WorkflowExecutionResult.Ignored -> result.reason
-                            },
-                    )
-                // Trigger filtered out the event — discard the RUNNING log, no history needed.
-                if (result is WorkflowExecutionResult.Ignored) {
-                    stepLogSync.finalize(finalLog = null, deleteOnIgnored = true)
-                } else {
-                    stepLogSync.finalize(finalLog = logEntity)
-                }
+                finalizeRetryExecutionLog(
+                    appContext = appContext,
+                    workflow = workflow,
+                    executionId = executionId,
+                    originTimestampMs = originTimestampMs,
+                    failedNodeId = failedNodeId,
+                    priorSteps = existingQueuedLog?.logs?.toNodeExecutionSteps(),
+                    result = result,
+                    attemptNumber = attemptNumber,
+                    requeueDeadlineMs = effectiveDeadlineMs,
+                    execContext = execContext,
+                    contextStore = contextStore,
+                    stepLogSync = stepLogSync,
+                )
 
                 withContext(Dispatchers.Main) {
-                    onResult(result)
+                    if (viewModelScope.isActive) {
+                        runCatching { onResult(result) }
+                    }
                 }
             }
 
-        ExecutionJobRegistry.registerJob(workflow.id, job)
+        ExecutionJobRegistry.registerExecutionJob(workflow.id, executionId, job)
+        job.start()
         return job
+    }
+
+    @Suppress("LongParameterList")
+    private fun buildRetryExecutionContext(
+        workflow: Workflow,
+        executionId: String,
+        contextStore: dev.zophop.worker.PendingExecutionContextStore,
+        requeueDeadlineMs: Long?,
+        inPlaceQueuedId: String?,
+        originalLogId: String? = null,
+    ): Pair<ExecutionContext, Int> {
+        val restoreId = inPlaceQueuedId ?: originalLogId
+        val savedRecord = restoreId?.let { contextStore.getRecord(it) }
+        val attemptNumber = (savedRecord?.retryAttemptCount ?: 0) + 1
+        val execContext =
+            if (restoreId != null && savedRecord != null) {
+                contextStore.restoreExecutionContext(restoreId).also { ctx ->
+                    ctx.set("show_workflow_notifications", _uiState.value.showWorkflowNotifications)
+                }
+            } else {
+                val triggerNode =
+                    workflow.nodes.firstOrNull { node ->
+                        val manifest =
+                            dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
+                                .getBuiltInManifestByTypeId(node.type)
+                        manifest?.category == dev.zophop.plugin.api.NodeCategory.TRIGGER ||
+                            node.type.contains("TRIGGER", ignoreCase = true) ||
+                            workflow.connections.none { it.toNodeId == node.id }
+                    }
+                val triggerConfig = parseJsonObjectSafe(triggerNode?.configJson ?: "{}")
+                val testContextMap = buildBaseTriggerTestContextMap(triggerConfig)
+                populateTriggerTestContext(triggerNode, triggerConfig, testContextMap)
+                ExecutionContext(testContextMap)
+            }
+        if (requeueDeadlineMs != null) {
+            execContext.set("_queue_deadline_ms", requeueDeadlineMs)
+        }
+        execContext.set("_defer_failure_notification", true)
+        when {
+            inPlaceQueuedId != null ->
+                if (savedRecord != null) {
+                    contextStore.updateRetrySchedule(
+                        executionId = executionId,
+                        queueDeadlineMs = requeueDeadlineMs,
+                        retryAttemptCount = attemptNumber,
+                        nextRetryAtMs = System.currentTimeMillis(),
+                    )
+                } else {
+                    contextStore.saveContext(
+                        executionId = executionId,
+                        workflowId = workflow.id,
+                        context = execContext,
+                        queueDeadlineMs = requeueDeadlineMs,
+                        retryAttemptCount = attemptNumber,
+                        nextRetryAtMs = System.currentTimeMillis(),
+                    )
+                }
+            originalLogId != null ->
+                contextStore.copyContext(
+                    sourceExecutionId = originalLogId,
+                    targetExecutionId = executionId,
+                    workflowId = workflow.id,
+                    fallbackContext = execContext,
+                    queueDeadlineMs = requeueDeadlineMs,
+                )
+            else ->
+                contextStore.saveContext(
+                    executionId = executionId,
+                    workflowId = workflow.id,
+                    context = execContext,
+                    queueDeadlineMs = requeueDeadlineMs,
+                )
+        }
+        return execContext to attemptNumber
+    }
+
+    private fun buildBaseTriggerTestContextMap(triggerConfig: JsonObject): MutableMap<String, Any> {
+        val testContextMap = mutableMapOf<String, Any>()
+        for ((key, value) in triggerConfig) {
+            if (!key.startsWith("test", ignoreCase = true) || key.length <= 4) continue
+            val contextKey = key.substring(4).replaceFirstChar { it.lowercase() }
+            val valStr = value.optString()
+            if (valStr.isBlank()) continue
+            testContextMap[contextKey] = valStr
+            when (contextKey) {
+                "body", "text" -> {
+                    testContextMap["body"] = valStr
+                    testContextMap["text"] = valStr
+                    testContextMap["message"] = valStr
+                    testContextMap["http_response"] = valStr
+                }
+                "sender" -> {
+                    testContextMap["sender"] = valStr
+                    testContextMap["header"] = valStr
+                    testContextMap["address"] = valStr
+                }
+                "packageName" -> {
+                    testContextMap["package_name"] = valStr
+                    testContextMap["package"] = valStr
+                }
+            }
+        }
+        return testContextMap
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun finalizeRetryExecutionLog(
+        appContext: Context,
+        workflow: Workflow,
+        executionId: String,
+        originTimestampMs: Long,
+        failedNodeId: String?,
+        priorSteps: List<NodeExecutionStep>?,
+        result: WorkflowExecutionResult,
+        attemptNumber: Int,
+        requeueDeadlineMs: Long?,
+        execContext: ExecutionContext,
+        contextStore: dev.zophop.worker.PendingExecutionContextStore,
+        stepLogSync: dev.zophop.worker.ExecutionStepLogSync,
+    ) {
+        if (result is WorkflowExecutionResult.Ignored) {
+            stepLogSync.finalize(finalLog = null, deleteOnIgnored = true)
+            return
+        }
+
+        val mergedSteps = WorkflowQueueManager.mergePriorCompletedSteps(workflow, failedNodeId, priorSteps, result.steps)
+        val mergedResult =
+            when (result) {
+                is WorkflowExecutionResult.Success -> result.copy(steps = mergedSteps)
+                is WorkflowExecutionResult.PreconditionFailed -> result.copy(steps = mergedSteps)
+                is WorkflowExecutionResult.Failed -> result.copy(steps = mergedSteps)
+                is WorkflowExecutionResult.Cancelled -> result.copy(steps = mergedSteps)
+            }
+
+        val postNow = System.currentTimeMillis()
+        val backoffMs = WorkflowQueueManager.computeRetryBackoffMs(attemptNumber)
+        val canRetryFailed =
+            mergedResult is WorkflowExecutionResult.Failed &&
+                WorkflowQueueManager.isRetryableFailureReason(mergedResult.reason)
+        val hasQueueWindow = requeueDeadlineMs != null && postNow < requeueDeadlineMs
+        val shouldRequeueFailure = canRetryFailed && hasQueueWindow
+
+        val logEntity =
+            if (shouldRequeueFailure) {
+                val boundedNextRetry = minOf(postNow + backoffMs, requeueDeadlineMs)
+                contextStore.updateRetrySchedule(executionId, requeueDeadlineMs, attemptNumber, boundedNextRetry)
+                WorkflowQueueManager.buildRequeuedLogFromFailure(
+                    executionId = executionId,
+                    workflow = workflow,
+                    result = mergedResult,
+                    deadlineMs = requeueDeadlineMs,
+                    attemptNumber = attemptNumber,
+                    backoffMs = backoffMs,
+                    timestampMs = originTimestampMs,
+                    nextRetryAtMs = boundedNextRetry,
+                )
+            } else {
+                finalizeTerminalOrQueuedPreconditionLog(
+                    executionId = executionId,
+                    workflowId = workflow.id,
+                    originTimestampMs = originTimestampMs,
+                    failedNodeId = failedNodeId,
+                    mergedResult = mergedResult,
+                    mergedSteps = mergedSteps,
+                    postNow = postNow,
+                    attemptNumber = attemptNumber,
+                    requeueDeadlineMs = requeueDeadlineMs,
+                    contextStore = contextStore,
+                )
+            }
+        stepLogSync.finalize(finalLog = logEntity)
+        val showNotif = execContext.get("show_workflow_notifications") as? Boolean == true
+        val finalSteps = logEntity.logs.toNodeExecutionSteps() ?: mergedSteps
+        if (logEntity.status == "QUEUED") {
+            val nextRetryAtMs =
+                finalSteps.firstOrNull { it.nextRetryAtMs != null }?.nextRetryAtMs
+                    ?: (postNow + (if (shouldRequeueFailure) backoffMs else 10_000L))
+            WorkflowQueueManager.postQueuedRetryCountdownNotification(
+                context = appContext,
+                workflowId = workflow.id,
+                executionId = executionId,
+                workflowName = workflow.name,
+                nextRetryAtMs = nextRetryAtMs,
+                attemptNumber = attemptNumber,
+                reason = logEntity.errorReason,
+                showNotifications = showNotif,
+            )
+            WorkflowQueueManager.scheduleRetryWakeup(
+                context = appContext,
+                delayMs = nextRetryAtMs - postNow,
+                requiresNetwork = WorkflowQueueManager.requiresNetworkConstraint(workflow, failedNodeId),
+                replaceExistingWorkManager = true,
+            )
+        } else {
+            val hasPendingQueue =
+                workflowRepository.getQueuedWorkflowLogs().any { it.workflowId == workflow.id }
+            WorkflowQueueManager.postTerminalFailureNotificationIfNeeded(
+                context = appContext,
+                workflowId = workflow.id,
+                executionId = executionId,
+                workflowName = workflow.name,
+                status = logEntity.status,
+                errorReason = logEntity.errorReason,
+                steps = finalSteps,
+                showNotifications = showNotif,
+                reachableNodeIds = WorkflowEngine.computeReachableNodeIds(workflow),
+                hasPendingQueue = hasPendingQueue,
+            )
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun finalizeTerminalOrQueuedPreconditionLog(
+        executionId: String,
+        workflowId: String,
+        originTimestampMs: Long,
+        failedNodeId: String?,
+        mergedResult: WorkflowExecutionResult,
+        mergedSteps: List<NodeExecutionStep>,
+        postNow: Long,
+        attemptNumber: Int,
+        requeueDeadlineMs: Long?,
+        contextStore: dev.zophop.worker.PendingExecutionContextStore,
+    ): WorkflowExecutionLogEntity {
+        val entity = buildTerminalRetryLogEntity(executionId, workflowId, originTimestampMs, mergedResult, postNow)
+        if (entity.status != "QUEUED") return entity
+        val nextRetryAt =
+            if (requeueDeadlineMs != null) minOf(postNow + 10_000L, requeueDeadlineMs) else postNow + 10_000L
+        contextStore.updateRetrySchedule(
+            executionId = executionId,
+            queueDeadlineMs = requeueDeadlineMs,
+            retryAttemptCount = attemptNumber,
+            nextRetryAtMs = nextRetryAt,
+        )
+        val updatedSteps =
+            mergedSteps.map { step ->
+                if (step.isQueueWaiting || step.nodeId == failedNodeId || step.state == NodeStepState.FAILED) {
+                    step.copy(
+                        isQueueWaiting = true,
+                        queueDeadlineMs = step.queueDeadlineMs ?: requeueDeadlineMs,
+                        nextRetryAtMs = nextRetryAt,
+                    )
+                } else {
+                    step.copy(nextRetryAtMs = null)
+                }
+            }
+        return entity.copy(logs = updatedSteps.toJsonString())
+    }
+
+    private fun buildTerminalRetryLogEntity(
+        executionId: String,
+        workflowId: String,
+        originTimestampMs: Long,
+        result: WorkflowExecutionResult,
+        timestampMs: Long,
+    ): WorkflowExecutionLogEntity {
+        val stayQueued =
+            result is WorkflowExecutionResult.PreconditionFailed &&
+                result.shouldQueue &&
+                !result.isQueueTimeout
+        return WorkflowExecutionLogEntity(
+            id = executionId,
+            workflowId = workflowId,
+            status =
+                when (result) {
+                    is WorkflowExecutionResult.Success -> "SUCCESS"
+                    is WorkflowExecutionResult.PreconditionFailed ->
+                        if (stayQueued) "QUEUED" else "PRECONDITION_FAILED"
+                    is WorkflowExecutionResult.Failed -> "FAILED"
+                    is WorkflowExecutionResult.Cancelled -> "CANCELLED"
+                    is WorkflowExecutionResult.Ignored -> "IGNORED"
+                },
+            timestamp = if (stayQueued) originTimestampMs else timestampMs,
+            messageId = null,
+            logs = result.steps.toJsonString(),
+            errorReason =
+                when (result) {
+                    is WorkflowExecutionResult.Success -> null
+                    is WorkflowExecutionResult.PreconditionFailed -> result.reason
+                    is WorkflowExecutionResult.Failed -> result.reason
+                    is WorkflowExecutionResult.Cancelled -> "Manually cancelled by user"
+                    is WorkflowExecutionResult.Ignored -> result.reason
+                },
+        )
     }
 
     internal suspend fun markNodeAsRetriedInOriginalLog(
@@ -1205,10 +1491,8 @@ class MainViewModel @Inject constructor(
         try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channelId = "zophop_system_alerts"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val channel = NotificationChannel(channelId, "System & Security Alerts", NotificationManager.IMPORTANCE_HIGH)
-                nm.createNotificationChannel(channel)
-            }
+            val channel = NotificationChannel(channelId, "System & Security Alerts", NotificationManager.IMPORTANCE_HIGH)
+            nm.createNotificationChannel(channel)
 
             val appLabel =
                 dev.zophop.ui.workflows.AppListHelper
@@ -1217,11 +1501,11 @@ class MainViewModel @Inject constructor(
                 androidx.core.app.NotificationCompat
                     .Builder(context, channelId)
                     .setSmallIcon(dev.zophop.R.drawable.ic_notification)
-                    .setContentTitle("⚠️ Workflow Disabled: App Uninstalled")
-                    .setContentText("Target app '$appLabel' is uninstalled. Workflow '$workflowName' has been disabled.")
+                    .setContentTitle("Workflow paused")
+                    .setContentText("'$workflowName' was turned off because $appLabel is no longer installed.")
                     .setStyle(
                         androidx.core.app.NotificationCompat.BigTextStyle().bigText(
-                            "Target app '$appLabel' ($packageName) is not installed on this device. Workflow '$workflowName' was automatically disabled to prevent errors.",
+                            "'$workflowName' was turned off because $appLabel isn't installed on this device anymore.",
                         ),
                     ).setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
                     .setAutoCancel(true)
@@ -1237,12 +1521,6 @@ class MainViewModel @Inject constructor(
 
     suspend fun parseImportJson(jsonText: String): dev.zophop.feature.backup.ParsedBackupData =
         backupService.parseImport(jsonText)
-
-    suspend fun decryptImportData(
-        data: dev.zophop.feature.backup.ParsedBackupData,
-        password: CharSequence,
-    ): dev.zophop.feature.backup.ParsedBackupData =
-        backupService.decryptImport(data, password)
 
     suspend fun executeImport(
         data: dev.zophop.feature.backup.ParsedBackupData,
@@ -1260,7 +1538,10 @@ class MainViewModel @Inject constructor(
         val context = getApplication<Application>()
         val packageName = context.packageName
         val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
-        return flat != null && (flat.contains(packageName))
+        if (flat.isNullOrBlank()) return false
+        return flat.split(":").any { entry ->
+            ComponentName.unflattenFromString(entry.trim())?.packageName == packageName
+        }
     }
 
     private fun saveCurrentSettings() {
@@ -1290,5 +1571,9 @@ class MainViewModel @Inject constructor(
                 themePalette = current.themePalette,
             )
         settingsRepo.saveSettings(settings)
+    }
+
+    companion object {
+        private val persistentMutationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

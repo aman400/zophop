@@ -17,6 +17,7 @@ import dev.zophop.plugin.api.INodePluginService
 import dev.zophop.plugin.api.NodeCategory
 import dev.zophop.plugin.api.NodePluginManifest
 import dev.zophop.plugin.api.NodePluginModule
+import dev.zophop.plugin.api.UrlSecurityValidator
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -106,15 +107,23 @@ class GotifyNodePluginService : Service() {
     private val okHttpClient =
         OkHttpClient
             .Builder()
+            .dns(UrlSecurityValidator.createSsrfDns { true })
+            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor { true })
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .build()
 
     private val binder =
         object : INodePluginService.Stub() {
-            override fun getPluginApiVersion(): Int = 1
+            override fun getPluginApiVersion(): Int {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return 1
+            }
 
-            override fun getManifests(): List<NodePluginManifest> = GotifyPluginModule.getManifests()
+            override fun getManifests(): List<NodePluginManifest> {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return GotifyPluginModule.getManifests()
+            }
 
             override fun executeNode(
                 nodeId: String,
@@ -135,7 +144,10 @@ class GotifyNodePluginService : Service() {
                 val cleanToken = params.appToken.replace(Regex("[\\r\\n\\u0000]"), "").trim()
                 val encodedToken = java.net.URLEncoder.encode(cleanToken, Charsets.UTF_8.name())
                 val explicitSecrets = listOfNotNull(cleanToken.takeIf { it.isNotBlank() }, encodedToken.takeIf { it.isNotBlank() })
-                val targetUrl = "${params.serverUrl}/message" + (if (cleanToken.isNotBlank()) "?token=$encodedToken" else "")
+                val targetUrl = "${params.serverUrl}/message"
+                if (!UrlSecurityValidator.isValidUrl(targetUrl, allowInsecurePrivateHttp = true)) {
+                    return fail("Invalid or insecure Gotify URL")
+                }
                 val jsonBody =
                     buildJsonObject {
                         put("title", params.title)
@@ -211,8 +223,10 @@ private fun parseGotifyServiceParams(
     val config = parseConfig(configJson)
     val inputCtx = parseConfig(inputContextJson)
 
-    val credServerUrl = inputCtx.optString("cred_serverUrl", "")
-    val credAppToken = inputCtx.optString("cred_appToken", "")
+    val credServerUrl =
+        inputCtx.optString("_cred_serverUrl", "").ifBlank { inputCtx.optString("cred_serverUrl", "") }
+    val credAppToken =
+        inputCtx.optString("_cred_appToken", "").ifBlank { inputCtx.optString("cred_appToken", "") }
 
     val serverUrl =
         config

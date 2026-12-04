@@ -34,8 +34,8 @@ class SmsForwarderService : Service() {
         flags: Int,
         startId: Int,
     ): Int {
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "ZopHop Active"
-        val text = intent?.getStringExtra(EXTRA_TEXT) ?: "Monitoring incoming SMS and forwarding OTPs"
+        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "ZopHop is running"
+        val text = intent?.getStringExtra(EXTRA_TEXT) ?: "Ready and listening for incoming messages"
         val notification = createNotification(title, text)
 
         return try {
@@ -58,11 +58,6 @@ class SmsForwarderService : Service() {
             stopSelf(startId)
             START_NOT_STICKY
         }
-    }
-
-    override fun onDestroy() {
-        connectivityMonitor.unregister()
-        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -169,8 +164,8 @@ class SmsForwarderService : Service() {
         fun resetToDefaultStatus(context: Context) {
             updateNotificationStatus(
                 context,
-                "ZopHop Active",
-                "Monitoring incoming SMS and forwarding OTPs",
+                "ZopHop is running",
+                "Ready and listening for incoming messages",
             )
         }
 

@@ -60,11 +60,11 @@ class EncryptedSettingsRepository(
 
         return AppSettings(
             nodes = nodes,
-            allowlist = prefs.getString(KEY_ALLOWLIST, ".*") ?: ".*",
-            keywordRegex = prefs.getString(KEY_KEYWORD_REGEX, ".*") ?: ".*",
-            senderRegex = prefs.getString(KEY_SENDER_REGEX, ".*") ?: ".*",
-            bodyParseRegex = prefs.getString(KEY_BODY_PARSE_REGEX, "\\b\\d{4,8}\\b") ?: "\\b\\d{4,8}\\b",
-            customMessageTemplate = prefs.getString(KEY_CUSTOM_MESSAGE_TEMPLATE, "\${body}") ?: "\${body}",
+            allowlist = decryptPreferenceString(KEY_ALLOWLIST, ".*"),
+            keywordRegex = decryptPreferenceString(KEY_KEYWORD_REGEX, ".*"),
+            senderRegex = decryptPreferenceString(KEY_SENDER_REGEX, ".*"),
+            bodyParseRegex = decryptPreferenceString(KEY_BODY_PARSE_REGEX, "\\b\\d{4,8}\\b"),
+            customMessageTemplate = decryptPreferenceString(KEY_CUSTOM_MESSAGE_TEMPLATE, "\${body}"),
             expiryMinutes = prefs.getInt(KEY_EXPIRY_MINUTES, 10),
             maxRetries = prefs.getInt(KEY_MAX_RETRIES, 5),
             isEnabled = prefs.getBoolean(KEY_IS_ENABLED, false),
@@ -87,6 +87,19 @@ class EncryptedSettingsRepository(
         key: String,
         default: String,
     ): String = prefs.getString(key, default)?.takeIf { it.isNotBlank() } ?: default
+
+    private fun encryptPreferenceValue(value: String): String =
+        if (value.isBlank()) value else DatabaseEncryption.encrypt(value)
+
+    private fun decryptPreferenceString(
+        key: String,
+        default: String,
+    ): String {
+        val stored = prefs.getString(key, null) ?: return default
+        if (!DatabaseEncryption.isEncrypted(stored)) return stored
+        val decrypted = DatabaseEncryption.decrypt(stored)
+        return if (decrypted.isEmpty() && stored.isNotEmpty()) default else decrypted
+    }
 
     private fun resolveLegacyMigratedNodes(): List<DeliveryNode> {
         val legacyType = prefs.getString(KEY_SERVER_TYPE, ServerType.NTFY) ?: ServerType.NTFY
@@ -131,11 +144,11 @@ class EncryptedSettingsRepository(
             if (serializedNodes.isBlank()) "" else DatabaseEncryption.encrypt(serializedNodes)
         prefs.edit {
             putString(KEY_DELIVERY_NODES, encryptedNodes)
-            putString(KEY_ALLOWLIST, settings.allowlist)
-            putString(KEY_KEYWORD_REGEX, settings.keywordRegex)
-            putString(KEY_SENDER_REGEX, settings.senderRegex)
-            putString(KEY_BODY_PARSE_REGEX, settings.bodyParseRegex)
-            putString(KEY_CUSTOM_MESSAGE_TEMPLATE, settings.customMessageTemplate)
+            putString(KEY_ALLOWLIST, encryptPreferenceValue(settings.allowlist))
+            putString(KEY_KEYWORD_REGEX, encryptPreferenceValue(settings.keywordRegex))
+            putString(KEY_SENDER_REGEX, encryptPreferenceValue(settings.senderRegex))
+            putString(KEY_BODY_PARSE_REGEX, encryptPreferenceValue(settings.bodyParseRegex))
+            putString(KEY_CUSTOM_MESSAGE_TEMPLATE, encryptPreferenceValue(settings.customMessageTemplate))
             putInt(KEY_EXPIRY_MINUTES, settings.expiryMinutes)
             putInt(KEY_MAX_RETRIES, settings.maxRetries)
             putBoolean(KEY_IS_ENABLED, settings.isEnabled)

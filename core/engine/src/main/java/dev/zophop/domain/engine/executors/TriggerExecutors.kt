@@ -3,6 +3,7 @@ package dev.zophop.domain.engine.executors
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -15,10 +16,13 @@ import dev.zophop.domain.model.optInt
 import dev.zophop.domain.model.optJsonArray
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
+import dev.zophop.plugin.api.BoundedCharSequence
 import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.plugin.api.ExecutionLogFormatter
 import dev.zophop.plugin.api.NodeExecutionResult
 import dev.zophop.plugin.api.NodeExecutor
+import dev.zophop.plugin.api.RegexSafety
+import dev.zophop.plugin.api.RegexTimeoutException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -115,7 +119,12 @@ class NotificationTriggerExecutor : NodeExecutor {
             appContext.contentResolver,
             "enabled_notification_listeners",
         )
-        val hasPermission = flat != null && flat.contains(pkg)
+        val hasPermission =
+            flat
+                ?.split(":")
+                ?.any { entry ->
+                    ComponentName.unflattenFromString(entry.trim())?.packageName == pkg
+                } == true
         return if (!hasPermission) "Missing Notification Listener Service permission (Notification Access)" else null
     }
 
@@ -126,8 +135,9 @@ class NotificationTriggerExecutor : NodeExecutor {
         return filters.any { filter ->
             try {
                 val normalized = STANDALONE_WILDCARD_REGEX.replace(filter, ".*")
-                Pattern.compile(normalized, Pattern.CASE_INSENSITIVE).matcher(packageName).find()
-            } catch (_: PatternSyntaxException) {
+                val regex = RegexSafety.safeCompile(normalized, setOf(RegexOption.IGNORE_CASE))
+                RegexSafety.safeContainsMatchIn(regex, packageName)
+            } catch (_: IllegalArgumentException) {
                 false
             }
         }
@@ -140,8 +150,13 @@ class NotificationTriggerExecutor : NodeExecutor {
     private fun checkTextRegex(textRegex: String, content: String): Boolean {
         if (textRegex.isBlank() || textRegex == ".*") return true
         return try {
-            Pattern.compile(textRegex, Pattern.CASE_INSENSITIVE or Pattern.DOTALL).matcher(content).find()
-        } catch (_: PatternSyntaxException) {
+            val regex =
+                RegexSafety.safeCompile(
+                    textRegex,
+                    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+                )
+            RegexSafety.safeContainsMatchIn(regex, content)
+        } catch (_: IllegalArgumentException) {
             false
         }
     }
@@ -178,6 +193,10 @@ class RegexParserExecutor : NodeExecutor {
                 findAllMatches(regexStr, inputText)
             } catch (_: PatternSyntaxException) {
                 null
+            } catch (_: IllegalArgumentException) {
+                null
+            } catch (_: RegexTimeoutException) {
+                null
             }
         } else {
             null
@@ -206,9 +225,18 @@ class RegexParserExecutor : NodeExecutor {
     }
 
     private fun findAllMatches(regexStr: String, inputText: String): List<MatchRecord> {
+        val patternError = RegexSafety.validatePattern(regexStr)
+        if (patternError != null) {
+            throw IllegalArgumentException(patternError)
+        }
         val flags = Pattern.CASE_INSENSITIVE or Pattern.DOTALL or Pattern.MULTILINE
         val pattern = Pattern.compile(regexStr, flags)
-        val matcher = pattern.matcher(inputText)
+        val boundedInput =
+            BoundedCharSequence(
+                inputText.take(RegexSafety.MAX_INPUT_LENGTH),
+                RegexSafety.DEFAULT_MAX_OPERATIONS,
+            )
+        val matcher = pattern.matcher(boundedInput)
 
         val namedGroupRegex = Regex("""[(][?][<]([a-zA-Z][a-zA-Z0-9_]*)[>]""")
         val declaredGroupNames = namedGroupRegex.findAll(regexStr).map { it.groupValues[1] }.toList()

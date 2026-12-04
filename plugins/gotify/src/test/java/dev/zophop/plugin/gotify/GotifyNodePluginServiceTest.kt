@@ -57,12 +57,14 @@ class GotifyNodePluginServiceTest {
     fun testGotifyActionExecutor_sanitizesCrlfTokenAndRedactsTokenFromDetailedLog() =
         runTest {
             var capturedKeyHeader: String? = null
+            var capturedQueryToken: String? = "unexpected"
             val client =
                 OkHttpClient
                     .Builder()
                     .addInterceptor { chain ->
                         val req = chain.request()
                         capturedKeyHeader = req.header("X-Gotify-Key")
+                        capturedQueryToken = req.url.queryParameter("token")
                         Response
                             .Builder()
                             .request(req)
@@ -84,9 +86,43 @@ class GotifyNodePluginServiceTest {
             val result = executor.execute(node, ExecutionContext(), null)
             assertTrue(result is NodeExecutionResult.Success)
             assertEquals("secret_tok_999", capturedKeyHeader)
+            assertEquals("Gotify appToken must never be placed in URL query string", null, capturedQueryToken)
             val detailedLog = (result as NodeExecutionResult.Success).logMessage
             assertFalse("Gotify logMessage must NOT expose raw appToken", detailedLog.contains("secret_tok_999"))
         }
+
+    @Test
+    fun testGotifyPluginService_rejectsUnauthorizedCallingUid() {
+        val service = Robolectric.buildService(GotifyNodePluginService::class.java).create().get()
+        val binder = service.onBind(null) as dev.zophop.plugin.api.INodePluginService
+        val spm = org.robolectric.Shadows.shadowOf(service.packageManager)
+        val myUid = android.os.Process.myUid()
+        val myPkg =
+            android.content.pm.PackageInfo().apply {
+                packageName = service.packageName
+                @Suppress("DEPRECATION")
+                signatures = arrayOf(android.content.pm.Signature(byteArrayOf(1, 2, 3, 4)))
+            }
+        val evilPkg =
+            android.content.pm.PackageInfo().apply {
+                packageName = "com.untrusted.caller"
+                @Suppress("DEPRECATION")
+                signatures = arrayOf(android.content.pm.Signature(byteArrayOf(9, 8, 7, 6)))
+            }
+        spm.installPackage(myPkg)
+        spm.installPackage(evilPkg)
+        spm.setPackagesForUid(myUid, service.packageName)
+        spm.setPackagesForUid(99999, "com.untrusted.caller")
+        org.robolectric.shadows.ShadowBinder.setCallingUid(99999)
+        try {
+            val resultJson = binder.executeNode("node_unauth", "{}", "{}")
+            val json = parseJsonObjectSafe(resultJson)
+            assertEquals(false, json.optBoolean("isSuccess"))
+            assertTrue(json.optString("errorReason").contains("Unauthorized"))
+        } finally {
+            org.robolectric.shadows.ShadowBinder.reset()
+        }
+    }
 
     @Test
     fun testGotifyActionExecutor_redactsEncodedTokenFromIoException() =

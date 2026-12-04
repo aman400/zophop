@@ -4,8 +4,10 @@ import android.Manifest
 import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.Process
 import android.telecom.TelecomManager
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
@@ -14,11 +16,10 @@ import dev.zophop.plugin.api.INodePluginService
 import dev.zophop.plugin.api.NodeCategory
 import dev.zophop.plugin.api.NodePluginManifest
 import dev.zophop.plugin.api.NodePluginModule
+import dev.zophop.plugin.api.RegexSafety
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.util.regex.Pattern
-import java.util.regex.PatternSyntaxException
 
 object CallPluginModule : NodePluginModule {
     override val moduleId: String = "call-plugin-module"
@@ -69,15 +70,24 @@ object CallPluginModule : NodePluginModule {
 class CallNodePluginService : Service() {
     private val binder =
         object : INodePluginService.Stub() {
-            override fun getPluginApiVersion(): Int = 1
+            override fun getPluginApiVersion(): Int {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return 1
+            }
 
-            override fun getManifests(): List<NodePluginManifest> = CallPluginModule.getManifests()
+            override fun getManifests(): List<NodePluginManifest> {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return CallPluginModule.getManifests()
+            }
 
             override fun executeNode(
                 nodeId: String,
                 configJson: String,
                 inputContextJson: String,
             ): String {
+                if (!isTrustedCaller()) {
+                    return failService("Unauthorized caller")
+                }
                 val config = parseJsonConfig(configJson)
                 val inputCtx = parseJsonConfig(inputContextJson)
 
@@ -218,6 +228,13 @@ class CallNodePluginService : Service() {
                 }.toString()
         }
 
+    private fun isTrustedCaller(): Boolean {
+        val callingUid = Binder.getCallingUid()
+        val myUid = Process.myUid()
+        if (callingUid == myUid) return true
+        return packageManager.checkSignatures(myUid, callingUid) == PackageManager.SIGNATURE_MATCH
+    }
+
     override fun onBind(intent: Intent?): IBinder = binder
 }
 
@@ -228,7 +245,8 @@ private fun matchesCallerRegex(
     callerNumber: String,
 ): Boolean =
     try {
-        Pattern.compile(callerRegex, Pattern.CASE_INSENSITIVE).matcher(callerNumber).find()
-    } catch (_: PatternSyntaxException) {
+        val regex = RegexSafety.safeCompile(callerRegex, setOf(RegexOption.IGNORE_CASE))
+        RegexSafety.safeContainsMatchIn(regex, callerNumber)
+    } catch (_: IllegalArgumentException) {
         false
     }

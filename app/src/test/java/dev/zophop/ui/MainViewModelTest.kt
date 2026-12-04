@@ -757,4 +757,349 @@ class MainViewModelTest {
             assertTrue(latestSteps.none { it.state == NodeStepState.EXECUTING || it.state == NodeStepState.PENDING })
             assertTrue(latestSteps.any { it.state == NodeStepState.FAILED && it.errorReason == "Cancelled" })
         }
+
+    @Test
+    fun testRetryQueuedWorkflow_cancelsRunningJobPreservesContextAndRequeuesBeforeDeadline() =
+        runTest {
+            val closedPort = java.net.ServerSocket(0).use { it.localPort }
+            val wf =
+                Workflow(
+                    id = "WFQRETRY",
+                    name = "Queued Retry VM Flow",
+                    isEnabled = true,
+                    nodes =
+                        listOf(
+                            WorkflowNode(id = "trig_1", name = "SMS Trigger", type = NodeType.SMS_TRIGGER),
+                            WorkflowNode(
+                                id = "act_1",
+                                name = "HTTP Action",
+                                type = NodeType.HTTP_ACTION,
+                                configJson = """{"url":"https://127.0.0.1:$closedPort/hook","method":"POST","body":"{{body}}"}""",
+                            ),
+                        ),
+                    connections = listOf(dev.zophop.domain.model.WorkflowConnection("trig_1", "act_1")),
+                )
+            viewModel.saveWorkflow(wf)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            val futureDeadlineMs = System.currentTimeMillis() + 5 * 60_000L
+            val originalLogId = "OLDQ0001"
+            val queuedSteps =
+                listOf(
+                    NodeExecutionStep("trig_1", "SMS Trigger", NodeType.SMS_TRIGGER, NodeStepState.SUCCESS),
+                    NodeExecutionStep(
+                        "act_1",
+                        "HTTP Action",
+                        NodeType.HTTP_ACTION,
+                        NodeStepState.FAILED,
+                        errorReason = "Connection refused",
+                        isQueueWaiting = true,
+                        queueDeadlineMs = futureDeadlineMs,
+                    ),
+                )
+            val queuedLog =
+                WorkflowExecutionLogEntity(
+                    id = originalLogId,
+                    workflowId = wf.id,
+                    status = "QUEUED",
+                    timestamp = System.currentTimeMillis() - 10_000L,
+                    logs = queuedSteps.toJsonString(),
+                    errorReason = "Connection refused",
+                )
+            viewModel.workflowRepository.saveExecutionLog(queuedLog)
+
+            val contextStore = dev.zophop.worker.PendingExecutionContextStore(application)
+            contextStore.saveContext(
+                executionId = originalLogId,
+                workflowId = wf.id,
+                context =
+                    dev.zophop.plugin.api.ExecutionContext(
+                        mapOf("sender" to "HDFCBK", "body" to "OTP 777888"),
+                    ),
+                queueDeadlineMs = futureDeadlineMs,
+            )
+
+            val priorRunningJob = kotlinx.coroutines.Job()
+            dev.zophop.domain.engine.ExecutionJobRegistry.registerJob(wf.id, priorRunningJob)
+
+            viewModel.retryQueuedWorkflow(queuedLog)
+
+            var updatedLog: WorkflowExecutionLogEntity? = null
+            var attempts = 0
+            while (attempts < 80) {
+                updatedLog = viewModel.workflowRepository.getExecutionLogById(originalLogId)
+                if (updatedLog?.status == "QUEUED" && updatedLog.errorReason?.contains("Retry #1 failed") == true) break
+                Thread.sleep(50)
+                testDispatcher.scheduler.advanceUntilIdle()
+                attempts++
+            }
+
+            assertTrue("Expected prior running job to be cancelled", priorRunningJob.isCancelled)
+            assertNotNull(updatedLog)
+            assertEquals(originalLogId, updatedLog?.id)
+            assertEquals("QUEUED", updatedLog?.status)
+            val newSteps = updatedLog?.logs?.toNodeExecutionSteps().orEmpty()
+            val actionStep = newSteps.firstOrNull { it.nodeId == "act_1" }
+            assertTrue(actionStep?.isQueueWaiting == true)
+            assertEquals(futureDeadlineMs, actionStep?.queueDeadlineMs)
+
+            val savedRecord = contextStore.getRecord(originalLogId)
+            assertNotNull(savedRecord)
+            assertEquals("HDFCBK", savedRecord?.variables?.get("sender"))
+            assertEquals("OTP 777888", savedRecord?.variables?.get("body"))
+
+            contextStore.remove(originalLogId)
+        }
+
+    @Test
+    fun testRetryWorkflowFromFailedNode_restoresRealTriggerContextInsteadOfTestData() =
+        runTest {
+            val server = java.net.ServerSocket(0)
+            val port = server.localPort
+            val capturedRequest = java.util.concurrent.atomic.AtomicReference("")
+            val serverThread =
+                Thread {
+                    try {
+                        server.accept().use { socket ->
+                            val input = socket.getInputStream().bufferedReader()
+                            var contentLength = 0
+                            while (true) {
+                                val line = input.readLine() ?: break
+                                if (line.isEmpty()) break
+                                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                    contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                                }
+                            }
+                            val bodyChars = CharArray(contentLength)
+                            var read = 0
+                            while (read < contentLength) {
+                                val count = input.read(bodyChars, read, contentLength - read)
+                                if (count <= 0) break
+                                read += count
+                            }
+                            capturedRequest.set(String(bodyChars, 0, read))
+                            val response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK"
+                            socket.getOutputStream().write(response.toByteArray())
+                            socket.getOutputStream().flush()
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        runCatching { server.close() }
+                    }
+                }
+            serverThread.start()
+
+            val wf =
+                Workflow(
+                    id = "WFFAILCTX",
+                    name = "Failed Node Manual Retry Flow",
+                    isEnabled = true,
+                    nodes =
+                        listOf(
+                            WorkflowNode(id = "trig_1", name = "SMS Trigger", type = NodeType.SMS_TRIGGER),
+                            WorkflowNode(
+                                id = "act_1",
+                                name = "HTTP Action",
+                                type = NodeType.HTTP_ACTION,
+                                configJson = """{"url":"http://127.0.0.1:$port/hook","method":"POST","bodyTemplate":"{sender}:{body}"}""",
+                            ),
+                        ),
+                    connections = listOf(dev.zophop.domain.model.WorkflowConnection("trig_1", "act_1")),
+                )
+            viewModel.saveWorkflow(wf)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            val failedLogId = "FAILCTX1"
+            val failedSteps =
+                listOf(
+                    NodeExecutionStep("trig_1", "SMS Trigger", NodeType.SMS_TRIGGER, NodeStepState.SUCCESS),
+                    NodeExecutionStep(
+                        "act_1",
+                        "HTTP Action",
+                        NodeType.HTTP_ACTION,
+                        NodeStepState.FAILED,
+                        errorReason = "HTTP 503",
+                    ),
+                )
+            viewModel.workflowRepository.saveExecutionLog(
+                WorkflowExecutionLogEntity(
+                    id = failedLogId,
+                    workflowId = wf.id,
+                    status = "FAILED",
+                    timestamp = System.currentTimeMillis() - 30_000L,
+                    logs = failedSteps.toJsonString(),
+                    errorReason = "HTTP 503",
+                ),
+            )
+
+            val contextStore = dev.zophop.worker.PendingExecutionContextStore(application)
+            contextStore.saveContext(
+                executionId = failedLogId,
+                workflowId = wf.id,
+                context =
+                    dev.zophop.plugin.api.ExecutionContext(
+                        mapOf("sender" to "AXISBK", "body" to "Real Txn Alert 5511"),
+                    ),
+            )
+
+            var retryResult: dev.zophop.domain.engine.WorkflowExecutionResult? = null
+            val job =
+                viewModel.retryWorkflowFromFailedNode(
+                    workflow = wf,
+                    failedNodeId = "act_1",
+                    originalLogId = failedLogId,
+                    onProgressUpdate = {},
+                    onResult = { retryResult = it },
+                )
+            job.join()
+            testDispatcher.scheduler.advanceUntilIdle()
+            serverThread.join(2000L)
+
+            assertTrue(retryResult is dev.zophop.domain.engine.WorkflowExecutionResult.Success)
+            assertEquals("AXISBK:Real Txn Alert 5511", capturedRequest.get())
+            assertFalse(capturedRequest.get().contains("849201"))
+            assertFalse(capturedRequest.get().contains("+15551234567"))
+
+            // Successful retry wipes newExecutionId's context, while deleteExecutionLog wipes failedLogId's context
+            val originalUpdated = viewModel.workflowRepository.getExecutionLogById(failedLogId)
+            val newExecId = originalUpdated?.logs?.toNodeExecutionSteps()?.find { it.nodeId == "act_1" }?.retriedInExecutionId
+            assertNotNull(newExecId)
+            assertNull(contextStore.getRecord(newExecId!!))
+
+            viewModel.deleteExecutionLog(failedLogId)
+            var attempts = 0
+            while (attempts < 40 && viewModel.workflowRepository.getExecutionLogById(failedLogId) != null) {
+                Thread.sleep(50)
+                testDispatcher.scheduler.advanceUntilIdle()
+                attempts++
+            }
+            assertNull(contextStore.getRecord(failedLogId))
+        }
+
+    @Test
+    fun testRetryWorkflowFromFailedNode_survivesViewModelClearAndCompletesInRoom() =
+        runTest {
+            val server = java.net.ServerSocket(0)
+            val port = server.localPort
+            val requestReceived = java.util.concurrent.atomic.AtomicBoolean(false)
+            val serverGate = java.util.concurrent.CountDownLatch(1)
+            val serverThread =
+                Thread {
+                    try {
+                        server.accept().use { socket ->
+                            requestReceived.set(true)
+                            serverGate.await()
+                            val response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK"
+                            socket.getOutputStream().write(response.toByteArray())
+                            socket.getOutputStream().flush()
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        runCatching { server.close() }
+                    }
+                }
+            serverThread.start()
+
+            val store = androidx.lifecycle.ViewModelStore()
+            val transientVm =
+                androidx.lifecycle.ViewModelProvider(
+                    store,
+                    androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(application),
+                )[MainViewModel::class.java]
+
+            val wf =
+                Workflow(
+                    id = "WFSURVIVE1",
+                    name = "Survive Clear Flow",
+                    isEnabled = true,
+                    nodes =
+                        listOf(
+                            WorkflowNode(id = "trig_1", name = "SMS Trigger", type = NodeType.SMS_TRIGGER),
+                            WorkflowNode(
+                                id = "act_1",
+                                name = "HTTP Action",
+                                type = NodeType.HTTP_ACTION,
+                                configJson = """{"url":"http://127.0.0.1:$port/hook","method":"POST"}""",
+                            ),
+                        ),
+                    connections = listOf(dev.zophop.domain.model.WorkflowConnection("trig_1", "act_1")),
+                )
+            transientVm.saveWorkflow(wf)
+            var wfSavedAttempts = 0
+            while (wfSavedAttempts < 40 && transientVm.workflowRepository.getWorkflowById(wf.id) == null) {
+                Thread.sleep(25)
+                wfSavedAttempts++
+            }
+
+            val job =
+                transientVm.retryWorkflowFromFailedNode(
+                    workflow = wf,
+                    failedNodeId = "act_1",
+                    originalLogId = null,
+                    onProgressUpdate = {},
+                    onResult = {},
+                )
+
+            // Wait until the HTTP call has actually started on the background server,
+            // then close/clear the ViewModel (simulating the user closing the app).
+            var connectWait = 0
+            while (!requestReceived.get() && connectWait < 80) {
+                Thread.sleep(25)
+                connectWait++
+            }
+            assertTrue("Expected retry HTTP request to start before clearing ViewModel", requestReceived.get())
+            store.clear()
+
+            // Allow the HTTP response to finish after ViewModel.onCleared()
+            serverGate.countDown()
+            job.join()
+            serverThread.join(2000L)
+
+            val logs = transientVm.workflowRepository.getLogsForWorkflowFlow(wf.id).first()
+            assertTrue("Expected execution log to persist", logs.isNotEmpty())
+            assertEquals(
+                "Execution must NOT be cancelled when ViewModel closes",
+                "SUCCESS",
+                logs.first().status,
+            )
+        }
+
+    @Test
+    fun testNavigateToExecutingWorkflow_opensQueueTabWhenQueuedLogExists() =
+        runTest {
+            val wf =
+                Workflow(
+                    id = "WFQTAB01",
+                    name = "Queue Tab Flow",
+                    isEnabled = true,
+                    nodes = listOf(WorkflowNode(id = "trig_1", name = "SMS Trigger", type = NodeType.SMS_TRIGGER)),
+                )
+            viewModel.saveWorkflow(wf)
+            var wfWait = 0
+            while (wfWait < 40 && viewModel.workflowRepository.getWorkflowById(wf.id) == null) {
+                Thread.sleep(25)
+                wfWait++
+            }
+            viewModel.workflowRepository.saveExecutionLog(
+                WorkflowExecutionLogEntity(
+                    id = "QTABLOG1",
+                    workflowId = wf.id,
+                    status = "QUEUED",
+                    timestamp = System.currentTimeMillis(),
+                    logs = "[]",
+                    errorReason = "Waiting for retry",
+                ),
+            )
+
+            viewModel.navigateToExecutingWorkflow(wf.id)
+            var uiAttempts = 0
+            while (uiAttempts < 40 && viewModel.uiState.value.selectedWorkflowForLogs?.id != wf.id) {
+                Thread.sleep(25)
+                testDispatcher.scheduler.advanceUntilIdle()
+                uiAttempts++
+            }
+
+            assertEquals(wf.id, viewModel.uiState.value.selectedWorkflowForLogs?.id)
+            assertEquals(1, viewModel.uiState.value.selectedWorkflowLogsInitialTab)
+        }
 }

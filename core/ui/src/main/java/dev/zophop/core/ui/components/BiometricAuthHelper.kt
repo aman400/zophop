@@ -29,15 +29,6 @@ object BiometricAuthHelper {
                     canAuthenticateResult == BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE
             )
 
-    fun canBypassWhenNoLockEnrolled(context: Context): Boolean {
-        val keyguardManager = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-        val canAuthenticate = BiometricManager.from(context).canAuthenticate(allowedAuthenticators())
-        return canBypassWhenNoLockEnrolled(
-            isDeviceSecure = keyguardManager?.isDeviceSecure,
-            canAuthenticateResult = canAuthenticate,
-        )
-    }
-
     tailrec fun findFragmentActivity(context: Context?): FragmentActivity? =
         when (context) {
             is FragmentActivity -> context

@@ -105,7 +105,7 @@ class NtfyDeliveryClientTest {
                 )
 
             assertTrue(result.isSuccess)
-            assertEquals("https://gotify.example.com/message?token=gotify-app-token", capturedUrl)
+            assertEquals("https://gotify.example.com/message", capturedUrl)
             assertEquals("gotify-app-token", capturedGotifyHeader)
 
             assertTrue(capturedBody.contains("\"title\":\"HDFCBK\""))
@@ -280,7 +280,7 @@ class NtfyDeliveryClientTest {
                 )
 
             assertTrue(result.isSuccess)
-            assertEquals("https://gotify.example.com/message?token=tok%26admin%3D1", capturedUrl)
+            assertEquals("https://gotify.example.com/message", capturedUrl)
             assertEquals("tok&admin=1", capturedHeader)
         }
 }

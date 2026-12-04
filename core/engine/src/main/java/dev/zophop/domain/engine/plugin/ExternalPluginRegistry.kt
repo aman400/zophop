@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.os.BadParcelableException
 import android.os.IBinder
 import android.os.RemoteException
@@ -15,6 +16,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 data class ExternalPluginServiceInfo(
@@ -46,9 +48,9 @@ open class ExternalPluginRegistry(
         }
     }
 
-    private val discoveredPlugins = ConcurrentHashMap<String, ExternalPluginServiceInfo>()
+    internal var signatureVerifier: (Context, String) -> Boolean = ::hasMatchingSignature
 
-    open fun getDiscoveredPlugins(): List<ExternalPluginServiceInfo> = discoveredPlugins.values.toList()
+    private val discoveredPlugins = ConcurrentHashMap<String, ExternalPluginServiceInfo>()
 
     open fun getPluginByTypeId(typeId: String): ExternalPluginServiceInfo? {
         val plugin =
@@ -83,7 +85,11 @@ open class ExternalPluginRegistry(
 
             val newMap = ConcurrentHashMap<String, ExternalPluginServiceInfo>()
             val validServices = resolveInfos.mapNotNull { it.serviceInfo }
-                .filter { it.packageName != ctx.packageName && !disabledPackages.contains(it.packageName) }
+                .filter {
+                    it.packageName != ctx.packageName &&
+                        !disabledPackages.contains(it.packageName) &&
+                        signatureVerifier(ctx, it.packageName)
+                }
 
             for (serviceInfo in validServices) {
                 val componentName = ComponentName(serviceInfo.packageName, serviceInfo.name)
@@ -103,78 +109,110 @@ open class ExternalPluginRegistry(
             discoveredPlugins.values.toList()
         }
 
+    @Suppress("DEPRECATION")
+    private fun hasMatchingSignature(
+        ctx: Context,
+        packageName: String,
+    ): Boolean =
+        try {
+            ctx.packageManager.checkSignatures(ctx.packageName, packageName) == PackageManager.SIGNATURE_MATCH
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+
     private suspend fun queryPluginServiceList(
         ctx: Context,
         intent: Intent,
         packageName: String,
         className: String,
-    ): List<ExternalPluginServiceInfo> =
+    ): List<ExternalPluginServiceInfo> {
+        val (service, connection) = bindForBinder(ctx, intent) ?: return emptyList()
+        return try {
+            val binder = INodePluginService.Stub.asInterface(service)
+            val apiVersion = binder.pluginApiVersion
+            val manifests = binder.manifests ?: emptyList()
+            manifests.map { manifest ->
+                ExternalPluginServiceInfo(packageName, className, manifest, apiVersion)
+            }
+        } catch (e: RemoteException) {
+            Log.w(TAG, "RemoteException querying plugin '$packageName': ${e.message}")
+            emptyList()
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException querying plugin '$packageName': ${e.message}")
+            emptyList()
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "IllegalStateException querying plugin '$packageName': ${e.message}")
+            emptyList()
+        } catch (e: BadParcelableException) {
+            Log.w(
+                TAG,
+                "Skipping incompatible external plugin '$packageName': BadParcelable (${e.message})",
+            )
+            emptyList()
+        } catch (ignored: RuntimeException) {
+            Log.w(
+                TAG,
+                "Skipping incompatible external plugin '$packageName': " +
+                    "${ignored.javaClass.simpleName} (${ignored.message})",
+            )
+            emptyList()
+        } finally {
+            safeUnbind(ctx, connection)
+        }
+    }
+
+    private suspend fun bindForBinder(
+        ctx: Context,
+        intent: Intent,
+    ): Pair<IBinder, ServiceConnection>? =
         suspendCancellableCoroutine { continuation ->
-            var isBound = false
-            val connection =
+            val resumed = AtomicBoolean(false)
+            lateinit var connection: ServiceConnection
+            connection =
                 object : ServiceConnection {
                     override fun onServiceConnected(
                         name: ComponentName?,
                         service: IBinder?,
                     ) {
-                        try {
-                            val binder = INodePluginService.Stub.asInterface(service)
-                            val apiVersion = binder.pluginApiVersion
-                            val manifests = binder.manifests ?: emptyList()
-
-                            val infoList =
-                                manifests.map { manifest ->
-                                    ExternalPluginServiceInfo(packageName, className, manifest, apiVersion)
-                                }
-                            if (continuation.isActive) continuation.resume(infoList)
-                        } catch (e: RemoteException) {
-                            Log.w(TAG, "RemoteException querying plugin '$packageName': ${e.message}")
-                            if (continuation.isActive) continuation.resume(emptyList())
-                        } catch (e: SecurityException) {
-                            Log.w(TAG, "SecurityException querying plugin '$packageName': ${e.message}")
-                            if (continuation.isActive) continuation.resume(emptyList())
-                        } catch (e: IllegalStateException) {
-                            Log.w(TAG, "IllegalStateException querying plugin '$packageName': ${e.message}")
-                            if (continuation.isActive) continuation.resume(emptyList())
-                        } catch (e: BadParcelableException) {
-                            Log.w(
-                                TAG,
-                                "Skipping incompatible external plugin '$packageName': BadParcelable (${e.message})",
-                            )
-                            if (continuation.isActive) continuation.resume(emptyList())
-                        } catch (ignored: RuntimeException) {
-                            Log.w(
-                                TAG,
-                                "Skipping incompatible external plugin '$packageName': " +
-                                    "${ignored.javaClass.simpleName} (${ignored.message})",
-                            )
-                            if (continuation.isActive) continuation.resume(emptyList())
-                        } finally {
-                            try {
-                                ctx.unbindService(this)
-                                isBound = false
-                            } catch (_: IllegalArgumentException) {
+                        if (resumed.compareAndSet(false, true) && continuation.isActive) {
+                            if (service != null) {
+                                continuation.resume(service to this)
+                            } else {
+                                safeUnbind(ctx, this)
+                                continuation.resume(null)
                             }
                         }
                     }
 
                     override fun onServiceDisconnected(name: ComponentName?) {
-                        if (continuation.isActive) continuation.resume(emptyList())
+                        if (resumed.compareAndSet(false, true) && continuation.isActive) {
+                            continuation.resume(null)
+                        }
+                    }
+
+                    override fun onBindingDied(name: ComponentName?) {
+                        if (resumed.compareAndSet(false, true) && continuation.isActive) {
+                            continuation.resume(null)
+                        }
+                    }
+
+                    override fun onNullBinding(name: ComponentName?) {
+                        if (resumed.compareAndSet(false, true) && continuation.isActive) {
+                            safeUnbind(ctx, this)
+                            continuation.resume(null)
+                        }
                     }
                 }
 
             continuation.invokeOnCancellation {
-                if (isBound) {
-                    try {
-                        ctx.unbindService(connection)
-                        isBound = false
-                    } catch (_: IllegalArgumentException) {
-                    } catch (_: IllegalStateException) {
-                    }
+                if (resumed.compareAndSet(false, true)) {
+                    safeUnbind(ctx, connection)
                 }
             }
 
-            isBound =
+            val isBound =
                 try {
                     ctx.bindService(intent, connection, Context.BIND_AUTO_CREATE)
                 } catch (_: SecurityException) {
@@ -185,8 +223,19 @@ open class ExternalPluginRegistry(
                     false
                 }
 
-            if (!isBound && continuation.isActive) {
-                continuation.resume(emptyList())
+            if (!isBound && resumed.compareAndSet(false, true) && continuation.isActive) {
+                continuation.resume(null)
             }
         }
+
+    private fun safeUnbind(
+        ctx: Context,
+        connection: ServiceConnection,
+    ) {
+        try {
+            ctx.unbindService(connection)
+        } catch (_: IllegalArgumentException) {
+        } catch (_: IllegalStateException) {
+        }
+    }
 }

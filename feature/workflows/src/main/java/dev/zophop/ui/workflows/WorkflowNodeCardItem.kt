@@ -502,7 +502,7 @@ private fun WorkflowNodePreconditionsBadges(
 ) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         preconditions.forEach { prec ->
             val hasMissingPlugin =
@@ -564,6 +564,8 @@ private fun WorkflowNodePreconditionsBadges(
                     fontSize = 9.sp,
                     fontWeight = if (hasMissingPlugin) FontWeight.Bold else FontWeight.Normal,
                     color = badgeFg,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

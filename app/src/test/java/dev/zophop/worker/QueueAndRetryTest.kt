@@ -55,14 +55,15 @@ class FakeMessageDao : MessageDao {
     }
 
     override suspend fun purgeOldEvents(keepCount: Int) {
-        if (messages.size > keepCount) {
+        val nonQueued = messages.values.filter { it.status != MessageStatus.QUEUED }
+        if (nonQueued.size > keepCount) {
             val toKeep =
-                messages.values
+                nonQueued
                     .sortedByDescending { it.receivedAt }
                     .take(keepCount)
                     .map { it.id }
                     .toSet()
-            val toRemove = messages.keys.filter { it !in toKeep }
+            val toRemove = nonQueued.filter { it.id !in toKeep }.map { it.id }
             toRemove.forEach { messages.remove(it) }
         }
     }
@@ -235,7 +236,7 @@ class QueueAndRetryTest {
                 MessageEntity(
                     id = "msg-fail",
                     sender = "AXISBK",
-                    body = null,
+                    body = "Your OTP is 654321",
                     receivedAt = System.currentTimeMillis(),
                     status = MessageStatus.FAILED,
                     errorMessage = "HTTP 500",
@@ -246,6 +247,36 @@ class QueueAndRetryTest {
             assertTrue(result.isSuccess)
             val updated = messageDao.getMessageById("msg-fail")
             assertEquals(MessageStatus.DELIVERED, updated?.status)
+            assertNull(updated?.body)
+            assertEquals(1, fakeClient.callCount)
+        }
+
+    @Test
+    fun testManualRetryFailsWhenBodyIsNullInsteadOfSendingPlaceholder() =
+        runTest {
+            val fakeClient = FakeNtfyClient(failCount = 0)
+            val manager =
+                ForwardingManager(
+                    messageDao = messageDao,
+                    settingsRepository = settingsRepo,
+                    ntfyClient = fakeClient,
+                    delayProvider = {},
+                )
+
+            val wipedMsg =
+                MessageEntity(
+                    id = "msg-wiped",
+                    sender = "AXISBK",
+                    body = null,
+                    receivedAt = System.currentTimeMillis(),
+                    status = MessageStatus.EXPIRED,
+                    errorMessage = "Expired",
+                )
+            messageDao.insertMessage(wipedMsg)
+
+            val result = manager.retryMessage("msg-wiped")
+            assertTrue(result.isFailure)
+            assertEquals(0, fakeClient.callCount)
         }
 
     @Test
@@ -441,5 +472,150 @@ class QueueAndRetryTest {
             val updated = messageDao.getMessageById("msg-null-body")
             assertEquals(MessageStatus.EXPIRED, updated?.status)
             assertEquals("Prior diagnostic error reason", updated?.errorMessage)
+        }
+
+    @Test
+    fun testManualRetryFailedMessageResetsRetryCountSoTransientFailureStaysQueued() =
+        runTest {
+            // 4 immediate attempts per processSinglePendingMessage; fail first 4 calls, succeed on 5th
+            val fakeClient = FakeNtfyClient(failCount = 4)
+            val manager =
+                ForwardingManager(
+                    messageDao = messageDao,
+                    settingsRepository = settingsRepo,
+                    ntfyClient = fakeClient,
+                    delayProvider = {},
+                )
+
+            val failedMsg =
+                MessageEntity(
+                    id = "msg-max-retries",
+                    sender = "HDFCBK",
+                    body = "Your OTP is 432100",
+                    receivedAt = System.currentTimeMillis() - 60_000L,
+                    status = MessageStatus.FAILED,
+                    retryCount = 5,
+                    errorMessage = "Failed after 5 retries: HTTP 503",
+                )
+            messageDao.insertMessage(failedMsg)
+
+            val result = manager.retryMessage("msg-max-retries")
+            assertTrue(result.isSuccess)
+
+            // Retry count was reset to 0 before retrying, so 1st transient failure keeps it QUEUED (retryCount = 1 < maxRetries = 5)
+            val afterFirstRetry = messageDao.getMessageById("msg-max-retries")
+            assertEquals(MessageStatus.QUEUED, afterFirstRetry?.status)
+            assertEquals(1, afterFirstRetry?.retryCount)
+
+            // Subsequent queue flush succeeds and delivers
+            manager.processPendingQueue()
+            val afterSecondFlush = messageDao.getMessageById("msg-max-retries")
+            assertEquals(MessageStatus.DELIVERED, afterSecondFlush?.status)
+            assertNull(afterSecondFlush?.body)
+            assertEquals(5, fakeClient.callCount)
+        }
+
+    @Test
+    fun testPurgeOldEventsNeverDeletesQueuedMessages() =
+        runTest {
+            val now = System.currentTimeMillis()
+            val queuedOld =
+                MessageEntity(
+                    id = "q-old",
+                    sender = "HDFCBK",
+                    body = "OTP 112233",
+                    receivedAt = now - 100_000L,
+                    status = MessageStatus.QUEUED,
+                )
+            messageDao.insertMessage(queuedOld)
+            repeat(5) { idx ->
+                messageDao.insertMessage(
+                    MessageEntity(
+                        id = "del-$idx",
+                        sender = "TEST",
+                        body = null,
+                        receivedAt = now - (5 - idx) * 1_000L,
+                        status = MessageStatus.DELIVERED,
+                    ),
+                )
+            }
+
+            messageDao.purgeOldEvents(keepCount = 2)
+
+            assertTrue(messageDao.getMessageById("q-old") != null)
+            assertEquals(3, messageDao.messages.size) // 1 QUEUED + 2 newest DELIVERED
+        }
+
+    @Test
+    fun testMultiNodePartialFailure_doesNotRedeliverToAlreadySucceededNode() =
+        runTest {
+            val multiNodeSettings =
+                FakeSettingsRepository(
+                    AppSettings(
+                        isEnabled = true,
+                        expiryMinutes = 10,
+                        maxRetries = 5,
+                        nodes =
+                            listOf(
+                                DeliveryNode(
+                                    id = "node-1",
+                                    name = "Primary",
+                                    serverType = "NTFY",
+                                    serverUrl = "https://primary.example.com",
+                                    topic = "otp",
+                                    isEnabled = true,
+                                ),
+                                DeliveryNode(
+                                    id = "node-2",
+                                    name = "Backup",
+                                    serverType = "NTFY",
+                                    serverUrl = "https://backup.example.com",
+                                    topic = "otp",
+                                    isEnabled = true,
+                                ),
+                            ),
+                    ),
+                )
+
+            val callsByUrl = mutableMapOf<String, Int>()
+            var failBackup = true
+            val selectiveClient =
+                object : NtfyClient {
+                    override suspend fun postMessage(
+                        serverUrl: String,
+                        topic: String,
+                        token: String,
+                        sender: String,
+                        body: String,
+                        allowInsecurePrivateHttp: Boolean,
+                        serverType: String,
+                    ): Result<Unit> {
+                        callsByUrl[serverUrl] = (callsByUrl[serverUrl] ?: 0) + 1
+                        return if (serverUrl.contains("backup") && failBackup) {
+                            Result.failure(IOException("Backup 503"))
+                        } else {
+                            Result.success(Unit)
+                        }
+                    }
+                }
+
+            val manager =
+                ForwardingManager(
+                    messageDao = messageDao,
+                    settingsRepository = multiNodeSettings,
+                    ntfyClient = selectiveClient,
+                    delayProvider = {},
+                )
+
+            val entity = manager.enqueueIncomingSms("HDFCBK", "Your OTP is 987654")
+            assertEquals(MessageStatus.QUEUED, messageDao.getMessageById(entity.id)?.status)
+            assertEquals(1, callsByUrl["https://primary.example.com"])
+
+            // Backup recovers on next flush; Primary must NOT receive a duplicate call!
+            failBackup = false
+            manager.processPendingQueue()
+
+            assertEquals(MessageStatus.DELIVERED, messageDao.getMessageById(entity.id)?.status)
+            assertEquals(1, callsByUrl["https://primary.example.com"])
         }
 }

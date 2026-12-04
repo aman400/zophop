@@ -2,7 +2,10 @@ package dev.zophop.plugin.ntfy
 
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Binder
 import android.os.IBinder
+import android.os.Process
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
 import dev.zophop.plugin.api.ConfigFieldSpec
@@ -15,6 +18,7 @@ import dev.zophop.plugin.api.NodeCategory
 import dev.zophop.plugin.api.NodeExecutor
 import dev.zophop.plugin.api.NodePluginManifest
 import dev.zophop.plugin.api.NodePluginModule
+import dev.zophop.plugin.api.UrlSecurityValidator
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -229,21 +233,32 @@ class NtfyNodePluginService : Service() {
     private val okHttpClient =
         OkHttpClient
             .Builder()
+            .dns(UrlSecurityValidator.createSsrfDns { true })
+            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor { true })
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .build()
 
     private val binder =
         object : INodePluginService.Stub() {
-            override fun getPluginApiVersion(): Int = 1
+            override fun getPluginApiVersion(): Int {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return 1
+            }
 
-            override fun getManifests(): List<NodePluginManifest> = NtfyPluginModule.getManifests()
+            override fun getManifests(): List<NodePluginManifest> {
+                if (!isTrustedCaller()) throw SecurityException("Unauthorized caller")
+                return NtfyPluginModule.getManifests()
+            }
 
             override fun executeNode(
                 nodeId: String,
                 configJson: String,
                 inputContextJson: String,
             ): String {
+                if (!isTrustedCaller()) {
+                    return fail("Unauthorized caller")
+                }
                 val params = parseNtfyServiceParams(configJson, inputContextJson)
                 if (params.serverUrl.isBlank()) {
                     return fail("ntfy serverUrl is empty")
@@ -258,6 +273,9 @@ class NtfyNodePluginService : Service() {
                     } else {
                         params.serverUrl
                     }
+                if (!UrlSecurityValidator.isValidUrl(targetUrl, allowInsecurePrivateHttp = true)) {
+                    return fail("Invalid or insecure ntfy URL")
+                }
                 val safeToken = sanitizeHeaderValue(params.token).trim()
                 val safePriority = sanitizeHeaderValue(params.priority).trim()
 
@@ -320,6 +338,13 @@ class NtfyNodePluginService : Service() {
             }
         }
 
+    private fun isTrustedCaller(): Boolean {
+        val callingUid = Binder.getCallingUid()
+        val myUid = Process.myUid()
+        if (callingUid == myUid) return true
+        return packageManager.checkSignatures(myUid, callingUid) == PackageManager.SIGNATURE_MATCH
+    }
+
     override fun onBind(intent: Intent?): IBinder = binder
 }
 
@@ -342,9 +367,12 @@ private fun parseNtfyServiceParams(
     val config = parseJsonConfig(configJson)
     val inputCtx = parseJsonConfig(inputContextJson)
 
-    val credServerUrl = inputCtx.optString("cred_serverUrl", "")
-    val credToken = inputCtx.optString("cred_token", "")
-    val credTopic = inputCtx.optString("cred_topic", "")
+    val credServerUrl =
+        inputCtx.optString("_cred_serverUrl", "").ifBlank { inputCtx.optString("cred_serverUrl", "") }
+    val credToken =
+        inputCtx.optString("_cred_token", "").ifBlank { inputCtx.optString("cred_token", "") }
+    val credTopic =
+        inputCtx.optString("_cred_topic", "").ifBlank { inputCtx.optString("cred_topic", "") }
 
     val serverUrl =
         config

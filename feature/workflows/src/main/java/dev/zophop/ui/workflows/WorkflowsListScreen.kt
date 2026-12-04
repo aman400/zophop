@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -41,7 +42,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -90,6 +90,7 @@ import dev.zophop.data.WorkflowExecutionLogEntity
 import dev.zophop.domain.engine.NodeExecutionStep
 import dev.zophop.domain.engine.WorkflowExecutionResult
 import dev.zophop.domain.engine.plugin.ExternalPluginRegistry
+import dev.zophop.domain.engine.toNodeExecutionSteps
 import dev.zophop.domain.model.NodeType
 import dev.zophop.domain.model.Precondition
 import dev.zophop.domain.model.Workflow
@@ -118,6 +119,7 @@ fun WorkflowsListScreen(
     onProcessQueueNow: (() -> Unit)? = null,
     onRetryQueuedWorkflow: ((WorkflowExecutionLogEntity) -> Unit)? = null,
     onCancelQueuedWorkflowLog: ((String) -> Unit)? = null,
+    onRetryQueuedMessage: ((String) -> Unit)? = null,
     onCancelQueuedMessage: ((String) -> Unit)? = null,
     onRetryWorkflowFromFailedNode: (
         (
@@ -293,6 +295,7 @@ fun WorkflowsListScreen(
             queuedMessages = queuedMessages,
             onRetryQueuedWorkflow = onRetryQueuedWorkflow,
             onCancelQueuedWorkflowLog = onCancelQueuedWorkflowLog,
+            onRetryQueuedMessage = onRetryQueuedMessage,
             onCancelQueuedMessage = onCancelQueuedMessage,
             onProcessQueueNow = onProcessQueueNow,
             initialTab = selectedWorkflowLogsInitialTab,
@@ -328,7 +331,6 @@ fun WorkflowsListScreen(
 /**
  * Compact Modernized Card Item for a Workflow rule in the list.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WorkflowCardItem(
     workflow: Workflow,
@@ -721,7 +723,6 @@ private fun WorkflowCardBottomActions(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WorkflowDismissBackground(dismissState: SwipeToDismissBoxState) {
     val direction = dismissState.dismissDirection
@@ -761,7 +762,6 @@ private fun WorkflowDismissBackground(dismissState: SwipeToDismissBoxState) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateTriggerSelectionBottomSheet(
     onDismiss: () -> Unit,
@@ -891,7 +891,6 @@ private sealed interface LogsSheetConfirmation {
     ) : LogsSheetConfirmation
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WorkflowLogsBottomSheet(
     workflow: Workflow,
@@ -910,6 +909,7 @@ fun WorkflowLogsBottomSheet(
     queuedMessages: List<MessageEntity> = emptyList(),
     onRetryQueuedWorkflow: ((WorkflowExecutionLogEntity) -> Unit)? = null,
     onCancelQueuedWorkflowLog: ((String) -> Unit)? = null,
+    onRetryQueuedMessage: ((String) -> Unit)? = null,
     onCancelQueuedMessage: ((String) -> Unit)? = null,
     onProcessQueueNow: (() -> Unit)? = null,
     initialTab: Int = 0,
@@ -1027,6 +1027,7 @@ fun WorkflowLogsBottomSheet(
                         onCancelQueuedWorkflowLog?.let {
                             { logId -> pendingConfirmation = LogsSheetConfirmation.CancelQueuedWorkflow(logId) }
                         },
+                    onRetryQueuedMessage = onRetryQueuedMessage,
                     onCancelQueuedMessageRequest =
                         onCancelQueuedMessage?.let {
                             { msg ->
@@ -1195,6 +1196,7 @@ private fun ColumnScope.WorkflowQueueTabContent(
     queuedMessages: List<MessageEntity>,
     onRetryQueuedWorkflow: ((WorkflowExecutionLogEntity) -> Unit)?,
     onCancelQueuedWorkflowRequest: ((String) -> Unit)?,
+    onRetryQueuedMessage: ((String) -> Unit)? = null,
     onCancelQueuedMessageRequest: ((MessageEntity) -> Unit)?,
     onProcessQueueNow: (() -> Unit)?,
 ) {
@@ -1232,6 +1234,7 @@ private fun ColumnScope.WorkflowQueueTabContent(
         queuedMessages.forEach { msg ->
             QueuedMessageCard(
                 message = msg,
+                onRetry = onRetryQueuedMessage?.let { fn -> { fn(msg.id) } },
                 onCancel = onCancelQueuedMessageRequest?.let { fn -> { fn(msg) } },
             )
         }
@@ -1346,6 +1349,11 @@ private fun QueuedWorkflowLogCard(
     onRetry: (() -> Unit)?,
     onCancel: (() -> Unit)?,
 ) {
+    val steps = remember(log.logs) { log.logs.toNodeExecutionSteps().orEmpty() }
+    val nextRetryAtMs = remember(steps) { steps.firstNotNullOfOrNull { it.nextRetryAtMs } }
+    val retryCountdownSec = rememberCountdownSeconds(nextRetryAtMs)
+    var showSteps by remember { mutableStateOf(false) }
+
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
@@ -1390,6 +1398,28 @@ private fun QueuedWorkflowLogCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
+            if (retryCountdownSec != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = RoundedCornerShape(6.dp),
+                ) {
+                    Text(
+                        text =
+                            if (retryCountdownSec > 0L) {
+                                "Next retry in ${formatCountdownDuration(retryCountdownSec)}"
+                            } else {
+                                "Retrying soon..."
+                            },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+            }
+
             val elapsedMinutes = ((System.currentTimeMillis() - log.timestamp) / 60000L).coerceAtLeast(0)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1406,6 +1436,16 @@ private fun QueuedWorkflowLogCard(
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (steps.isNotEmpty()) {
+                        TextButton(onClick = { showSteps = !showSteps }) {
+                            Text(
+                                text = if (showSteps) "Hide Steps" else "Steps (${steps.size})",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                     if (onRetry != null) {
                         TextButton(onClick = onRetry) {
                             Text("Retry", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
@@ -1432,6 +1472,10 @@ private fun QueuedWorkflowLogCard(
                     }
                 }
             }
+
+            if (showSteps && steps.isNotEmpty()) {
+                NodeExecutionStepper(steps = steps)
+            }
         }
     }
 }
@@ -1439,6 +1483,7 @@ private fun QueuedWorkflowLogCard(
 @Composable
 private fun QueuedMessageCard(
     message: MessageEntity,
+    onRetry: (() -> Unit)? = null,
     onCancel: (() -> Unit)?,
 ) {
     OutlinedCard(
@@ -1480,17 +1525,32 @@ private fun QueuedMessageCard(
                     )
                 }
 
-                if (onCancel != null) {
-                    IconButton(
-                        onClick = onCancel,
-                        modifier = Modifier.size(24.dp),
-                    ) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Cancel",
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.error,
-                        )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onRetry != null) {
+                        IconButton(
+                            onClick = onRetry,
+                            modifier = Modifier.size(24.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = "Retry message",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    if (onCancel != null) {
+                        IconButton(
+                            onClick = onCancel,
+                            modifier = Modifier.size(24.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Cancel",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
                     }
                 }
             }

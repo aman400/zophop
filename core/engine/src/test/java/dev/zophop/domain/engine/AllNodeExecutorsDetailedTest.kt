@@ -116,6 +116,7 @@ class AllNodeExecutorsDetailedTest {
     fun testGotifyActionExecutorSuccess() =
         runTest {
             var capturedUrl = ""
+            var capturedGotifyHeader = ""
             var capturedBody = ""
 
             val client =
@@ -124,6 +125,7 @@ class AllNodeExecutorsDetailedTest {
                     .addInterceptor { chain ->
                         val req = chain.request()
                         capturedUrl = req.url.toString()
+                        capturedGotifyHeader = req.header("X-Gotify-Key") ?: ""
                         val buffer = okio.Buffer()
                         req.body?.writeTo(buffer)
                         capturedBody = buffer.readUtf8()
@@ -161,7 +163,8 @@ class AllNodeExecutorsDetailedTest {
             val result = gotifyExecutor.execute(node, context, appContext = null)
 
             assertTrue(result is NodeExecutionResult.Success)
-            assertEquals("https://gotify.example.com/message?token=A1B2C3D4E5", capturedUrl)
+            assertEquals("https://gotify.example.com/message", capturedUrl)
+            assertEquals("A1B2C3D4E5", capturedGotifyHeader)
             assertTrue(capturedBody.contains("Disk usage > 90%"))
             assertTrue(capturedBody.contains("Server Alert"))
         }

@@ -1,6 +1,6 @@
 package dev.zophop.filter
 
-import java.util.regex.PatternSyntaxException
+import dev.zophop.plugin.api.RegexSafety
 
 object SmsFilter {
     /**
@@ -46,27 +46,19 @@ object SmsFilter {
             true
         } else {
             try {
-                Regex(wildcardToRegex(patternStr), RegexOption.IGNORE_CASE).matches(sender)
-            } catch (_: PatternSyntaxException) {
-                false
+                val regex = RegexSafety.safeCompile(wildcardToRegex(patternStr), setOf(RegexOption.IGNORE_CASE))
+                RegexSafety.safeMatches(regex, sender)
             } catch (_: IllegalArgumentException) {
                 false
             }
         }
 
     /**
-     * Validates whether a keyword regex pattern string is syntactically valid.
+     * Validates whether a keyword regex pattern string is syntactically valid and ReDoS-safe.
      */
     fun isValidRegex(regexStr: String): Boolean {
         if (regexStr.isBlank()) return false
-        return try {
-            Regex(regexStr)
-            true
-        } catch (_: PatternSyntaxException) {
-            false
-        } catch (_: IllegalArgumentException) {
-            false
-        }
+        return RegexSafety.validatePattern(regexStr) == null
     }
 
     /**
@@ -78,9 +70,12 @@ object SmsFilter {
     ): Boolean {
         if (!isValidRegex(keywordRegexStr)) return false
         return try {
-            Regex(keywordRegexStr, setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).containsMatchIn(body)
-        } catch (_: PatternSyntaxException) {
-            false
+            val regex =
+                RegexSafety.safeCompile(
+                    keywordRegexStr,
+                    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+                )
+            RegexSafety.safeContainsMatchIn(regex, body)
         } catch (_: IllegalArgumentException) {
             false
         }
