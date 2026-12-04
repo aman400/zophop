@@ -23,6 +23,8 @@ import dev.zophop.network.OkHttpNtfyClient
 import dev.zophop.network.PreCheckManager
 import dev.zophop.network.PreCheckResult
 import dev.zophop.service.SmsForwarderService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,7 +50,13 @@ class ForwardingManager(
     private val context: Context? = null,
 ) {
     private val mutex = Mutex()
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val scopeExceptionHandler =
+        CoroutineExceptionHandler { _, throwable ->
+            if (throwable !is CancellationException) {
+                Log.e(TAG, "Unhandled forwarding background exception", throwable)
+            }
+        }
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + scopeExceptionHandler)
     private val deliveredNodeIdsByMessageId = ConcurrentHashMap<String, MutableSet<String>>()
     private val inFlightMessageIds = ConcurrentHashMap.newKeySet<String>()
 

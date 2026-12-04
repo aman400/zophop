@@ -199,6 +199,7 @@ object ExecutionJobRegistry {
  */
 object ExecutionConcurrencyGate {
     internal class Waiter(
+        val maxParallelLimit: Int,
         val deferred: CompletableDeferred<Unit> = CompletableDeferred(),
         var granted: Boolean = false,
     )
@@ -262,7 +263,7 @@ object ExecutionConcurrencyGate {
                     activeCount++
                     null
                 } else {
-                    Waiter().also { waiters.addLast(it) }
+                    Waiter(maxParallelLimit = safeLimit).also { waiters.addLast(it) }
                 }
             }
         return Permit.create(waiter)
@@ -295,8 +296,11 @@ object ExecutionConcurrencyGate {
     private fun releasePermit(limit: Int) {
         synchronized(lock) {
             activeCount = (activeCount - 1).coerceAtLeast(0)
-            while (activeCount < limit && waiters.isNotEmpty()) {
-                val next = waiters.removeFirst()
+            while (waiters.isNotEmpty()) {
+                val next = waiters.first()
+                val effectiveLimit = minOf(limit, next.maxParallelLimit)
+                if (activeCount >= effectiveLimit) break
+                waiters.removeFirst()
                 if (next.deferred.complete(Unit)) {
                     next.granted = true
                     activeCount++

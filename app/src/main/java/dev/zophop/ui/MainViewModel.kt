@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -54,10 +55,13 @@ import dev.zophop.service.SmsForwarderService
 import dev.zophop.worker.ForwardingManager
 import dev.zophop.worker.WorkflowQueueManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -66,6 +70,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -230,10 +235,12 @@ class MainViewModel @Inject constructor(
     }
 
     fun discoverInstalledPlugins() {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
             try {
                 val plugins = externalPluginRegistry.discoverPlugins()
                 _discoveredPlugins.value = plugins
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
             }
         }
@@ -447,7 +454,7 @@ class MainViewModel @Inject constructor(
             workflowInitializer.checkAndInitialize()
             workflowQueueManager.processQueuedWorkflows()
         }
-        viewModelScope.launch {
+        viewModelScope.launch(backgroundExceptionHandler) {
             ActiveExecutionTracker.executions.collect { executions ->
                 val active = executions.values.firstOrNull { it.isExecuting }
                 if (active != null) {
@@ -515,7 +522,7 @@ class MainViewModel @Inject constructor(
         workflowId: String,
         initialTab: Int? = null,
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
             val wf = workflowRepository.getWorkflowById(workflowId)
             if (wf != null) {
                 val resolvedTab =
@@ -636,9 +643,20 @@ class MainViewModel @Inject constructor(
         messageId: String,
         onResult: (Boolean, String?) -> Unit,
     ) {
-        viewModelScope.launch {
+        viewModelScope.launch(backgroundExceptionHandler) {
             _uiState.value = _uiState.value.copy(retryingMessageId = messageId)
-            val result = forwardingManager.retryMessage(messageId)
+            val result =
+                try {
+                    forwardingManager.retryMessage(messageId)
+                } catch (e: android.database.SQLException) {
+                    Result.failure(e)
+                } catch (e: java.io.IOException) {
+                    Result.failure(e)
+                } catch (e: IllegalStateException) {
+                    Result.failure(e)
+                } catch (e: IllegalArgumentException) {
+                    Result.failure(e)
+                }
             _uiState.value = _uiState.value.copy(retryingMessageId = null)
             if (result.isSuccess) {
                 onResult(true, "Message retried successfully!")
@@ -649,7 +667,7 @@ class MainViewModel @Inject constructor(
     }
 
     fun clearAllEvents() {
-        viewModelScope.launch {
+        viewModelScope.launch(backgroundExceptionHandler) {
             forwardingManager.clearAllEvents()
         }
     }
@@ -800,9 +818,9 @@ class MainViewModel @Inject constructor(
     ) {
         val jobKey = preconditionTestJobKey(entity.id)
         ExecutionJobRegistry.cancelJob(jobKey)
-        lateinit var job: kotlinx.coroutines.Job
+        lateinit var job: Job
         job =
-            viewModelScope.launch(Dispatchers.IO) {
+            viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
                 var latestSteps: List<NodeExecutionStep> = emptyList()
                 try {
                     val domainPrecondition = entity.toDomain()
@@ -810,7 +828,7 @@ class MainViewModel @Inject constructor(
                         preconditionEvaluator.evaluate(domainPrecondition) { steps ->
                             if (!isActive) return@evaluate
                             latestSteps = steps
-                            viewModelScope.launch(Dispatchers.Main) {
+                            viewModelScope.launch(Dispatchers.Main + backgroundExceptionHandler) {
                                 if (job.isActive) {
                                     onStepUpdate(steps)
                                 }
@@ -979,7 +997,7 @@ class MainViewModel @Inject constructor(
                                     steps = steps,
                                     isExecuting = true,
                                 )
-                            viewModelScope.launch(Dispatchers.Main) {
+                            viewModelScope.launch(Dispatchers.Main + backgroundExceptionHandler) {
                                 runCatching { onProgressUpdate(steps) }
                             }
                             stepLogSync.onStepUpdate(steps)
@@ -1461,7 +1479,7 @@ class MainViewModel @Inject constructor(
                 hasNotificationListenerPermission = hasNotifPerm,
             )
         discoverInstalledPlugins()
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
             val currentWorkflows = workflowRepository.getActiveWorkflows()
             currentWorkflows.forEach { wf ->
                 val notifTrigger = wf.nodes.find { it.type == NodeType.NOTIFICATION_TRIGGER }
@@ -1573,7 +1591,33 @@ class MainViewModel @Inject constructor(
         settingsRepo.saveSettings(settings)
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun cancelViewModelScopeForTest() {
+        viewModelScope.coroutineContext.cancelChildren()
+    }
+
     companion object {
-        private val persistentMutationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private const val TAG = "MainViewModel"
+        private val backgroundExceptionHandler =
+            CoroutineExceptionHandler { _, throwable ->
+                if (throwable !is CancellationException) {
+                    Log.e(TAG, "Unhandled background coroutine exception", throwable)
+                }
+            }
+        private val persistentMutationScope =
+            CoroutineScope(SupervisorJob() + Dispatchers.IO + backgroundExceptionHandler)
+
+        @androidx.annotation.VisibleForTesting
+        internal suspend fun awaitPendingMutationsForTest() {
+            val children = persistentMutationScope.coroutineContext[Job]?.children?.toList().orEmpty()
+            children.joinAll()
+        }
+
+        @androidx.annotation.VisibleForTesting
+        internal suspend fun cancelPendingMutationsForTest() {
+            val children = persistentMutationScope.coroutineContext[Job]?.children?.toList().orEmpty()
+            children.forEach { it.cancel() }
+            children.joinAll()
+        }
     }
 }

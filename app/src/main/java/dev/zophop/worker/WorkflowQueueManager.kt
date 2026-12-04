@@ -40,7 +40,9 @@ import dev.zophop.domain.model.Workflow
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
 import dev.zophop.plugin.api.ExecutionContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -340,43 +342,67 @@ class WorkflowQueueManager @Inject constructor(
             }
         }
 
-        expireTimedOutQueuedLogs(workflowRepository, context = resolvedAppContext, contextStore = contextStore)
-        val hasActiveJobs = jobsToAwait.any { it.isActive }
-        val remainingQueued = workflowRepository.getQueuedWorkflowLogs()
-        if (remainingQueued.isEmpty() && !hasActiveJobs) {
-            cancelAlarmRetry(resolvedAppContext)
-            cleanupRetention(workflowRepository, contextStore)
-        } else if (remainingQueued.isNotEmpty()) {
-            val nowMs = System.currentTimeMillis()
-            val earliestNextRetryAtMs =
-                remainingQueued
-                    .mapNotNull { log ->
-                        val savedNext = contextStore.getRecord(log.id)?.nextRetryAtMs?.takeIf { it > nowMs }
-                        val stepNext =
-                            log.logs
-                                .toNodeExecutionSteps()
-                                ?.firstNotNullOfOrNull { it.nextRetryAtMs?.takeIf { t -> t > nowMs } }
-                        savedNext ?: stepNext
-                    }.minOrNull()
-                    ?: (nowMs + BASE_RETRY_BACKOFF_MS)
-            scheduleAlarmRetry(resolvedAppContext, earliestNextRetryAtMs)
-            if (!fromWorker) {
-                val remainingRequiresNetwork =
-                    remainingQueued.all { log ->
-                        val wf = workflowRepository.getWorkflowById(log.workflowId)
-                        val steps = log.logs.toNodeExecutionSteps()
-                        val failedNodeId = wf?.let { resolveRetryStartNodeId(it, steps) }
-                        wf != null && requiresNetworkConstraint(wf, failedNodeId)
-                    }
-                scheduleWorkManagerRetry(
-                    context = resolvedAppContext,
-                    initialDelayMs = (earliestNextRetryAtMs - nowMs).coerceAtLeast(1_000L),
-                    replaceExisting = false,
-                    requiresNetwork = remainingRequiresNetwork,
-                )
+        return reconcileAndScheduleRemainingQueue(jobsToAwait, fromWorker)
+    }
+
+    private suspend fun reconcileAndScheduleRemainingQueue(
+        jobsToAwait: Set<Job>,
+        fromWorker: Boolean,
+    ): Boolean {
+        var hasPending = false
+        try {
+            expireTimedOutQueuedLogs(workflowRepository, context = resolvedAppContext, contextStore = contextStore)
+            val hasActiveJobs = jobsToAwait.any { it.isActive }
+            val remainingQueued = workflowRepository.getQueuedWorkflowLogs()
+            if (remainingQueued.isEmpty() && !hasActiveJobs) {
+                cancelAlarmRetry(resolvedAppContext)
+                cleanupRetention(workflowRepository, contextStore)
+            } else if (remainingQueued.isNotEmpty()) {
+                scheduleRemainingQueueWakeups(remainingQueued, fromWorker)
             }
+            hasPending = remainingQueued.isNotEmpty() || hasActiveJobs
+        } catch (e: SQLException) {
+            Log.e(TAG, "Database error finalizing queued workflows: ${e.message}", e)
+        } catch (e: IOException) {
+            Log.e(TAG, "IO error finalizing queued workflows: ${e.message}", e)
+        } catch (e: IllegalStateException) {
+            Log.e(TAG, "State error finalizing queued workflows: ${e.message}", e)
         }
-        return remainingQueued.isNotEmpty() || hasActiveJobs
+        return hasPending
+    }
+
+    private suspend fun scheduleRemainingQueueWakeups(
+        remainingQueued: List<WorkflowExecutionLogEntity>,
+        fromWorker: Boolean,
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val earliestNextRetryAtMs =
+            remainingQueued
+                .mapNotNull { log ->
+                    val savedNext = contextStore.getRecord(log.id)?.nextRetryAtMs?.takeIf { it > nowMs }
+                    val stepNext =
+                        log.logs
+                            .toNodeExecutionSteps()
+                            ?.firstNotNullOfOrNull { it.nextRetryAtMs?.takeIf { t -> t > nowMs } }
+                    savedNext ?: stepNext
+                }.minOrNull()
+                ?: (nowMs + BASE_RETRY_BACKOFF_MS)
+        scheduleAlarmRetry(resolvedAppContext, earliestNextRetryAtMs)
+        if (!fromWorker) {
+            val remainingRequiresNetwork =
+                remainingQueued.all { log ->
+                    val wf = workflowRepository.getWorkflowById(log.workflowId)
+                    val steps = log.logs.toNodeExecutionSteps()
+                    val failedNodeId = wf?.let { resolveRetryStartNodeId(it, steps) }
+                    wf != null && requiresNetworkConstraint(wf, failedNodeId)
+                }
+            scheduleWorkManagerRetry(
+                context = resolvedAppContext,
+                initialDelayMs = (earliestNextRetryAtMs - nowMs).coerceAtLeast(1_000L),
+                replaceExisting = false,
+                requiresNetwork = remainingRequiresNetwork,
+            )
+        }
     }
 
     @Suppress("LongParameterList")
@@ -491,7 +517,13 @@ class WorkflowQueueManager @Inject constructor(
                 NodeType.GOTIFY_ACTION,
             )
         private val mutex = Mutex()
-        private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        private val scopeExceptionHandler =
+            CoroutineExceptionHandler { _, throwable ->
+                if (throwable !is CancellationException) {
+                    Log.e(TAG, "Unhandled queue background exception", throwable)
+                }
+            }
+        private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + scopeExceptionHandler)
         private val countdownClearJobs = ConcurrentHashMap<Int, Pair<Any, Job>>()
 
         private fun cancelCountdownClearJob(notifId: Int) {
