@@ -50,7 +50,15 @@ import dev.zophop.domain.model.generateShortWorkflowId
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
 import dev.zophop.filter.SmsFilter
+import dev.zophop.p2p.ActivePairingSession
+import dev.zophop.p2p.P2pServerStatus
+import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.plugin.api.ExecutionContext
+import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
+import dev.zophop.plugin.p2p.P2pConstants
+import dev.zophop.plugin.p2p.P2pHealthResponse
+import dev.zophop.plugin.p2p.P2pIdentity
+import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.service.SmsForwarderService
 import dev.zophop.worker.ForwardingManager
 import dev.zophop.worker.WorkflowQueueManager
@@ -64,6 +72,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -102,6 +111,9 @@ data class MainUiState(
     val dismissedBiometricBanner: Boolean = false,
     val themeMode: String = AppThemeMode.SYSTEM.id,
     val themePalette: String = AppThemePalette.EMERALD_AMBER.id,
+    val p2pServerEnabled: Boolean = false,
+    val p2pListenPort: Int = P2pConstants.DEFAULT_PORT,
+    val p2pNetworkMode: String = P2pConstants.MODE_VPN_AND_LAN,
     val isRegexValid: Boolean = true,
     val isUrlValid: Boolean = true,
     val retryingMessageId: String? = null,
@@ -114,7 +126,7 @@ data class MainUiState(
         get() = nodes.filter { it.isEnabled && it.serverUrl.isNotBlank() }
 }
 
-@Suppress("ktlint:standard:annotation")
+@Suppress("ktlint:standard:annotation", "LongParameterList")
 @HiltViewModel
 class MainViewModel @Inject constructor(
     application: Application,
@@ -131,6 +143,7 @@ class MainViewModel @Inject constructor(
     private val workflowQueueManager: WorkflowQueueManager,
     val backupBridge: dev.zophop.feature.backup.BackupBridge,
     val backupService: dev.zophop.feature.backup.BackupService,
+    private val p2pServiceManager: P2pServiceManager,
 ) : AndroidViewModel(application) {
     constructor(application: Application) : this(
         application = application,
@@ -225,7 +238,37 @@ class MainViewModel @Inject constructor(
                     externalPluginRegistry = ExternalPluginRegistry(application),
                 ),
             ),
+        p2pServiceManager =
+            P2pServiceManager(
+                context = application,
+                settingsRepository = EncryptedSettingsRepository(application),
+                credentialRepository = RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
+                workflowRepository =
+                    RoomWorkflowRepository(
+                        AppDatabase.getInstance(application).workflowDao(),
+                        AppDatabase.getInstance(application).preconditionDao(),
+                    ),
+                workflowInitializer =
+                    DefaultWorkflowInitializer(
+                        RoomWorkflowRepository(
+                            AppDatabase.getInstance(application).workflowDao(),
+                            AppDatabase.getInstance(application).preconditionDao(),
+                        ),
+                    ),
+                workflowEngine =
+                    WorkflowEngine(
+                        PreconditionEvaluator(
+                            application,
+                            credentialRepository = RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
+                        ),
+                        RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
+                    ),
+            ),
     )
+
+    val p2pServerStatus: StateFlow<P2pServerStatus> = p2pServiceManager.serverStatus
+    val discoveredMdnsPeers: StateFlow<List<DiscoveredMdnsPeer>> = p2pServiceManager.discoveredMdnsPeers
+    val p2pPairingEvents: SharedFlow<P2pPeerConfig> = p2pServiceManager.pairingEvents
 
     private val _discoveredPlugins = MutableStateFlow<List<dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo>>(emptyList())
     val discoveredPlugins: StateFlow<List<dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo>> = _discoveredPlugins.asStateFlow()
@@ -467,6 +510,11 @@ class MainViewModel @Inject constructor(
                 }
             }
         }
+        viewModelScope.launch(backgroundExceptionHandler) {
+            p2pServiceManager.p2pAutoEnabledEvents.collect { enabled ->
+                _uiState.update { it.copy(p2pServerEnabled = enabled) }
+            }
+        }
     }
 
     fun loadSettings() {
@@ -493,6 +541,9 @@ class MainViewModel @Inject constructor(
                 dismissedBiometricBanner = s.dismissedBiometricBanner,
                 themeMode = AppThemeMode.fromId(s.themeMode).id,
                 themePalette = AppThemePalette.fromId(s.themePalette).id,
+                p2pServerEnabled = s.p2pServerEnabled,
+                p2pListenPort = s.p2pListenPort,
+                p2pNetworkMode = s.p2pNetworkMode,
                 isRegexValid = SmsFilter.isValidRegex(s.keywordRegex),
                 isUrlValid = true,
                 isBatteryOptimized = checkBatteryOptimizedInternal(),
@@ -599,7 +650,120 @@ class MainViewModel @Inject constructor(
     fun toggleGlobalWorkflowsEnabled(enable: Boolean) {
         _uiState.value = _uiState.value.copy(globalWorkflowsEnabled = enable)
         saveCurrentSettings()
+        syncP2pListenerAndService()
     }
+
+    fun toggleP2pServerEnabled(enabled: Boolean) {
+        p2pServiceManager.markP2pExplicitlyDisabled(!enabled)
+        _uiState.value = _uiState.value.copy(p2pServerEnabled = enabled)
+        saveCurrentSettings()
+        syncP2pListenerAndService()
+    }
+
+    fun updateP2pListenPort(port: Int) {
+        val validPort = port.coerceIn(P2pConstants.MIN_PORT, P2pConstants.MAX_PORT)
+        _uiState.value = _uiState.value.copy(p2pListenPort = validPort)
+        saveCurrentSettings()
+        syncP2pListenerAndService(forceRestart = true)
+    }
+
+    fun updateP2pNetworkMode(mode: String) {
+        val normalized =
+            if (mode.equals(P2pConstants.MODE_VPN_ONLY, ignoreCase = true)) {
+                P2pConstants.MODE_VPN_ONLY
+            } else {
+                P2pConstants.MODE_VPN_AND_LAN
+            }
+        _uiState.value = _uiState.value.copy(p2pNetworkMode = normalized)
+        saveCurrentSettings()
+        syncP2pListenerAndService(forceRestart = true)
+    }
+
+    fun syncP2pListenerAndService(forceRestart: Boolean = false) {
+        persistentMutationScope.launch {
+            val context = getApplication<Application>()
+            val shouldRun = p2pServiceManager.shouldRunForegroundService()
+            if (shouldRun) {
+                SmsForwarderService.startService(context)
+                p2pServiceManager.syncListenerState(forceRestart = forceRestart)
+            } else {
+                p2pServiceManager.syncListenerState(forceRestart = false)
+                SmsForwarderService.stopService(context)
+            }
+        }
+    }
+
+    fun refreshLocalP2pEndpoints() {
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
+            p2pServiceManager.refreshLocalEndpoints()
+        }
+    }
+
+    suspend fun createP2pPairingSession(customVpnEndpointOverride: String = ""): ActivePairingSession =
+        p2pServiceManager.createPairingSession(customVpnEndpointOverride = customVpnEndpointOverride)
+
+    fun closeP2pPairingSession() {
+        p2pServiceManager.closePairingSession()
+    }
+
+    fun startP2pMdnsDiscovery() {
+        p2pServiceManager.startMdnsDiscovery()
+    }
+
+    fun stopP2pMdnsDiscovery() {
+        p2pServiceManager.stopMdnsDiscovery()
+    }
+
+    suspend fun completeP2pQrScanPairing(
+        rawQrText: String,
+        targetCredentialId: String? = null,
+        customAlias: String = "",
+        allowOfflineSave: Boolean = false,
+    ): Result<P2pPeerConfig> =
+        p2pServiceManager.completeQrScanPairing(
+            rawQrText = rawQrText,
+            targetCredentialId = targetCredentialId,
+            customAlias = customAlias,
+            allowOfflineSave = allowOfflineSave,
+        )
+
+    suspend fun completeP2pMdnsPinPairing(
+        discoveredPeer: DiscoveredMdnsPeer,
+        shortPinCode: String,
+        targetCredentialId: String? = null,
+        customAlias: String = "",
+    ): Result<P2pPeerConfig> =
+        p2pServiceManager.completeMdnsPinPairing(
+            discoveredPeer = discoveredPeer,
+            shortPinCode = shortPinCode,
+            targetCredentialId = targetCredentialId,
+            customAlias = customAlias,
+        )
+
+    suspend fun refreshP2pPeerFromMdns(discoveredPeer: DiscoveredMdnsPeer): Result<P2pPeerConfig> =
+        p2pServiceManager.refreshPeerFromMdns(discoveredPeer)
+
+    suspend fun pingP2pPeer(peer: P2pPeerConfig): Result<Pair<P2pHealthResponse, Long>> =
+        p2pServiceManager.pingPeer(peer)
+
+    fun createP2pPingClient(peer: P2pPeerConfig): okhttp3.OkHttpClient =
+        p2pServiceManager.createPingClient(peer)
+
+    suspend fun pingP2pPeerPacket(
+        peer: P2pPeerConfig,
+        sequence: Int,
+        existingClient: okhttp3.OkHttpClient? = null,
+    ): dev.zophop.plugin.p2p.P2pPingPacketResult =
+        p2pServiceManager.pingPeerPacket(peer, sequence, existingClient)
+
+    suspend fun sendP2pHello(peer: P2pPeerConfig): Result<P2pPeerConfig> =
+        p2pServiceManager.sendPeerHello(peer)
+
+    suspend fun rotateP2pPeerSecret(peer: P2pPeerConfig): Result<P2pPeerConfig> =
+        p2pServiceManager.rotatePeerSecret(peer)
+
+    suspend fun rotateLocalP2pIdentity(): Pair<P2pIdentity, Int> =
+        p2pServiceManager.rotateLocalIdentityAndNotifyPeers()
 
     fun dismissBiometricBanner() {
         _uiState.value = _uiState.value.copy(dismissedBiometricBanner = true)
@@ -631,12 +795,7 @@ class MainViewModel @Inject constructor(
     fun toggleMasterSwitch(enabled: Boolean) {
         _uiState.value = _uiState.value.copy(isEnabled = enabled)
         saveCurrentSettings()
-        val context = getApplication<Application>()
-        if (enabled) {
-            SmsForwarderService.startService(context)
-        } else {
-            SmsForwarderService.stopService(context)
-        }
+        syncP2pListenerAndService()
     }
 
     fun retryMessage(
@@ -677,6 +836,7 @@ class MainViewModel @Inject constructor(
             withContext(NonCancellable) {
                 workflowRepository.saveWorkflow(workflow)
             }
+            syncP2pListenerAndService()
         }
     }
 
@@ -697,6 +857,7 @@ class MainViewModel @Inject constructor(
                 }
                 workflowRepository.setWorkflowEnabled(id, enabled)
             }
+            syncP2pListenerAndService()
         }
     }
 
@@ -706,6 +867,7 @@ class MainViewModel @Inject constructor(
                 workflowRepository.deleteWorkflow(id)
                 dev.zophop.worker.PendingExecutionContextStore(getApplication()).removeForWorkflow(id)
             }
+            syncP2pListenerAndService()
         }
     }
 
@@ -1360,6 +1522,8 @@ class MainViewModel @Inject constructor(
                 populateCallTestContext(triggerConfig, testContextMap)
             triggerType.contains("CRON", ignoreCase = true) ->
                 populateCronTestContext(triggerConfig, testContextMap)
+            triggerType.contains("P2P", ignoreCase = true) ->
+                populateP2pTestContext(triggerConfig, testContextMap)
             else ->
                 populateGenericTestContext(triggerConfig, testContextMap)
         }
@@ -1433,6 +1597,26 @@ class MainViewModel @Inject constructor(
         }
         if (!map.containsKey("sender")) {
             map["sender"] = "CronScheduler"
+        }
+    }
+
+    private fun populateP2pTestContext(config: JsonObject, map: MutableMap<String, Any>) {
+        if (!map.containsKey("body") && !map.containsKey("text")) {
+            val defaultBody = config.optString("testBody", "Test P2P OTP payload: 482910")
+                .ifBlank { "Test P2P OTP payload: 482910" }
+            map["body"] = defaultBody
+            map["text"] = defaultBody
+        }
+        if (!map.containsKey("topic")) {
+            map["topic"] = config.optString("testTopic", "otp").ifBlank { "otp" }
+        }
+        if (!map.containsKey("peer_id")) {
+            map["peer_id"] = config.optString("testPeerId", "test-peer-01").ifBlank { "test-peer-01" }
+        }
+        if (!map.containsKey("peer_name")) {
+            val peerName = config.optString("testPeerName", "Test Peer").ifBlank { "Test Peer" }
+            map["peer_name"] = peerName
+            map["sender"] = peerName
         }
     }
 
@@ -1543,8 +1727,11 @@ class MainViewModel @Inject constructor(
     suspend fun executeImport(
         data: dev.zophop.feature.backup.ParsedBackupData,
         strategy: dev.zophop.feature.backup.ImportConflictStrategy,
-    ): dev.zophop.feature.backup.ImportResult =
-        backupService.executeImport(data, strategy)
+    ): dev.zophop.feature.backup.ImportResult {
+        val result = backupService.executeImport(data, strategy)
+        syncP2pListenerAndService(forceRestart = true)
+        return result
+    }
 
     private fun checkBatteryOptimizedInternal(): Boolean {
         val context = getApplication<Application>()
@@ -1587,6 +1774,9 @@ class MainViewModel @Inject constructor(
                 dismissedBiometricBanner = current.dismissedBiometricBanner,
                 themeMode = current.themeMode,
                 themePalette = current.themePalette,
+                p2pServerEnabled = current.p2pServerEnabled,
+                p2pListenPort = current.p2pListenPort,
+                p2pNetworkMode = current.p2pNetworkMode,
             )
         settingsRepo.saveSettings(settings)
     }

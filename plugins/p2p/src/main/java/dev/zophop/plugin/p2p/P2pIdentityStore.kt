@@ -1,0 +1,303 @@
+package dev.zophop.plugin.p2p
+
+import android.os.Build
+import dev.zophop.data.CredentialRepository
+import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
+import kotlinx.coroutines.flow.firstOrNull
+import java.util.UUID
+
+object P2pIdentityStore {
+    suspend fun ensureLocalIdentity(
+        credentialRepository: CredentialRepository,
+        defaultPort: Int = P2pConstants.DEFAULT_PORT,
+        defaultNetworkMode: String = P2pConstants.MODE_VPN_AND_LAN,
+        defaultDeviceName: String = defaultLocalDeviceName(),
+    ): P2pIdentity {
+        val existing = findLocalIdentityCredential(credentialRepository)
+        val parsed = existing?.let(::credentialToIdentity)
+        if (parsed != null && parsed.certPem.isNotBlank() && parsed.privateKey.isNotBlank()) {
+            return parsed
+        }
+
+        val peerId = parsed?.peerId?.takeIf { it.isNotBlank() } ?: P2pCrypto.generatePeerId()
+        val generated = P2pCrypto.generateSelfSignedIdentity(peerId)
+        val newIdentity =
+            P2pIdentity(
+                credentialId = existing?.id ?: P2pConstants.LOCAL_IDENTITY_CREDENTIAL_ID,
+                peerId = peerId,
+                deviceName = parsed?.deviceName?.ifBlank { defaultDeviceName } ?: defaultDeviceName,
+                listenPort = parsed?.listenPort ?: defaultPort.coerceIn(P2pConstants.MIN_PORT, P2pConstants.MAX_PORT),
+                networkMode = parsed?.networkMode?.ifBlank { defaultNetworkMode } ?: defaultNetworkMode,
+                certPem = generated.certPem,
+                privateKey = generated.privateKeyBase64,
+                pinSha256 = generated.pinSha256,
+                keyVersion = parsed?.keyVersion ?: 1,
+            )
+        credentialRepository.saveCredential(identityToCredential(newIdentity, existing?.name))
+        return newIdentity
+    }
+
+    suspend fun rotateLocalIdentityCert(credentialRepository: CredentialRepository): P2pIdentity {
+        val current = ensureLocalIdentity(credentialRepository)
+        val generated = P2pCrypto.generateSelfSignedIdentity(current.peerId)
+        val rotated =
+            current.copy(
+                certPem = generated.certPem,
+                privateKey = generated.privateKeyBase64,
+                pinSha256 = generated.pinSha256,
+                previousCertPem = current.certPem,
+                previousPrivateKey = current.privateKey,
+                previousPinSha256 = current.pinSha256,
+                keyVersion = current.keyVersion + 1,
+            )
+        val existing = findLocalIdentityCredential(credentialRepository)
+        credentialRepository.saveCredential(identityToCredential(rotated, existing?.name))
+        return rotated
+    }
+
+    suspend fun updateIdentitySettings(
+        credentialRepository: CredentialRepository,
+        deviceName: String? = null,
+        listenPort: Int? = null,
+        networkMode: String? = null,
+    ): P2pIdentity {
+        val current = ensureLocalIdentity(credentialRepository)
+        val updated =
+            current.copy(
+                deviceName = deviceName?.trim()?.takeIf { it.isNotBlank() } ?: current.deviceName,
+                listenPort = listenPort?.coerceIn(P2pConstants.MIN_PORT, P2pConstants.MAX_PORT) ?: current.listenPort,
+                networkMode = networkMode?.takeIf { it.isNotBlank() } ?: current.networkMode,
+            )
+        val existing = findLocalIdentityCredential(credentialRepository)
+        credentialRepository.saveCredential(identityToCredential(updated, existing?.name))
+        return updated
+    }
+
+    suspend fun findLocalIdentityCredential(credentialRepository: CredentialRepository): Credential? {
+        val byKnownId = credentialRepository.getCredentialById(P2pConstants.LOCAL_IDENTITY_CREDENTIAL_ID)
+        if (byKnownId != null && byKnownId.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true)) {
+            return byKnownId
+        }
+        return credentialRepository
+            .getAllCredentialsFlow()
+            .firstOrNull()
+            .orEmpty()
+            .firstOrNull { it.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true) }
+    }
+
+    suspend fun getAllPeers(credentialRepository: CredentialRepository): List<P2pPeerConfig> =
+        credentialRepository
+            .getAllCredentialsFlow()
+            .firstOrNull()
+            .orEmpty()
+            .filter { it.type.equals(CredentialType.P2P_PEER, ignoreCase = true) }
+            .map(::credentialToPeer)
+
+    suspend fun findPeerByPeerId(
+        credentialRepository: CredentialRepository,
+        peerId: String,
+    ): P2pPeerConfig? =
+        if (peerId.isBlank()) {
+            null
+        } else {
+            getAllPeers(credentialRepository).firstOrNull { it.peerId.equals(peerId, ignoreCase = true) }
+        }
+
+    suspend fun findPeerByCredentialId(
+        credentialRepository: CredentialRepository,
+        credentialId: String,
+    ): P2pPeerConfig? {
+        val cred = credentialRepository.getCredentialById(credentialId) ?: return null
+        if (!cred.type.equals(CredentialType.P2P_PEER, ignoreCase = true)) return null
+        return credentialToPeer(cred)
+    }
+
+    suspend fun upsertPeer(
+        credentialRepository: CredentialRepository,
+        peer: P2pPeerConfig,
+        targetCredentialId: String? = null,
+    ): Credential {
+        val existingByTarget =
+            targetCredentialId?.takeIf { it.isNotBlank() }?.let { credentialRepository.getCredentialById(it) }
+        val existingByPeerId =
+            if (existingByTarget == null && peer.peerId.isNotBlank()) {
+                findPeerByPeerId(credentialRepository, peer.peerId)?.let {
+                    credentialRepository.getCredentialById(it.credentialId)
+                }
+            } else {
+                null
+            }
+        val existing = existingByTarget ?: existingByPeerId
+        val resolvedId = existing?.id ?: peer.credentialId.ifBlank { UUID.randomUUID().toString() }
+        val resolvedName =
+            peer.name.ifBlank {
+                existing?.name ?: peer.deviceName.ifBlank { "Peer ${peer.peerId.take(6)}" }
+            }
+        val updatedCredential =
+            peerToCredential(
+                peer.copy(credentialId = resolvedId, name = resolvedName),
+                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+            )
+        credentialRepository.saveCredential(updatedCredential)
+        return updatedCredential
+    }
+
+    suspend fun updatePeerEndpoints(
+        credentialRepository: CredentialRepository,
+        peerId: String,
+        primaryEndpoint: String,
+        fallbackEndpoint: String,
+        deviceName: String,
+        lastSeenAt: Long = System.currentTimeMillis(),
+    ): P2pPeerConfig? {
+        val existing = findPeerByPeerId(credentialRepository, peerId) ?: return null
+        val updated =
+            existing.copy(
+                deviceName = deviceName.ifBlank { existing.deviceName },
+                primaryEndpoint = primaryEndpoint.ifBlank { existing.primaryEndpoint },
+                fallbackEndpoint = fallbackEndpoint.ifBlank { existing.fallbackEndpoint },
+                lastSeenAt = lastSeenAt,
+            )
+        upsertPeer(credentialRepository, updated, targetCredentialId = existing.credentialId)
+        return updated
+    }
+
+    suspend fun applyPeerKeyRotation(
+        credentialRepository: CredentialRepository,
+        peerId: String,
+        newSharedSecret: String = "",
+        newPinSha256: String = "",
+        newKeyVersion: Int,
+    ): P2pPeerConfig? {
+        val existing = findPeerByPeerId(credentialRepository, peerId) ?: return null
+        val nextSecret = newSharedSecret.trim().ifBlank { existing.sharedSecret }
+        val prevSecret =
+            if (newSharedSecret.isNotBlank() && newSharedSecret != existing.sharedSecret) {
+                existing.sharedSecret
+            } else {
+                existing.previousSharedSecret
+            }
+        val nextPin =
+            if (newPinSha256.isNotBlank()) P2pCrypto.normalizePin(newPinSha256) else existing.pinSha256
+        val prevPin =
+            if (newPinSha256.isNotBlank() && nextPin != existing.pinSha256) {
+                existing.pinSha256
+            } else {
+                existing.previousPinSha256
+            }
+        val updated =
+            existing.copy(
+                sharedSecret = nextSecret,
+                previousSharedSecret = prevSecret,
+                pinSha256 = nextPin,
+                previousPinSha256 = prevPin,
+                keyVersion = maxOf(existing.keyVersion + 1, newKeyVersion),
+                lastSeenAt = System.currentTimeMillis(),
+            )
+        upsertPeer(credentialRepository, updated, targetCredentialId = existing.credentialId)
+        return updated
+    }
+
+    fun credentialToIdentity(credential: Credential): P2pIdentity {
+        val data = credential.dataMap
+        return P2pIdentity(
+            credentialId = credential.id,
+            peerId = data["peerId"].orEmpty(),
+            deviceName = data["deviceName"].orEmpty().ifBlank { defaultLocalDeviceName() },
+            listenPort = data["listenPort"]?.toIntOrNull()?.coerceIn(P2pConstants.MIN_PORT, P2pConstants.MAX_PORT)
+                ?: P2pConstants.DEFAULT_PORT,
+            networkMode = data["networkMode"].orEmpty().ifBlank { P2pConstants.MODE_VPN_AND_LAN },
+            certPem = data["certPem"].orEmpty(),
+            privateKey = data["privateKey"].orEmpty(),
+            pinSha256 = data["pinSha256"].orEmpty(),
+            previousCertPem = data["previousCertPem"].orEmpty(),
+            previousPrivateKey = data["previousPrivateKey"].orEmpty(),
+            previousPinSha256 = data["previousPinSha256"].orEmpty(),
+            keyVersion = data["keyVersion"]?.toIntOrNull() ?: 1,
+        )
+    }
+
+    fun identityToCredential(
+        identity: P2pIdentity,
+        existingName: String? = null,
+    ): Credential {
+        val data =
+            linkedMapOf(
+                "peerId" to identity.peerId,
+                "deviceName" to identity.deviceName,
+                "listenPort" to identity.listenPort.toString(),
+                "networkMode" to identity.networkMode,
+                "pinSha256" to identity.pinSha256,
+                "certPem" to identity.certPem,
+                "privateKey" to identity.privateKey,
+                "previousPinSha256" to identity.previousPinSha256,
+                "previousCertPem" to identity.previousCertPem,
+                "previousPrivateKey" to identity.previousPrivateKey,
+                "keyVersion" to identity.keyVersion.toString(),
+            )
+        return Credential(
+            id = identity.credentialId.ifBlank { P2pConstants.LOCAL_IDENTITY_CREDENTIAL_ID },
+            name = existingName?.ifBlank { null } ?: "This Device P2P Identity",
+            type = CredentialType.P2P_IDENTITY,
+            dataMap = data,
+        )
+    }
+
+    fun credentialToPeer(credential: Credential): P2pPeerConfig {
+        val data = credential.dataMap
+        return P2pPeerConfig(
+            credentialId = credential.id,
+            name = credential.name,
+            peerId = data["peerId"].orEmpty().trim(),
+            deviceName = data["deviceName"].orEmpty().trim(),
+            primaryEndpoint = data["primaryEndpoint"].orEmpty().trim().trimEnd('/'),
+            fallbackEndpoint = data["fallbackEndpoint"].orEmpty().trim().trimEnd('/'),
+            pinSha256 = data["pinSha256"].orEmpty().trim(),
+            previousPinSha256 = data["previousPinSha256"].orEmpty().trim(),
+            sharedSecret = data["sharedSecret"].orEmpty().trim(),
+            previousSharedSecret = data["previousSharedSecret"].orEmpty().trim(),
+            keyVersion = data["keyVersion"]?.toIntOrNull() ?: 1,
+            lastSeenAt = data["lastSeenAt"]?.toLongOrNull() ?: 0L,
+        )
+    }
+
+    fun peerToCredential(
+        peer: P2pPeerConfig,
+        createdAt: Long = System.currentTimeMillis(),
+    ): Credential {
+        val data =
+            linkedMapOf(
+                "peerId" to peer.peerId,
+                "deviceName" to peer.deviceName,
+                "primaryEndpoint" to peer.primaryEndpoint.trim().trimEnd('/'),
+                "fallbackEndpoint" to peer.fallbackEndpoint.trim().trimEnd('/'),
+                "pinSha256" to peer.pinSha256,
+                "previousPinSha256" to peer.previousPinSha256,
+                "sharedSecret" to peer.sharedSecret,
+                "previousSharedSecret" to peer.previousSharedSecret,
+                "keyVersion" to peer.keyVersion.toString(),
+                "lastSeenAt" to peer.lastSeenAt.toString(),
+            )
+        return Credential(
+            id = peer.credentialId.ifBlank { UUID.randomUUID().toString() },
+            name = peer.name.ifBlank { peer.deviceName.ifBlank { "P2P Peer" } },
+            type = CredentialType.P2P_PEER,
+            dataMap = data,
+            createdAt = createdAt,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    fun defaultLocalDeviceName(): String {
+        val manufacturer = Build.MANUFACTURER.orEmpty().trim()
+        val model = Build.MODEL.orEmpty().trim()
+        val combined =
+            when {
+                model.isBlank() -> "Android Device"
+                manufacturer.isBlank() || model.startsWith(manufacturer, ignoreCase = true) -> model
+                else -> "$manufacturer $model"
+            }
+        return combined.take(40)
+    }
+}

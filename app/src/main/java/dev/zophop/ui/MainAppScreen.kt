@@ -66,6 +66,7 @@ import dev.zophop.data.MessageEntity
 import dev.zophop.data.PreconditionEntity
 import dev.zophop.domain.engine.NodeStepState
 import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.NodeType
 import dev.zophop.domain.model.Workflow
 import dev.zophop.feature.backup.ExportBackupDialog
@@ -407,6 +408,10 @@ private fun MainTopAppBar(
     onImportBackup: () -> Unit,
 ) {
     var showMenu by remember { mutableStateOf(false) }
+    val visibleCredentialCount =
+        remember(credentials) {
+            credentials.count { !it.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true) }
+        }
 
     TopAppBar(
         title = {
@@ -446,7 +451,7 @@ private fun MainTopAppBar(
                     }
                     AppTab.CREDENTIALS -> {
                         Text(
-                            text = "${credentials.size} Credentials Stored",
+                            text = "$visibleCredentialCount Credentials Stored",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -460,7 +465,7 @@ private fun MainTopAppBar(
                 when (selectedTab) {
                     AppTab.WORKFLOWS -> "${workflows.size} Workflows"
                     AppTab.PRECONDITIONS -> "${preconditions.size} Rules"
-                    AppTab.CREDENTIALS -> "${credentials.size} Keys"
+                    AppTab.CREDENTIALS -> "$visibleCredentialCount Keys"
                     else -> null
                 }
             if (chipText != null) {

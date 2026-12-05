@@ -298,4 +298,29 @@ class BackupDependencyResolverTest {
             deps.credentialIds,
         )
     }
+
+    @Test
+    fun testFindRelatedCredentialIds_includesLocalP2pIdentityForP2pWorkflows() {
+        val p2pWorkflow = Workflow(
+            id = "wf_p2p",
+            name = "P2P Relay",
+            nodes = listOf(
+                WorkflowNode(
+                    id = "n_trig",
+                    name = "P2P Trigger",
+                    type = "dev.zophop.plugin.p2p.P2P_MESSAGE_TRIGGER",
+                    configJson = "{}",
+                ),
+                WorkflowNode(
+                    id = "n_act",
+                    name = "P2P Send",
+                    type = "dev.zophop.plugin.p2p.P2P_MESSAGE_ACTION",
+                    configJson = """{"credentialId":"cred_p2p_peer"}""",
+                ),
+            ),
+        )
+
+        val credIds = BackupDependencyResolver.findRelatedCredentialIds(listOf(p2pWorkflow))
+        assertEquals(setOf("cred_p2p_peer", "p2p-local-identity"), credIds)
+    }
 }

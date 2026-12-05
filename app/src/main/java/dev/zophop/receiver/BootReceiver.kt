@@ -7,6 +7,7 @@ import android.os.Build
 import android.util.Log
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.data.SettingsRepository
+import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.service.SmsForwarderService
 import dev.zophop.worker.ForwardingManager
 import dev.zophop.worker.WorkflowQueueManager
@@ -30,6 +31,9 @@ class BootReceiver : BroadcastReceiver() {
     @Inject
     lateinit var workflowQueueManager: WorkflowQueueManager
 
+    @Inject
+    lateinit var p2pServiceManager: P2pServiceManager
+
     companion object {
         private val SUPPORTED_ACTIONS =
             setOf(
@@ -52,7 +56,8 @@ class BootReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
             try {
                 val settings = settingsRepository.getSettings()
-                if (settings.isEnabled && Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                val needsService = p2pServiceManager.shouldRunForegroundService()
+                if (needsService && Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                     SmsForwarderService.startService(appContext)
                 }
 

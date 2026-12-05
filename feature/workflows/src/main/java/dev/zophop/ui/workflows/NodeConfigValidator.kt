@@ -53,6 +53,8 @@ object NodeConfigValidator {
             nodeType.contains("CRON_TRIGGER", ignoreCase = true) -> validateCronTrigger(config)
             nodeType.contains("SMS_TRIGGER", ignoreCase = true) -> validateSmsTrigger(config)
             nodeType.contains("NOTIFICATION_TRIGGER", ignoreCase = true) -> validateNotificationTrigger(config)
+            nodeType.contains("P2P_MESSAGE_TRIGGER", ignoreCase = true) -> validateP2pTrigger(config)
+            nodeType.contains("P2P_MESSAGE_ACTION", ignoreCase = true) -> validateP2pAction(config)
             else -> null
         }
 
@@ -184,5 +186,29 @@ object NodeConfigValidator {
             }
         }
         return null
+    }
+
+    private fun validateP2pTrigger(config: Map<String, String>): String? {
+        val bodyRegex = config["bodyRegex"]?.trim() ?: ""
+        if (bodyRegex.isNotBlank() && bodyRegex != ".*") {
+            try {
+                Pattern.compile(bodyRegex)
+            } catch (e: PatternSyntaxException) {
+                return "Invalid body filter regex: ${e.message}"
+            }
+        }
+        return null
+    }
+
+    private fun validateP2pAction(config: Map<String, String>): String? {
+        val credentialId = config["credentialId"]?.trim() ?: ""
+        val endpointOverride = config["endpointOverride"]?.trim() ?: ""
+        val body = config["body"]?.trim() ?: ""
+        return when {
+            credentialId.isBlank() && endpointOverride.isBlank() ->
+                "Attach a Paired Peer credential (P2P_PEER) to send P2P messages."
+            body.isBlank() -> "Message body cannot be blank."
+            else -> null
+        }
     }
 }

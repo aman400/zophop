@@ -246,6 +246,8 @@ object WorkflowUiHelper {
             "ic_node_gotify" -> Icons.Default.NotificationImportant
             "ic_node_telegram" -> Icons.AutoMirrored.Filled.Send
             "ic_node_smtp", "ic_node_email" -> Icons.Default.Email
+            "ic_node_p2p_trigger" -> Icons.Default.DeviceHub
+            "ic_node_p2p_action" -> Icons.AutoMirrored.Filled.Send
             else -> null
         }
 
@@ -753,9 +755,11 @@ object WorkflowUiHelper {
             lower == "secret" ||
             lower == "apikey" ||
             lower == "api_key" ||
+            lower == "privatekey" ||
             lower.endsWith("token") ||
             lower.endsWith("secret") ||
-            lower.endsWith("password")
+            lower.endsWith("password") ||
+            lower.endsWith("privatekey")
     }
 
     private fun shouldMapServerUrlToUrl(

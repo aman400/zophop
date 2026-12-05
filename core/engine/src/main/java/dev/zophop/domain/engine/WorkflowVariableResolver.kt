@@ -84,11 +84,27 @@ object WorkflowVariableResolver {
             listOf("package_name", "title", "text", "sender", "body")
         type.contains("MANUAL_TRIGGER", ignoreCase = true) -> listOf("body", "text", "timestamp")
         type.contains("CRON_TRIGGER", ignoreCase = true) -> listOf("body", "text", "sender", "timestamp")
+        type.contains("P2P_MESSAGE_TRIGGER", ignoreCase = true) ->
+            listOf(
+                "body",
+                "text",
+                "sender",
+                "topic",
+                "peer_id",
+                "peer_name",
+                "peer_ip",
+                "vpn_interface",
+                "timestamp",
+                "key_version",
+                "message_id",
+            )
         type.contains("PARSE_NOTIFICATION", ignoreCase = true) ||
             type.contains("REGEX_PARSER", ignoreCase = true) -> listOf("code", "otp")
         type.contains("JSON_PARSER", ignoreCase = true) -> listOf("json_output")
         type.contains("TEMPLATE_FORMATTER", ignoreCase = true) -> listOf("formatted_payload", "payload")
         type.contains("HTTP_ACTION", ignoreCase = true) -> listOf("http_response", "http_status")
+        type.contains("P2P_MESSAGE_ACTION", ignoreCase = true) ->
+            listOf("p2p_status", "p2p_ack", "p2p_endpoint_used", "p2p_peer_id", "p2p_latency_ms")
         type.contains("CALL_ACTION", ignoreCase = true) -> listOf("call_status")
         type.contains("VPN_CHECK", ignoreCase = true) -> listOf("vpn_connected", "vpn_interface", "vpn_type")
         type.contains("GPS_CHECK", ignoreCase = true) ||

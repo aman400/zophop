@@ -19,6 +19,7 @@ object BuiltInPluginRegistry {
             "dev.zophop.plugin.gotify.GotifyPluginModule",
             "dev.zophop.plugin.call.CallPluginModule",
             "dev.zophop.plugin.gps.GpsPluginModule",
+            "dev.zophop.plugin.p2p.P2pPluginModule",
         )
 
     private val registeredModules =

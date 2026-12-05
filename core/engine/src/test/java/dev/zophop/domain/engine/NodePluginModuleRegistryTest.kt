@@ -170,4 +170,18 @@ class NodePluginModuleRegistryTest {
         assertTrue(optionKeys.contains("ARRAY"))
         assertEquals("AUTO", dropdown.options.first().first)
     }
+
+    @Test
+    fun testP2pManifestAndCredentialSpecsDiscovered() =
+        runTest {
+            val unifiedRegistry = UnifiedPluginRegistry(null)
+            val trigger = unifiedRegistry.getManifestByTypeId("dev.zophop.plugin.p2p.P2P_MESSAGE_TRIGGER")
+            val action = unifiedRegistry.getManifestByTypeId("dev.zophop.plugin.p2p.P2P_MESSAGE_ACTION")
+            assertNotNull(trigger)
+            assertNotNull(action)
+
+            val credSpecs = BuiltInPluginRegistry.getBuiltInCredentialSpecs()
+            assertTrue(credSpecs.any { it.typeId == "P2P_PEER" })
+            assertTrue(credSpecs.any { it.typeId == "P2P_IDENTITY" })
+        }
 }

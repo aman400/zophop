@@ -11,6 +11,8 @@ object CredentialType {
     const val HEADER_SET = "HEADER_SET"
     const val NTFY_AUTH = "NTFY_AUTH"
     const val GOTIFY_AUTH = "GOTIFY_AUTH"
+    const val P2P_PEER = "P2P_PEER"
+    const val P2P_IDENTITY = "P2P_IDENTITY"
 
     fun isCompatibleWith(
         credentialType: String,
@@ -20,6 +22,8 @@ object CredentialType {
         return when (requiredCredentialType) {
             NTFY_AUTH -> credentialType == NTFY_AUTH || credentialType == BEARER_TOKEN || credentialType == HEADER_SET
             GOTIFY_AUTH -> credentialType == GOTIFY_AUTH
+            P2P_PEER -> credentialType == P2P_PEER
+            P2P_IDENTITY -> credentialType == P2P_IDENTITY
             BEARER_TOKEN -> credentialType == BEARER_TOKEN || credentialType == HEADER_SET
             BASIC_AUTH -> credentialType == BASIC_AUTH || credentialType == HEADER_SET
             HEADER_SET -> credentialType == HEADER_SET

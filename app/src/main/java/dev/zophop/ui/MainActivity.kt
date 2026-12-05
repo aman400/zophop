@@ -25,7 +25,6 @@ import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.core.ui.AppThemeMode
 import dev.zophop.core.ui.AppThemePalette
 import dev.zophop.core.ui.resolveDarkTheme
-import dev.zophop.service.SmsForwarderService
 
 @AndroidEntryPoint
 class MainActivity : FragmentActivity() {
@@ -105,9 +104,7 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.resumePendingQueue()
-        if (viewModel.uiState.value.isEnabled) {
-            SmsForwarderService.startService(this)
-        }
+        viewModel.syncP2pListenerAndService()
     }
 
     override fun onResume() {

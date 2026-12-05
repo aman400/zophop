@@ -56,4 +56,5 @@ dependencies {
     testImplementation(project(":plugins:ntfy"))
     testImplementation(project(":plugins:gotify"))
     testImplementation(project(":plugins:sms"))
+    testImplementation(project(":plugins:p2p"))
 }

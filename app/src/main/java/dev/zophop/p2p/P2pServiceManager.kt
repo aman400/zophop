@@ -1,0 +1,945 @@
+package dev.zophop.p2p
+
+import android.content.Context
+import android.util.Log
+import androidx.core.content.edit
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.zophop.data.CredentialRepository
+import dev.zophop.data.DefaultWorkflowInitializer
+import dev.zophop.data.SettingsRepository
+import dev.zophop.data.WorkflowExecutionLogEntity
+import dev.zophop.data.WorkflowRepository
+import dev.zophop.domain.engine.ExecutionConcurrencyGate
+import dev.zophop.domain.engine.ExecutionJobRegistry
+import dev.zophop.domain.engine.NodeExecutionStep
+import dev.zophop.domain.engine.WorkflowEngine
+import dev.zophop.domain.engine.WorkflowExecutionResult
+import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
+import dev.zophop.domain.engine.toJsonString
+import dev.zophop.domain.engine.toNodeExecutionSteps
+import dev.zophop.domain.model.Workflow
+import dev.zophop.domain.model.generateShortWorkflowId
+import dev.zophop.plugin.api.ExecutionContext
+import dev.zophop.plugin.p2p.ActivePairingValidationResult
+import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
+import dev.zophop.plugin.p2p.LocalNetworkEndpoints
+import dev.zophop.plugin.p2p.P2pClient
+import dev.zophop.plugin.p2p.P2pConstants
+import dev.zophop.plugin.p2p.P2pCrypto
+import dev.zophop.plugin.p2p.P2pHealthResponse
+import dev.zophop.plugin.p2p.P2pIdentity
+import dev.zophop.plugin.p2p.P2pIdentityStore
+import dev.zophop.plugin.p2p.P2pInboundMessage
+import dev.zophop.plugin.p2p.P2pMdnsManager
+import dev.zophop.plugin.p2p.P2pNetworkUtils
+import dev.zophop.plugin.p2p.P2pPairingPayload
+import dev.zophop.plugin.p2p.P2pPeerConfig
+import dev.zophop.plugin.p2p.P2pPingPacketResult
+import dev.zophop.plugin.p2p.P2pTlsServer
+import dev.zophop.service.SmsForwarderService
+import dev.zophop.worker.ExecutionStepLogSync
+import dev.zophop.worker.PendingExecutionContextStore
+import dev.zophop.worker.WorkflowQueueManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class P2pServerStatus(
+    val isRunning: Boolean = false,
+    val port: Int = P2pConstants.DEFAULT_PORT,
+    val peerId: String = "",
+    val deviceName: String = "",
+    val pinSha256: String = "",
+    val keyVersion: Int = 1,
+    val networkMode: String = P2pConstants.MODE_VPN_AND_LAN,
+    val vpnEndpoint: String = "",
+    val lanEndpoint: String = "",
+    val lastError: String = "",
+)
+
+data class ActivePairingSession(
+    val payload: P2pPairingPayload,
+    val shortPinCode: String,
+    val expiresAtMs: Long,
+)
+
+@Suppress("TooManyFunctions")
+@Singleton
+class P2pServiceManager
+    @Inject
+    constructor(
+        @ApplicationContext private val context: Context,
+        private val settingsRepository: SettingsRepository,
+        private val credentialRepository: CredentialRepository,
+        private val workflowRepository: WorkflowRepository,
+        private val workflowInitializer: DefaultWorkflowInitializer,
+        private val workflowEngine: WorkflowEngine,
+    ) {
+        private val appContext = context.applicationContext ?: context
+        private val syncMutex = Mutex()
+        private val exceptionHandler =
+            CoroutineExceptionHandler { _, throwable ->
+                if (throwable !is CancellationException) {
+                    Log.e(TAG, "P2P background error: ${throwable.message}", throwable)
+                }
+            }
+        private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler)
+
+        private val p2pPrefs = appContext.getSharedPreferences(P2P_PREFS_NAME, Context.MODE_PRIVATE)
+        private val mdnsManager = P2pMdnsManager(appContext)
+        private val p2pClient = P2pClient()
+
+        @Volatile
+        private var activePairingSession: ActivePairingSession? = null
+        private val failedPinAttempts = AtomicInteger(0)
+
+        private val _serverStatus = MutableStateFlow(P2pServerStatus())
+        val serverStatus: StateFlow<P2pServerStatus> = _serverStatus.asStateFlow()
+
+        private val _pairingEvents = MutableSharedFlow<P2pPeerConfig>(extraBufferCapacity = 8)
+        val pairingEvents: SharedFlow<P2pPeerConfig> = _pairingEvents.asSharedFlow()
+
+        private val _p2pAutoEnabledEvents = MutableSharedFlow<Boolean>(extraBufferCapacity = 4)
+        val p2pAutoEnabledEvents: SharedFlow<Boolean> = _p2pAutoEnabledEvents.asSharedFlow()
+
+        val discoveredMdnsPeers: StateFlow<List<DiscoveredMdnsPeer>> = mdnsManager.discoveredPeers
+
+        private var activeServerIdentity: P2pIdentity? = null
+
+        private val tlsServer =
+            P2pTlsServer(
+                credentialRepository = credentialRepository,
+                onMessageReceived = { inbound -> handleInboundMessage(inbound) },
+                pairingValidator = { token -> validatePairingToken(token) },
+                onPeerPaired = { peer ->
+                    serviceScope.launch {
+                        enableListenerAfterPairing()
+                        _pairingEvents.emit(peer)
+                    }
+                },
+                allowLoopback = false,
+            )
+
+        fun markP2pExplicitlyDisabled(disabled: Boolean) {
+            p2pPrefs.edit { putBoolean(KEY_EXPLICITLY_DISABLED, disabled) }
+        }
+
+        private suspend fun maybeAutoEnableForExistingPeers(settings: dev.zophop.data.AppSettings): dev.zophop.data.AppSettings {
+            val eligibleSettings = !settings.p2pServerEnabled && settings.globalWorkflowsEnabled
+            val canAutoEnable =
+                eligibleSettings &&
+                    !p2pPrefs.getBoolean(KEY_EXPLICITLY_DISABLED, false) &&
+                    P2pIdentityStore.getAllPeers(credentialRepository).isNotEmpty()
+            return if (canAutoEnable) {
+                val updated = settings.copy(p2pServerEnabled = true)
+                settingsRepository.saveSettings(updated)
+                _p2pAutoEnabledEvents.tryEmit(true)
+                updated
+            } else {
+                settings
+            }
+        }
+
+        private suspend fun enableListenerAfterPairing() {
+            markP2pExplicitlyDisabled(false)
+            val current = settingsRepository.getSettings()
+            if (!current.p2pServerEnabled) {
+                settingsRepository.saveSettings(current.copy(p2pServerEnabled = true))
+                _p2pAutoEnabledEvents.tryEmit(true)
+            }
+            SmsForwarderService.startService(appContext)
+            syncListenerState()
+        }
+
+        suspend fun shouldRunForegroundService(): Boolean {
+            val settings = maybeAutoEnableForExistingPeers(settingsRepository.getSettings())
+            return settings.isEnabled ||
+                (
+                    settings.globalWorkflowsEnabled &&
+                        (settings.p2pServerEnabled || hasActiveP2pTriggerWorkflow())
+                )
+        }
+
+        suspend fun hasActiveP2pTriggerWorkflow(): Boolean =
+            workflowRepository.getActiveWorkflows().any { wf ->
+                wf.nodes.any { it.isEnabled && it.type.contains("P2P_MESSAGE_TRIGGER", ignoreCase = true) }
+            }
+
+        suspend fun syncListenerState(forceRestart: Boolean = false) {
+            syncMutex.withLock {
+                val settings = maybeAutoEnableForExistingPeers(settingsRepository.getSettings())
+                val identity =
+                    P2pIdentityStore.updateIdentitySettings(
+                        credentialRepository = credentialRepository,
+                        listenPort = settings.p2pListenPort,
+                        networkMode = settings.p2pNetworkMode,
+                    )
+                val endpoints = P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
+                val hasPairing = activePairingSession?.let { System.currentTimeMillis() < it.expiresAtMs } == true
+                val shouldRun =
+                    hasPairing ||
+                        (settings.globalWorkflowsEnabled && (settings.p2pServerEnabled || hasActiveP2pTriggerWorkflow()))
+
+                if (!shouldRun) {
+                    stopInternal(identity, endpoints)
+                    return
+                }
+
+                val needsRestart =
+                    forceRestart ||
+                        !tlsServer.isServerRunning() ||
+                        activeServerIdentity?.listenPort != identity.listenPort ||
+                        activeServerIdentity?.pinSha256 != identity.pinSha256 ||
+                        activeServerIdentity?.networkMode != identity.networkMode
+
+                if (needsRestart) {
+                    try {
+                        val boundPort = tlsServer.start(identity, identity.listenPort)
+                        activeServerIdentity = identity
+                        mdnsManager.register(identity, endpoints.vpnEndpoint, endpoints.lanEndpoint)
+                        _serverStatus.value =
+                            P2pServerStatus(
+                                isRunning = true,
+                                port = boundPort,
+                                peerId = identity.peerId,
+                                deviceName = identity.deviceName,
+                                pinSha256 = identity.pinSha256,
+                                keyVersion = identity.keyVersion,
+                                networkMode = identity.networkMode,
+                                vpnEndpoint = endpoints.vpnEndpoint,
+                                lanEndpoint = endpoints.lanEndpoint,
+                            )
+                    } catch (e: IOException) {
+                        Log.w(TAG, "Failed to start P2P TLS server: ${e.message}")
+                        _serverStatus.value =
+                            P2pServerStatus(
+                                isRunning = false,
+                                port = identity.listenPort,
+                                peerId = identity.peerId,
+                                deviceName = identity.deviceName,
+                                pinSha256 = identity.pinSha256,
+                                keyVersion = identity.keyVersion,
+                                networkMode = identity.networkMode,
+                                vpnEndpoint = endpoints.vpnEndpoint,
+                                lanEndpoint = endpoints.lanEndpoint,
+                                lastError = e.message ?: "Failed to bind P2P TLS port ${identity.listenPort}",
+                            )
+                    }
+                } else {
+                    mdnsManager.register(identity, endpoints.vpnEndpoint, endpoints.lanEndpoint)
+                    _serverStatus.value =
+                        _serverStatus.value.copy(
+                            isRunning = true,
+                            port = tlsServer.boundPort().takeIf { it > 0 } ?: identity.listenPort,
+                            peerId = identity.peerId,
+                            deviceName = identity.deviceName,
+                            pinSha256 = identity.pinSha256,
+                            keyVersion = identity.keyVersion,
+                            networkMode = identity.networkMode,
+                            vpnEndpoint = endpoints.vpnEndpoint,
+                            lanEndpoint = endpoints.lanEndpoint,
+                            lastError = "",
+                        )
+                }
+            }
+        }
+
+        fun stopServer() {
+            serviceScope.launch {
+                syncMutex.withLock {
+                    mdnsManager.stopDiscovery()
+                    mdnsManager.unregister()
+                    tlsServer.stop()
+                    activeServerIdentity = null
+                    _serverStatus.value = _serverStatus.value.copy(isRunning = false)
+                }
+            }
+        }
+
+        private fun stopInternal(
+            identity: P2pIdentity,
+            endpoints: LocalNetworkEndpoints,
+        ) {
+            mdnsManager.unregister()
+            tlsServer.stop()
+            activeServerIdentity = null
+            _serverStatus.value =
+                P2pServerStatus(
+                    isRunning = false,
+                    port = identity.listenPort,
+                    peerId = identity.peerId,
+                    deviceName = identity.deviceName,
+                    pinSha256 = identity.pinSha256,
+                    keyVersion = identity.keyVersion,
+                    networkMode = identity.networkMode,
+                    vpnEndpoint = endpoints.vpnEndpoint,
+                    lanEndpoint = endpoints.lanEndpoint,
+                )
+        }
+
+        suspend fun refreshLocalEndpoints(): P2pServerStatus {
+            val settings = settingsRepository.getSettings()
+            val identity =
+                P2pIdentityStore.updateIdentitySettings(
+                    credentialRepository = credentialRepository,
+                    listenPort = settings.p2pListenPort,
+                    networkMode = settings.p2pNetworkMode,
+                )
+            val endpoints = P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
+            val updated =
+                _serverStatus.value.copy(
+                    isRunning = tlsServer.isServerRunning(),
+                    port = tlsServer.boundPort().takeIf { it > 0 } ?: identity.listenPort,
+                    peerId = identity.peerId,
+                    deviceName = identity.deviceName,
+                    pinSha256 = identity.pinSha256,
+                    keyVersion = identity.keyVersion,
+                    networkMode = identity.networkMode,
+                    vpnEndpoint = endpoints.vpnEndpoint,
+                    lanEndpoint = endpoints.lanEndpoint,
+                )
+            _serverStatus.value = updated
+            return updated
+        }
+
+        suspend fun createPairingSession(
+            customVpnEndpointOverride: String = "",
+            ttlMs: Long = DEFAULT_PAIRING_TTL_MS,
+        ): ActivePairingSession {
+            val settings = settingsRepository.getSettings()
+            val identity =
+                P2pIdentityStore.updateIdentitySettings(
+                    credentialRepository = credentialRepository,
+                    listenPort = settings.p2pListenPort,
+                    networkMode = settings.p2pNetworkMode,
+                )
+            val endpoints = P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
+            val resolvedVpn =
+                customVpnEndpointOverride
+                    .trim()
+                    .trimEnd('/')
+                    .ifBlank { endpoints.vpnEndpoint }
+
+            val payload =
+                P2pPairingPayload(
+                    version = P2pConstants.PROTOCOL_VERSION,
+                    peerId = identity.peerId,
+                    deviceName = identity.deviceName,
+                    pinSha256 = identity.pinSha256,
+                    vpnEndpoint = resolvedVpn,
+                    lanEndpoint = endpoints.lanEndpoint,
+                    port = identity.listenPort,
+                    sharedSecret = P2pCrypto.generateSharedSecret(),
+                    pairingToken = P2pCrypto.generateNonce(),
+                    keyVersion = identity.keyVersion,
+                    generatedAtMs = System.currentTimeMillis(),
+                )
+            val session =
+                ActivePairingSession(
+                    payload = payload,
+                    shortPinCode = P2pCrypto.generateShortPairingCode(),
+                    expiresAtMs = System.currentTimeMillis() + ttlMs,
+                )
+            activePairingSession = session
+            failedPinAttempts.set(0)
+            syncListenerState()
+            return session
+        }
+
+        fun closePairingSession() {
+            activePairingSession = null
+            failedPinAttempts.set(0)
+            serviceScope.launch { syncListenerState() }
+        }
+
+        fun startMdnsDiscovery() {
+            serviceScope.launch {
+                val local = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                mdnsManager.startDiscovery(local.peerId)
+            }
+        }
+
+        fun stopMdnsDiscovery() {
+            mdnsManager.stopDiscovery()
+        }
+
+        suspend fun completeQrScanPairing(
+            rawQrText: String,
+            targetCredentialId: String? = null,
+            customAlias: String = "",
+            allowOfflineSave: Boolean = false,
+        ): Result<P2pPeerConfig> =
+            withContext(Dispatchers.IO) {
+                val payload =
+                    P2pPairingPayload.parse(rawQrText)
+                        ?: return@withContext Result.failure(IllegalArgumentException("Invalid ZopHop P2P QR code"))
+                val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                if (payload.peerId.equals(localIdentity.peerId, ignoreCase = true)) {
+                    return@withContext Result.failure(IllegalArgumentException("Cannot pair this device with itself"))
+                }
+                if (payload.sharedSecret.isBlank()) {
+                    return@withContext Result.failure(IllegalArgumentException("QR payload is missing shared pairing secret"))
+                }
+
+                val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
+                val candidates =
+                    listOf(payload.vpnEndpoint, payload.lanEndpoint)
+                        .map { it.trim().trimEnd('/') }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+
+                var handshakeResponse: dev.zophop.plugin.p2p.P2pPairResponse? = null
+                var lastError: Throwable? = null
+                for (endpoint in candidates) {
+                    val res =
+                        p2pClient.sendPairHandshake(
+                            targetEndpoint = endpoint,
+                            targetPinSha256 = payload.pinSha256,
+                            hmacSecret = payload.sharedSecret,
+                            pairingToken = payload.pairingToken,
+                            localIdentity = localIdentity,
+                            localVpnEndpoint = localEndpoints.vpnEndpoint,
+                            localLanEndpoint = localEndpoints.lanEndpoint,
+                        )
+                    if (res.isSuccess) {
+                        handshakeResponse = res.getOrNull()
+                        break
+                    }
+                    lastError = res.exceptionOrNull()
+                }
+
+                if (handshakeResponse == null && !allowOfflineSave) {
+                    val reason = lastError?.message ?: "Peer did not respond to live pairing handshake"
+                    return@withContext Result.failure(IOException(reason))
+                }
+
+                val existing =
+                    targetCredentialId?.let { P2pIdentityStore.findPeerByCredentialId(credentialRepository, it) }
+                        ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, payload.peerId)
+                val primaryEp =
+                    handshakeResponse?.vpnEndpoint?.ifBlank { handshakeResponse.lanEndpoint }
+                        ?: payload.vpnEndpoint.ifBlank { payload.lanEndpoint }
+                val fallbackEp =
+                    handshakeResponse?.lanEndpoint?.takeIf { it.isNotBlank() && it != primaryEp }
+                        ?: payload.lanEndpoint.takeIf { it.isNotBlank() && it != primaryEp }.orEmpty()
+                val normalizedPin = P2pCrypto.normalizePin(handshakeResponse?.pinSha256 ?: payload.pinSha256)
+
+                val peerConfig =
+                    P2pPeerConfig(
+                        credentialId = existing?.credentialId.orEmpty(),
+                        name =
+                            customAlias.trim().ifBlank {
+                                existing?.name?.ifBlank { payload.deviceName } ?: payload.deviceName
+                            },
+                        peerId = payload.peerId,
+                        deviceName = handshakeResponse?.deviceName ?: payload.deviceName,
+                        primaryEndpoint = primaryEp,
+                        fallbackEndpoint = fallbackEp,
+                        pinSha256 = normalizedPin,
+                        previousPinSha256 = existing?.pinSha256?.takeIf { it != normalizedPin }.orEmpty(),
+                        sharedSecret = payload.sharedSecret,
+                        previousSharedSecret = existing?.sharedSecret?.takeIf { it != payload.sharedSecret }.orEmpty(),
+                        keyVersion = maxOf(existing?.keyVersion ?: 1, handshakeResponse?.keyVersion ?: payload.keyVersion),
+                        lastSeenAt = if (handshakeResponse != null) System.currentTimeMillis() else 0L,
+                    )
+                val saved = P2pIdentityStore.upsertPeer(credentialRepository, peerConfig, existing?.credentialId)
+                enableListenerAfterPairing()
+                Result.success(P2pIdentityStore.credentialToPeer(saved))
+            }
+
+        suspend fun completeMdnsPinPairing(
+            discoveredPeer: DiscoveredMdnsPeer,
+            shortPinCode: String,
+            targetCredentialId: String? = null,
+            customAlias: String = "",
+        ): Result<P2pPeerConfig> =
+            withContext(Dispatchers.IO) {
+                val cleanedPin = shortPinCode.trim()
+                if (cleanedPin.length != 6 || !cleanedPin.all { it.isDigit() }) {
+                    return@withContext Result.failure(IllegalArgumentException("Enter the 6-digit PIN shown on the peer device"))
+                }
+                val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                if (discoveredPeer.peerId.equals(localIdentity.peerId, ignoreCase = true)) {
+                    return@withContext Result.failure(IllegalArgumentException("Cannot pair this device with itself"))
+                }
+
+                val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
+                val proposedSecret = P2pCrypto.generateSharedSecret()
+                val pinHmacSecret =
+                    P2pCrypto.derivePinPairingSecret(
+                        shortPinCode = cleanedPin,
+                        targetPeerId = discoveredPeer.peerId,
+                        targetPinSha256 = discoveredPeer.pinSha256,
+                    )
+                val candidates =
+                    listOf(discoveredPeer.vpnEndpoint, discoveredPeer.lanEndpoint)
+                        .map { it.trim().trimEnd('/') }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                if (candidates.isEmpty()) {
+                    return@withContext Result.failure(IllegalArgumentException("No reachable endpoint advertised by mDNS peer"))
+                }
+
+                var response: dev.zophop.plugin.p2p.P2pPairResponse? = null
+                var lastError: Throwable? = null
+                for (endpoint in candidates) {
+                    val res =
+                        p2pClient.sendPairHandshake(
+                            targetEndpoint = endpoint,
+                            targetPinSha256 = discoveredPeer.pinSha256,
+                            hmacSecret = pinHmacSecret,
+                            pairingToken = "$PIN_TOKEN_PREFIX$cleanedPin",
+                            proposedSharedSecret = proposedSecret,
+                            localIdentity = localIdentity,
+                            localVpnEndpoint = localEndpoints.vpnEndpoint,
+                            localLanEndpoint = localEndpoints.lanEndpoint,
+                        )
+                    if (res.isSuccess) {
+                        response = res.getOrNull()
+                        break
+                    }
+                    lastError = res.exceptionOrNull()
+                }
+                val pairResp = response ?: return@withContext Result.failure(lastError ?: IOException("mDNS pairing failed"))
+
+                val existing =
+                    targetCredentialId?.let { P2pIdentityStore.findPeerByCredentialId(credentialRepository, it) }
+                        ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, discoveredPeer.peerId)
+                val primaryEp = pairResp.vpnEndpoint.ifBlank { discoveredPeer.vpnEndpoint.ifBlank { discoveredPeer.lanEndpoint } }
+                val fallbackEp =
+                    pairResp.lanEndpoint.ifBlank { discoveredPeer.lanEndpoint }
+                        .takeIf { it.isNotBlank() && it != primaryEp }
+                        .orEmpty()
+                val normalizedPin = P2pCrypto.normalizePin(pairResp.pinSha256)
+
+                val peerConfig =
+                    P2pPeerConfig(
+                        credentialId = existing?.credentialId.orEmpty(),
+                        name = customAlias.trim().ifBlank { existing?.name?.ifBlank { pairResp.deviceName } ?: pairResp.deviceName },
+                        peerId = discoveredPeer.peerId,
+                        deviceName = pairResp.deviceName,
+                        primaryEndpoint = primaryEp,
+                        fallbackEndpoint = fallbackEp,
+                        pinSha256 = normalizedPin,
+                        previousPinSha256 = existing?.pinSha256?.takeIf { it != normalizedPin }.orEmpty(),
+                        sharedSecret = proposedSecret,
+                        previousSharedSecret = existing?.sharedSecret?.takeIf { it != proposedSecret }.orEmpty(),
+                        keyVersion = maxOf(existing?.keyVersion ?: 1, pairResp.keyVersion),
+                        lastSeenAt = System.currentTimeMillis(),
+                    )
+                val saved = P2pIdentityStore.upsertPeer(credentialRepository, peerConfig, existing?.credentialId)
+                enableListenerAfterPairing()
+                Result.success(P2pIdentityStore.credentialToPeer(saved))
+            }
+
+        suspend fun refreshPeerFromMdns(discoveredPeer: DiscoveredMdnsPeer): Result<P2pPeerConfig> =
+            withContext(Dispatchers.IO) {
+                val existing =
+                    P2pIdentityStore.findPeerByPeerId(credentialRepository, discoveredPeer.peerId)
+                        ?: return@withContext Result.failure(IllegalArgumentException("Peer is not paired yet"))
+                val incomingPin = P2pCrypto.normalizePin(discoveredPeer.pinSha256)
+                val matchesKnownPin =
+                    P2pCrypto.constantTimeEquals(incomingPin, P2pCrypto.normalizePin(existing.pinSha256)) ||
+                        (
+                            existing.previousPinSha256.isNotBlank() &&
+                                P2pCrypto.constantTimeEquals(incomingPin, P2pCrypto.normalizePin(existing.previousPinSha256))
+                        )
+                if (!matchesKnownPin) {
+                    return@withContext Result.failure(
+                        SecurityException("mDNS peer TLS pin does not match paired peer — use Re-pair QR instead"),
+                    )
+                }
+                val primary = discoveredPeer.vpnEndpoint.ifBlank { discoveredPeer.lanEndpoint }
+                val fallback =
+                    discoveredPeer.lanEndpoint
+                        .takeIf { it.isNotBlank() && it != primary }
+                        ?: existing.fallbackEndpoint
+                val updated =
+                    P2pIdentityStore.updatePeerEndpoints(
+                        credentialRepository = credentialRepository,
+                        peerId = existing.peerId,
+                        primaryEndpoint = primary,
+                        fallbackEndpoint = fallback,
+                        deviceName = discoveredPeer.deviceName,
+                    ) ?: return@withContext Result.failure(IllegalStateException("Failed to update peer"))
+                val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
+                p2pClient.sendHello(updated, localIdentity, localEndpoints.vpnEndpoint, localEndpoints.lanEndpoint)
+                Result.success(updated)
+            }
+
+        suspend fun pingPeer(peer: P2pPeerConfig): Result<Pair<P2pHealthResponse, Long>> =
+            withContext(Dispatchers.IO) {
+                val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                p2pClient.pingPeer(peer, localIdentity)
+            }
+
+        fun createPingClient(peer: P2pPeerConfig): okhttp3.OkHttpClient = p2pClient.createPingClient(peer)
+
+        suspend fun pingPeerPacket(
+            peer: P2pPeerConfig,
+            sequence: Int,
+            existingClient: okhttp3.OkHttpClient? = null,
+        ): P2pPingPacketResult =
+            withContext(Dispatchers.IO) {
+                val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                p2pClient.pingSinglePacket(
+                    peer = peer,
+                    localIdentity = localIdentity,
+                    sequence = sequence,
+                    existingClient = existingClient,
+                )
+            }
+
+        suspend fun sendPeerHello(peer: P2pPeerConfig): Result<P2pPeerConfig> =
+            withContext(Dispatchers.IO) {
+                val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
+                p2pClient.sendHello(peer, localIdentity, localEndpoints.vpnEndpoint, localEndpoints.lanEndpoint).map { resp ->
+                    val primary = resp.receiverVpnEndpoint.ifBlank { resp.receiverLanEndpoint }
+                    val fallback = resp.receiverLanEndpoint.takeIf { it.isNotBlank() && it != primary }.orEmpty()
+                    P2pIdentityStore.updatePeerEndpoints(
+                        credentialRepository = credentialRepository,
+                        peerId = peer.peerId,
+                        primaryEndpoint = primary,
+                        fallbackEndpoint = fallback,
+                        deviceName = resp.receiverDeviceName,
+                    ) ?: peer
+                }
+            }
+
+        suspend fun rotatePeerSecret(peer: P2pPeerConfig): Result<P2pPeerConfig> =
+            withContext(Dispatchers.IO) {
+                val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                val newSecret = P2pCrypto.generateSharedSecret()
+                val nextVersion = peer.keyVersion + 1
+                val res =
+                    p2pClient.sendRotateKey(
+                        peer = peer,
+                        localIdentity = localIdentity,
+                        newSharedSecret = newSecret,
+                        newKeyVersion = nextVersion,
+                    )
+                res.map {
+                    P2pIdentityStore.applyPeerKeyRotation(
+                        credentialRepository = credentialRepository,
+                        peerId = peer.peerId,
+                        newSharedSecret = newSecret,
+                        newKeyVersion = nextVersion,
+                    ) ?: peer
+                }
+            }
+
+        suspend fun rotateLocalIdentityAndNotifyPeers(): Pair<P2pIdentity, Int> =
+            withContext(Dispatchers.IO) {
+                val oldPeers = P2pIdentityStore.getAllPeers(credentialRepository)
+                val rotatedIdentity = P2pIdentityStore.rotateLocalIdentityCert(credentialRepository)
+                syncListenerState(forceRestart = true)
+
+                var notified = 0
+                for (peer in oldPeers) {
+                    val res =
+                        p2pClient.sendRotateKey(
+                            peer = peer,
+                            localIdentity = rotatedIdentity,
+                            newPinSha256 = rotatedIdentity.pinSha256,
+                            newKeyVersion = rotatedIdentity.keyVersion,
+                        )
+                    if (res.isSuccess) {
+                        notified++
+                    }
+                }
+                rotatedIdentity to notified
+            }
+
+        private fun validatePairingToken(token: String): ActivePairingValidationResult {
+            val session = activePairingSession
+            val nowMs = System.currentTimeMillis()
+            val expired = session != null && nowMs > session.expiresAtMs
+            if (expired) {
+                activePairingSession = null
+            }
+
+            return when {
+                session == null ->
+                    ActivePairingValidationResult(false, errorReason = "No active pairing session")
+                expired ->
+                    ActivePairingValidationResult(false, errorReason = "Pairing session expired")
+                token.startsWith(PIN_TOKEN_PREFIX) ->
+                    validateShortPinToken(token, session)
+                token.isNotBlank() && P2pCrypto.constantTimeEquals(token, session.payload.pairingToken) ->
+                    ActivePairingValidationResult(isValid = true, sharedSecret = session.payload.sharedSecret)
+                else ->
+                    ActivePairingValidationResult(false, errorReason = "Invalid pairing token")
+            }
+        }
+
+        private fun validateShortPinToken(
+            token: String,
+            session: ActivePairingSession,
+        ): ActivePairingValidationResult {
+            val suppliedPin = token.removePrefix(PIN_TOKEN_PREFIX).trim()
+            return when {
+                failedPinAttempts.get() >= MAX_PIN_ATTEMPTS -> {
+                    activePairingSession = null
+                    ActivePairingValidationResult(false, errorReason = "Too many invalid PIN attempts")
+                }
+                !P2pCrypto.constantTimeEquals(suppliedPin, session.shortPinCode) -> {
+                    failedPinAttempts.incrementAndGet()
+                    ActivePairingValidationResult(false, errorReason = "Incorrect pairing PIN")
+                }
+                else -> {
+                    val pinSecret =
+                        P2pCrypto.derivePinPairingSecret(
+                            shortPinCode = session.shortPinCode,
+                            targetPeerId = session.payload.peerId,
+                            targetPinSha256 = session.payload.pinSha256,
+                        )
+                    ActivePairingValidationResult(isValid = true, sharedSecret = pinSecret)
+                }
+            }
+        }
+
+        private suspend fun handleInboundMessage(inbound: P2pInboundMessage): Int {
+            val settings = settingsRepository.getSettings()
+            var launched = 0
+            if (settings.globalWorkflowsEnabled) {
+                workflowInitializer.checkAndInitialize()
+                BuiltInPluginRegistry.discoverBundledModules()
+
+                val p2pWorkflows =
+                    workflowRepository.getActiveWorkflows().filter { wf ->
+                        wf.nodes.any { it.isEnabled && it.type.contains("P2P_MESSAGE_TRIGGER", ignoreCase = true) }
+                    }
+                if (p2pWorkflows.isNotEmpty()) {
+                    launched = dispatchInboundWorkflows(p2pWorkflows, inbound, settings)
+                }
+            }
+            return launched
+        }
+
+        private fun dispatchInboundWorkflows(
+            p2pWorkflows: List<Workflow>,
+            inbound: P2pInboundMessage,
+            settings: dev.zophop.data.AppSettings,
+        ): Int {
+            val contextStore = PendingExecutionContextStore(appContext)
+            val showNotif = settings.showWorkflowNotifications
+            val maxParallel = settings.maxParallelExecutions.coerceIn(1, 10)
+            val maxQueueSize = settings.maxExecutionQueueSize.coerceIn(5, 100)
+            val baseContext = buildInboundBaseContext(inbound, showNotif)
+
+            var launched = 0
+            for (workflow in p2pWorkflows) {
+                if (ExecutionJobRegistry.activeExecutionCount() >= maxParallel + maxQueueSize) {
+                    continue
+                }
+                launchInboundWorkflow(workflow, baseContext, contextStore, showNotif, maxQueueSize)
+                launched++
+            }
+            return launched
+        }
+
+        private fun buildInboundBaseContext(
+            inbound: P2pInboundMessage,
+            showNotif: Boolean,
+        ): Map<String, Any> =
+            mapOf(
+                "body" to inbound.body,
+                "text" to inbound.body,
+                "sender" to inbound.peerName,
+                "topic" to inbound.topic,
+                "peer_id" to inbound.peerId,
+                "peer_name" to inbound.peerName,
+                "peer_ip" to inbound.peerIp,
+                "vpn_interface" to inbound.vpnInterface,
+                "timestamp" to inbound.timestamp.toString(),
+                "key_version" to inbound.keyVersion.toString(),
+                "message_id" to inbound.messageId,
+                "received_at" to System.currentTimeMillis(),
+                "show_workflow_notifications" to showNotif,
+                "_defer_failure_notification" to true,
+            )
+
+        private fun launchInboundWorkflow(
+            workflow: Workflow,
+            baseContext: Map<String, Any>,
+            contextStore: PendingExecutionContextStore,
+            showWorkflowNotifications: Boolean,
+            maxQueueSize: Int,
+        ) {
+            val executionId = generateShortWorkflowId()
+            val originTimestampMs = System.currentTimeMillis()
+            val workflowContext =
+                ExecutionContext(baseContext).apply {
+                    set("execution_id", executionId)
+                }
+            val stepLogSync =
+                ExecutionStepLogSync(
+                    executionId = executionId,
+                    workflowId = workflow.id,
+                    workflowRepository = workflowRepository,
+                    scope = serviceScope,
+                    originTimestampMs = originTimestampMs,
+                    onQueuedWithRetryAt = { nextRetryAtMs ->
+                        val nowMs = System.currentTimeMillis()
+                        val delayMs =
+                            if (nextRetryAtMs != null && nextRetryAtMs > nowMs) {
+                                nextRetryAtMs - nowMs
+                            } else {
+                                10_000L
+                            }
+                        WorkflowQueueManager.scheduleRetryWakeup(
+                            context = appContext,
+                            delayMs = delayMs,
+                            requiresNetwork = WorkflowQueueManager.requiresNetworkConstraint(workflow),
+                            replaceExistingWorkManager = true,
+                        )
+                    },
+                    contextStore = contextStore,
+                    executionContext = workflowContext,
+                    maxQueueSize = maxQueueSize,
+                )
+
+            val job =
+                serviceScope.launch(start = CoroutineStart.LAZY) {
+                    ExecutionConcurrencyGate.withPermit(
+                        maxParallel = { settingsRepository.getSettings().maxParallelExecutions.coerceIn(1, 10) },
+                    ) {
+                        val initialQueueDeadlineMs = WorkflowQueueManager.resolveInitialQueueDeadlineMs(workflow)
+                        if (initialQueueDeadlineMs != null) {
+                            workflowContext.set("_queue_deadline_ms", initialQueueDeadlineMs)
+                        }
+                        contextStore.saveContext(
+                            executionId = executionId,
+                            workflowId = workflow.id,
+                            context = workflowContext,
+                            queueDeadlineMs = initialQueueDeadlineMs,
+                        )
+                        val initialLog =
+                            WorkflowExecutionLogEntity(
+                                id = executionId,
+                                workflowId = workflow.id,
+                                status = "RUNNING",
+                                timestamp = originTimestampMs,
+                                messageId = null,
+                                logs = emptyList<NodeExecutionStep>().toJsonString(),
+                                errorReason = null,
+                            )
+                        workflowRepository.saveExecutionLog(initialLog)
+
+                        val result =
+                            workflowEngine.executeWorkflowWithProgress(
+                                workflow = workflow,
+                                context = workflowContext,
+                                appContext = appContext,
+                                startNodeId = null,
+                                onStepUpdate = { steps -> stepLogSync.onStepUpdate(steps) },
+                            )
+
+                        if (result is WorkflowExecutionResult.Ignored) {
+                            stepLogSync.finalize(finalLog = null, deleteOnIgnored = true)
+                            return@withPermit
+                        }
+
+                        val logEntity =
+                            WorkflowQueueManager.resolvePostTriggerExecutionLog(
+                                workflow = workflow,
+                                executionId = executionId,
+                                originTimestampMs = originTimestampMs,
+                                initialLog = initialLog,
+                                result = result,
+                                workflowRepository = workflowRepository,
+                                contextStore = contextStore,
+                                maxQueueSize = maxQueueSize,
+                            )
+
+                        stepLogSync.finalize(finalLog = logEntity)
+                        val savedSteps = logEntity.logs.toNodeExecutionSteps() ?: result.steps
+                        postWorkflowResultNotification(
+                            workflow = workflow,
+                            executionId = executionId,
+                            logEntity = logEntity,
+                            savedSteps = savedSteps,
+                            showWorkflowNotifications = showWorkflowNotifications,
+                            contextStore = contextStore,
+                        )
+                    }
+                }
+            ExecutionJobRegistry.registerExecutionJob(workflow.id, executionId, job)
+            job.start()
+        }
+
+        @Suppress("LongParameterList")
+        private suspend fun postWorkflowResultNotification(
+            workflow: Workflow,
+            executionId: String,
+            logEntity: WorkflowExecutionLogEntity,
+            savedSteps: List<NodeExecutionStep>,
+            showWorkflowNotifications: Boolean,
+            contextStore: PendingExecutionContextStore,
+        ) {
+            if (logEntity.status == "QUEUED") {
+                val nowMs = System.currentTimeMillis()
+                val savedRecord = contextStore.getRecord(executionId)
+                val stepNext = savedSteps.mapNotNull { it.nextRetryAtMs?.takeIf { t -> t > nowMs } }.firstOrNull()
+                val nextRetryAtMs = savedRecord?.nextRetryAtMs?.takeIf { it > nowMs } ?: stepNext ?: (nowMs + 10_000L)
+                WorkflowQueueManager.postQueuedRetryCountdownNotification(
+                    context = appContext,
+                    workflowId = workflow.id,
+                    executionId = executionId,
+                    workflowName = workflow.name,
+                    nextRetryAtMs = nextRetryAtMs,
+                    attemptNumber = savedRecord?.retryAttemptCount ?: 0,
+                    reason = logEntity.errorReason,
+                    showNotifications = showWorkflowNotifications,
+                )
+                WorkflowQueueManager.scheduleRetryWakeup(
+                    context = appContext,
+                    delayMs = nextRetryAtMs - nowMs,
+                    requiresNetwork = WorkflowQueueManager.requiresNetworkConstraint(workflow),
+                    replaceExistingWorkManager = true,
+                )
+            } else {
+                val hasPendingQueue = workflowRepository.getQueuedWorkflowLogs().any { it.workflowId == workflow.id }
+                WorkflowQueueManager.postTerminalFailureNotificationIfNeeded(
+                    context = appContext,
+                    workflowId = workflow.id,
+                    executionId = executionId,
+                    workflowName = workflow.name,
+                    status = logEntity.status,
+                    errorReason = logEntity.errorReason,
+                    steps = savedSteps,
+                    showNotifications = showWorkflowNotifications,
+                    reachableNodeIds = WorkflowEngine.computeReachableNodeIds(workflow),
+                    hasPendingQueue = hasPendingQueue,
+                )
+            }
+        }
+
+        companion object {
+            private const val TAG = "P2pServiceManager"
+            private const val P2P_PREFS_NAME = "zophop_p2p_prefs"
+            private const val KEY_EXPLICITLY_DISABLED = "p2p_explicitly_disabled"
+            private const val DEFAULT_PAIRING_TTL_MS = 180_000L
+            private const val MAX_PIN_ATTEMPTS = 5
+            private const val PIN_TOKEN_PREFIX = "pin:"
+        }
+    }

@@ -31,6 +31,9 @@ data class AppSettings(
     val dismissedBiometricBanner: Boolean = false,
     val themeMode: String = "SYSTEM",
     val themePalette: String = "EMERALD_AMBER",
+    val p2pServerEnabled: Boolean = false,
+    val p2pListenPort: Int = 8443,
+    val p2pNetworkMode: String = "VPN_AND_LAN",
 ) {
     val allowlistItems: List<String>
         get() = allowlist.split(",", "\n").map { it.trim() }.filter { it.isNotEmpty() }
@@ -80,6 +83,9 @@ class EncryptedSettingsRepository(
             dismissedBiometricBanner = prefs.getBoolean(KEY_DISMISSED_BIOMETRIC_BANNER, false),
             themeMode = getNonBlankString(KEY_THEME_MODE, "SYSTEM"),
             themePalette = getNonBlankString(KEY_THEME_PALETTE, "EMERALD_AMBER"),
+            p2pServerEnabled = prefs.getBoolean(KEY_P2P_SERVER_ENABLED, false),
+            p2pListenPort = prefs.getInt(KEY_P2P_LISTEN_PORT, 8443).coerceIn(1024, 65535),
+            p2pNetworkMode = getNonBlankString(KEY_P2P_NETWORK_MODE, "VPN_AND_LAN"),
         )
     }
 
@@ -164,6 +170,9 @@ class EncryptedSettingsRepository(
             putBoolean(KEY_DISMISSED_BIOMETRIC_BANNER, settings.dismissedBiometricBanner)
             putString(KEY_THEME_MODE, settings.themeMode)
             putString(KEY_THEME_PALETTE, settings.themePalette)
+            putBoolean(KEY_P2P_SERVER_ENABLED, settings.p2pServerEnabled)
+            putInt(KEY_P2P_LISTEN_PORT, settings.p2pListenPort.coerceIn(1024, 65535))
+            putString(KEY_P2P_NETWORK_MODE, settings.p2pNetworkMode)
         }
     }
 
@@ -203,6 +212,9 @@ class EncryptedSettingsRepository(
         private const val KEY_DISMISSED_BIOMETRIC_BANNER = "dismissed_biometric_banner"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_THEME_PALETTE = "theme_palette"
+        private const val KEY_P2P_SERVER_ENABLED = "p2p_server_enabled"
+        private const val KEY_P2P_LISTEN_PORT = "p2p_listen_port"
+        private const val KEY_P2P_NETWORK_MODE = "p2p_network_mode"
 
         fun serializeNodes(nodes: List<DeliveryNode>): String =
             nodes.joinToString("|||") { node ->

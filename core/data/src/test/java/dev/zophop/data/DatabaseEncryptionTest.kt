@@ -254,4 +254,49 @@ class DatabaseEncryptionTest {
         assertEquals("Authorization: Bearer inline_hc_secret", restoredHc.headers)
         assertTrue(restoredCc.nodes.first().configJson.contains("chain_node_secret"))
     }
+
+    @Test
+    fun testP2pIdentityAndPeerCredentialsEncryptedAtRestAndRestored() {
+        val identity =
+            Credential(
+                id = "p2p-local-identity",
+                name = "This Device P2P Identity",
+                type = CredentialType.P2P_IDENTITY,
+                dataMap =
+                    mapOf(
+                        "peerId" to "peer123",
+                        "pinSha256" to "sha256/abc=",
+                        "privateKey" to "super_secret_ec_private_key_1",
+                        "previousPrivateKey" to "super_secret_ec_private_key_0",
+                    ),
+            )
+        val peer =
+            Credential(
+                id = "peer-cred-1",
+                name = "Home Tablet",
+                type = CredentialType.P2P_PEER,
+                dataMap =
+                    mapOf(
+                        "peerId" to "peer999",
+                        "primaryEndpoint" to "https://100.64.0.9:8443",
+                        "pinSha256" to "sha256/xyz=",
+                        "sharedSecret" to "shared_hmac_secret_current",
+                        "previousSharedSecret" to "shared_hmac_secret_prev",
+                    ),
+            )
+
+        val idEntity = CredentialEntity.fromDomain(identity)
+        assertFalse(idEntity.dataJson.contains("super_secret_ec_private_key_1"))
+        assertFalse(idEntity.dataJson.contains("super_secret_ec_private_key_0"))
+        assertTrue(idEntity.dataJson.contains("enc:v1:"))
+        val restoredId = idEntity.toDomain()
+        assertEquals(identity.dataMap, restoredId.dataMap)
+
+        val peerEntity = CredentialEntity.fromDomain(peer)
+        assertFalse(peerEntity.dataJson.contains("shared_hmac_secret_current"))
+        assertFalse(peerEntity.dataJson.contains("shared_hmac_secret_prev"))
+        assertTrue(peerEntity.dataJson.contains("enc:v1:"))
+        val restoredPeer = peerEntity.toDomain()
+        assertEquals(peer.dataMap, restoredPeer.dataMap)
+    }
 }

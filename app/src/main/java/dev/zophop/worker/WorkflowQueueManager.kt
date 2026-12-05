@@ -515,6 +515,7 @@ class WorkflowQueueManager @Inject constructor(
                 NodeType.HTTP_ACTION,
                 NodeType.NTFY_ACTION,
                 NodeType.GOTIFY_ACTION,
+                NodeType.P2P_MESSAGE_ACTION,
             )
         private val mutex = Mutex()
         private val scopeExceptionHandler =
@@ -567,7 +568,8 @@ class WorkflowQueueManager @Inject constructor(
                 relevantNodes.any { node ->
                     node.type in NETWORK_NODE_TYPES ||
                         node.type.contains("HTTP", ignoreCase = true) ||
-                        node.type.contains("WEBHOOK", ignoreCase = true)
+                        node.type.contains("WEBHOOK", ignoreCase = true) ||
+                        node.type.contains("P2P_MESSAGE_ACTION", ignoreCase = true)
                 }
             return hasNetworkPrec || hasNetworkNode
         }
