@@ -1,9 +1,6 @@
 name: Android CI Build & Unit Tests
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
     branches:
       - main
