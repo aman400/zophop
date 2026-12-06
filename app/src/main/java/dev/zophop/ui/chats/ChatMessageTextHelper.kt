@@ -152,14 +152,16 @@ internal fun normalizeTelTarget(rawPhone: String): String =
         }
     }
 
+private val DEFAULT_ENTITY_HIGHLIGHT = Color(0xFF059669)
+
 internal fun buildChatMessageAnnotatedText(
     body: String,
     entities: List<ChatDetectedEntity>,
     highlightQuery: String,
     linkColor: Color,
     enableLinkClicks: Boolean = true,
-    highlightColor: Color = WHATSAPP_ACCENT_GREEN,
-    highlightBackground: Color = WHATSAPP_ACCENT_GREEN.copy(alpha = 0.22f),
+    highlightColor: Color = DEFAULT_ENTITY_HIGHLIGHT,
+    highlightBackground: Color = DEFAULT_ENTITY_HIGHLIGHT.copy(alpha = 0.22f),
     onEntityClick: (ChatDetectedEntity) -> Unit,
 ): AnnotatedString {
     val trimmedQuery = highlightQuery.trim()

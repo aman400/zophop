@@ -93,7 +93,6 @@ import dev.zophop.ui.chats.ChatDetailScreen
 import dev.zophop.ui.chats.ChatsScreen
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.NewChatDevicesScreen
-import dev.zophop.ui.chats.WHATSAPP_ACCENT_GREEN
 import dev.zophop.ui.chats.buildConnectedChatDevices
 import dev.zophop.ui.chats.findConnectedDeviceForChat
 import dev.zophop.ui.credentials.CredentialsScreen
@@ -486,8 +485,8 @@ fun MainAppScreen(
                             if (selectedTab == AppTab.CHATS && !isChatSearchActive) {
                                 FloatingActionButton(
                                     onClick = { showNewChatScreen = true },
-                                    containerColor = WHATSAPP_ACCENT_GREEN,
-                                    contentColor = Color.White,
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.Chat,

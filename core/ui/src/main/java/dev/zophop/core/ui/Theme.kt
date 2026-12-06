@@ -40,24 +40,38 @@ val EditorDarkColorScheme =
         onSurface = Color(0xFFF8FAFC),
         surfaceVariant = Color(0xFF1F2937),
         onSurfaceVariant = Color(0xFF9CA3AF),
+        surfaceContainerLowest = Color(0xFF090D16),
+        surfaceContainerLow = Color(0xFF0F1522),
+        surfaceContainer = Color(0xFF151D2C),
+        surfaceContainerHigh = Color(0xFF1C2536),
+        surfaceContainerHighest = Color(0xFF242E42),
+        outline = Color(0xFF4B5563),
+        outlineVariant = Color(0xFF2D3748),
     )
 
 val EditorLightColorScheme =
     lightColorScheme(
         primary = EditorPrimaryEmerald,
         onPrimary = Color.White,
-        primaryContainer = Color(0xFFECFDF5),
-        onPrimaryContainer = Color(0xFF065F46),
+        primaryContainer = Color(0xFFD1FAE5),
+        onPrimaryContainer = Color(0xFF064E3B),
         secondary = EditorSecondaryAmber,
         onSecondary = Color.White,
         secondaryContainer = Color(0xFFFEF3C7),
-        onSecondaryContainer = Color(0xFF92400E),
-        background = Color(0xFFF0FDF4),
-        onBackground = Color(0xFF064E3B),
+        onSecondaryContainer = Color(0xFF78350F),
+        background = Color(0xFFF4F8F6),
+        onBackground = Color(0xFF0F172A),
         surface = Color.White,
-        onSurface = Color(0xFF064E3B),
-        surfaceVariant = Color(0xFFE6F4EA),
-        onSurfaceVariant = Color(0xFF047857),
+        onSurface = Color(0xFF0F172A),
+        surfaceVariant = Color(0xFFE5EFEA),
+        onSurfaceVariant = Color(0xFF475569),
+        surfaceContainerLowest = Color.White,
+        surfaceContainerLow = Color(0xFFF6FAF8),
+        surfaceContainer = Color(0xFFEEF5F1),
+        surfaceContainerHigh = Color(0xFFE6EFEA),
+        surfaceContainerHighest = Color(0xFFDEE9E3),
+        outline = Color(0xFF94A3B8),
+        outlineVariant = Color(0xFFCBD5E1),
     )
 
 private val OceanLightColorScheme =
@@ -70,12 +84,19 @@ private val OceanLightColorScheme =
         onSecondary = Color.White,
         secondaryContainer = Color(0xFFCCFBF1),
         onSecondaryContainer = Color(0xFF115E59),
-        background = Color(0xFFF0F9FF),
+        background = Color(0xFFF3F8FC),
         onBackground = Color(0xFF0F172A),
         surface = Color.White,
         onSurface = Color(0xFF0F172A),
-        surfaceVariant = Color(0xFFE2E8F0),
-        onSurfaceVariant = Color(0xFF334155),
+        surfaceVariant = Color(0xFFE2EBF3),
+        onSurfaceVariant = Color(0xFF475569),
+        surfaceContainerLowest = Color.White,
+        surfaceContainerLow = Color(0xFFF6FAFD),
+        surfaceContainer = Color(0xFFEDF4FA),
+        surfaceContainerHigh = Color(0xFFE4EEF6),
+        surfaceContainerHighest = Color(0xFFDCE7F2),
+        outline = Color(0xFF94A3B8),
+        outlineVariant = Color(0xFFCBD5E1),
     )
 
 private val OceanDarkColorScheme =
@@ -94,6 +115,13 @@ private val OceanDarkColorScheme =
         onSurface = Color(0xFFF1F5F9),
         surfaceVariant = Color(0xFF1E293B),
         onSurfaceVariant = Color(0xFF94A3B8),
+        surfaceContainerLowest = Color(0xFF08101A),
+        surfaceContainerLow = Color(0xFF0D1524),
+        surfaceContainer = Color(0xFF131D2E),
+        surfaceContainerHigh = Color(0xFF1A2538),
+        surfaceContainerHighest = Color(0xFF222F44),
+        outline = Color(0xFF475569),
+        outlineVariant = Color(0xFF2A364B),
     )
 
 private val IndigoLightColorScheme =
@@ -106,12 +134,19 @@ private val IndigoLightColorScheme =
         onSecondary = Color.White,
         secondaryContainer = Color(0xFFF3E8FF),
         onSecondaryContainer = Color(0xFF581C87),
-        background = Color(0xFFF5F3FF),
-        onBackground = Color(0xFF1E1B4B),
+        background = Color(0xFFF6F6FC),
+        onBackground = Color(0xFF111827),
         surface = Color.White,
-        onSurface = Color(0xFF1E1B4B),
-        surfaceVariant = Color(0xFFE5E7EB),
-        onSurfaceVariant = Color(0xFF4338CA),
+        onSurface = Color(0xFF111827),
+        surfaceVariant = Color(0xFFE6E8F4),
+        onSurfaceVariant = Color(0xFF4B5563),
+        surfaceContainerLowest = Color.White,
+        surfaceContainerLow = Color(0xFFF8F8FD),
+        surfaceContainer = Color(0xFFF0F1FA),
+        surfaceContainerHigh = Color(0xFFE8EAF6),
+        surfaceContainerHighest = Color(0xFFE0E3F2),
+        outline = Color(0xFF9CA3AF),
+        outlineVariant = Color(0xFFD1D5DB),
     )
 
 private val IndigoDarkColorScheme =
@@ -130,6 +165,13 @@ private val IndigoDarkColorScheme =
         onSurface = Color(0xFFF5F3FF),
         surfaceVariant = Color(0xFF1E1F36),
         onSurfaceVariant = Color(0xFFA5B4FC),
+        surfaceContainerLowest = Color(0xFF0B0B17),
+        surfaceContainerLow = Color(0xFF111222),
+        surfaceContainer = Color(0xFF17182C),
+        surfaceContainerHigh = Color(0xFF1E2038),
+        surfaceContainerHighest = Color(0xFF262844),
+        outline = Color(0xFF4F5173),
+        outlineVariant = Color(0xFF2C2E4A),
     )
 
 private val CrimsonLightColorScheme =
@@ -142,12 +184,19 @@ private val CrimsonLightColorScheme =
         onSecondary = Color.White,
         secondaryContainer = Color(0xFFFFEDD5),
         onSecondaryContainer = Color(0xFF7C2D12),
-        background = Color(0xFFFEF2F2),
-        onBackground = Color(0xFF450A0A),
+        background = Color(0xFFFCF6F6),
+        onBackground = Color(0xFF18181B),
         surface = Color.White,
-        onSurface = Color(0xFF2B1212),
-        surfaceVariant = Color(0xFFF3E8E8),
-        onSurfaceVariant = Color(0xFF7F1D1D),
+        onSurface = Color(0xFF18181B),
+        surfaceVariant = Color(0xFFF3E7E7),
+        onSurfaceVariant = Color(0xFF52525B),
+        surfaceContainerLowest = Color.White,
+        surfaceContainerLow = Color(0xFFFDF8F8),
+        surfaceContainer = Color(0xFFF8EFEF),
+        surfaceContainerHigh = Color(0xFFF2E6E6),
+        surfaceContainerHighest = Color(0xFFEBDDDD),
+        outline = Color(0xFFA1A1AA),
+        outlineVariant = Color(0xFFE4D8D8),
     )
 
 private val CrimsonDarkColorScheme =
@@ -166,6 +215,13 @@ private val CrimsonDarkColorScheme =
         onSurface = Color(0xFFFEF2F2),
         surfaceVariant = Color(0xFF2D1A1E),
         onSurfaceVariant = Color(0xFFFCA5A5),
+        surfaceContainerLowest = Color(0xFF140B0D),
+        surfaceContainerLow = Color(0xFF1C1013),
+        surfaceContainer = Color(0xFF241518),
+        surfaceContainerHigh = Color(0xFF2E1B1F),
+        surfaceContainerHighest = Color(0xFF382226),
+        outline = Color(0xFF6B4248),
+        outlineVariant = Color(0xFF3F262A),
     )
 
 private val ForestCitrusLightColorScheme =
@@ -178,12 +234,19 @@ private val ForestCitrusLightColorScheme =
         onSecondary = Color.White,
         secondaryContainer = Color(0xFFECFCCB),
         onSecondaryContainer = Color(0xFF365314),
-        background = Color(0xFFF0FDFA),
-        onBackground = Color(0xFF134E4A),
+        background = Color(0xFFF3F9F8),
+        onBackground = Color(0xFF0F172A),
         surface = Color.White,
-        onSurface = Color(0xFF0F2E2B),
-        surfaceVariant = Color(0xFFDDF3EE),
-        onSurfaceVariant = Color(0xFF115E59),
+        onSurface = Color(0xFF0F172A),
+        surfaceVariant = Color(0xFFE1F0EE),
+        onSurfaceVariant = Color(0xFF475569),
+        surfaceContainerLowest = Color.White,
+        surfaceContainerLow = Color(0xFFF6FBFA),
+        surfaceContainer = Color(0xFFECF5F4),
+        surfaceContainerHigh = Color(0xFFE3EFED),
+        surfaceContainerHighest = Color(0xFFDAE8E6),
+        outline = Color(0xFF94A3B8),
+        outlineVariant = Color(0xFFCBD5E1),
     )
 
 private val ForestCitrusDarkColorScheme =
@@ -202,6 +265,13 @@ private val ForestCitrusDarkColorScheme =
         onSurface = Color(0xFFF0FDFA),
         surfaceVariant = Color(0xFF172B29),
         onSurfaceVariant = Color(0xFF99F6E4),
+        surfaceContainerLowest = Color(0xFF071211),
+        surfaceContainerLow = Color(0xFF0C1A18),
+        surfaceContainer = Color(0xFF112321),
+        surfaceContainerHigh = Color(0xFF172C2A),
+        surfaceContainerHighest = Color(0xFF1F3634),
+        outline = Color(0xFF3F5E5B),
+        outlineVariant = Color(0xFF233B38),
     )
 
 private val SlateLightColorScheme =
@@ -214,12 +284,19 @@ private val SlateLightColorScheme =
         onSecondary = Color.White,
         secondaryContainer = Color(0xFFF1F5F9),
         onSecondaryContainer = Color(0xFF334155),
-        background = Color(0xFFF8FAFC),
+        background = Color(0xFFF6F8FA),
         onBackground = Color(0xFF0F172A),
         surface = Color.White,
         onSurface = Color(0xFF0F172A),
         surfaceVariant = Color(0xFFE2E8F0),
         onSurfaceVariant = Color(0xFF475569),
+        surfaceContainerLowest = Color.White,
+        surfaceContainerLow = Color(0xFFF8FAFC),
+        surfaceContainer = Color(0xFFF1F5F9),
+        surfaceContainerHigh = Color(0xFFE2E8F0),
+        surfaceContainerHighest = Color(0xFFCBD5E1),
+        outline = Color(0xFF94A3B8),
+        outlineVariant = Color(0xFFCBD5E1),
     )
 
 private val SlateDarkColorScheme =
@@ -238,6 +315,13 @@ private val SlateDarkColorScheme =
         onSurface = Color(0xFFF8FAFC),
         surfaceVariant = Color(0xFF1E2532),
         onSurfaceVariant = Color(0xFF94A3B8),
+        surfaceContainerLowest = Color(0xFF0A0D12),
+        surfaceContainerLow = Color(0xFF10151D),
+        surfaceContainer = Color(0xFF161C26),
+        surfaceContainerHigh = Color(0xFF1D2430),
+        surfaceContainerHighest = Color(0xFF252D3B),
+        outline = Color(0xFF475569),
+        outlineVariant = Color(0xFF2B3444),
     )
 
 enum class AppThemeMode(

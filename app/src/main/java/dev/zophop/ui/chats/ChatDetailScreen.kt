@@ -103,6 +103,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
@@ -114,20 +115,74 @@ import java.util.Date
 import java.util.Locale
 import kotlin.time.Duration.Companion.milliseconds
 
-private val WALLPAPER_LIGHT = Color(0xFFEFEAE2)
-private val WALLPAPER_DARK = Color(0xFF0B141A)
-private val BUBBLE_OUTGOING_LIGHT = Color(0xFFD9FDD3)
-private val BUBBLE_INCOMING_LIGHT = Color(0xFFFFFFFF)
-private val BUBBLE_OUTGOING_DARK = Color(0xFF005C4B)
-private val BUBBLE_INCOMING_DARK = Color(0xFF202C33)
-private val INNER_WORKFLOW_INCOMING_LIGHT = Color(0xFFF3F6FC)
-private val INNER_WORKFLOW_OUTGOING_LIGHT = Color(0xFFF4FBF3)
-private val INNER_WORKFLOW_INCOMING_DARK = Color(0xFF162028)
-private val INNER_WORKFLOW_OUTGOING_DARK = Color(0xFF00493C)
-private val TEXT_PRIMARY_LIGHT = Color(0xFF111B21)
-private val TEXT_META_LIGHT = Color(0xFF667781)
-private val TEXT_PRIMARY_DARK = Color(0xFFE9EDEF)
-private val TEXT_META_DARK = Color(0xFF8696A0)
+private data class ChatWindowPalette(
+    val wallpaperBg: Color,
+    val wallpaperDot: Color,
+    val outgoingBubbleBg: Color,
+    val outgoingBorder: Color,
+    val outgoingText: Color,
+    val outgoingMeta: Color,
+    val outgoingLink: Color,
+    val incomingBubbleBg: Color,
+    val incomingBorder: Color,
+    val incomingText: Color,
+    val incomingMeta: Color,
+    val incomingLink: Color,
+    val dateSeparatorBg: Color,
+    val composerFieldBg: Color,
+    val accent: Color,
+    val onAccent: Color,
+)
+
+@Composable
+internal fun chatDetailResolvedColorsForTest(): Map<String, Color> {
+    val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
+    val palette = resolveChatWindowPalette(isDark)
+    return mapOf(
+        "wallpaperBg" to palette.wallpaperBg,
+        "outgoingBubbleBg" to palette.outgoingBubbleBg,
+        "accent" to palette.accent,
+        "onAccent" to palette.onAccent,
+    )
+}
+
+@Composable
+private fun resolveChatWindowPalette(isDark: Boolean): ChatWindowPalette {
+    val cs = MaterialTheme.colorScheme
+    return ChatWindowPalette(
+        wallpaperBg =
+            if (isDark) {
+                lerp(cs.background, cs.surfaceVariant, 0.22f)
+            } else {
+                lerp(cs.surfaceContainerLow, cs.background, 0.50f)
+            },
+        wallpaperDot = cs.primary.copy(alpha = if (isDark) 0.08f else 0.07f),
+        outgoingBubbleBg =
+            if (isDark) {
+                lerp(cs.primaryContainer, cs.primary, 0.08f)
+            } else {
+                lerp(cs.primaryContainer, cs.surface, 0.10f)
+            },
+        outgoingBorder = cs.primary.copy(alpha = if (isDark) 0.18f else 0.20f),
+        outgoingText = cs.onPrimaryContainer,
+        outgoingMeta = cs.onPrimaryContainer.copy(alpha = 0.72f),
+        outgoingLink =
+            if (isDark) {
+                lerp(cs.primary, cs.onPrimaryContainer, 0.42f)
+            } else {
+                cs.primary
+            },
+        incomingBubbleBg = if (isDark) lerp(cs.surface, cs.surfaceVariant, 0.45f) else cs.surface,
+        incomingBorder = cs.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.75f),
+        incomingText = cs.onSurface,
+        incomingMeta = cs.onSurfaceVariant,
+        incomingLink = cs.primary,
+        dateSeparatorBg = if (isDark) lerp(cs.surface, cs.surfaceVariant, 0.50f) else cs.surface,
+        composerFieldBg = if (isDark) lerp(cs.surface, cs.surfaceVariant, 0.50f) else cs.surface,
+        accent = cs.primary,
+        onAccent = cs.onPrimary,
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -151,7 +206,8 @@ fun ChatDetailScreen(
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
-    val isDark = isSystemInDarkTheme()
+    val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
+    val palette = resolveChatWindowPalette(isDark)
     var showDeleteChatDialog by remember { mutableStateOf(false) }
     var selectedMessageIds by remember { mutableStateOf(emptySet<String>()) }
     var textSelectionMessageId by remember { mutableStateOf<String?>(null) }
@@ -269,9 +325,9 @@ fun ChatDetailScreen(
         modifier =
             Modifier
                 .fillMaxSize()
-                .background(if (isDark) WALLPAPER_DARK else WALLPAPER_LIGHT),
+                .background(palette.wallpaperBg),
     ) {
-        WhatsAppWallpaperPattern(isDark = isDark)
+        WhatsAppWallpaperPattern(dotColor = palette.wallpaperDot)
 
         Scaffold(
             containerColor = Color.Transparent,
@@ -330,7 +386,7 @@ fun ChatDetailScreen(
             bottomBar = {
                 if (connectedDevice != null && onSendMessage != null) {
                     WhatsAppReplyComposerBar(
-                        isDark = isDark,
+                        palette = palette,
                         draftMessage = draftMessage,
                         onDraftChange = { draftMessage = it },
                         onSendClick = {
@@ -351,6 +407,7 @@ fun ChatDetailScreen(
                 messages = messages,
                 connectedDevice = connectedDevice,
                 isDark = isDark,
+                palette = palette,
                 selectedMessageIds = selectedMessageIds,
                 textSelectionMessageId = textSelectionMessageId,
                 highlightedMessageId = highlightedMessageId,
@@ -671,6 +728,7 @@ private fun ChatDetailBody(
     messages: List<ChatMessageEntity>,
     connectedDevice: ConnectedChatDevice?,
     isDark: Boolean,
+    palette: ChatWindowPalette,
     selectedMessageIds: Set<String>,
     textSelectionMessageId: String?,
     highlightedMessageId: String?,
@@ -696,7 +754,8 @@ private fun ChatDetailBody(
         ) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = if (isDark) BUBBLE_INCOMING_DARK else BUBBLE_INCOMING_LIGHT,
+                color = palette.incomingBubbleBg,
+                border = BorderStroke(0.5.dp, palette.incomingBorder),
                 shadowElevation = 1.dp,
             ) {
                 Text(
@@ -707,7 +766,7 @@ private fun ChatDetailBody(
                             "No messages in this conversation."
                         },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isDark) TEXT_META_DARK else TEXT_META_LIGHT,
+                    color = palette.incomingMeta,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
             }
@@ -757,7 +816,7 @@ private fun ChatDetailBody(
                     !prevMessage.sender.equals(message.sender, ignoreCase = true)
 
             if (showDateHeader) {
-                ChatDateSeparator(timestamp = message.timestamp, isDark = isDark)
+                ChatDateSeparator(timestamp = message.timestamp, palette = palette)
             } else {
                 Spacer(modifier = Modifier.size(if (isFirstInGroup) 8.dp else 2.dp))
             }
@@ -773,6 +832,7 @@ private fun ChatDetailBody(
                 message = message,
                 chatTitle = chatTitle,
                 isDark = isDark,
+                palette = palette,
                 isFirstInGroup = isFirstInGroup,
                 isSelected = message.id in selectedMessageIds,
                 hasActiveSelection = selectedMessageIds.isNotEmpty(),
@@ -805,13 +865,7 @@ private fun ChatDetailBody(
 }
 
 @Composable
-private fun WhatsAppWallpaperPattern(isDark: Boolean) {
-    val dotColor =
-        if (isDark) {
-            Color.White.copy(alpha = 0.035f)
-        } else {
-            Color.Black.copy(alpha = 0.04f)
-        }
+private fun WhatsAppWallpaperPattern(dotColor: Color) {
     Canvas(modifier = Modifier.fillMaxSize()) {
         val spacing = 32.dp.toPx()
         val radius = 1.4.dp.toPx()
@@ -1045,7 +1099,7 @@ private fun ChatDetailTopBar(
                                     .background(MaterialTheme.colorScheme.surfaceContainer)
                                     .padding(1.5.dp)
                                     .clip(CircleShape)
-                                    .background(WHATSAPP_ACCENT_GREEN),
+                                    .background(MaterialTheme.colorScheme.primary),
                         )
                     }
                 }
@@ -1080,7 +1134,7 @@ private fun ChatDetailTopBar(
                         style = MaterialTheme.typography.labelSmall,
                         color =
                             when {
-                                connectedDevice?.isOnline == true -> WHATSAPP_ACCENT_GREEN
+                                connectedDevice?.isOnline == true -> MaterialTheme.colorScheme.primary
                                 workflowVisual != null -> workflowVisual.accentColor
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
@@ -1139,15 +1193,11 @@ private fun ChatDetailTopBar(
 
 @Composable
 private fun WhatsAppReplyComposerBar(
-    isDark: Boolean,
+    palette: ChatWindowPalette,
     draftMessage: String,
     onDraftChange: (String) -> Unit,
     onSendClick: () -> Unit,
 ) {
-    val fieldContainerColor = if (isDark) BUBBLE_INCOMING_DARK else BUBBLE_INCOMING_LIGHT
-    val textColor = if (isDark) TEXT_PRIMARY_DARK else TEXT_PRIMARY_LIGHT
-    val placeholderColor = if (isDark) TEXT_META_DARK else TEXT_META_LIGHT
-
     Row(
         modifier =
             Modifier
@@ -1167,19 +1217,19 @@ private fun WhatsAppReplyComposerBar(
             placeholder = {
                 Text(
                     text = "Message",
-                    color = placeholderColor,
+                    color = palette.incomingMeta,
                 )
             },
             maxLines = 5,
             shape = RoundedCornerShape(24.dp),
             colors =
                 OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = fieldContainerColor,
-                    unfocusedContainerColor = fieldContainerColor,
-                    focusedTextColor = textColor,
-                    unfocusedTextColor = textColor,
-                    focusedBorderColor = Color.Transparent,
-                    unfocusedBorderColor = Color.Transparent,
+                    focusedContainerColor = palette.composerFieldBg,
+                    unfocusedContainerColor = palette.composerFieldBg,
+                    focusedTextColor = palette.incomingText,
+                    unfocusedTextColor = palette.incomingText,
+                    focusedBorderColor = palette.accent.copy(alpha = 0.45f),
+                    unfocusedBorderColor = palette.incomingBorder,
                 ),
             modifier = Modifier.weight(1f),
         )
@@ -1188,10 +1238,10 @@ private fun WhatsAppReplyComposerBar(
             enabled = draftMessage.isNotBlank(),
             colors =
                 IconButtonDefaults.filledIconButtonColors(
-                    containerColor = WHATSAPP_ACCENT_GREEN,
-                    contentColor = Color.White,
-                    disabledContainerColor = WHATSAPP_ACCENT_GREEN.copy(alpha = 0.45f),
-                    disabledContentColor = Color.White.copy(alpha = 0.75f),
+                    containerColor = palette.accent,
+                    contentColor = palette.onAccent,
+                    disabledContainerColor = palette.accent.copy(alpha = 0.38f),
+                    disabledContentColor = palette.onAccent.copy(alpha = 0.72f),
                 ),
             modifier = Modifier.size(48.dp),
         ) {
@@ -1206,7 +1256,7 @@ private fun WhatsAppReplyComposerBar(
 @Composable
 private fun ChatDateSeparator(
     timestamp: Long,
-    isDark: Boolean,
+    palette: ChatWindowPalette,
 ) {
     val label = remember(timestamp) { formatDateSeparator(timestamp) }
     Box(
@@ -1218,13 +1268,14 @@ private fun ChatDateSeparator(
     ) {
         Surface(
             shape = RoundedCornerShape(8.dp),
-            color = if (isDark) Color(0xFF182229) else Color.White.copy(alpha = 0.94f),
+            color = palette.dateSeparatorBg,
+            border = BorderStroke(0.5.dp, palette.incomingBorder),
             shadowElevation = 0.5.dp,
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (isDark) TEXT_META_DARK else TEXT_META_LIGHT,
+                color = palette.incomingMeta,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             )
@@ -1238,7 +1289,8 @@ private fun WorkflowInnerMessageBubble(
     sourceVisual: WorkflowSourceVisual,
     detectedEntities: List<ChatDetectedEntity>,
     highlightQuery: String,
-    textColor: Color,
+    highlightColor: Color,
+    bubbleColor: Color,
     linkColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
@@ -1252,11 +1304,10 @@ private fun WorkflowInnerMessageBubble(
             sourceVisual.accentColor
         }
     val innerBgColor =
-        when {
-            isOutgoing && isDark -> INNER_WORKFLOW_OUTGOING_DARK
-            isOutgoing -> INNER_WORKFLOW_OUTGOING_LIGHT
-            isDark -> INNER_WORKFLOW_INCOMING_DARK
-            else -> INNER_WORKFLOW_INCOMING_LIGHT
+        if (isOutgoing) {
+            lerp(bubbleColor, MaterialTheme.colorScheme.surface, if (isDark) 0.26f else 0.56f)
+        } else {
+            lerp(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.surface, if (isDark) 0.36f else 0.62f)
         }
     val workflowTitle =
         message.workflowName.ifBlank { "${sourceVisual.label} Workflow" }
@@ -1349,7 +1400,8 @@ private fun WorkflowInnerMessageBubble(
                     body = message.body,
                     detectedEntities = detectedEntities,
                     highlightQuery = highlightQuery,
-                    textColor = textColor,
+                    highlightColor = highlightColor,
+                    textColor = MaterialTheme.colorScheme.onSurface,
                     linkColor = linkColor,
                     isTextSelectionActive = isTextSelectionActive,
                     onEntityClick = onEntityClick,
@@ -1364,6 +1416,7 @@ private fun WhatsAppMessageBubble(
     message: ChatMessageEntity,
     chatTitle: String,
     isDark: Boolean,
+    palette: ChatWindowPalette,
     isFirstInGroup: Boolean,
     isSelected: Boolean,
     hasActiveSelection: Boolean = false,
@@ -1405,25 +1458,26 @@ private fun WhatsAppMessageBubble(
             isOutgoing = isOutgoing,
             isFirstInGroup = isFirstInGroup,
         )
-    val bubbleColor =
-        resolveBubbleBackgroundColor(
-            isOutgoing = isOutgoing,
-            isDark = isDark,
-        )
+    val bubbleColor = if (isOutgoing) palette.outgoingBubbleBg else palette.incomingBubbleBg
     val bubbleBorder =
-        if (isTextSelectionActive) {
-            BorderStroke(1.5.dp, WHATSAPP_ACCENT_GREEN)
-        } else {
-            null
+        when {
+            isTextSelectionActive -> BorderStroke(1.5.dp, palette.accent)
+            isOutgoing -> BorderStroke(0.5.dp, palette.outgoingBorder)
+            else -> BorderStroke(0.5.dp, palette.incomingBorder)
         }
-    val textColor = if (isDark) TEXT_PRIMARY_DARK else TEXT_PRIMARY_LIGHT
-    val metaColor = if (isDark) TEXT_META_DARK else TEXT_META_LIGHT
-    val linkColor = resolveBubbleLinkColor(isOutgoing = isOutgoing, isWorkflow = isWorkflow, isDark = isDark)
+    val textColor = if (isOutgoing) palette.outgoingText else palette.incomingText
+    val metaColor = if (isOutgoing) palette.outgoingMeta else palette.incomingMeta
+    val linkColor =
+        if (isOutgoing && !isWorkflow) {
+            palette.outgoingLink
+        } else {
+            palette.incomingLink
+        }
     val selectionBg =
         when {
-            isTextSelectionActive -> WHATSAPP_ACCENT_GREEN.copy(alpha = 0.14f)
-            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-            isSearchHighlighted -> WHATSAPP_ACCENT_GREEN.copy(alpha = 0.22f)
+            isTextSelectionActive -> palette.accent.copy(alpha = 0.14f)
+            isSelected -> palette.accent.copy(alpha = 0.18f)
+            isSearchHighlighted -> palette.accent.copy(alpha = 0.22f)
             else -> Color.Transparent
         }
 
@@ -1476,7 +1530,7 @@ private fun WhatsAppMessageBubble(
                             text = message.sender,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = palette.accent,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1489,6 +1543,8 @@ private fun WhatsAppMessageBubble(
                         detectedEntities = detectedEntities,
                         linkPreview = linkPreview,
                         highlightQuery = highlightQuery,
+                        highlightColor = palette.accent,
+                        bubbleColor = bubbleColor,
                         textColor = textColor,
                         metaColor = metaColor,
                         linkColor = linkColor,
@@ -1564,6 +1620,8 @@ private fun WhatsAppBubbleContent(
     detectedEntities: List<ChatDetectedEntity>,
     linkPreview: ChatLinkPreview?,
     highlightQuery: String,
+    highlightColor: Color,
+    bubbleColor: Color,
     textColor: Color,
     metaColor: Color,
     linkColor: Color,
@@ -1603,7 +1661,8 @@ private fun WhatsAppBubbleContent(
             sourceVisual = sourceVisual,
             detectedEntities = detectedEntities,
             highlightQuery = highlightQuery,
-            textColor = textColor,
+            highlightColor = highlightColor,
+            bubbleColor = bubbleColor,
             linkColor = linkColor,
             isOutgoing = isOutgoing,
             isDark = isDark,
@@ -1617,6 +1676,7 @@ private fun WhatsAppBubbleContent(
             body = message.body,
             detectedEntities = detectedEntities,
             highlightQuery = highlightQuery,
+            highlightColor = highlightColor,
             textColor = textColor,
             linkColor = linkColor,
             isTextSelectionActive = isTextSelectionActive,
@@ -1638,33 +1698,12 @@ private fun resolveBubbleShape(
             RoundedCornerShape(12.dp)
     }
 
-private fun resolveBubbleBackgroundColor(
-    isOutgoing: Boolean,
-    isDark: Boolean,
-): Color =
-    when {
-        isOutgoing && isDark -> BUBBLE_OUTGOING_DARK
-        isOutgoing -> BUBBLE_OUTGOING_LIGHT
-        isDark -> BUBBLE_INCOMING_DARK
-        else -> BUBBLE_INCOMING_LIGHT
-    }
-
-private fun resolveBubbleLinkColor(
-    isOutgoing: Boolean,
-    isWorkflow: Boolean,
-    isDark: Boolean,
-): Color =
-    when {
-        isDark -> WHATSAPP_READ_BLUE
-        isOutgoing && !isWorkflow -> Color(0xFF026AA7)
-        else -> Color(0xFF027EB5)
-    }
-
 @Composable
 private fun MessageBubbleBodyText(
     body: String,
     detectedEntities: List<ChatDetectedEntity>,
     highlightQuery: String,
+    highlightColor: Color,
     textColor: Color,
     linkColor: Color,
     isTextSelectionActive: Boolean,
@@ -1677,6 +1716,8 @@ private fun MessageBubbleBodyText(
             highlightQuery = highlightQuery,
             linkColor = linkColor,
             enableLinkClicks = !isTextSelectionActive,
+            highlightColor = highlightColor,
+            highlightBackground = highlightColor.copy(alpha = 0.22f),
             onEntityClick = onEntityClick,
         )
     if (isTextSelectionActive) {

@@ -223,7 +223,7 @@ fun NewChatDevicesScreen(
                         Icon(
                             imageVector = Icons.Default.Devices,
                             contentDescription = null,
-                            tint = WHATSAPP_ACCENT_GREEN,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(44.dp),
                         )
                         Text(
@@ -352,7 +352,7 @@ private fun NewChatDeviceRow(
                         .clip(CircleShape)
                         .background(
                             if (device.isOnline) {
-                                WHATSAPP_ACCENT_GREEN
+                                MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
                             },
@@ -364,8 +364,15 @@ private fun NewChatDeviceRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            val highlightAccent = MaterialTheme.colorScheme.primary
             Text(
-                text = buildHighlightedText(device.displayName, query),
+                text =
+                    buildHighlightedText(
+                        text = device.displayName,
+                        query = query,
+                        highlightColor = highlightAccent,
+                        highlightBackground = highlightAccent.copy(alpha = 0.18f),
+                    ),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -376,7 +383,7 @@ private fun NewChatDeviceRow(
                 style = MaterialTheme.typography.bodySmall,
                 color =
                     if (device.isOnline) {
-                        WHATSAPP_ACCENT_GREEN
+                        MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
@@ -390,7 +397,7 @@ private fun NewChatDeviceRow(
                 modifier =
                     Modifier
                         .clip(CircleShape)
-                        .background(WHATSAPP_ACCENT_GREEN)
+                        .background(MaterialTheme.colorScheme.primary)
                         .padding(horizontal = 7.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -399,7 +406,7 @@ private fun NewChatDeviceRow(
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onPrimary,
                 )
             }
         }

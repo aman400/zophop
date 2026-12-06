@@ -3,6 +3,7 @@ package dev.zophop.p2p
 import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -211,17 +212,28 @@ class P2pUiAndBitmapTest {
 
         composeTestRule.onNodeWithText("P2P Mesh Devices").assertIsDisplayed()
         composeTestRule.onNodeWithText("1 paired peer • SPKI-pinned mesh").assertIsDisplayed()
+        composeTestRule.onNodeWithText("This Device • TLS Key v3").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Peer ID: local-peer-xyz").assertDoesNotExist()
+
+        composeTestRule.onNodeWithText("Pair P2P").performClick()
+        assertEquals(true, pairClicked)
+
+        composeTestRule.onNodeWithContentDescription("Expand P2P mesh devices").performClick()
+        composeTestRule.waitForIdle()
+
         composeTestRule.onNodeWithText("This Device • TLS Key v3").assertIsDisplayed()
         composeTestRule.onNodeWithText("Peer ID: local-peer-xyz").assertIsDisplayed()
         composeTestRule.onNodeWithText("Active :8443").assertIsDisplayed()
 
-        composeTestRule.onNodeWithText("Pair P2P").performClick()
         composeTestRule.onNodeWithText("Show My QR").performClick()
         composeTestRule.onNodeWithText("Rotate Cert").performClick()
 
-        assertEquals(true, pairClicked)
         assertEquals(true, showQrClicked)
         assertEquals(true, rotateClicked)
+
+        composeTestRule.onNodeWithContentDescription("Collapse P2P mesh devices").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("This Device • TLS Key v3").assertDoesNotExist()
     }
 
     @Test

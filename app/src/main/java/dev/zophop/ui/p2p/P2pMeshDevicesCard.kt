@@ -1,5 +1,7 @@
 package dev.zophop.ui.p2p
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -15,19 +18,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DeviceHub
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,7 +52,10 @@ fun P2pMeshDevicesCard(
     onShowMyQr: () -> Unit,
     onRotateLocalCert: () -> Unit,
     modifier: Modifier = Modifier,
+    initiallyExpanded: Boolean = false,
 ) {
+    var isExpanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
+    val canExpand = summary.peerId.isNotBlank()
     val subtitleText =
         if (summary.pairedPeerCount > 0) {
             val plural = if (summary.pairedPeerCount > 1) "s" else ""
@@ -60,7 +74,6 @@ fun P2pMeshDevicesCard(
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -70,7 +83,17 @@ fun P2pMeshDevicesCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f),
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(
+                                if (canExpand) {
+                                    Modifier.clickable { isExpanded = !isExpanded }
+                                } else {
+                                    Modifier
+                                },
+                            ).padding(vertical = 2.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeviceHub,
@@ -92,23 +115,54 @@ fun P2pMeshDevicesCard(
                         )
                     }
                 }
-                Button(
-                    onClick = onPairDevice,
-                    modifier = Modifier.heightIn(min = 34.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Pair P2P", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Button(
+                        onClick = onPairDevice,
+                        modifier = Modifier.heightIn(min = 34.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Pair P2P", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    if (canExpand) {
+                        IconButton(
+                            onClick = { isExpanded = !isExpanded },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector =
+                                    if (isExpanded) {
+                                        Icons.Default.KeyboardArrowUp
+                                    } else {
+                                        Icons.Default.KeyboardArrowDown
+                                    },
+                                contentDescription =
+                                    if (isExpanded) {
+                                        "Collapse P2P mesh devices"
+                                    } else {
+                                        "Expand P2P mesh devices"
+                                    },
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                 }
             }
 
-            if (summary.peerId.isNotBlank()) {
-                LocalDeviceIdentitySection(
-                    summary = summary,
-                    onShowMyQr = onShowMyQr,
-                    onRotateLocalCert = onRotateLocalCert,
-                )
+            AnimatedVisibility(visible = isExpanded && canExpand) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LocalDeviceIdentitySection(
+                        summary = summary,
+                        onShowMyQr = onShowMyQr,
+                        onRotateLocalCert = onRotateLocalCert,
+                    )
+                }
             }
         }
     }

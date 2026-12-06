@@ -53,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -257,7 +258,7 @@ private fun EntityActionRow(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -268,7 +269,7 @@ private fun EntityActionRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = WHATSAPP_ACCENT_GREEN,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp),
             )
             Text(
@@ -448,7 +449,7 @@ private fun DetectedEntityInfoRow(
 
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -459,7 +460,7 @@ private fun DetectedEntityInfoRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = WHATSAPP_ACCENT_GREEN,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(16.dp),
             )
             Text(
@@ -515,17 +516,22 @@ internal fun ChatLinkPreviewCard(
     onLongClick: () -> Unit,
 ) {
     val cardBackground =
-        when {
-            isDark -> Color.Black.copy(alpha = 0.24f)
-            isOutgoing -> Color.Black.copy(alpha = 0.055f)
-            else -> Color(0xFFF3F5F7)
-        }
-    val borderColor =
-        if (isDark) {
-            Color.White.copy(alpha = 0.08f)
+        if (isOutgoing) {
+            lerp(
+                MaterialTheme.colorScheme.primaryContainer,
+                MaterialTheme.colorScheme.surface,
+                if (isDark) 0.26f else 0.58f,
+            )
+        } else if (isDark) {
+            lerp(
+                MaterialTheme.colorScheme.surfaceVariant,
+                MaterialTheme.colorScheme.surface,
+                0.36f,
+            )
         } else {
-            Color.Black.copy(alpha = 0.08f)
+            MaterialTheme.colorScheme.surfaceContainerLow
         }
+    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.65f)
     val shape = RoundedCornerShape(8.dp)
     val baseModifier =
         Modifier
@@ -560,7 +566,7 @@ internal fun ChatLinkPreviewCard(
                     Modifier
                         .width(3.dp)
                         .fillMaxHeight()
-                        .background(WHATSAPP_ACCENT_GREEN),
+                        .background(MaterialTheme.colorScheme.primary),
             )
             Column(
                 modifier =

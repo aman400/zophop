@@ -10,6 +10,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Looper
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
@@ -34,6 +35,10 @@ import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.zophop.core.ui.AppThemeMode
+import dev.zophop.core.ui.AppThemePalette
+import dev.zophop.core.ui.LocalAppIsDark
+import dev.zophop.core.ui.ZopHopTheme
 import dev.zophop.data.AppDatabase
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
@@ -65,6 +70,7 @@ import dev.zophop.ui.chats.ChatsScreen
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.NewChatDevicesScreen
 import dev.zophop.ui.chats.buildConnectedChatDevices
+import dev.zophop.ui.chats.chatDetailResolvedColorsForTest
 import dev.zophop.ui.chats.detectChatEntities
 import dev.zophop.ui.chats.findConnectedDeviceForChat
 import dev.zophop.ui.chats.isPublicPreviewableUrl
@@ -2539,5 +2545,203 @@ class ChatsUiAndIntegrationTest {
         assertNotNull(viewIntent)
         assertEquals(Intent.ACTION_VIEW, viewIntent.action)
         assertEquals("https://zophop.dev/release", viewIntent.dataString)
+    }
+
+    @Test
+    fun chatWindow_respectsSelectedAppThemeModeAndPalette() {
+        var crimsonDarkIsDark: Boolean? = null
+        var crimsonDarkColors: Map<String, Color>? = null
+        var oceanLightIsDark: Boolean? = null
+        var oceanLightColors: Map<String, Color>? = null
+        var slateDarkColors: Map<String, Color>? = null
+
+        val themeModeState = mutableStateOf(AppThemeMode.DARK)
+        val themePaletteState = mutableStateOf(AppThemePalette.CRIMSON_CORAL)
+
+        val device =
+            ConnectedChatDevice(
+                peer = P2pPeerConfig(peerId = "peer-theme", name = "Pixel 9", deviceName = "Pixel 9"),
+                displayName = "Pixel 9",
+                chatId = "pixel 9",
+                isMdnsNearby = false,
+                isOnline = true,
+                endpointLabel = "LAN",
+                lastSeenAt = 1000L,
+            )
+        val messages =
+            listOf(
+                ChatMessageEntity(
+                    id = "theme_in",
+                    chatId = "pixel 9",
+                    chatTitle = "Pixel 9",
+                    sender = "Pixel 9",
+                    body = "Incoming themed message",
+                    sourceType = "P2P",
+                    direction = ChatDirection.INCOMING,
+                    isRead = true,
+                    timestamp = 1000L,
+                ),
+                ChatMessageEntity(
+                    id = "theme_out",
+                    chatId = "pixel 9",
+                    chatTitle = "Pixel 9",
+                    sender = "You",
+                    body = "Outgoing themed message",
+                    sourceType = "P2P",
+                    direction = ChatDirection.OUTGOING,
+                    deliveryStatus = ChatDeliveryStatus.READ,
+                    isRead = true,
+                    timestamp = 2000L,
+                ),
+                ChatMessageEntity(
+                    id = "theme_wf",
+                    chatId = "pixel 9",
+                    chatTitle = "Pixel 9",
+                    sender = "You",
+                    body = "Workflow themed body",
+                    sourceType = "WORKFLOW",
+                    workflowName = "Sync Flow",
+                    executionId = "EX12",
+                    direction = ChatDirection.OUTGOING,
+                    isRead = true,
+                    timestamp = 3000L,
+                ),
+            )
+
+        composeTestRule.setContent {
+            ZopHopTheme(
+                themeMode = themeModeState.value,
+                themePalette = themePaletteState.value,
+            ) {
+                val appDark = LocalAppIsDark.current ?: false
+                val chatColors = chatDetailResolvedColorsForTest()
+                when {
+                    themeModeState.value == AppThemeMode.DARK &&
+                        themePaletteState.value == AppThemePalette.CRIMSON_CORAL -> {
+                        crimsonDarkIsDark = appDark
+                        crimsonDarkColors = chatColors
+                    }
+                    themeModeState.value == AppThemeMode.LIGHT &&
+                        themePaletteState.value == AppThemePalette.OCEAN_CYAN -> {
+                        oceanLightIsDark = appDark
+                        oceanLightColors = chatColors
+                    }
+                    themeModeState.value == AppThemeMode.DARK &&
+                        themePaletteState.value == AppThemePalette.SLATE_GRAPHITE -> {
+                        slateDarkColors = chatColors
+                    }
+                }
+                ChatDetailScreen(
+                    chatId = "pixel 9",
+                    chatTitle = "Pixel 9",
+                    messages = messages,
+                    connectedDevice = device,
+                    onSendMessage = {},
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        assertEquals(true, crimsonDarkIsDark)
+        assertTrue(
+            crimsonDarkColors?.get("accent") == AppThemePalette.CRIMSON_CORAL.darkColorScheme.primary,
+        )
+        assertTrue(
+            crimsonDarkColors?.get("onAccent") == AppThemePalette.CRIMSON_CORAL.darkColorScheme.onPrimary,
+        )
+        composeTestRule.onNodeWithText("Incoming themed message").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Outgoing themed message").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Workflow themed body").assertIsDisplayed()
+
+        composeTestRule.runOnUiThread {
+            themeModeState.value = AppThemeMode.LIGHT
+            themePaletteState.value = AppThemePalette.OCEAN_CYAN
+        }
+        composeTestRule.waitForIdle()
+
+        assertEquals(false, oceanLightIsDark)
+        assertTrue(
+            oceanLightColors?.get("accent") == AppThemePalette.OCEAN_CYAN.lightColorScheme.primary,
+        )
+        assertTrue(crimsonDarkColors?.get("wallpaperBg") != oceanLightColors?.get("wallpaperBg"))
+        assertTrue(crimsonDarkColors?.get("outgoingBubbleBg") != oceanLightColors?.get("outgoingBubbleBg"))
+
+        composeTestRule.runOnUiThread {
+            themeModeState.value = AppThemeMode.DARK
+            themePaletteState.value = AppThemePalette.SLATE_GRAPHITE
+        }
+        composeTestRule.waitForIdle()
+
+        assertTrue(
+            slateDarkColors?.get("accent") == AppThemePalette.SLATE_GRAPHITE.darkColorScheme.primary,
+        )
+        assertTrue(
+            slateDarkColors?.get("onAccent") == AppThemePalette.SLATE_GRAPHITE.darkColorScheme.onPrimary,
+        )
+    }
+
+    @Test
+    fun chatsScreen_respectsSelectedAppThemeModeAndPalette() {
+        val threads =
+            listOf(
+                ChatThreadSummary(
+                    chatId = "pixel 9",
+                    chatTitle = "Pixel 9",
+                    lastSender = "Pixel 9",
+                    lastBody = "Themed unread direct message",
+                    lastTopic = "chat",
+                    lastSourceType = "P2P",
+                    lastWorkflowName = "",
+                    lastTimestamp = 2000L,
+                    messageCount = 2,
+                    unreadCount = 3,
+                ),
+                ChatThreadSummary(
+                    chatId = "alerts",
+                    chatTitle = "Server Alerts",
+                    lastSender = "Monitor",
+                    lastBody = "CPU normal",
+                    lastTopic = "ops",
+                    lastSourceType = "HTTP",
+                    lastWorkflowName = "Health Check",
+                    lastTimestamp = 1000L,
+                    messageCount = 1,
+                    unreadCount = 0,
+                ),
+            )
+        val connectedDevice =
+            ConnectedChatDevice(
+                peer = P2pPeerConfig(peerId = "peer-list-theme", name = "Pixel 9", deviceName = "Pixel 9"),
+                displayName = "Pixel 9",
+                chatId = "pixel 9",
+                isMdnsNearby = false,
+                isOnline = true,
+                endpointLabel = "LAN",
+                lastSeenAt = 2000L,
+            )
+
+        composeTestRule.setContent {
+            ZopHopTheme(
+                themeMode = AppThemeMode.DARK,
+                themePalette = AppThemePalette.OCEAN_CYAN,
+            ) {
+                ChatsScreen(
+                    threads = threads,
+                    connectedDevices = listOf(connectedDevice),
+                    onOpenChat = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Pixel 9").assertIsDisplayed()
+        composeTestRule.onNodeWithText("3").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Server Alerts").assertIsDisplayed()
+        composeTestRule.onNodeWithText("#ops").assertIsDisplayed()
     }
 }

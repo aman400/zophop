@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
@@ -71,8 +73,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-internal val WHATSAPP_ACCENT_GREEN = Color(0xFF00A884)
-internal val WHATSAPP_READ_BLUE = Color(0xFF53BDEB)
+private val P2P_WORKFLOW_ACCENT = Color(0xFF059669)
+private val DEFAULT_SEARCH_HIGHLIGHT = Color(0xFF059669)
 private const val SNIPPET_LOOKBACK_CHARS = 24
 private const val SNIPPET_TRIGGER_INDEX = 40
 
@@ -88,7 +90,7 @@ internal fun resolveWorkflowSourceVisual(sourceType: String): WorkflowSourceVisu
         "NOTIFICATION" -> WorkflowSourceVisual("Notification", Icons.Default.NotificationsActive, Color(0xFF7C3AED))
         "CALL" -> WorkflowSourceVisual("Call", Icons.Default.Call, Color(0xFFEA580C))
         "HTTP" -> WorkflowSourceVisual("HTTP", Icons.Default.Public, Color(0xFF0D9488))
-        "P2P" -> WorkflowSourceVisual("Workflow", Icons.Default.AccountTree, WHATSAPP_ACCENT_GREEN)
+        "P2P" -> WorkflowSourceVisual("Workflow", Icons.Default.AccountTree, P2P_WORKFLOW_ACCENT)
         else -> WorkflowSourceVisual("Workflow", Icons.Default.AccountTree, Color(0xFF2563EB))
     }
 
@@ -117,6 +119,8 @@ fun ChatDeliveryStatusIcon(
     tintDefault: Color,
     modifier: Modifier = Modifier,
 ) {
+    val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
+    val readTint = if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
     when (status) {
         ChatDeliveryStatus.PENDING ->
             Icon(
@@ -143,7 +147,7 @@ fun ChatDeliveryStatusIcon(
             Icon(
                 imageVector = Icons.Default.DoneAll,
                 contentDescription = "Read",
-                tint = WHATSAPP_READ_BLUE,
+                tint = readTint,
                 modifier = modifier.size(15.dp),
             )
         ChatDeliveryStatus.FAILED ->
@@ -428,7 +432,7 @@ private fun WorkflowThreadCard(
                     onLongClick = onLongClick,
                 ),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = MaterialTheme.colorScheme.surface,
         border =
             BorderStroke(
                 width = 1.dp,
@@ -490,8 +494,15 @@ private fun WorkflowThreadCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            val highlightAccent = MaterialTheme.colorScheme.primary
                             Text(
-                                text = buildHighlightedText(thread.chatTitle, highlightQuery),
+                                text =
+                                    buildHighlightedText(
+                                        text = thread.chatTitle,
+                                        query = highlightQuery,
+                                        highlightColor = highlightAccent,
+                                        highlightBackground = highlightAccent.copy(alpha = 0.18f),
+                                    ),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = if (thread.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
                                 maxLines = 1,
@@ -536,8 +547,15 @@ private fun WorkflowThreadCard(
                                 tintDefault = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        val bodyHighlightAccent = MaterialTheme.colorScheme.primary
                         Text(
-                            text = buildHighlightedText(previewPrefix + thread.lastBody, highlightQuery),
+                            text =
+                                buildHighlightedText(
+                                    text = previewPrefix + thread.lastBody,
+                                    query = highlightQuery,
+                                    highlightColor = bodyHighlightAccent,
+                                    highlightBackground = bodyHighlightAccent.copy(alpha = 0.18f),
+                                ),
                             style = MaterialTheme.typography.bodyMedium,
                             color =
                                 if (thread.unreadCount > 0) {
@@ -598,7 +616,7 @@ private fun WorkflowThreadCard(
                             if (thread.lastTopic.isNotBlank() && thread.lastTopic != "chat") {
                                 Surface(
                                     shape = RoundedCornerShape(4.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 ) {
                                     Text(
                                         text = "#${thread.lastTopic}",
@@ -663,10 +681,13 @@ private fun WhatsAppSearchedMessageRow(
             ""
         }
 
+    val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
+    val highlightAccent = MaterialTheme.colorScheme.primary
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.88f else 0.94f))
                 .clickable(onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -682,9 +703,16 @@ private fun WhatsAppSearchedMessageRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = buildHighlightedText(displayTitle, searchQuery),
+                    text =
+                        buildHighlightedText(
+                            text = displayTitle,
+                            query = searchQuery,
+                            highlightColor = highlightAccent,
+                            highlightBackground = highlightAccent.copy(alpha = 0.18f),
+                        ),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -727,7 +755,13 @@ private fun WhatsAppSearchedMessageRow(
                 )
             }
             Text(
-                text = buildHighlightedText(senderPrefix + snippet, searchQuery),
+                text =
+                    buildHighlightedText(
+                        text = senderPrefix + snippet,
+                        query = searchQuery,
+                        highlightColor = highlightAccent,
+                        highlightBackground = highlightAccent.copy(alpha = 0.18f),
+                    ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
@@ -749,7 +783,9 @@ private fun WhatsAppThreadRow(
     val displayTitle = linkedDevice?.displayName?.ifBlank { thread.chatTitle } ?: thread.chatTitle
     val initials = remember(displayTitle) { computeChatInitials(displayTitle) }
     val timeLabel = remember(thread.lastTimestamp) { formatChatThreadTime(thread.lastTimestamp) }
+    val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val isOutgoing = thread.lastDirection == ChatDirection.OUTGOING
+    val highlightAccent = MaterialTheme.colorScheme.primary
     val previewPrefix =
         if (!isOutgoing && thread.lastSender.isNotBlank() && !thread.lastSender.equals(displayTitle, ignoreCase = true)) {
             "${thread.lastSender}: "
@@ -761,6 +797,7 @@ private fun WhatsAppThreadRow(
         modifier =
             Modifier
                 .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.88f else 0.94f))
                 .combinedClickable(
                     onClick = onClick,
                     onLongClick = onLongClick,
@@ -787,7 +824,7 @@ private fun WhatsAppThreadRow(
             if (linkedDevice != null) {
                 val dotColor =
                     if (linkedDevice.isOnline) {
-                        WHATSAPP_ACCENT_GREEN
+                        MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
                     }
@@ -815,9 +852,16 @@ private fun WhatsAppThreadRow(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = buildHighlightedText(displayTitle, highlightQuery),
+                    text =
+                        buildHighlightedText(
+                            text = displayTitle,
+                            query = highlightQuery,
+                            highlightColor = highlightAccent,
+                            highlightBackground = highlightAccent.copy(alpha = 0.18f),
+                        ),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = if (thread.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -828,7 +872,7 @@ private fun WhatsAppThreadRow(
                     style = MaterialTheme.typography.labelSmall,
                     color =
                         if (thread.unreadCount > 0) {
-                            WHATSAPP_ACCENT_GREEN
+                            MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
@@ -848,7 +892,13 @@ private fun WhatsAppThreadRow(
                     )
                 }
                 Text(
-                    text = buildHighlightedText(previewPrefix + thread.lastBody, highlightQuery),
+                    text =
+                        buildHighlightedText(
+                            text = previewPrefix + thread.lastBody,
+                            query = highlightQuery,
+                            highlightColor = highlightAccent,
+                            highlightBackground = highlightAccent.copy(alpha = 0.18f),
+                        ),
                     style = MaterialTheme.typography.bodyMedium,
                     color =
                         if (thread.unreadCount > 0) {
@@ -865,7 +915,7 @@ private fun WhatsAppThreadRow(
                         modifier =
                             Modifier
                                 .clip(CircleShape)
-                                .background(WHATSAPP_ACCENT_GREEN)
+                                .background(MaterialTheme.colorScheme.primary)
                                 .padding(horizontal = 7.dp, vertical = 2.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -874,7 +924,7 @@ private fun WhatsAppThreadRow(
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onPrimary,
                         )
                     }
                 }
@@ -945,7 +995,7 @@ private fun ChatsEmptyState(hasConnectedDevices: Boolean) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.Chat,
                     contentDescription = null,
-                    tint = WHATSAPP_ACCENT_GREEN,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(44.dp),
                 )
                 Text(
@@ -974,8 +1024,8 @@ private fun ChatsEmptyState(hasConnectedDevices: Boolean) {
 internal fun buildHighlightedText(
     text: String,
     query: String,
-    highlightColor: Color = WHATSAPP_ACCENT_GREEN,
-    highlightBackground: Color = WHATSAPP_ACCENT_GREEN.copy(alpha = 0.18f),
+    highlightColor: Color = DEFAULT_SEARCH_HIGHLIGHT,
+    highlightBackground: Color = DEFAULT_SEARCH_HIGHLIGHT.copy(alpha = 0.18f),
 ): AnnotatedString {
     val trimmed = query.trim()
     if (trimmed.isEmpty()) return AnnotatedString(text)
