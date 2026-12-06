@@ -505,4 +505,40 @@ class CredentialNodeConfigSelectionTest {
         // botToken is an override field: remains blank so credential's token is used securely
         assertEquals("", updated["botToken"].orEmpty())
     }
+
+    @Test
+    fun testFilterCredentialsForNode_excludesP2pIdentityAndFiltersByRequiredType() {
+        val localIdentity =
+            Credential(
+                id = "p2p-local-identity",
+                name = "This Device P2P Identity",
+                type = CredentialType.P2P_IDENTITY,
+            )
+        val p2pPeer =
+            Credential(
+                id = "cred-peer-1",
+                name = "Pixel 9",
+                type = CredentialType.P2P_PEER,
+            )
+        val bearer =
+            Credential(
+                id = "cred-bearer-1",
+                name = "API Token",
+                type = CredentialType.BEARER_TOKEN,
+            )
+        val ntfy =
+            Credential(
+                id = "cred-ntfy-1",
+                name = "Ntfy Server",
+                type = CredentialType.NTFY_AUTH,
+            )
+        val all = listOf(localIdentity, p2pPeer, bearer, ntfy)
+
+        val p2pChoices = filterCredentialsForNode(all, CredentialType.P2P_PEER)
+        assertEquals(listOf("cred-peer-1"), p2pChoices.map { it.id })
+
+        val genericHttpChoices = filterCredentialsForNode(all, null)
+        assertEquals(listOf("cred-peer-1", "cred-bearer-1", "cred-ntfy-1"), genericHttpChoices.map { it.id })
+        assertFalse(genericHttpChoices.any { it.type == CredentialType.P2P_IDENTITY })
+    }
 }

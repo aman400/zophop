@@ -1,0 +1,101 @@
+package dev.zophop.ui.chats
+
+import dev.zophop.data.ChatThreadSummary
+import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
+import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
+import dev.zophop.plugin.p2p.P2pClient
+import dev.zophop.plugin.p2p.P2pIdentityStore
+import dev.zophop.plugin.p2p.P2pPeerConfig
+
+private const val RECENT_ONLINE_WINDOW_MS = 300_000L
+private val CHAT_WHITESPACE_REGEX = Regex("\\s+")
+
+data class ConnectedChatDevice(
+    val peer: P2pPeerConfig,
+    val displayName: String,
+    val chatId: String,
+    val isMdnsNearby: Boolean,
+    val isOnline: Boolean,
+    val endpointLabel: String,
+    val lastSeenAt: Long,
+    val unreadCount: Int = 0,
+)
+
+fun normalizeChatThreadKey(raw: String): String =
+    raw.trim().lowercase().replace(CHAT_WHITESPACE_REGEX, " ")
+
+fun buildConnectedChatDevices(
+    credentials: List<Credential>,
+    discoveredMdnsPeers: List<DiscoveredMdnsPeer>,
+    peerReachability: Map<String, Boolean>,
+    chatThreads: List<ChatThreadSummary>,
+    nowMs: Long = System.currentTimeMillis(),
+): List<ConnectedChatDevice> {
+    val p2pClient = P2pClient()
+    return credentials
+        .asSequence()
+        .filter { it.type.equals(CredentialType.P2P_PEER, ignoreCase = true) }
+        .map(P2pIdentityStore::credentialToPeer)
+        .filter { it.peerId.isNotBlank() }
+        .map { peer ->
+            val displayName =
+                peer.name
+                    .ifBlank { peer.deviceName }
+                    .ifBlank { "Peer ${peer.peerId.take(6)}" }
+            val preferredKey = normalizeChatThreadKey(displayName)
+            val candidateKeys =
+                listOf(displayName, peer.name, peer.deviceName, peer.peerId)
+                    .filter { it.isNotBlank() }
+                    .map(::normalizeChatThreadKey)
+                    .distinct()
+            val matchingThread =
+                chatThreads.firstOrNull { it.chatId == preferredKey }
+                    ?: chatThreads.firstOrNull { it.chatId in candidateKeys }
+            val chatId = matchingThread?.chatId ?: preferredKey
+            val isMdnsNearby =
+                discoveredMdnsPeers.any { it.peerId.equals(peer.peerId, ignoreCase = true) }
+            val explicitStatus = peerReachability[peer.peerId]
+            val recentlySeen =
+                peer.lastSeenAt > 0L && (nowMs - peer.lastSeenAt) in 0L..RECENT_ONLINE_WINDOW_MS
+            val isOnline = isMdnsNearby || explicitStatus == true || (explicitStatus == null && recentlySeen)
+            val endpointLabel =
+                when {
+                    isMdnsNearby -> "Nearby"
+                    peer.primaryEndpoint.isNotBlank() && p2pClient.isVpnEndpointUrl(peer.primaryEndpoint) -> "VPN"
+                    peer.primaryEndpoint.isNotBlank() || peer.fallbackEndpoint.isNotBlank() -> "LAN"
+                    else -> ""
+                }
+            ConnectedChatDevice(
+                peer = peer,
+                displayName = displayName,
+                chatId = chatId,
+                isMdnsNearby = isMdnsNearby,
+                isOnline = isOnline,
+                endpointLabel = endpointLabel,
+                lastSeenAt = peer.lastSeenAt,
+                unreadCount = matchingThread?.unreadCount ?: 0,
+            )
+        }.sortedWith(
+            compareByDescending<ConnectedChatDevice> { it.isOnline }
+                .thenByDescending { it.isMdnsNearby }
+                .thenByDescending { it.lastSeenAt }
+                .thenBy { it.displayName.lowercase() },
+        ).toList()
+}
+
+fun findConnectedDeviceForChat(
+    chatId: String,
+    chatTitle: String,
+    devices: List<ConnectedChatDevice>,
+): ConnectedChatDevice? {
+    val normalizedId = normalizeChatThreadKey(chatId)
+    val normalizedTitle = normalizeChatThreadKey(chatTitle)
+    return devices.firstOrNull { device ->
+        device.chatId == normalizedId ||
+            normalizeChatThreadKey(device.displayName) == normalizedId ||
+            normalizeChatThreadKey(device.peer.deviceName) == normalizedId ||
+            normalizeChatThreadKey(device.peer.peerId) == normalizedId ||
+            (normalizedTitle.isNotBlank() && normalizeChatThreadKey(device.displayName) == normalizedTitle)
+    }
+}

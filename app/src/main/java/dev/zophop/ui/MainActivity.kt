@@ -8,10 +8,11 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,7 +26,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.core.ui.AppThemeMode
 import dev.zophop.core.ui.AppThemePalette
 import dev.zophop.core.ui.resolveDarkTheme
-import dev.zophop.service.SmsForwarderService
+import dev.zophop.domain.engine.executors.ChatNotificationHelper
 
 @AndroidEntryPoint
 class MainActivity : FragmentActivity() {
@@ -50,7 +51,11 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
 
         // Apply FLAG_SECURE only in release builds to allow screen inspection during debug
         val isDebug = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -71,7 +76,7 @@ class MainActivity : FragmentActivity() {
             val isDark = resolveDarkTheme(themeMode)
             val view = LocalView.current
             if (!view.isInEditMode) {
-                SideEffect {
+                LaunchedEffect(isDark) {
                     WindowCompat.getInsetsController(window, view).apply {
                         isAppearanceLightStatusBars = !isDark
                         isAppearanceLightNavigationBars = !isDark
@@ -105,9 +110,7 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.resumePendingQueue()
-        if (viewModel.uiState.value.isEnabled) {
-            SmsForwarderService.startService(this)
-        }
+        viewModel.syncP2pListenerAndService()
     }
 
     override fun onResume() {
@@ -126,9 +129,24 @@ class MainActivity : FragmentActivity() {
     private fun handleIntent(intent: android.content.Intent?) {
         val workflowId = intent?.getStringExtra("open_workflow_id")
         val notificationId = intent?.getIntExtra("notification_id", -1) ?: -1
+        val chatNotificationId = intent?.getIntExtra(ChatNotificationHelper.EXTRA_CHAT_NOTIFICATION_ID, -1) ?: -1
         val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
         if (notificationId != -1) {
             nm?.cancel(notificationId)
+        }
+        val chatId = intent?.getStringExtra(ChatNotificationHelper.EXTRA_OPEN_CHAT_ID)
+        if (!chatId.isNullOrBlank()) {
+            val chatTitle = intent.getStringExtra(ChatNotificationHelper.EXTRA_OPEN_CHAT_TITLE).orEmpty()
+            ChatNotificationHelper.cancelChatNotifications(
+                context = this,
+                identifiers = listOf(chatId, chatTitle),
+                explicitNotificationId = chatNotificationId,
+            )
+            viewModel.openChatThread(chatId, chatTitle)
+            return
+        }
+        if (chatNotificationId != -1) {
+            nm?.cancel(chatNotificationId)
         }
         if (!workflowId.isNullOrBlank()) {
             nm?.cancel(workflowId.hashCode())

@@ -35,11 +35,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
@@ -55,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,9 +75,19 @@ import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.core.ui.components.CredentialBottomSheet
 import dev.zophop.domain.engine.plugin.CredentialSpecRegistry
 import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
+import dev.zophop.domain.model.Workflow
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
+import dev.zophop.p2p.P2pServerStatus
+import dev.zophop.plugin.p2p.P2pIdentityStore
+import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.MainViewModel
+import dev.zophop.ui.p2p.P2pMeshDevicesCard
+import dev.zophop.ui.p2p.P2pMeshDevicesSummary
+import dev.zophop.ui.p2p.P2pPairingBottomSheet
+import dev.zophop.ui.p2p.P2pPingTerminalDialog
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -85,6 +98,7 @@ fun CredentialsScreen(
     val credentials by viewModel.credentials.collectAsState()
     val workflows by viewModel.workflows.collectAsState()
     val preconditions by viewModel.preconditions.collectAsState()
+    val p2pServerStatus by viewModel.p2pServerStatus.collectAsState()
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -109,6 +123,25 @@ fun CredentialsScreen(
     var editingCredential by remember { mutableStateOf<Credential?>(null) }
     var pendingDeleteCredential by remember { mutableStateOf<Credential?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showP2pPairingSheet by remember { mutableStateOf(false) }
+    var p2pRepairCredentialId by remember { mutableStateOf<String?>(null) }
+    var p2pPairingInitialTab by remember { mutableIntStateOf(0) }
+    var pingTargetPeer by remember { mutableStateOf<P2pPeerConfig?>(null) }
+    var busyP2pCredId by remember { mutableStateOf<String?>(null) }
+    var isRotatingLocalCert by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+    val visibleCredentials =
+        remember(credentials) {
+            credentials.filterNot { it.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true) }
+        }
+    val meshSummary =
+        remember(p2pServerStatus, credentials, isRotatingLocalCert) {
+            buildP2pMeshDevicesSummary(
+                credentials = credentials,
+                serverStatus = p2pServerStatus,
+                isRotatingCert = isRotatingLocalCert,
+            )
+        }
 
     fun requestEnableSecurity() {
         BiometricAuthHelper.requestBiometricUnlock(
@@ -142,7 +175,35 @@ fun CredentialsScreen(
                 }
             }
 
-            if (credentials.isEmpty()) {
+            item {
+                P2pMeshDevicesCard(
+                    summary = meshSummary,
+                    onPairDevice = {
+                        p2pRepairCredentialId = null
+                        p2pPairingInitialTab = 0
+                        showP2pPairingSheet = true
+                    },
+                    onShowMyQr = {
+                        p2pRepairCredentialId = null
+                        p2pPairingInitialTab = 0
+                        showP2pPairingSheet = true
+                    },
+                    onRotateLocalCert = {
+                        coroutineScope.launch {
+                            isRotatingLocalCert = true
+                            val (rotated, notified) = viewModel.rotateLocalP2pIdentity()
+                            isRotatingLocalCert = false
+                            Toast.makeText(
+                                context,
+                                "Rotated device TLS cert (v${rotated.keyVersion}); notified $notified peer(s).",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                )
+            }
+
+            if (visibleCredentials.isEmpty()) {
                 item {
                     OutlinedCard(
                         modifier = Modifier.fillMaxWidth(),
@@ -167,22 +228,14 @@ fun CredentialsScreen(
                     }
                 }
             } else {
-                items(credentials, key = { it.id }) { cred ->
+                items(visibleCredentials, key = { it.id }) { cred ->
                     val linkedWorkflows =
-                        remember(workflows, cred) {
-                            workflows.filter { wf ->
-                                wf.nodes.any { node ->
-                                    try {
-                                        parseJsonObjectSafe(node.configJson).optString("credentialId") == cred.id
-                                    } catch (_: Exception) {
-                                        false
-                                    }
-                                }
-                            }
+                        remember(workflows, cred.id) {
+                            findLinkedWorkflows(workflows, cred.id)
                         }
                     val linkedPreconditions =
-                        remember(preconditions, cred) {
-                            preconditions.filter { prec -> prec.credentialId == cred.id }
+                        remember(preconditions, cred.id) {
+                            preconditions.filter { it.credentialId == cred.id }
                         }
 
                     val isMissingPlugin =
@@ -198,8 +251,45 @@ fun CredentialsScreen(
                         linkedWorkflowCount = linkedWorkflows.size,
                         linkedPreconditionCount = linkedPreconditions.size,
                         isMissingPlugin = isMissingPlugin,
+                        isP2pActionBusy = busyP2pCredId == cred.id,
                         onEdit = { editingCredential = cred },
                         onDelete = { pendingDeleteCredential = cred },
+                        onP2pPing = {
+                            pingTargetPeer = P2pIdentityStore.credentialToPeer(cred)
+                        },
+                        onP2pHello = {
+                            val peer = P2pIdentityStore.credentialToPeer(cred)
+                            coroutineScope.launch {
+                                busyP2pCredId = cred.id
+                                viewModel
+                                    .sendP2pHello(peer)
+                                    .onSuccess {
+                                        Toast.makeText(context, "Synced IP endpoints with ${peer.name}", Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, "Hello failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                busyP2pCredId = null
+                            }
+                        },
+                        onP2pRotateSecret = {
+                            val peer = P2pIdentityStore.credentialToPeer(cred)
+                            coroutineScope.launch {
+                                busyP2pCredId = cred.id
+                                viewModel
+                                    .rotateP2pPeerSecret(peer)
+                                    .onSuccess { rotated ->
+                                        Toast.makeText(context, "Rotated shared secret to v${rotated.keyVersion}", Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, "Rotate failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                busyP2pCredId = null
+                            }
+                        },
+                        onP2pRepair = {
+                            p2pRepairCredentialId = cred.id
+                            p2pPairingInitialTab = 1
+                            showP2pPairingSheet = true
+                        },
                     )
                 }
             }
@@ -234,23 +324,30 @@ fun CredentialsScreen(
         )
     }
 
+    if (showP2pPairingSheet) {
+        P2pPairingBottomSheet(
+            viewModel = viewModel,
+            targetRepairCredentialId = p2pRepairCredentialId,
+            initialTab = p2pPairingInitialTab,
+            onDismiss = { showP2pPairingSheet = false },
+        )
+    }
+
+    pingTargetPeer?.let { targetPeer ->
+        P2pPingTerminalDialog(
+            peer = targetPeer,
+            serverStatus = p2pServerStatus,
+            createPingClient = { viewModel.createP2pPingClient(it) },
+            onSendPacket = { peerArg, seq, client ->
+                viewModel.pingP2pPeerPacket(peerArg, seq, client)
+            },
+            onDismiss = { pingTargetPeer = null },
+        )
+    }
+
     editingCredential?.let { cred ->
-        val linkedWorkflows =
-            remember(workflows, cred) {
-                workflows.filter { wf ->
-                    wf.nodes.any { node ->
-                        try {
-                            parseJsonObjectSafe(node.configJson).optString("credentialId") == cred.id
-                        } catch (_: Exception) {
-                            false
-                        }
-                    }
-                }
-            }
-        val linkedPreconditions =
-            remember(preconditions, cred) {
-                preconditions.filter { prec -> prec.credentialId == cred.id }
-            }
+        val linkedWorkflows = remember(workflows, cred.id) { findLinkedWorkflows(workflows, cred.id) }
+        val linkedPreconditions = remember(preconditions, cred.id) { preconditions.filter { it.credentialId == cred.id } }
 
         CredentialBottomSheet(
             credential = cred,
@@ -266,22 +363,8 @@ fun CredentialsScreen(
     }
 
     pendingDeleteCredential?.let { cred ->
-        val linkedWorkflows =
-            remember(workflows, cred) {
-                workflows.filter { wf ->
-                    wf.nodes.any { node ->
-                        try {
-                            parseJsonObjectSafe(node.configJson).optString("credentialId") == cred.id
-                        } catch (_: Exception) {
-                            false
-                        }
-                    }
-                }
-            }
-        val linkedPreconditions =
-            remember(preconditions, cred) {
-                preconditions.filter { prec -> prec.credentialId == cred.id }
-            }
+        val linkedWorkflows = remember(workflows, cred.id) { findLinkedWorkflows(workflows, cred.id) }
+        val linkedPreconditions = remember(preconditions, cred.id) { preconditions.filter { it.credentialId == cred.id } }
 
         if (linkedWorkflows.isNotEmpty() || linkedPreconditions.isNotEmpty()) {
             AlertDialog(
@@ -339,6 +422,44 @@ fun CredentialsScreen(
             )
         }
     }
+}
+
+private fun findLinkedWorkflows(
+    workflows: List<Workflow>,
+    credentialId: String,
+): List<Workflow> =
+    workflows.filter { wf ->
+        wf.nodes.any { node ->
+            runCatching {
+                parseJsonObjectSafe(node.configJson).optString("credentialId") == credentialId
+            }.getOrDefault(false)
+        }
+    }
+
+private fun buildP2pMeshDevicesSummary(
+    credentials: List<Credential>,
+    serverStatus: P2pServerStatus,
+    isRotatingCert: Boolean,
+): P2pMeshDevicesSummary {
+    val localIdentity =
+        credentials
+            .firstOrNull { it.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true) }
+            ?.let(P2pIdentityStore::credentialToIdentity)
+    val pairedPeerCount =
+        credentials.count { it.type.equals(CredentialType.P2P_PEER, ignoreCase = true) }
+    val resolvedPeerId = serverStatus.peerId.ifBlank { localIdentity?.peerId.orEmpty() }
+    val resolvedKeyVersion =
+        if (serverStatus.peerId.isNotBlank()) serverStatus.keyVersion else localIdentity?.keyVersion ?: 1
+    return P2pMeshDevicesSummary(
+        peerId = resolvedPeerId,
+        keyVersion = resolvedKeyVersion,
+        isListenerRunning = serverStatus.isRunning,
+        listenPort = serverStatus.port,
+        vpnEndpoint = serverStatus.vpnEndpoint,
+        lanEndpoint = serverStatus.lanEndpoint,
+        pairedPeerCount = pairedPeerCount,
+        isRotatingCert = isRotatingCert,
+    )
 }
 
 @Composable
@@ -429,8 +550,13 @@ fun CredentialCardItem(
     linkedWorkflowCount: Int = 0,
     linkedPreconditionCount: Int = 0,
     isMissingPlugin: Boolean = false,
+    isP2pActionBusy: Boolean = false,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onP2pPing: () -> Unit = {},
+    onP2pHello: () -> Unit = {},
+    onP2pRotateSecret: () -> Unit = {},
+    onP2pRepair: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val dismissState = rememberSwipeToDismissBoxState()
@@ -702,6 +828,41 @@ fun CredentialCardItem(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                        }
+                    }
+                }
+
+                if (credential.type == CredentialType.P2P_PEER) {
+                    val ep = credential.dataMap["primaryEndpoint"].orEmpty().ifBlank { credential.dataMap["fallbackEndpoint"].orEmpty() }
+                    val kv = credential.dataMap["keyVersion"].orEmpty().ifBlank { "1" }
+                    if (ep.isNotBlank()) {
+                        Text(
+                            text = "Endpoint: $ep (v$kv)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        OutlinedButton(onClick = onP2pPing, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
+                            Text("Ping", fontSize = 11.sp)
+                        }
+                        OutlinedButton(onClick = onP2pHello, enabled = !isP2pActionBusy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
+                            if (isP2pActionBusy) {
+                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp)
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            Text("Hello", fontSize = 11.sp)
+                        }
+                        OutlinedButton(onClick = onP2pRotateSecret, enabled = !isP2pActionBusy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
+                            Text("Rotate Secret", fontSize = 11.sp)
+                        }
+                        OutlinedButton(onClick = onP2pRepair, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
+                            Text("Re-pair QR", fontSize = 11.sp)
                         }
                     }
                 }

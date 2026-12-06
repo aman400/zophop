@@ -11,6 +11,7 @@ import dev.zophop.domain.engine.executors.HttpActionExecutor
 import dev.zophop.domain.engine.executors.InternetCheckExecutor
 import dev.zophop.domain.engine.executors.JsonParserExecutor
 import dev.zophop.domain.engine.executors.ManualTriggerExecutor
+import dev.zophop.domain.engine.executors.MessageSinkExecutor
 import dev.zophop.domain.engine.executors.RegexParserExecutor
 import dev.zophop.domain.engine.executors.SendNotificationExecutor
 import dev.zophop.domain.engine.executors.SimCheckExecutor
@@ -45,6 +46,7 @@ object CoreEngineNodesModule : NodePluginModule {
     const val CONDITION = "CONDITION"
     const val HTTP_ACTION = "HTTP_ACTION"
     const val SEND_NOTIFICATION_ACTION = "SEND_NOTIFICATION_ACTION"
+    const val MESSAGE_SINK_ACTION = "MESSAGE_SINK_ACTION"
 
     // Condition Checks (Hardware, Network & Sensors)
     const val VPN_CHECK = "VPN_CHECK"
@@ -72,6 +74,7 @@ object CoreEngineNodesModule : NodePluginModule {
             typeId == CONDITION || typeId.endsWith(".$CONDITION") -> ConditionExecutor()
             typeId == HTTP_ACTION || typeId.endsWith(".$HTTP_ACTION") -> HttpActionExecutor(okHttpClient, credRepo)
             typeId == SEND_NOTIFICATION_ACTION || typeId.endsWith(".$SEND_NOTIFICATION_ACTION") -> SendNotificationExecutor()
+            typeId == MESSAGE_SINK_ACTION || typeId.endsWith(".$MESSAGE_SINK_ACTION") -> MessageSinkExecutor()
             typeId == VPN_CHECK || typeId.endsWith(".$VPN_CHECK") -> VpnCheckExecutor()
             typeId == GPS_CHECK || typeId.endsWith(".$GPS_CHECK") -> GpsCheckExecutor()
             typeId == INTERNET_CHECK || typeId.endsWith(".$INTERNET_CHECK") -> InternetCheckExecutor()
@@ -387,6 +390,81 @@ object CoreEngineNodesModule : NodePluginModule {
                         ),
                     ),
             ),
+            // 9b. Message Sink (Save to Chats)
+            NodePluginManifest(
+                typeId = MESSAGE_SINK_ACTION,
+                displayName = "Message Sink",
+                description = "Stores incoming or formatted messages locally as organized chat threads",
+                category = NodeCategory.ACTION,
+                iconResName = "ic_node_message_sink",
+                outputVariables = listOf("chat_id", "chat_title", "chat_message_id", "chat_saved_at"),
+                defaultConfigJson = """{"chatTitle":"${'$'}{sender}","chatThread":"","senderName":"${'$'}{sender}","messageBody":"${'$'}{body}","sourceLabel":"${'$'}{topic}","direction":"INCOMING","notifyMode":"NONE","notificationTitle":""}""",
+                configSchema =
+                    listOf(
+                        ConfigFieldSpec.TextField(
+                            key = "chatTitle",
+                            label = "Chat / Conversation Name",
+                            placeholder = "\${sender} or Server Alerts",
+                            tooltip = "Conversation title shown in the Chats tab. Supports \${sender}, \${peer_name}, \${topic}, etc.",
+                            singleLine = true,
+                        ),
+                        ConfigFieldSpec.TextField(
+                            key = "chatThread",
+                            label = "Thread Grouping Key (Optional)",
+                            placeholder = "\${sender}",
+                            tooltip = "Messages sharing the same thread key are grouped into one chat. Defaults to Chat Name or sender.",
+                            singleLine = true,
+                        ),
+                        ConfigFieldSpec.TextField(
+                            key = "senderName",
+                            label = "Sender Display Name (Optional)",
+                            placeholder = "\${sender}",
+                            tooltip = "Sender label displayed on the message bubble. Defaults to \${sender} or workflow name.",
+                            singleLine = true,
+                        ),
+                        ConfigFieldSpec.CodeTemplateField(
+                            key = "messageBody",
+                            label = "Message Body",
+                            tooltip = "Message content to store in the chat. Supports \${body}, \${code}, \${formatted_payload}, etc.",
+                            minLines = 3,
+                        ),
+                        ConfigFieldSpec.TextField(
+                            key = "sourceLabel",
+                            label = "Topic / Tag (Optional)",
+                            placeholder = "\${topic}",
+                            tooltip = "Optional topic or tag label stored with the message",
+                            singleLine = true,
+                        ),
+                        ConfigFieldSpec.DropdownField(
+                            key = "direction",
+                            label = "Message Direction",
+                            tooltip = "Choose whether stored messages render as incoming (left) or outgoing (right) chat bubbles.",
+                            options =
+                                listOf(
+                                    "INCOMING" to "Incoming (Left Bubble)",
+                                    "OUTGOING" to "Outgoing (Right Bubble)",
+                                ),
+                        ),
+                        ConfigFieldSpec.DropdownField(
+                            key = "notifyMode",
+                            label = "Chat Notification",
+                            tooltip = "Controls whether storing a message posts an Android conversation notification that opens this chat thread.",
+                            options =
+                                listOf(
+                                    "NONE" to "Off (Store Silently)",
+                                    "HIGH" to "Alert Notification (Sound & Heads-up)",
+                                    "SILENT" to "Silent Notification (No Sound)",
+                                ),
+                        ),
+                        ConfigFieldSpec.TextField(
+                            key = "notificationTitle",
+                            label = "Notification Title (Optional)",
+                            placeholder = "\${chat_title}",
+                            tooltip = "Custom notification title when Chat Notification is enabled. Defaults to Chat / Conversation Name.",
+                            singleLine = true,
+                        ),
+                    ),
+            ),
             // 10. VPN Condition Check
             NodePluginManifest(
                 typeId = VPN_CHECK,
@@ -656,6 +734,7 @@ object CoreEngineNodesModule : NodePluginModule {
         return when {
             typeId.contains("SEND_SMS_ACTION", ignoreCase = true) -> validateSmsAction(config)
             typeId.contains("SEND_NOTIFICATION_ACTION", ignoreCase = true) -> validateNotificationAction(config)
+            typeId.contains("MESSAGE_SINK_ACTION", ignoreCase = true) -> validateMessageSinkAction(config)
             typeId.contains("HTTP_ACTION", ignoreCase = true) -> validateHttpAction(config)
             typeId.contains("REGEX_PARSER", ignoreCase = true) ||
                 typeId.contains("PARSE_NOTIFICATION", ignoreCase = true) -> validateRegexParser(config)
@@ -685,6 +764,14 @@ object CoreEngineNodesModule : NodePluginModule {
             body.isBlank() -> "Notification content body cannot be blank."
             else -> null
         }
+    }
+
+    private fun validateMessageSinkAction(config: JsonObject): String? {
+        val messageBody =
+            config.optString("messageBody", "").trim().ifEmpty {
+                config.optString("body", "").trim().ifEmpty { "\${body}" }
+            }
+        return if (messageBody.isBlank()) "Message body cannot be blank." else null
     }
 
     private fun validateHttpAction(config: JsonObject): String? {

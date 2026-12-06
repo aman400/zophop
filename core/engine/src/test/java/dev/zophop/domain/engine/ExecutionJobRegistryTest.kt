@@ -24,7 +24,7 @@ class ExecutionJobRegistryTest {
             val workflowId = "wf-test-101"
             val job =
                 launch {
-                    delay(10000L)
+                    delay(10000L.milliseconds)
                 }
 
             ExecutionJobRegistry.registerJob(workflowId, job)
@@ -39,8 +39,8 @@ class ExecutionJobRegistryTest {
     @Test
     fun testCancelAllJobs() =
         runTest {
-            val job1 = launch { delay(10000L) }
-            val job2 = launch { delay(10000L) }
+            val job1 = launch { delay(10000L.milliseconds) }
+            val job2 = launch { delay(10000L.milliseconds) }
 
             ExecutionJobRegistry.registerJob("wf-1", job1)
             ExecutionJobRegistry.registerJob("wf-2", job2)

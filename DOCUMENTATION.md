@@ -1,6 +1,6 @@
 # ZopHop — Complete User & Architecture Manual
 
-ZopHop is an open-source, on-device Android automation and forwarding engine. It captures incoming SMS messages, app notifications, incoming calls, or scheduled cron events; validates environmental preconditions (VPN, Internet, SIM, GPS, Battery, or multi-step HTTP health probes); runs visual multi-node workflow graphs; and securely forwards alerts to **ntfy**, **Gotify**, **Telegram**, **SMS**, **System Notifications**, and custom **HTTP Webhook** APIs.
+ZopHop is an open-source, on-device Android automation, encrypted P2P messaging, and forwarding engine. It captures incoming SMS messages, app notifications, incoming calls, encrypted peer-to-peer messages, or scheduled cron events; validates environmental preconditions (VPN, Internet, SIM, GPS, Battery, or multi-step HTTP health probes); runs visual multi-node workflow graphs; persists alerts into unified **P2P & Workflow Chats**; and securely forwards payloads to **paired P2P devices**, **ntfy**, **Gotify**, **Telegram**, **Email (SMTP)**, **SMS**, **System Notifications**, and custom **HTTP Webhook** APIs.
 
 ---
 
@@ -9,16 +9,17 @@ ZopHop is an open-source, on-device Android automation and forwarding engine. It
 2. [Workflows & Visual Pipeline Builder](#2-workflows--visual-pipeline-builder)
 3. [Complete Node Catalog (Triggers, Parsers, Logic & Actions)](#3-complete-node-catalog-triggers-parsers-logic--actions)
 4. [HTTP Webhook Action & Import from cURL](#4-http-webhook-action--import-from-curl)
-5. [Preconditions & Chained Check Pipelines](#5-preconditions--chained-check-pipelines)
-6. [Execution Logs, Live Stepper, Queue & Cancellation](#6-execution-logs-live-stepper-queue--cancellation)
-7. [Encrypted Credential Vault & Biometric Lock](#7-encrypted-credential-vault--biometric-lock)
-8. [Settings, Themes, Concurrency & Portable Backups](#8-settings-themes-concurrency--portable-backups)
-9. [First-Time Setup & Self-Hosted Server Guides](#9-first-time-setup--self-hosted-server-guides)
-10. [Indian Banking & OTP Filter Presets](#10-indian-banking--otp-filter-presets)
-11. [Testing with ADB Emulator](#11-testing-with-adb-emulator)
-12. [Troubleshooting & OEM Battery Settings](#12-troubleshooting--oem-battery-settings)
-13. [Security, Privacy & Data Hardening](#13-security-privacy--data-hardening)
-14. [Building Custom Plugins (Plugin SDK)](#14-building-custom-plugins-plugin-sdk)
+5. [Encrypted P2P Mesh & Unified Chats](#5-encrypted-p2p-mesh--unified-chats)
+6. [Preconditions & Chained Check Pipelines](#6-preconditions--chained-check-pipelines)
+7. [Execution Logs, Live Stepper, Queue & Cancellation](#7-execution-logs-live-stepper-queue--cancellation)
+8. [Encrypted Credential Vault & Biometric Lock](#8-encrypted-credential-vault--biometric-lock)
+9. [Settings, Themes, Concurrency & Portable Backups](#9-settings-themes-concurrency--portable-backups)
+10. [First-Time Setup & Self-Hosted Server Guides](#10-first-time-setup--self-hosted-server-guides)
+11. [Indian Banking & OTP Filter Presets](#11-indian-banking--otp-filter-presets)
+12. [Testing with ADB Emulator](#12-testing-with-adb-emulator)
+13. [Troubleshooting & OEM Battery Settings](#13-troubleshooting--oem-battery-settings)
+14. [Security, Privacy & Data Hardening](#14-security-privacy--data-hardening)
+15. [Building Custom Plugins (Plugin SDK)](#15-building-custom-plugins-plugin-sdk)
 
 ---
 
@@ -31,8 +32,8 @@ ZopHop is an open-source, on-device Android automation and forwarding engine. It
          ┌─────────────────┬────────────────┼────────────────┬─────────────────┐
          ▼                 ▼                ▼                ▼                 ▼
   ┌─────────────┐   ┌─────────────┐  ┌─────────────┐  ┌─────────────┐   ┌─────────────┐
-  │ SmsReceiver │   │Notification │  │Call Trigger │  │Cron Schedule│   │Manual / Test│
-  │ (SMS PDU)   │   │  Listener   │  │ (PhoneState)│  │   Trigger   │   │   Trigger   │
+  │ SmsReceiver │   │Notification │  │Call / P2P   │  │Cron Schedule│   │Manual / Test│
+  │ (SMS PDU)   │   │  Listener   │  │  Triggers   │  │   Trigger   │   │   Trigger   │
   └──────┬──────┘   └──────┬──────┘  └──────┬──────┘  └──────┬──────┘   └──────┬──────┘
          └─────────────────┴────────────────┼────────────────┴─────────────────┘
                                             ▼
@@ -50,27 +51,27 @@ ZopHop is an open-source, on-device Android automation and forwarding engine. It
                                             │
         ┌───────────────────┬───────────────┼───────────────┬───────────────────┐
         ▼                   ▼               ▼               ▼                   ▼
- ┌──────────────┐   ┌──────────────┐ ┌─────────────┐ ┌─────────────┐    ┌──────────────┐
- │ ntfy / Gotify│   │HTTP Webhook  │ │Local Notify │ │Outgoing SMS │    │External APKs │
- │  (Vault Auth)│   │(cURL Import) │ │& Call Action│ │  & Location │    │(Telegram/SMTP)│
- └──────────────┘   └──────────────┘ └─────────────┘ └─────────────┘    └──────────────┘
+ ┌──────────────┐   ┌──────────────┐ ┌─────────────┐ ┌─────────────┐    ┌───────────────┐
+ │ P2P Mesh &   │   │ ntfy / Gotify│ │HTTP Webhook │ │Local Notify,│    │ External APKs │
+ │ Unified Chats│   │ (Vault Auth) │ │(cURL Import)│ │SMS & GPS    │    │(Telegram/SMTP)│
+ └──────────────┘   └──────────────┘ └─────────────┘ └─────────────┘    └───────────────┘
 ```
 
 ### Multi-Module Gradle Architecture
 | Module | Role |
 | :--- | :--- |
-| `:app` | Main Android application, navigation shell, background services, Quick Settings Tile, and `AppBackupBridge`. |
+| `:app` | Main Android application, navigation shell (Workflows, Chats, Preconditions, Vault, Settings), `P2pServiceManager`, `ChatSyncWorker`, `ChatNotificationActionReceiver`, Quick Settings Tile, and `AppBackupBridge`. |
 | `:core:model` | Domain models (`Workflow`, `Precondition`, `Credential`, `NodeType`, `Serialization.kt`) — published via JitPack as `com.github.aman400.zophop:core-model`. |
 | `:core:plugin-api` | AIDL contracts (`INodePluginService`), `NodePluginManifest`, `NodePluginModule`, `ExecutionContext`, `HttpCredentialAdapter`, `ExecutionLogFormatter` — published via JitPack as `com.github.aman400.zophop:plugin-api`. |
-| `:core:data` | Encrypted vault storage (`CredentialRepository`), Room/local workflow & log persistence, `SettingsRepository`. |
-| `:core:engine` | `WorkflowEngine`, `PreconditionEvaluator`, `UnifiedPluginRegistry`, `ExternalPluginExecutor`, `CurlCommandParser`, and core node executors. |
-| `:core:ui` | Material 3 theme engine (7 palettes + Material You), `BiometricAuthHelper`, shared UI components. |
+| `:core:data` | Encrypted vault storage (`CredentialRepository`), Room `AppDatabase` (v8 with `chat_messages`, `ChatDao`, `ChatRepository`), workflow & log persistence, `SettingsRepository`. |
+| `:core:engine` | `WorkflowEngine`, `PreconditionEvaluator`, `UnifiedPluginRegistry`, `ExternalPluginExecutor`, `CurlCommandParser`, `MessageSinkExecutor`, `ChatNotificationHelper`, and core node executors. |
+| `:core:ui` | Material 3 theme engine (7 curated/dynamic palettes with complete Light & Dark `surfaceContainer*`/`outlineVariant` tokens), `LocalAppIsDark`, `BiometricAuthHelper`, shared UI components. |
 | `:feature:workflows` | Workflows list, Pipeline Builder editor, live Node Execution Stepper, and Complete Execution Log modal. |
 | `:feature:preconditions` | Reusable Vault Preconditions list, Chained Pipeline editor, inline testing & cancellation. |
 | `:feature:backup` | Portable JSON backup export/import, dependency resolution, and PBKDF2/AES password encryption. |
-| `:plugins:*` | Built-in SPI plugin modules (`sms`, `notification`, `ntfy`, `gotify`, `call`, `gps`). |
-| `:external:telegram` | Standalone external plugin APK (`ZopHop-Telegram-Plugin-v3.2.0.apk`) communicating over AIDL IPC. |
-| `:external:smtp` | Standalone external plugin APK (`ZopHop-SMTP-Plugin-v3.2.0.apk`) for STARTTLS/SMTPS/Plain email delivery over AIDL IPC. |
+| `:plugins:*` | Built-in SPI plugin modules (`sms`, `notification`, `ntfy`, `gotify`, `call`, `gps`, `p2p`). |
+| `:external:telegram` | Standalone external plugin APK (`ZopHop-Telegram-Plugin-v3.3.0.apk`) communicating over AIDL IPC. |
+| `:external:smtp` | Standalone external plugin APK (`ZopHop-SMTP-Plugin-v3.3.0.apk`) for STARTTLS/SMTPS/Plain email delivery over AIDL IPC. |
 
 ---
 
@@ -116,6 +117,7 @@ Each workflow card displays:
 | :--- | :--- | :--- | :--- |
 | **SMS Trigger** | `dev.zophop.plugin.sms.SMS_TRIGGER` | Sender allowlist regex (`.*HDFCBK.*`), keyword filter regex, simulated `testSender` / `testBody`. | `sender`, `body`, `header`, `text` |
 | **App Notification Trigger** | `dev.zophop.plugin.notification.NOTIFICATION_TRIGGER` | Target app package filter (comma-separated or `.*`), notification text regex, test fields. | `package_name`, `title`, `text`, `sender`, `body` |
+| **P2P Message Trigger** | `dev.zophop.plugin.p2p.P2P_MESSAGE_TRIGGER` | Paired peer regex (`peerIdFilter`), topic regex (`topicFilter`), body regex (`bodyRegex`), optional single-peer Vault credential. | `body`, `text`, `sender`, `topic`, `peer_id`, `peer_name`, `peer_ip`, `vpn_interface`, `timestamp`, `key_version`, `message_id` |
 | **Manual Action Trigger** | `MANUAL_TRIGGER` | Simulated event body JSON/text (`testBody`). | `body`, `text`, `timestamp` |
 | **Cron Schedule Trigger** | `CRON_TRIGGER` | Interval or cron expression (`every 15m`, `hourly`, `daily`, `0 8 * * *`), simulated `testPayload`. | `body`, `text`, `sender`, `timestamp` |
 | **Incoming Call Trigger** | `dev.zophop.plugin.call.CALL_TRIGGER` | Caller number regex filter (`.*555.*`). Requires `READ_PHONE_STATE`. | `caller_number`, `sender`, `header` |
@@ -152,6 +154,8 @@ Each workflow card displays:
 ### Actions & Delivery
 | Node | `typeId` | Capabilities | Output / Notes |
 | :--- | :--- | :--- | :--- |
+| **Send P2P Message** | `dev.zophop.plugin.p2p.P2P_MESSAGE_ACTION` | Delivers SPKI-pinned TLS messages (`HTTPS`, `WSS`, or `AUTO`) with optional AES-256-GCM body E2EE to a paired peer over VPN or LAN. | `p2p_status`, `p2p_ack`, `p2p_endpoint_used`, `p2p_peer_id`, `p2p_latency_ms` |
+| **Message Sink (Save to Chat)** | `MESSAGE_SINK_ACTION` | Persists workflow payloads into ZopHop's Room-backed Chats (`chatTitle`, `senderLabel`, `messageBody`, `direction`, `notifyMode`: `NONE`/`HIGH`/`SILENT`). | `chat_message_id`, `chat_id` |
 | **ntfy Push Action** | `dev.zophop.plugin.ntfy.NTFY_ACTION` | Delivers to ntfy.sh or self-hosted ntfy with topic, priority (`1–5`), title, tags, and `NTFY_AUTH` / `BEARER_TOKEN` Vault credentials. | Structured redacted request/response logs |
 | **Gotify Push Action** | `dev.zophop.plugin.gotify.GOTIFY_ACTION` | Delivers to Gotify servers with priority (`1–10`) and `X-Gotify-Key` (`GOTIFY_AUTH`) Vault credentials. | Structured redacted request/response logs |
 | **HTTP Webhook Action** | `HTTP_ACTION` | `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` with query params, headers, `JSON`/`FORM_DATA`/`RAW`/`NONE` body, expected status code, Vault credential attachment, and **Import from cURL**. | `http_response`, `http_status` |
@@ -159,8 +163,8 @@ Each workflow card displays:
 | **Send SMS Action** | `dev.zophop.plugin.sms.SEND_SMS_ACTION` | Sends an outbound SMS via device SIM using recipient & body templates. | Requires `SEND_SMS` |
 | **Get Current Location** | `dev.zophop.plugin.gps.GET_LOCATION_ACTION` | Fetches GPS/Network/Passive coordinates and Google Maps URL. | `latitude`, `longitude`, `accuracy`, `maps_url` |
 | **Disconnect / Answer Call** | `dev.zophop.plugin.call.DISCONNECT_CALL_ACTION` / `ANSWER_CALL_ACTION` | Rejects or answers incoming calls paired with `CALL_TRIGGER` (Android 9.0+). | `call_status` |
-| **Telegram Notification** *(External APK)* | `dev.zophop.plugin.telegram.TELEGRAM_ACTION` | Sends formatted messages to Telegram chats/channels via `@BotFather` token (`TELEGRAM_AUTH`). | Install `ZopHop-Telegram-Plugin-v3.2.0.apk` |
-| **Send Email (SMTP)** *(External APK)* | `dev.zophop.plugin.smtp.SMTP_ACTION` | Sends plain-text or HTML emails via STARTTLS, SMTPS, or Plain SMTP (`SMTP_AUTH`). | Install `ZopHop-SMTP-Plugin-v3.2.0.apk` |
+| **Telegram Notification** *(External APK)* | `dev.zophop.plugin.telegram.TELEGRAM_ACTION` | Sends formatted messages to Telegram chats/channels via `@BotFather` token (`TELEGRAM_AUTH`). | Install `ZopHop-Telegram-Plugin-v3.3.0.apk` |
+| **Send Email (SMTP)** *(External APK)* | `dev.zophop.plugin.smtp.SMTP_ACTION` | Sends plain-text or HTML emails via STARTTLS, SMTPS, or Plain SMTP (`SMTP_AUTH`). | Install `ZopHop-SMTP-Plugin-v3.3.0.apk` |
 
 ---
 
@@ -181,7 +185,32 @@ The **HTTP Webhook Action** editor includes dynamic `${variable}` quick-insert c
 
 ---
 
-## 5. Preconditions & Chained Check Pipelines
+## 5. Encrypted P2P Mesh & Unified Chats
+
+ZopHop includes a peer-to-peer encrypted mesh transport (`:plugins:p2p`) and a WhatsApp-style **Chats** tab (`ChatsScreen`, `ChatDetailScreen`, `NewChatDevicesScreen`) stored locally in Room (`AppDatabase` v8 `chat_messages`).
+
+### Pairing & Mesh Management (`P2P Mesh Devices`)
+- Open the **Vault (Credentials)** tab and expand the collapsible **P2P Mesh Devices** card (collapsed by default) to view your local Peer ID, SPKI TLS pin, active mDNS LAN announcements, and paired peer count.
+- **Pair Devices**: Share your device QR payload (`QrCodeCodec`) or scan a peer's QR code / select a nearby mDNS peer. ZopHop pins the peer's ECDSA P-256 SPKI SHA-256 fingerprint (`P2P_PEER` credential) and derives a shared secret for HMAC authentication and optional AES-256-GCM body encryption.
+- **Endpoints & Health Probe**: Configure primary VPN (Tailscale `100.64.0.0/10` / `*.ts.net` or WireGuard) and fallback LAN endpoints, rotate local TLS keys (`Rotate`), and run live **Ping / Health Probes** against paired peers.
+
+### Chat Listing & New Chat Picker
+- **Unified Threads**: Direct P2P conversations and `Message Sink` workflow alerts for the same peer are automatically reconciled into a single thread (`MainViewModel`), while standalone workflow sinks (SMS, Notification, Call, HTTP, Workflow) render with source-coded cards, workflow names, and `#topic` pills.
+- **Iconified Global Search**: Tap the top-bar Search icon in **Chats** to filter both threads and individual stored messages (`RoomChatRepository.searchMessages`), displaying highlighted snippets, `#executionId` tags on workflow messages, and tapping any match auto-scrolls directly to that message in the thread.
+- **Clear All & Thread Deletion**: Overflow **Clear all chats** and long-press thread delete both prompt confirmation dialogs.
+- **New Chat FAB**: Tap the **New chat** button to open `NewChatDevicesScreen`, showing paired devices with live `Online` / `Paired` + VPN/LAN endpoint badges.
+
+### Chat Window & Rich Messaging Features
+- **Nested Workflow Inner Bubbles**: Workflow-generated messages inside a conversation render an inner card showing the source icon, workflow title, `#executionId` badge in the top-right corner, and body text, keeping direct chats visually distinct from automation triggers.
+- **Delivery Ticks & Offline Retry**: Outgoing P2P messages show `Pending`, `Sent`, `Delivered`, or `Read` checkmarks; failed deliveries retry automatically when connectivity returns via `ChatSyncWorker` or on tap.
+- **Interactive Links, Phones & Emails**: Automatically detects public/private URLs, phone numbers, and email addresses (without false positives on 6-digit OTPs or dates). Tap a URL to open it, or tap a phone/email for **Call**, **Send SMS**, **Send email**, and **Copy** actions.
+- **WhatsApp-Style Link Previews**: Fetches and caches OpenGraph/HTML metadata (`title`, `description`, `siteName`, thumbnail) for public HTTP/HTTPS links (`ChatLinkPreviewRepository`) with strict SSRF protection that skips `localhost`, `.local`, loopback, and private/CGNAT LAN/Tailscale IPs.
+- **Multi-Select, Free Text Selection, Share & Search**: Long-press messages to copy, share, delete, inspect **Message info** (timestamps, workflow metadata, detected entities), or enter free `SelectionContainer` text-selection mode. Use top-bar **Search in chat** (`Previous` / `Next`) to step through matches inside a thread.
+- **Heads-Up Notifications**: Incoming `Message Sink` (`HIGH`) and P2P chat notifications include inline **Reply** and **Mark as read** actions (`ChatNotificationActionReceiver`) and are suppressed automatically via ordered broadcasts while that thread is open.
+
+---
+
+## 6. Preconditions & Chained Check Pipelines
 
 Preconditions guard workflows or individual nodes so executions never fail blindly when your VPN is disconnected or your self-hosted server is asleep.
 
@@ -215,7 +244,7 @@ Every precondition defines what happens when a check does not pass:
 
 ---
 
-## 6. Execution Logs, Live Stepper, Queue & Cancellation
+## 7. Execution Logs, Live Stepper, Queue & Cancellation
 
 <p align="center">
   <img src="docs/assets/screenshots/execution-logs.png" width="265" alt="Execution History & Live Stepper" />
@@ -241,7 +270,7 @@ Every precondition defines what happens when a check does not pass:
 
 ---
 
-## 7. Encrypted Credential Vault & Biometric Lock
+## 8. Encrypted Credential Vault & Biometric Lock
 
 <p align="center">
   <img src="docs/assets/screenshots/vault-screen.png" width="265" alt="Encrypted Credential Vault Screen" />
@@ -256,6 +285,7 @@ Every precondition defines what happens when a check does not pass:
 | `HEADER_SET` | `headers` (multiline `Key: Value`) | Custom API keys, Cloudflare Access headers |
 | `NTFY_AUTH` | `serverUrl`, `topic`, `token` | ntfy Push Action & HTTP Webhook adapter |
 | `GOTIFY_AUTH` | `serverUrl`, `appToken` | Gotify Push Action & HTTP Webhook adapter (`X-Gotify-Key`) |
+| `P2P_PEER` / `P2P_IDENTITY` | `peerId`, `primaryEndpoint`, `fallbackEndpoint`, `pinSha256`, `sharedSecret` | Encrypted P2P Mesh triggers, actions, direct chats & local TLS listener |
 | Plugin Specs (e.g. `TELEGRAM_AUTH`, `SMTP_AUTH`) | Defined dynamically by plugins | Discovered automatically via `CredentialSpecRegistry` |
 
 - **Hardware Encryption**: Stored via AES-256 GCM `EncryptedSharedPreferences` backed by Android KeyStore `MasterKey`.
@@ -264,7 +294,7 @@ Every precondition defines what happens when a check does not pass:
 
 ---
 
-## 8. Settings, Themes, Concurrency & Portable Backups
+## 9. Settings, Themes, Concurrency & Portable Backups
 
 <p align="center">
   <img src="docs/assets/screenshots/settings-appearance.png" width="255" alt="Settings Appearance & Master Switch" />
@@ -277,7 +307,7 @@ Every precondition defines what happens when a check does not pass:
   <img src="docs/assets/screenshots/crop-theme-palettes.png" width="480" alt="Theme Palettes Cropping" />
 </p>
 
-Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated palettes plus **Material You** (Android 12+ dynamic wallpaper theming):
+Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated palettes plus **Material You** (Android 12+ dynamic wallpaper theming). All palettes define full Light and Dark `surfaceContainer*`, `outline`, and `outlineVariant` tokens for consistent contrast across tabs, cards, and the Chat Listing / Chat Window (`LocalAppIsDark`):
 - **Emerald & Amber** *(ZopHop classic)*
 - **Ocean & Teal**
 - **Indigo & Violet**
@@ -307,10 +337,10 @@ Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated
 
 ---
 
-## 9. First-Time Setup & Self-Hosted Server Guides
+## 10. First-Time Setup & Self-Hosted Server Guides
 
 ### Step 1: Install Signed APKs
-1. Download `ZopHop-v3.2.0.apk` (and optionally `ZopHop-Telegram-Plugin-v3.2.0.apk` / `ZopHop-SMTP-Plugin-v3.2.0.apk`) from [GitHub Releases](https://github.com/aman400/zophop/releases).
+1. Download `ZopHop-v3.3.0.apk` (and optionally `ZopHop-Telegram-Plugin-v3.3.0.apk` / `ZopHop-SMTP-Plugin-v3.3.0.apk`) from [GitHub Releases](https://github.com/aman400/zophop/releases).
 2. Install on Android 8.0 (API 26) or higher.
    - If Google Play Protect prompts on sideloaded builds, tap **More details** → **Install anyway**.
 
@@ -364,7 +394,7 @@ In Gotify Web UI → **Apps** → **Create Application** `ZopHop` → copy the g
 
 ---
 
-## 10. Indian Banking & OTP Filter Presets
+## 11. Indian Banking & OTP Filter Presets
 
 | Bank / Service | Sender Pattern | Extraction Regex | Template Payload |
 | :--- | :--- | :--- | :--- |
@@ -376,7 +406,7 @@ In Gotify Web UI → **Apps** → **Create Application** `ZopHop` → copy the g
 
 ---
 
-## 11. Testing with ADB Emulator
+## 12. Testing with ADB Emulator
 
 Simulate incoming SMS messages on an Android Emulator:
 ```bash
@@ -391,7 +421,7 @@ adb logcat -s ExternalPluginRegistry:W ExternalPluginExecutor:W
 
 ---
 
-## 12. Troubleshooting & OEM Battery Settings
+## 13. Troubleshooting & OEM Battery Settings
 
 To prevent aggressive OEM task killers from delaying background receivers:
 - **Xiaomi / POCO (MIUI & HyperOS)**: **Security App → Permissions → Autostart → Enable ZopHop**; **Settings → Apps → Manage Apps → ZopHop → Battery Saver → No Restrictions**; lock ZopHop in Recents.
@@ -401,7 +431,7 @@ To prevent aggressive OEM task killers from delaying background receivers:
 
 ---
 
-## 13. Security, Privacy & Data Hardening
+## 14. Security, Privacy & Data Hardening
 
 1. **Hardware-Backed Encryption**: Vault secrets use AES-256 GCM `EncryptedSharedPreferences` with Android KeyStore `MasterKey`.
 2. **Screen Protection (`FLAG_SECURE`)**: Release builds block screenshots and screen recordings across the app.
@@ -411,8 +441,8 @@ To prevent aggressive OEM task killers from delaying background receivers:
 
 ---
 
-## 14. Building Custom Plugins (Plugin SDK)
+## 15. Building Custom Plugins (Plugin SDK)
 
-ZopHop distributes `com.github.aman400.zophop:plugin-api:v3.2.0` and `com.github.aman400.zophop:core-model:v3.2.0` publicly via JitPack (and as standalone `.aar` files on GitHub Releases) so anyone can create custom Trigger, Parser, Logic, or Action nodes as standalone Android APKs.
+ZopHop distributes `com.github.aman400.zophop:plugin-api:v3.3.0` and `com.github.aman400.zophop:core-model:v3.3.0` publicly via JitPack (and as standalone `.aar` files on GitHub Releases) so anyone can create custom Trigger, Parser, Logic, or Action nodes as standalone Android APKs.
 
 For full interactive documentation of all bridges (`INodePluginService.aidl`, `NodePluginModule`, `NodeExecutor`, `HttpCredentialAdapter`, `ExecutionContext`, `ExecutionLogFormatter`), models (`NodePluginManifest`, `ConfigFieldSpec`, `CredentialSpec`), caller verification, and a **complete step-by-step Slack Notification Plugin example**, open **[docs/plugins.html](docs/plugins.html)** ([Online HTML Docs](https://aman400.github.io/zophop/plugins.html)).

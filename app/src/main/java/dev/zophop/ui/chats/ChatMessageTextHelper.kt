@@ -1,0 +1,344 @@
+package dev.zophop.ui.chats
+
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.text.SpannableString
+import android.text.style.URLSpan
+import android.text.util.Linkify
+import android.widget.Toast
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.core.net.toUri
+
+private const val MIN_PHONE_DIGITS = 7
+private const val MAX_PHONE_DIGITS = 15
+private const val MIN_PLAIN_MOBILE_DIGITS = 10
+
+private val ISO_DATE_REGEX = Regex("^\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}$")
+private val TIME_ONLY_REGEX = Regex("^\\d{1,2}:\\d{2}(?::\\d{2})?$")
+private val PHONE_CANDIDATE_REGEX =
+    Regex("(?<![\\w.@:/])(?:\\+\\d[\\d\\s().-]{5,18}\\d|\\(?\\d{2,5}\\)?[\\s.-]\\d{2,5}(?:[\\s.-]\\d{2,6})+|[1-9]\\d{9})(?![\\w.@:/])")
+
+enum class ChatEntityType {
+    URL,
+    EMAIL,
+    PHONE,
+}
+
+data class ChatDetectedEntity(
+    val type: ChatEntityType,
+    val displayText: String,
+    val uri: String,
+    val start: Int,
+    val end: Int,
+)
+
+internal fun detectChatEntities(text: String): List<ChatDetectedEntity> {
+    if (text.isBlank()) return emptyList()
+    val detected = mutableListOf<ChatDetectedEntity>()
+
+    val spannable = SpannableString(text)
+    Linkify.addLinks(
+        spannable,
+        Linkify.WEB_URLS or Linkify.EMAIL_ADDRESSES or Linkify.PHONE_NUMBERS,
+    )
+    val urlSpans = spannable.getSpans(0, spannable.length, URLSpan::class.java)
+    for (span in urlSpans) {
+        val start = spannable.getSpanStart(span)
+        val end = spannable.getSpanEnd(span)
+        if (start < 0 || end <= start || end > text.length) continue
+        val rawSlice = text.substring(start, end)
+        val uri = span.url.orEmpty()
+        val entity = classifySpanEntity(rawSlice, uri, start, end) ?: continue
+        detected.add(entity)
+    }
+
+    // Fallback phone matcher handles international / formatted / 10-digit numbers across all locales
+    for (match in PHONE_CANDIDATE_REGEX.findAll(text)) {
+        val start = match.range.first
+        val end = match.range.last + 1
+        if (overlapsAny(start, end, detected)) continue
+        val candidate = match.value.trim()
+        if (!isValidPhoneCandidate(candidate)) continue
+        val normalizedTel = normalizeTelTarget(candidate)
+        detected.add(
+            ChatDetectedEntity(
+                type = ChatEntityType.PHONE,
+                displayText = candidate,
+                uri = "tel:$normalizedTel",
+                start = start,
+                end = end,
+            ),
+        )
+    }
+
+    return detected.sortedBy { it.start }
+}
+
+private fun classifySpanEntity(
+    rawSlice: String,
+    uri: String,
+    start: Int,
+    end: Int,
+): ChatDetectedEntity? =
+    when {
+        uri.startsWith("mailto:", ignoreCase = true) ->
+            ChatDetectedEntity(
+                type = ChatEntityType.EMAIL,
+                displayText = rawSlice,
+                uri = uri,
+                start = start,
+                end = end,
+            )
+        uri.startsWith("tel:", ignoreCase = true) ->
+            if (isValidPhoneCandidate(rawSlice)) {
+                ChatDetectedEntity(
+                    type = ChatEntityType.PHONE,
+                    displayText = rawSlice,
+                    uri = "tel:${normalizeTelTarget(rawSlice)}",
+                    start = start,
+                    end = end,
+                )
+            } else {
+                null
+            }
+        uri.startsWith("http://", ignoreCase = true) ||
+            uri.startsWith("https://", ignoreCase = true) ->
+            ChatDetectedEntity(
+                type = ChatEntityType.URL,
+                displayText = rawSlice,
+                uri = uri,
+                start = start,
+                end = end,
+            )
+        else -> null
+    }
+
+private fun overlapsAny(
+    start: Int,
+    end: Int,
+    existing: List<ChatDetectedEntity>,
+): Boolean = existing.any { start < it.end && end > it.start }
+
+private fun isValidPhoneCandidate(candidate: String): Boolean {
+    val trimmed = candidate.trim()
+    val digitsCount = trimmed.count { it.isDigit() }
+    val hasFormatting =
+        trimmed.startsWith("+") ||
+            trimmed.contains('-') ||
+            trimmed.contains(' ') ||
+            trimmed.contains('(')
+    return !ISO_DATE_REGEX.matches(trimmed) &&
+        !TIME_ONLY_REGEX.matches(trimmed) &&
+        digitsCount in MIN_PHONE_DIGITS..MAX_PHONE_DIGITS &&
+        (hasFormatting || digitsCount >= MIN_PLAIN_MOBILE_DIGITS)
+}
+
+internal fun normalizeTelTarget(rawPhone: String): String =
+    buildString {
+        rawPhone.trim().forEachIndexed { idx, ch ->
+            if (ch.isDigit() || (ch == '+' && idx == 0)) {
+                append(ch)
+            }
+        }
+    }
+
+private val DEFAULT_ENTITY_HIGHLIGHT = Color(0xFF059669)
+
+internal fun buildChatMessageAnnotatedText(
+    body: String,
+    entities: List<ChatDetectedEntity>,
+    highlightQuery: String,
+    linkColor: Color,
+    enableLinkClicks: Boolean = true,
+    highlightColor: Color = DEFAULT_ENTITY_HIGHLIGHT,
+    highlightBackground: Color = DEFAULT_ENTITY_HIGHLIGHT.copy(alpha = 0.22f),
+    onEntityClick: (ChatDetectedEntity) -> Unit,
+): AnnotatedString {
+    val trimmedQuery = highlightQuery.trim()
+    if (entities.isEmpty() && trimmedQuery.isEmpty()) {
+        return AnnotatedString(body)
+    }
+
+    return buildAnnotatedString {
+        append(body)
+
+        val linkSpanStyle =
+            SpanStyle(
+                color = linkColor,
+                textDecoration = TextDecoration.Underline,
+                fontWeight = FontWeight.Medium,
+            )
+        val linkStyles = TextLinkStyles(style = linkSpanStyle)
+        for (entity in entities) {
+            if (enableLinkClicks) {
+                addLink(
+                    clickable =
+                        LinkAnnotation.Clickable(
+                            tag = "${entity.type.name}:${entity.uri}",
+                            styles = linkStyles,
+                            linkInteractionListener = { onEntityClick(entity) },
+                        ),
+                    start = entity.start,
+                    end = entity.end,
+                )
+            } else {
+                addStyle(
+                    style = linkSpanStyle,
+                    start = entity.start,
+                    end = entity.end,
+                )
+            }
+        }
+
+        if (trimmedQuery.isNotEmpty()) {
+            var startIndex = 0
+            while (startIndex < body.length) {
+                val matchIndex = body.indexOf(trimmedQuery, startIndex = startIndex, ignoreCase = true)
+                if (matchIndex < 0) break
+                val endIndex = matchIndex + trimmedQuery.length
+                addStyle(
+                    style =
+                        SpanStyle(
+                            fontWeight = FontWeight.Bold,
+                            color = highlightColor,
+                            background = highlightBackground,
+                        ),
+                    start = matchIndex,
+                    end = endIndex,
+                )
+                startIndex = endIndex
+            }
+        }
+    }
+}
+
+internal fun openExternalUrl(
+    context: Context,
+    url: String,
+): Boolean {
+    val intent =
+        Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    return launchIntentSafely(context, intent, fallbackCopyText = url, failureLabel = "No app found to open link; copied URL")
+}
+
+internal fun dialPhoneNumber(
+    context: Context,
+    phoneUriOrRaw: String,
+): Boolean {
+    val telUri =
+        if (phoneUriOrRaw.startsWith("tel:", ignoreCase = true)) {
+            phoneUriOrRaw
+        } else {
+            "tel:${normalizeTelTarget(phoneUriOrRaw)}"
+        }
+    val intent =
+        Intent(Intent.ACTION_DIAL, telUri.toUri()).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    return launchIntentSafely(
+        context = context,
+        intent = intent,
+        fallbackCopyText = telUri.removePrefix("tel:"),
+        failureLabel = "No phone dialer found; copied number",
+    )
+}
+
+internal fun composeSmsToNumber(
+    context: Context,
+    rawPhone: String,
+): Boolean {
+    val normalized = normalizeTelTarget(rawPhone)
+    val intent =
+        Intent(Intent.ACTION_SENDTO, "smsto:$normalized".toUri()).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    return launchIntentSafely(
+        context = context,
+        intent = intent,
+        fallbackCopyText = rawPhone,
+        failureLabel = "No SMS app found; copied number",
+    )
+}
+
+internal fun composeEmailToAddress(
+    context: Context,
+    emailUriOrRaw: String,
+): Boolean {
+    val mailUri =
+        if (emailUriOrRaw.startsWith("mailto:", ignoreCase = true)) {
+            emailUriOrRaw
+        } else {
+            "mailto:${emailUriOrRaw.trim()}"
+        }
+    val intent =
+        Intent(Intent.ACTION_SENDTO, mailUri.toUri()).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    return launchIntentSafely(
+        context = context,
+        intent = intent,
+        fallbackCopyText = mailUri.removePrefix("mailto:"),
+        failureLabel = "No email app found; copied email",
+    )
+}
+
+internal fun shareChatText(
+    context: Context,
+    text: String,
+) {
+    if (text.isBlank()) return
+    val sendIntent =
+        Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+    val chooser =
+        Intent.createChooser(sendIntent, "Share message").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    launchIntentSafely(
+        context = context,
+        intent = chooser,
+        fallbackCopyText = text,
+        failureLabel = "No share target found; copied to clipboard",
+    )
+}
+
+internal fun copyTextToClipboard(
+    context: Context,
+    text: String,
+    toastMessage: String,
+) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    cm?.setPrimaryClip(ClipData.newPlainText("ZopHop Chat", text))
+    Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
+}
+
+private fun launchIntentSafely(
+    context: Context,
+    intent: Intent,
+    fallbackCopyText: String,
+    failureLabel: String,
+): Boolean =
+    try {
+        context.startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        copyTextToClipboard(context, fallbackCopyText, failureLabel)
+        false
+    } catch (_: SecurityException) {
+        copyTextToClipboard(context, fallbackCopyText, failureLabel)
+        false
+    }

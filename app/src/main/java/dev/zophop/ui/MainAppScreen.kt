@@ -12,24 +12,36 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +54,8 @@ import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -55,6 +69,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,14 +78,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.zophop.core.ui.components.CancelExecutionConfirmDialog
 import dev.zophop.core.ui.components.ZopHopSpriteBackdrop
+import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatThreadSummary
 import dev.zophop.data.MessageEntity
 import dev.zophop.data.PreconditionEntity
 import dev.zophop.domain.engine.NodeStepState
 import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.NodeType
 import dev.zophop.domain.model.Workflow
 import dev.zophop.feature.backup.ExportBackupDialog
 import dev.zophop.feature.backup.ImportBackupDialog
+import dev.zophop.ui.chats.ChatDetailScreen
+import dev.zophop.ui.chats.ChatsScreen
+import dev.zophop.ui.chats.ConnectedChatDevice
+import dev.zophop.ui.chats.NewChatDevicesScreen
+import dev.zophop.ui.chats.buildConnectedChatDevices
+import dev.zophop.ui.chats.findConnectedDeviceForChat
 import dev.zophop.ui.credentials.CredentialsScreen
 import dev.zophop.ui.preconditions.PreconditionEditorScreen
 import dev.zophop.ui.preconditions.PreconditionsScreen
@@ -79,16 +104,27 @@ import dev.zophop.ui.workflows.WorkflowLogsBottomSheet
 import dev.zophop.ui.workflows.WorkflowsListScreen
 import dev.zophop.ui.workflows.formatCountdownDuration
 import dev.zophop.ui.workflows.rememberCountdownSeconds
+import kotlinx.coroutines.flow.flowOf
 
 enum class AppTab {
     WORKFLOWS,
+    CHATS,
     PRECONDITIONS,
     CREDENTIALS,
     SETTINGS,
 }
 
+data class ChatOpenTarget(
+    val chatId: String,
+    val chatTitle: String,
+    val targetMessageId: String? = null,
+    val highlightQuery: String = "",
+)
+
 sealed class MainScreenDestination {
     object MainTabs : MainScreenDestination()
+
+    object NewChat : MainScreenDestination()
 
     data class EditWorkflow(
         val workflow: Workflow,
@@ -101,6 +137,13 @@ sealed class MainScreenDestination {
 
     data class EditPrecondition(
         val precondition: PreconditionEntity?,
+    ) : MainScreenDestination()
+
+    data class ViewChat(
+        val chatId: String,
+        val chatTitle: String,
+        val targetMessageId: String? = null,
+        val highlightQuery: String = "",
     ) : MainScreenDestination()
 }
 
@@ -120,13 +163,41 @@ fun MainAppScreen(
     var activeEditingPrecondition by remember { mutableStateOf<PreconditionEntity?>(null) }
     var showAddPreconditionScreen by remember { mutableStateOf(false) }
     var activeCreatePreconditionCallback by remember { mutableStateOf<((PreconditionEntity) -> Unit)?>(null) }
+    var showNewChatScreen by remember { mutableStateOf(false) }
+    var activeChatThread by remember { mutableStateOf<ChatOpenTarget?>(null) }
+    var isChatSearchActive by rememberSaveable { mutableStateOf(false) }
+    var chatSearchQuery by rememberSaveable { mutableStateOf("") }
+    var showClearAllChatsDialog by remember { mutableStateOf(false) }
 
     val uiState by viewModel.uiState.collectAsState()
     val workflows by viewModel.workflows.collectAsState()
     val credentials by viewModel.credentials.collectAsState()
     val preconditions by viewModel.preconditions.collectAsState()
+    val chatThreads by viewModel.chatThreads.collectAsState()
+    val unreadChatCount by viewModel.unreadChatCount.collectAsState()
+    val searchedChatMessages by
+        remember(isChatSearchActive, chatSearchQuery) {
+            if (isChatSearchActive && chatSearchQuery.isNotBlank()) {
+                viewModel.searchChatMessages(chatSearchQuery)
+            } else {
+                flowOf(emptyList())
+            }
+        }.collectAsState(initial = emptyList())
+    val discoveredMdnsPeers by viewModel.discoveredMdnsPeers.collectAsState()
+    val peerReachability by viewModel.peerReachability.collectAsState()
+    val isRefreshingConnectedDevices by viewModel.isRefreshingConnectedDevices.collectAsState()
+    val connectedChatDevices =
+        remember(credentials, discoveredMdnsPeers, peerReachability, chatThreads) {
+            buildConnectedChatDevices(
+                credentials = credentials,
+                discoveredMdnsPeers = discoveredMdnsPeers,
+                peerReachability = peerReachability,
+                chatThreads = chatThreads,
+            )
+        }
     val activeExecutionState by viewModel.activeExecutionState.collectAsState()
     val targetExecutingWorkflowId by viewModel.targetExecutingWorkflowId.collectAsState()
+    val selectedChatToOpen by viewModel.selectedChatToOpen.collectAsState()
     val queuedMessages by viewModel.queuedMessages.collectAsState()
     val queuedWorkflowLogs by viewModel.queuedWorkflowLogs.collectAsState()
     val totalQueuedCount = queuedMessages.size + queuedWorkflowLogs.size
@@ -149,9 +220,32 @@ fun MainAppScreen(
             activeLogsWorkflow = null
             showAddPreconditionScreen = false
             activeEditingPrecondition = null
+            showNewChatScreen = false
+            activeChatThread = null
             selectedTab = AppTab.WORKFLOWS
             showActiveExecutionSheet = true
             viewModel.clearTargetExecutingWorkflowId()
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(selectedChatToOpen) {
+        val targetChat = selectedChatToOpen
+        if (targetChat != null) {
+            activeEditingWorkflow = null
+            activeLogsWorkflow = null
+            showAddPreconditionScreen = false
+            activeEditingPrecondition = null
+            showActiveExecutionSheet = false
+            showNewChatScreen = false
+            selectedTab = AppTab.CHATS
+            activeChatThread = ChatOpenTarget(targetChat.first, targetChat.second)
+            viewModel.clearSelectedChatToOpen()
+        }
+    }
+
+    LaunchedEffect(selectedTab, showNewChatScreen, connectedChatDevices.size) {
+        if ((selectedTab == AppTab.CHATS || showNewChatScreen) && connectedChatDevices.isNotEmpty()) {
+            viewModel.refreshConnectedDevicesStatus()
         }
     }
 
@@ -161,6 +255,8 @@ fun MainAppScreen(
             activeLogsWorkflow,
             showAddPreconditionScreen,
             activeEditingPrecondition,
+            showNewChatScreen,
+            activeChatThread,
         ) {
             when {
                 activeEditingWorkflow != null -> MainScreenDestination.EditWorkflow(activeEditingWorkflow!!)
@@ -169,13 +265,32 @@ fun MainAppScreen(
                     MainScreenDestination.EditPrecondition(
                         activeEditingPrecondition,
                     )
+                activeChatThread != null ->
+                    MainScreenDestination.ViewChat(
+                        chatId = activeChatThread!!.chatId,
+                        chatTitle = activeChatThread!!.chatTitle,
+                        targetMessageId = activeChatThread!!.targetMessageId,
+                        highlightQuery = activeChatThread!!.highlightQuery,
+                    )
+                showNewChatScreen -> MainScreenDestination.NewChat
                 else -> MainScreenDestination.MainTabs
             }
         }
 
     // Only intercept back navigation at root when on a secondary tab
     BackHandler(enabled = currentDestination is MainScreenDestination.MainTabs && selectedTab != AppTab.WORKFLOWS) {
+        isChatSearchActive = false
+        chatSearchQuery = ""
         selectedTab = AppTab.WORKFLOWS
+    }
+    BackHandler(
+        enabled =
+            currentDestination is MainScreenDestination.MainTabs &&
+                selectedTab == AppTab.CHATS &&
+                isChatSearchActive,
+    ) {
+        isChatSearchActive = false
+        chatSearchQuery = ""
     }
 
     AnimatedContent(
@@ -266,6 +381,65 @@ fun MainAppScreen(
                     },
                 )
             }
+            is MainScreenDestination.NewChat -> {
+                NewChatDevicesScreen(
+                    devices = connectedChatDevices,
+                    isRefreshing = isRefreshingConnectedDevices,
+                    onRefresh = { viewModel.refreshConnectedDevicesStatus() },
+                    onSelectDevice = { device ->
+                        showNewChatScreen = false
+                        viewModel.markChatAsRead(device.chatId)
+                        activeChatThread = ChatOpenTarget(device.chatId, device.displayName)
+                    },
+                    onBack = { showNewChatScreen = false },
+                )
+            }
+            is MainScreenDestination.ViewChat -> {
+                val connectedDevice =
+                    remember(destination.chatId, destination.chatTitle, connectedChatDevices) {
+                        findConnectedDeviceForChat(destination.chatId, destination.chatTitle, connectedChatDevices)
+                    }
+                val effectiveChatId = connectedDevice?.chatId ?: destination.chatId
+                val effectiveChatTitle =
+                    connectedDevice?.displayName?.ifBlank { destination.chatTitle } ?: destination.chatTitle
+                val chatMessages by
+                    remember(effectiveChatId) {
+                        viewModel.getChatMessages(effectiveChatId)
+                    }.collectAsState(initial = emptyList())
+                val rawAliases =
+                    remember(destination.chatId, destination.chatTitle) {
+                        setOf(destination.chatId, destination.chatTitle)
+                            .filter { it.isNotBlank() }
+                            .toSet()
+                    }
+                ChatDetailScreen(
+                    chatId = effectiveChatId,
+                    chatTitle = effectiveChatTitle,
+                    messages = chatMessages,
+                    connectedDevice = connectedDevice,
+                    extraAliases = rawAliases,
+                    targetMessageId = destination.targetMessageId,
+                    searchHighlightQuery = destination.highlightQuery,
+                    isRefreshingDevice = isRefreshingConnectedDevices,
+                    onRefreshDeviceStatus = { viewModel.refreshConnectedDevicesStatus() },
+                    onSendMessage =
+                        connectedDevice?.let { device ->
+                            { text ->
+                                viewModel.sendDirectChatMessageToPeer(
+                                    peer = device.peer,
+                                    chatId = effectiveChatId,
+                                    chatTitle = effectiveChatTitle,
+                                    body = text,
+                                )
+                            }
+                        },
+                    onRetryMessage = { msgId -> viewModel.retryChatMessage(msgId) },
+                    onBack = { activeChatThread = null },
+                    onMarkAsRead = { viewModel.markChatAsRead(effectiveChatId) },
+                    onDeleteMessage = { msgId -> viewModel.deleteChatMessage(msgId) },
+                    onDeleteChat = { viewModel.deleteChatThread(effectiveChatId) },
+                )
+            }
             is MainScreenDestination.MainTabs -> {
                 ZopHopSpriteBackdrop(seedKey = "tab_${selectedTab.name}") {
                     Scaffold(
@@ -274,6 +448,18 @@ fun MainAppScreen(
                             MainTopAppBar(
                                 selectedTab = selectedTab,
                                 workflows = workflows,
+                                unreadChatCount = unreadChatCount,
+                                hasAnyChats = chatThreads.isNotEmpty(),
+                                isChatSearchActive = isChatSearchActive,
+                                chatSearchQuery = chatSearchQuery,
+                                onOpenChatSearch = { isChatSearchActive = true },
+                                onCloseChatSearch = {
+                                    isChatSearchActive = false
+                                    chatSearchQuery = ""
+                                },
+                                onChatSearchQueryChange = { chatSearchQuery = it },
+                                onMarkAllChatsRead = { viewModel.markAllChatsAsRead() },
+                                onRequestClearAllChats = { showClearAllChatsDialog = true },
                                 preconditions = preconditions,
                                 credentials = credentials,
                                 isEngineEnabled = uiState.isEnabled,
@@ -285,15 +471,37 @@ fun MainAppScreen(
                         bottomBar = {
                             MainBottomNavigationBar(
                                 selectedTab = selectedTab,
-                                onTabSelected = { selectedTab = it },
+                                unreadChatCount = unreadChatCount,
+                                onTabSelected = { newTab ->
+                                    if (newTab != AppTab.CHATS) {
+                                        isChatSearchActive = false
+                                        chatSearchQuery = ""
+                                    }
+                                    selectedTab = newTab
+                                },
                             )
+                        },
+                        floatingActionButton = {
+                            if (selectedTab == AppTab.CHATS && !isChatSearchActive) {
+                                FloatingActionButton(
+                                    onClick = { showNewChatScreen = true },
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                                        contentDescription = "New chat",
+                                    )
+                                }
+                            }
                         },
                     ) { innerPadding ->
                         Column(
                             modifier =
                                 Modifier
                                     .fillMaxSize()
-                                    .padding(innerPadding),
+                                    .padding(innerPadding)
+                                    .consumeWindowInsets(innerPadding),
                         ) {
                             activeExecutionState?.let { activeState ->
                                 ActiveExecutionBanner(
@@ -313,6 +521,10 @@ fun MainAppScreen(
                                     selectedTab = selectedTab,
                                     viewModel = viewModel,
                                     workflows = workflows,
+                                    chatThreads = chatThreads,
+                                    connectedChatDevices = connectedChatDevices,
+                                    chatSearchQuery = if (isChatSearchActive) chatSearchQuery else "",
+                                    searchedChatMessages = searchedChatMessages,
                                     preconditions = preconditions,
                                     credentials = credentials,
                                     queuedMessages = queuedMessages,
@@ -322,6 +534,29 @@ fun MainAppScreen(
                                     hasNotificationPermission = hasNotificationPermission,
                                     onRequestNotificationPermission = onRequestNotificationPermission,
                                     onEditWorkflow = { activeEditingWorkflow = it },
+                                    onOpenChat = { thread ->
+                                        viewModel.markChatAsRead(thread.chatId)
+                                        activeChatThread = ChatOpenTarget(thread.chatId, thread.chatTitle)
+                                    },
+                                    onOpenSearchedMessage = { msg ->
+                                        val linkedDevice =
+                                            findConnectedDeviceForChat(
+                                                msg.chatId,
+                                                msg.chatTitle,
+                                                connectedChatDevices,
+                                            )
+                                        val effectiveChatId = linkedDevice?.chatId ?: msg.chatId
+                                        val effectiveTitle =
+                                            linkedDevice?.displayName?.ifBlank { msg.chatTitle } ?: msg.chatTitle
+                                        viewModel.markChatAsRead(effectiveChatId)
+                                        activeChatThread =
+                                            ChatOpenTarget(
+                                                chatId = effectiveChatId,
+                                                chatTitle = effectiveTitle,
+                                                targetMessageId = msg.id,
+                                                highlightQuery = chatSearchQuery.trim(),
+                                            )
+                                    },
                                     onViewLogs = {
                                         activeLogsInitialTab = 0
                                         activeLogsWorkflow = it
@@ -392,13 +627,51 @@ fun MainAppScreen(
             onDismiss = { showImportBackupDialog = false },
         )
     }
+
+    if (showClearAllChatsDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearAllChatsDialog = false },
+            title = { Text("Clear All Chats?") },
+            text = {
+                Text(
+                    "This will permanently delete all stored chat threads and messages.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearAllChats()
+                        isChatSearchActive = false
+                        chatSearchQuery = ""
+                        showClearAllChatsDialog = false
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("Clear All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllChatsDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MainTopAppBar(
     selectedTab: AppTab,
     workflows: List<Workflow>,
+    unreadChatCount: Int,
+    hasAnyChats: Boolean,
+    isChatSearchActive: Boolean,
+    chatSearchQuery: String,
+    onOpenChatSearch: () -> Unit,
+    onCloseChatSearch: () -> Unit,
+    onChatSearchQueryChange: (String) -> Unit,
+    onMarkAllChatsRead: () -> Unit,
+    onRequestClearAllChats: () -> Unit,
     preconditions: List<PreconditionEntity>,
     credentials: List<Credential>,
     isEngineEnabled: Boolean,
@@ -406,61 +679,126 @@ private fun MainTopAppBar(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
 ) {
-    var showMenu by remember { mutableStateOf(false) }
+    if (selectedTab == AppTab.CHATS && isChatSearchActive) {
+        ChatSearchTopAppBar(
+            chatSearchQuery = chatSearchQuery,
+            onCloseChatSearch = onCloseChatSearch,
+            onChatSearchQueryChange = onChatSearchQueryChange,
+        )
+    } else {
+        MainDefaultTopAppBar(
+            selectedTab = selectedTab,
+            workflows = workflows,
+            unreadChatCount = unreadChatCount,
+            hasAnyChats = hasAnyChats,
+            onOpenChatSearch = onOpenChatSearch,
+            onMarkAllChatsRead = onMarkAllChatsRead,
+            onRequestClearAllChats = onRequestClearAllChats,
+            preconditions = preconditions,
+            credentials = credentials,
+            isEngineEnabled = isEngineEnabled,
+            queuedCount = queuedCount,
+            onExportBackup = onExportBackup,
+            onImportBackup = onImportBackup,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatSearchTopAppBar(
+    chatSearchQuery: String,
+    onCloseChatSearch: () -> Unit,
+    onChatSearchQueryChange: (String) -> Unit,
+) {
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+    }
+    TopAppBar(
+        title = {
+            TextField(
+                value = chatSearchQuery,
+                onValueChange = onChatSearchQueryChange,
+                placeholder = { Text("Search chats or messages") },
+                singleLine = true,
+                colors =
+                    TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                    ),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
+            )
+        },
+        navigationIcon = {
+            IconButton(onClick = onCloseChatSearch) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Close chat search",
+                )
+            }
+        },
+        actions = {
+            if (chatSearchQuery.isNotEmpty()) {
+                IconButton(onClick = { onChatSearchQueryChange("") }) {
+                    Icon(
+                        imageVector = Icons.Default.Clear,
+                        contentDescription = "Clear search",
+                    )
+                }
+            }
+        },
+        colors =
+            TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            ),
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MainDefaultTopAppBar(
+    selectedTab: AppTab,
+    workflows: List<Workflow>,
+    unreadChatCount: Int,
+    hasAnyChats: Boolean,
+    onOpenChatSearch: () -> Unit,
+    onMarkAllChatsRead: () -> Unit,
+    onRequestClearAllChats: () -> Unit,
+    preconditions: List<PreconditionEntity>,
+    credentials: List<Credential>,
+    isEngineEnabled: Boolean,
+    queuedCount: Int,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+) {
+    val visibleCredentialCount =
+        remember(credentials) {
+            credentials.count { !it.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true) }
+        }
 
     TopAppBar(
         title = {
-            Column {
-                Text(
-                    text =
-                        when (selectedTab) {
-                            AppTab.WORKFLOWS -> "Workflows"
-                            AppTab.PRECONDITIONS -> "Preconditions"
-                            AppTab.CREDENTIALS -> "Credentials"
-                            AppTab.SETTINGS -> "Settings & Permissions"
-                        },
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                when (selectedTab) {
-                    AppTab.WORKFLOWS -> {
-                        val autoActiveCount =
-                            workflows.count {
-                                it.isEnabled && it.nodes.firstOrNull()?.type != NodeType.MANUAL_TRIGGER
-                            }
-                        val manualCount = workflows.count { it.nodes.firstOrNull()?.type == NodeType.MANUAL_TRIGGER }
-                        val queuedSuffix = if (queuedCount > 0) " • ⏳ $queuedCount Queued" else ""
-                        Text(
-                            text = "$autoActiveCount Auto Active • $manualCount Manual$queuedSuffix",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    AppTab.PRECONDITIONS -> {
-                        val activeCount = preconditions.count { it.isEnabled }
-                        Text(
-                            text = "$activeCount Active • ${if (isEngineEnabled) "Engine enabled" else "Engine disabled"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    AppTab.CREDENTIALS -> {
-                        Text(
-                            text = "${credentials.size} Credentials Stored",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    else -> {}
-                }
-            }
+            MainTopBarTitle(
+                selectedTab = selectedTab,
+                workflows = workflows,
+                preconditions = preconditions,
+                visibleCredentialCount = visibleCredentialCount,
+                isEngineEnabled = isEngineEnabled,
+                queuedCount = queuedCount,
+            )
         },
         actions = {
             val chipText =
                 when (selectedTab) {
                     AppTab.WORKFLOWS -> "${workflows.size} Workflows"
                     AppTab.PRECONDITIONS -> "${preconditions.size} Rules"
-                    AppTab.CREDENTIALS -> "${credentials.size} Keys"
+                    AppTab.CREDENTIALS -> "$visibleCredentialCount Keys"
                     else -> null
                 }
             if (chipText != null) {
@@ -482,49 +820,24 @@ private fun MainTopAppBar(
                 )
             }
 
-            Box {
-                IconButton(onClick = { showMenu = true }) {
+            if (selectedTab == AppTab.CHATS) {
+                IconButton(onClick = onOpenChatSearch) {
                     Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = "Backup and Data Options",
-                    )
-                }
-                DropdownMenu(
-                    expanded = showMenu,
-                    onDismissRequest = { showMenu = false },
-                ) {
-                    DropdownMenuItem(
-                        text = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Text("Export Backup")
-                            }
-                        },
-                        onClick = {
-                            showMenu = false
-                            onExportBackup()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Text("Import Backup")
-                            }
-                        },
-                        onClick = {
-                            showMenu = false
-                            onImportBackup()
-                        },
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Search chats",
                     )
                 }
             }
+
+            MainTopBarOverflowMenu(
+                selectedTab = selectedTab,
+                unreadChatCount = unreadChatCount,
+                hasAnyChats = hasAnyChats,
+                onMarkAllChatsRead = onMarkAllChatsRead,
+                onRequestClearAllChats = onRequestClearAllChats,
+                onExportBackup = onExportBackup,
+                onImportBackup = onImportBackup,
+            )
         },
         colors =
             TopAppBarDefaults.topAppBarColors(
@@ -534,80 +847,247 @@ private fun MainTopAppBar(
 }
 
 @Composable
+private fun MainTopBarTitle(
+    selectedTab: AppTab,
+    workflows: List<Workflow>,
+    preconditions: List<PreconditionEntity>,
+    visibleCredentialCount: Int,
+    isEngineEnabled: Boolean,
+    queuedCount: Int,
+) {
+    Column {
+        Text(
+            text =
+                when (selectedTab) {
+                    AppTab.WORKFLOWS -> "Workflows"
+                    AppTab.CHATS -> "Chats"
+                    AppTab.PRECONDITIONS -> "Preconditions"
+                    AppTab.CREDENTIALS -> "Credentials"
+                    AppTab.SETTINGS -> "Settings & Permissions"
+                },
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+        )
+        when (selectedTab) {
+            AppTab.WORKFLOWS -> {
+                val autoActiveCount =
+                    workflows.count {
+                        it.isEnabled && it.nodes.firstOrNull()?.type != NodeType.MANUAL_TRIGGER
+                    }
+                val manualCount = workflows.count { it.nodes.firstOrNull()?.type == NodeType.MANUAL_TRIGGER }
+                val queuedSuffix = if (queuedCount > 0) " • ⏳ $queuedCount Queued" else ""
+                Text(
+                    text = "$autoActiveCount Auto Active • $manualCount Manual$queuedSuffix",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            AppTab.PRECONDITIONS -> {
+                val activeCount = preconditions.count { it.isEnabled }
+                Text(
+                    text = "$activeCount Active • ${if (isEngineEnabled) "Engine enabled" else "Engine disabled"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            AppTab.CREDENTIALS -> {
+                Text(
+                    text = "$visibleCredentialCount Credentials Stored",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            else -> {}
+        }
+    }
+}
+
+@Composable
+private fun MainTopBarOverflowMenu(
+    selectedTab: AppTab,
+    unreadChatCount: Int,
+    hasAnyChats: Boolean,
+    onMarkAllChatsRead: () -> Unit,
+    onRequestClearAllChats: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+) {
+    var showMenu by remember { mutableStateOf(false) }
+
+    Box {
+        IconButton(onClick = { showMenu = true }) {
+            Icon(
+                imageVector = Icons.Default.MoreVert,
+                contentDescription = if (selectedTab == AppTab.CHATS) "More options" else "Backup and Data Options",
+            )
+        }
+        DropdownMenu(
+            expanded = showMenu,
+            onDismissRequest = { showMenu = false },
+        ) {
+            if (selectedTab == AppTab.CHATS && unreadChatCount > 0) {
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("Mark all read")
+                        }
+                    },
+                    onClick = {
+                        showMenu = false
+                        onMarkAllChatsRead()
+                    },
+                )
+            }
+            if (selectedTab == AppTab.CHATS && hasAnyChats) {
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.DeleteSweep,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Clear all chats",
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    },
+                    onClick = {
+                        showMenu = false
+                        onRequestClearAllChats()
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("Export Backup")
+                    }
+                },
+                onClick = {
+                    showMenu = false
+                    onExportBackup()
+                },
+            )
+            DropdownMenuItem(
+                text = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("Import Backup")
+                    }
+                },
+                onClick = {
+                    showMenu = false
+                    onImportBackup()
+                },
+            )
+        }
+    }
+}
+
+@Composable
 private fun MainBottomNavigationBar(
     selectedTab: AppTab,
+    unreadChatCount: Int,
     onTabSelected: (AppTab) -> Unit,
 ) {
+    val itemColors =
+        NavigationBarItemDefaults.colors(
+            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            selectedTextColor = MaterialTheme.colorScheme.primary,
+            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+        )
     NavigationBar(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         NavigationBarItem(
             selected = selectedTab == AppTab.WORKFLOWS,
             onClick = { onTabSelected(AppTab.WORKFLOWS) },
-            label = { Text("Workflows", fontSize = 11.sp) },
+            label = { Text("Workflows", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
             icon = {
                 Icon(
                     imageVector = Icons.Default.AccountTree,
                     contentDescription = "Workflows",
                 )
             },
-            colors =
-                NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                ),
+            colors = itemColors,
+        )
+        NavigationBarItem(
+            selected = selectedTab == AppTab.CHATS,
+            onClick = { onTabSelected(AppTab.CHATS) },
+            label = { Text("Chats", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+            icon = {
+                BadgedBox(
+                    badge = {
+                        if (unreadChatCount > 0) {
+                            Badge {
+                                Text(
+                                    text = if (unreadChatCount > 99) "99+" else unreadChatCount.toString(),
+                                    fontSize = 9.sp,
+                                )
+                            }
+                        }
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                        contentDescription = "Chats",
+                    )
+                }
+            },
+            colors = itemColors,
         )
         NavigationBarItem(
             selected = selectedTab == AppTab.PRECONDITIONS,
             onClick = { onTabSelected(AppTab.PRECONDITIONS) },
-            label = { Text("Preconditions", fontSize = 11.sp) },
+            label = { Text("Preconditions", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
             icon = {
                 Icon(
                     imageVector = Icons.Default.Shield,
                     contentDescription = "Preconditions",
                 )
             },
-            colors =
-                NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                ),
+            colors = itemColors,
         )
         NavigationBarItem(
             selected = selectedTab == AppTab.CREDENTIALS,
             onClick = { onTabSelected(AppTab.CREDENTIALS) },
-            label = { Text("Vault", fontSize = 11.sp) },
+            label = { Text("Vault", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
             icon = {
                 Icon(
                     imageVector = Icons.Default.Lock,
                     contentDescription = "Credentials",
                 )
             },
-            colors =
-                NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                ),
+            colors = itemColors,
         )
         NavigationBarItem(
             selected = selectedTab == AppTab.SETTINGS,
             onClick = { onTabSelected(AppTab.SETTINGS) },
-            label = { Text("Settings", fontSize = 11.sp) },
+            label = { Text("Settings", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
             icon = {
                 Icon(
                     imageVector = Icons.Default.Settings,
                     contentDescription = "Settings",
                 )
             },
-            colors =
-                NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                ),
+            colors = itemColors,
         )
     }
 }
@@ -749,6 +1229,10 @@ private fun MainTabContent(
     selectedTab: AppTab,
     viewModel: MainViewModel,
     workflows: List<Workflow>,
+    chatThreads: List<ChatThreadSummary>,
+    connectedChatDevices: List<ConnectedChatDevice>,
+    chatSearchQuery: String,
+    searchedChatMessages: List<ChatMessageEntity>,
     preconditions: List<PreconditionEntity>,
     credentials: List<Credential>,
     queuedMessages: List<MessageEntity> = emptyList(),
@@ -758,6 +1242,8 @@ private fun MainTabContent(
     hasNotificationPermission: Boolean,
     onRequestNotificationPermission: () -> Unit,
     onEditWorkflow: (Workflow) -> Unit,
+    onOpenChat: (ChatThreadSummary) -> Unit,
+    onOpenSearchedMessage: (ChatMessageEntity) -> Unit,
     onViewLogs: (Workflow) -> Unit,
     onViewQueue: (Workflow) -> Unit,
     onEditPrecondition: (PreconditionEntity) -> Unit,
@@ -790,6 +1276,17 @@ private fun MainTabContent(
                 onRetryWorkflowFromFailedNode = { wf, failedNodeId, originalLogId, onProgress, onResult ->
                     viewModel.retryWorkflowFromFailedNode(wf, failedNodeId, originalLogId, onProgress, onResult)
                 },
+            )
+        }
+        AppTab.CHATS -> {
+            ChatsScreen(
+                threads = chatThreads,
+                connectedDevices = connectedChatDevices,
+                searchQuery = chatSearchQuery,
+                matchingMessages = searchedChatMessages,
+                onOpenChat = onOpenChat,
+                onOpenSearchedMessage = onOpenSearchedMessage,
+                onDeleteChat = { chatId -> viewModel.deleteChatThread(chatId) },
             )
         }
         AppTab.PRECONDITIONS -> {

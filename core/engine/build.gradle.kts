@@ -55,4 +55,5 @@ dependencies {
     testImplementation(project(":plugins:gotify"))
     testImplementation(project(":plugins:call"))
     testImplementation(project(":plugins:gps"))
+    testImplementation(project(":plugins:p2p"))
 }

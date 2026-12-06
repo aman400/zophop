@@ -47,8 +47,14 @@ object BackupDependencyResolver {
             matchedPreconditions.flatMap { entity ->
                 collectNodeCredentialIds(extractPipelineNodes(entity.pipelineJson))
             }
+        val usesP2pNodes =
+            workflows.any { wf ->
+                collectNodeTypes(wf.nodes).any { it.contains("P2P_MESSAGE", ignoreCase = true) }
+            }
+        val p2pIdentityIds =
+            if (usesP2pNodes) listOf("p2p-local-identity") else emptyList()
 
-        return (nodeCredentialIds + precCredentialIds + pipelineCredentialIds).toSet()
+        return (nodeCredentialIds + precCredentialIds + pipelineCredentialIds + p2pIdentityIds).toSet()
     }
 
     /**

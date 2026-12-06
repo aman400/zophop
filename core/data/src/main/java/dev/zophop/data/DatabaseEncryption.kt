@@ -110,6 +110,12 @@ object DatabaseEncryption {
             "cookie",
             "privatekey",
             "private_key",
+            "privatekeypem",
+            "private_key_pem",
+            "pairingsecret",
+            "pairing_secret",
+            "sharedsecret",
+            "shared_secret",
             "signingkey",
             "signing_key",
             "webhookurl",
@@ -129,6 +135,7 @@ object DatabaseEncryption {
             lower.endsWith("api_key") ||
             lower.endsWith("privatekey") ||
             lower.endsWith("private_key") ||
+            lower.endsWith("privatekeypem") ||
             lower.endsWith("signingkey") ||
             lower.endsWith("signing_key")
     }

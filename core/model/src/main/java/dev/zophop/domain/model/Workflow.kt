@@ -21,6 +21,7 @@ object NodeType {
     const val MANUAL_TRIGGER = "MANUAL_TRIGGER"
     const val CRON_TRIGGER = "CRON_TRIGGER"
     const val CALL_TRIGGER = "CALL_TRIGGER"
+    const val P2P_MESSAGE_TRIGGER = "P2P_MESSAGE_TRIGGER"
 
     // Parsers & Logic
     const val PARSE_NOTIFICATION = "PARSE_NOTIFICATION"
@@ -45,6 +46,8 @@ object NodeType {
     const val SEND_SMS_ACTION = "SEND_SMS_ACTION"
     const val DISCONNECT_CALL_ACTION = "DISCONNECT_CALL_ACTION"
     const val ANSWER_CALL_ACTION = "ANSWER_CALL_ACTION"
+    const val P2P_MESSAGE_ACTION = "P2P_MESSAGE_ACTION"
+    const val MESSAGE_SINK_ACTION = "MESSAGE_SINK_ACTION"
 }
 
 @Serializable

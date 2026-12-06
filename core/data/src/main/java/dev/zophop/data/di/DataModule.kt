@@ -7,6 +7,8 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.zophop.data.AppDatabase
+import dev.zophop.data.ChatDao
+import dev.zophop.data.ChatRepository
 import dev.zophop.data.CredentialDao
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.DefaultWorkflowInitializer
@@ -14,6 +16,7 @@ import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.data.MessageDao
 import dev.zophop.data.PreconditionDao
 import dev.zophop.data.PreconditionRepository
+import dev.zophop.data.RoomChatRepository
 import dev.zophop.data.RoomCredentialRepository
 import dev.zophop.data.RoomPreconditionRepository
 import dev.zophop.data.RoomWorkflowRepository
@@ -44,6 +47,9 @@ object DataModule {
     fun providePreconditionDao(database: AppDatabase): PreconditionDao = database.preconditionDao()
 
     @Provides
+    fun provideChatDao(database: AppDatabase): ChatDao = database.chatDao()
+
+    @Provides
     @Singleton
     fun provideEncryptedSettingsRepository(
         @ApplicationContext context: Context,
@@ -69,6 +75,11 @@ object DataModule {
     @Singleton
     fun providePreconditionRepository(preconditionDao: PreconditionDao): PreconditionRepository =
         RoomPreconditionRepository(preconditionDao)
+
+    @Provides
+    @Singleton
+    fun provideChatRepository(chatDao: ChatDao): ChatRepository =
+        RoomChatRepository(chatDao)
 
     @Provides
     @Singleton
