@@ -13,13 +13,19 @@ class RoomMigrationTest {
     fun testMigrationConstantsAndVersion() {
         assertNotNull(MIGRATION_4_5)
         assertNotNull(MIGRATION_5_6)
+        assertNotNull(MIGRATION_6_7)
+        assertNotNull(MIGRATION_7_8)
 
-        assertEquals(2, ALL_MIGRATIONS.size)
+        assertEquals(4, ALL_MIGRATIONS.size)
 
         assertEquals(4, MIGRATION_4_5.startVersion)
         assertEquals(5, MIGRATION_4_5.endVersion)
         assertEquals(5, MIGRATION_5_6.startVersion)
         assertEquals(6, MIGRATION_5_6.endVersion)
+        assertEquals(6, MIGRATION_6_7.startVersion)
+        assertEquals(7, MIGRATION_6_7.endVersion)
+        assertEquals(7, MIGRATION_7_8.startVersion)
+        assertEquals(8, MIGRATION_7_8.endVersion)
     }
 
     @Test
@@ -334,6 +340,125 @@ class RoomMigrationTest {
             ) as SupportSQLiteDatabase
 
         MIGRATION_5_6.migrate(fakeDb)
+
+        assertEquals(0, executedSql.size)
+    }
+
+    @Test
+    fun testMigration6to7CreatesChatMessagesTableAndIndices() {
+        val executedSql = mutableListOf<String>()
+
+        val fakeDbHandler =
+            InvocationHandler { _, method, args ->
+                when (method.name) {
+                    "execSQL" -> {
+                        executedSql.add(args[0] as String)
+                        null
+                    }
+                    else -> null
+                }
+            }
+
+        val fakeDb =
+            Proxy.newProxyInstance(
+                SupportSQLiteDatabase::class.java.classLoader,
+                arrayOf(SupportSQLiteDatabase::class.java),
+                fakeDbHandler,
+            ) as SupportSQLiteDatabase
+
+        MIGRATION_6_7.migrate(fakeDb)
+
+        assertEquals(3, executedSql.size)
+        assertTrue(executedSql.any { it.contains("CREATE TABLE IF NOT EXISTS `chat_messages`") })
+        assertTrue(executedSql.any { it.contains("index_chat_messages_chatId_timestamp") })
+        assertTrue(executedSql.any { it.contains("index_chat_messages_timestamp") })
+    }
+
+    @Test
+    fun testMigration7to8AddsDeliveryColumnsWhenMissing() {
+        val executedSql = mutableListOf<String>()
+
+        val fakeDbHandler =
+            InvocationHandler { _, method, args ->
+                when (method.name) {
+                    "execSQL" -> {
+                        executedSql.add(args[0] as String)
+                        null
+                    }
+                    "query" -> {
+                        Proxy.newProxyInstance(
+                            android.database.Cursor::class.java.classLoader,
+                            arrayOf(android.database.Cursor::class.java),
+                        ) { _, cMethod, _ ->
+                            when (cMethod.name) {
+                                "getColumnIndex" -> 0
+                                "moveToNext" -> false
+                                "close" -> null
+                                else -> null
+                            }
+                        }
+                    }
+                    else -> null
+                }
+            }
+
+        val fakeDb =
+            Proxy.newProxyInstance(
+                SupportSQLiteDatabase::class.java.classLoader,
+                arrayOf(SupportSQLiteDatabase::class.java),
+                fakeDbHandler,
+            ) as SupportSQLiteDatabase
+
+        MIGRATION_7_8.migrate(fakeDb)
+
+        assertEquals(3, executedSql.size)
+        assertTrue(executedSql.any { it.contains("ALTER TABLE `chat_messages` ADD COLUMN `targetPeerId`") })
+        assertTrue(executedSql.any { it.contains("ALTER TABLE `chat_messages` ADD COLUMN `deliveryStatus`") })
+        assertTrue(executedSql.any { it.contains("ALTER TABLE `chat_messages` ADD COLUMN `errorMessage`") })
+    }
+
+    @Test
+    fun testMigration7to8SkipsAltersWhenColumnsAlreadyPresent() {
+        val executedSql = mutableListOf<String>()
+        val columns = listOf("id", "targetPeerId", "deliveryStatus", "errorMessage")
+
+        val fakeDbHandler =
+            InvocationHandler { _, method, args ->
+                when (method.name) {
+                    "execSQL" -> {
+                        executedSql.add(args[0] as String)
+                        null
+                    }
+                    "query" -> {
+                        var cursorIndex = -1
+                        Proxy.newProxyInstance(
+                            android.database.Cursor::class.java.classLoader,
+                            arrayOf(android.database.Cursor::class.java),
+                        ) { _, cMethod, _ ->
+                            when (cMethod.name) {
+                                "getColumnIndex" -> 0
+                                "moveToNext" -> {
+                                    cursorIndex++
+                                    cursorIndex < columns.size
+                                }
+                                "getString" -> columns[cursorIndex]
+                                "close" -> null
+                                else -> null
+                            }
+                        }
+                    }
+                    else -> null
+                }
+            }
+
+        val fakeDb =
+            Proxy.newProxyInstance(
+                SupportSQLiteDatabase::class.java.classLoader,
+                arrayOf(SupportSQLiteDatabase::class.java),
+                fakeDbHandler,
+            ) as SupportSQLiteDatabase
+
+        MIGRATION_7_8.migrate(fakeDb)
 
         assertEquals(0, executedSql.size)
     }

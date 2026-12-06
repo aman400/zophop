@@ -105,6 +105,8 @@ object WorkflowVariableResolver {
         type.contains("HTTP_ACTION", ignoreCase = true) -> listOf("http_response", "http_status")
         type.contains("P2P_MESSAGE_ACTION", ignoreCase = true) ->
             listOf("p2p_status", "p2p_ack", "p2p_endpoint_used", "p2p_peer_id", "p2p_latency_ms")
+        type.contains("MESSAGE_SINK_ACTION", ignoreCase = true) ->
+            listOf("chat_id", "chat_title", "chat_message_id", "chat_saved_at")
         type.contains("CALL_ACTION", ignoreCase = true) -> listOf("call_status")
         type.contains("VPN_CHECK", ignoreCase = true) -> listOf("vpn_connected", "vpn_interface", "vpn_type")
         type.contains("GPS_CHECK", ignoreCase = true) ||

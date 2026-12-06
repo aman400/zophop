@@ -11,7 +11,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
 
 internal class InMemoryCredentialRepository : CredentialRepository {
     private val map = LinkedHashMap<String, Credential>()
@@ -264,5 +266,336 @@ class P2pTlsServerAndClientIntegrationTest {
                 )
             assertFalse(deadPeerSample.isSuccess)
             assertTrue(deadPeerSample.errorReason.contains("https://127.0.0.1:1"))
+        }
+
+    @Test
+    fun testReadReceiptDeliveryOverPinnedTlsAndHmac() =
+        runBlocking {
+            val repoA = InMemoryCredentialRepository()
+            val repoB = InMemoryCredentialRepository()
+            val idA = P2pIdentityStore.ensureLocalIdentity(repoA, defaultDeviceName = "Phone A")
+            val idB = P2pIdentityStore.ensureLocalIdentity(repoB, defaultDeviceName = "Phone B")
+            val sharedSecret = P2pCrypto.generateSharedSecret()
+
+            val receivedReceipts = CopyOnWriteArrayList<Triple<String, List<String>, String>>()
+            val serverA =
+                P2pTlsServer(
+                    credentialRepository = repoA,
+                    onMessageReceived = { 0 },
+                    allowLoopback = true,
+                    onReceiptReceived = { senderPeerId, messageIds, status ->
+                        receivedReceipts.add(Triple(senderPeerId, messageIds, status))
+                        messageIds.size
+                    },
+                ).also { activeServers.add(it) }
+
+            val portA = serverA.start(idA, requestedPort = 0)
+            val endpointA = "https://127.0.0.1:$portA"
+
+            P2pIdentityStore.upsertPeer(
+                repoA,
+                P2pPeerConfig(
+                    name = "Phone B",
+                    peerId = idB.peerId,
+                    deviceName = idB.deviceName,
+                    primaryEndpoint = "https://127.0.0.1:1",
+                    pinSha256 = idB.pinSha256,
+                    sharedSecret = sharedSecret,
+                    keyVersion = 1,
+                ),
+            )
+            val aOnB =
+                P2pPeerConfig(
+                    name = "Phone A",
+                    peerId = idA.peerId,
+                    deviceName = idA.deviceName,
+                    primaryEndpoint = endpointA,
+                    pinSha256 = idA.pinSha256,
+                    sharedSecret = sharedSecret,
+                    keyVersion = 1,
+                )
+
+            val client = P2pClient()
+            val receiptRes =
+                client.sendReadReceipt(
+                    peer = aOnB,
+                    localIdentity = idB,
+                    messageIds = listOf("msg-1", "msg-2"),
+                    status = "READ",
+                )
+
+            assertTrue("Receipt delivery must succeed: ${receiptRes.exceptionOrNull()}", receiptRes.isSuccess)
+            assertEquals(2, receiptRes.getOrNull()?.updatedCount)
+            assertEquals(1, receivedReceipts.size)
+            assertEquals(idB.peerId, receivedReceipts.first().first)
+            assertEquals(listOf("msg-1", "msg-2"), receivedReceipts.first().second)
+            assertEquals("READ", receivedReceipts.first().third)
+        }
+
+    @Test
+    fun testDuplicateMessageIdFromSamePeerIsDeduplicatedOnServer() =
+        runBlocking {
+            val repoA = InMemoryCredentialRepository()
+            val repoB = InMemoryCredentialRepository()
+            val idA = P2pIdentityStore.ensureLocalIdentity(repoA, defaultDeviceName = "Phone A")
+            val idB = P2pIdentityStore.ensureLocalIdentity(repoB, defaultDeviceName = "Phone B")
+            val sharedSecret = P2pCrypto.generateSharedSecret()
+
+            val receivedOnA = CopyOnWriteArrayList<P2pInboundMessage>()
+            val serverA =
+                P2pTlsServer(
+                    credentialRepository = repoA,
+                    onMessageReceived = { msg ->
+                        receivedOnA.add(msg)
+                        1
+                    },
+                    allowLoopback = true,
+                ).also { activeServers.add(it) }
+
+            val portA = serverA.start(idA, requestedPort = 0)
+            val endpointA = "https://127.0.0.1:$portA"
+
+            P2pIdentityStore.upsertPeer(
+                repoA,
+                P2pPeerConfig(
+                    name = "Phone B",
+                    peerId = idB.peerId,
+                    deviceName = idB.deviceName,
+                    primaryEndpoint = "https://127.0.0.1:1",
+                    pinSha256 = idB.pinSha256,
+                    sharedSecret = sharedSecret,
+                    keyVersion = 1,
+                ),
+            )
+            val aOnB =
+                P2pPeerConfig(
+                    name = "Phone A",
+                    peerId = idA.peerId,
+                    deviceName = idA.deviceName,
+                    primaryEndpoint = endpointA,
+                    pinSha256 = idA.pinSha256,
+                    sharedSecret = sharedSecret,
+                    keyVersion = 1,
+                )
+
+            val client = P2pClient()
+            val first =
+                client.sendMessage(
+                    P2pMessageSendRequest(
+                        peer = aOnB,
+                        localIdentity = idB,
+                        topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                        body = "Hello without duplicate",
+                        messageId = "unique-chat-msg-42",
+                        transport = "HTTPS",
+                        encryptPayload = true,
+                    ),
+                )
+            val retryDuplicate =
+                client.sendMessage(
+                    P2pMessageSendRequest(
+                        peer = aOnB,
+                        localIdentity = idB,
+                        topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                        body = "Hello without duplicate",
+                        messageId = "unique-chat-msg-42",
+                        transport = "HTTPS",
+                        encryptPayload = true,
+                    ),
+                )
+
+            assertTrue(first.isSuccess)
+            assertEquals(1, first.ack?.triggeredWorkflows)
+            assertTrue("Duplicate retry should receive idempotent OK ack", retryDuplicate.isSuccess)
+            assertEquals(0, retryDuplicate.ack?.triggeredWorkflows)
+            assertEquals("Server must only process unique messageId once", 1, receivedOnA.size)
+        }
+
+    @Test
+    fun testStalledPrimaryEndpointRacesFallbackRapidlyForMessageAndReceipt() =
+        runBlocking {
+            val repoA = InMemoryCredentialRepository()
+            val repoB = InMemoryCredentialRepository()
+            val idA = P2pIdentityStore.ensureLocalIdentity(repoA, defaultDeviceName = "Phone A")
+            val idB = P2pIdentityStore.ensureLocalIdentity(repoB, defaultDeviceName = "Phone B")
+            val sharedSecret = P2pCrypto.generateSharedSecret()
+
+            val receivedOnA = CopyOnWriteArrayList<P2pInboundMessage>()
+            val receivedReceipts = CopyOnWriteArrayList<List<String>>()
+            val serverA =
+                P2pTlsServer(
+                    credentialRepository = repoA,
+                    onMessageReceived = { msg ->
+                        receivedOnA.add(msg)
+                        1
+                    },
+                    allowLoopback = true,
+                    onReceiptReceived = { _, messageIds, _ ->
+                        receivedReceipts.add(messageIds)
+                        messageIds.size
+                    },
+                ).also { activeServers.add(it) }
+
+            val portA = serverA.start(idA, requestedPort = 0)
+            val liveEndpointA = "https://127.0.0.1:$portA"
+
+            P2pIdentityStore.upsertPeer(
+                repoA,
+                P2pPeerConfig(
+                    name = "Phone B",
+                    peerId = idB.peerId,
+                    deviceName = idB.deviceName,
+                    primaryEndpoint = "https://100.64.10.2:8443",
+                    pinSha256 = idB.pinSha256,
+                    sharedSecret = sharedSecret,
+                    keyVersion = 1,
+                ),
+            )
+
+            // Simulate a blackholed/stalled VPN TCP endpoint that accepts the connection and hangs
+            val stalledServer = ServerSocket(0)
+            val stalledEndpoint = "https://127.0.0.1:${stalledServer.localPort}"
+            val acceptThread =
+                thread(isDaemon = true) {
+                    runCatching {
+                        val sock = stalledServer.accept()
+                        Thread.sleep(5_000L)
+                        runCatching { sock.close() }
+                    }
+                }
+
+            try {
+                val peerWithStalledPrimary =
+                    P2pPeerConfig(
+                        name = "Phone A",
+                        peerId = idA.peerId,
+                        deviceName = idA.deviceName,
+                        primaryEndpoint = stalledEndpoint,
+                        fallbackEndpoint = liveEndpointA,
+                        pinSha256 = idA.pinSha256,
+                        sharedSecret = sharedSecret,
+                        keyVersion = 1,
+                    )
+
+                val client = P2pClient()
+                val startMs = System.currentTimeMillis()
+                val outcome =
+                    client.sendMessage(
+                        P2pMessageSendRequest(
+                            peer = peerWithStalledPrimary,
+                            localIdentity = idB,
+                            topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                            body = "Fast fallback message",
+                            messageId = "stagger-fallback-msg-1",
+                            transport = "HTTPS",
+                            encryptPayload = true,
+                            localVpnEndpoint = "",
+                            localLanEndpoint = "https://192.168.1.50:8443",
+                            timeoutSeconds = 10L,
+                        ),
+                    )
+                val elapsedMs = System.currentTimeMillis() - startMs
+
+                assertTrue("Staggered fallback must succeed: ${outcome.errorReason}", outcome.isSuccess)
+                assertEquals(liveEndpointA, outcome.endpointUsed)
+                assertTrue("Fallback must complete quickly (< 4s), took ${elapsedMs}ms", elapsedMs < 4_000L)
+                assertEquals(1, receivedOnA.size)
+
+                // Server A should preserve B's prior VPN endpoint in fallback while promoting B's LAN endpoint
+                val updatedBOnA = P2pIdentityStore.findPeerByPeerId(repoA, idB.peerId)
+                assertEquals("https://192.168.1.50:8443", updatedBOnA?.primaryEndpoint)
+                assertEquals("https://100.64.10.2:8443", updatedBOnA?.fallbackEndpoint)
+
+                // Subsequent read receipt uses remembered liveEndpointA immediately
+                val receiptStartMs = System.currentTimeMillis()
+                val receiptRes =
+                    client.sendReadReceipt(
+                        peer = peerWithStalledPrimary,
+                        localIdentity = idB,
+                        messageIds = listOf("stagger-fallback-msg-1"),
+                        status = "READ",
+                    )
+                val receiptElapsedMs = System.currentTimeMillis() - receiptStartMs
+                assertTrue("Read receipt must succeed via fallback: ${receiptRes.exceptionOrNull()}", receiptRes.isSuccess)
+                assertTrue("Receipt should use remembered working endpoint rapidly (< 2s), took ${receiptElapsedMs}ms", receiptElapsedMs < 2_000L)
+                assertEquals(1, receivedReceipts.size)
+            } finally {
+                runCatching { stalledServer.close() }
+                acceptThread.interrupt()
+            }
+        }
+
+    @Test
+    fun testExtraEndpointsFallbackAndRequireVpnFiltering() =
+        runBlocking {
+            val repoA = InMemoryCredentialRepository()
+            val repoB = InMemoryCredentialRepository()
+            val idA = P2pIdentityStore.ensureLocalIdentity(repoA, defaultDeviceName = "Phone A")
+            val idB = P2pIdentityStore.ensureLocalIdentity(repoB, defaultDeviceName = "Phone B")
+            val sharedSecret = P2pCrypto.generateSharedSecret()
+
+            val receivedOnA = CopyOnWriteArrayList<P2pInboundMessage>()
+            val serverA =
+                P2pTlsServer(
+                    credentialRepository = repoA,
+                    onMessageReceived = { msg ->
+                        receivedOnA.add(msg)
+                        1
+                    },
+                    allowLoopback = true,
+                ).also { activeServers.add(it) }
+
+            val portA = serverA.start(idA, requestedPort = 0)
+            val endpointA = "https://127.0.0.1:$portA"
+
+            P2pIdentityStore.upsertPeer(
+                repoA,
+                P2pPeerConfig(
+                    name = "Phone B",
+                    peerId = idB.peerId,
+                    deviceName = idB.deviceName,
+                    primaryEndpoint = "https://127.0.0.1:1",
+                    pinSha256 = idB.pinSha256,
+                    sharedSecret = sharedSecret,
+                    keyVersion = 1,
+                ),
+            )
+            val aOnB =
+                P2pPeerConfig(
+                    name = "Phone A",
+                    peerId = idA.peerId,
+                    deviceName = idA.deviceName,
+                    primaryEndpoint = "https://100.64.55.55:8443",
+                    fallbackEndpoint = "",
+                    pinSha256 = idA.pinSha256,
+                    sharedSecret = sharedSecret,
+                    keyVersion = 1,
+                )
+
+            val client = P2pClient()
+            val vpnOnlyCandidates =
+                client.resolveCandidateEndpoints(
+                    peer = aOnB,
+                    requireVpn = true,
+                    extraEndpoints = listOf("https://192.168.1.44:8443", endpointA),
+                )
+            assertEquals(listOf("https://100.64.55.55:8443"), vpnOnlyCandidates)
+
+            val deadPrimaryPeer = aOnB.copy(primaryEndpoint = "https://127.0.0.1:1", fallbackEndpoint = "")
+            val outcome =
+                client.sendMessage(
+                    P2pMessageSendRequest(
+                        peer = deadPrimaryPeer,
+                        localIdentity = idB,
+                        topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                        body = "Delivered via mDNS extraEndpoint",
+                        messageId = "extra-endpoint-msg-1",
+                        requireVpn = false,
+                        extraEndpoints = listOf(endpointA),
+                    ),
+                )
+            assertTrue("Delivery via extraEndpoints must succeed: ${outcome.errorReason}", outcome.isSuccess)
+            assertEquals(endpointA, outcome.endpointUsed)
+            assertEquals(1, receivedOnA.size)
         }
 }

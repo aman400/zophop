@@ -54,8 +54,10 @@ class P2pTlsServer(
     },
     private val onPeerPaired: suspend (P2pPeerConfig) -> Unit = {},
     private val allowLoopback: Boolean = false,
+    private val onReceiptReceived: suspend (senderPeerId: String, messageIds: List<String>, status: String) -> Int = { _, _, _ -> 0 },
 ) {
     private val nonceCache = NonceReplayCache()
+    private val messageIdCache = NonceReplayCache(ttlMs = MESSAGE_DEDUP_TTL_MS, maxEntries = MAX_DEDUP_MESSAGE_IDS)
     private val isRunning = AtomicBoolean(false)
     private val connectionSemaphore = Semaphore(MAX_CONCURRENT_CONNECTIONS)
 
@@ -99,6 +101,9 @@ class P2pTlsServer(
                     }
                     post(P2pConstants.PATH_ROTATE_KEY) {
                         handleRotateKeyRoute(call)
+                    }
+                    post(P2pConstants.PATH_RECEIPT) {
+                        handleReceiptRoute(call)
                     }
                     webSocket(P2pConstants.PATH_WS) {
                         handleWebSocketSession(this)
@@ -190,11 +195,13 @@ class P2pTlsServer(
         var backendSocket: Socket? = null
         try {
             tlsSocket.soTimeout = SOCKET_SO_TIMEOUT_MS
+            tlsSocket.tcpNoDelay = true
             tlsSocket.startHandshake()
 
             val backend = Socket("127.0.0.1", loopbackBackendPort)
             backendSocket = backend
             backend.soTimeout = SOCKET_SO_TIMEOUT_MS
+            backend.tcpNoDelay = true
 
             val remoteIp = tlsSocket.inetAddress?.hostAddress?.substringBefore('%').orEmpty()
             withContext(Dispatchers.IO) {
@@ -469,6 +476,25 @@ class P2pTlsServer(
         }
     }
 
+    private suspend fun handleReceiptRoute(call: io.ktor.server.routing.RoutingCall) {
+        val rawBody = call.receiveText()
+        val bodyBytes = rawBody.toByteArray(StandardCharsets.UTF_8)
+        val auth = verifyAuthenticatedRequest(call, P2pConstants.PATH_RECEIPT, "POST", bodyBytes)
+        val peer = auth.peer
+        val req = if (peer != null) runCatching { AppJson.decodeFromString<P2pReceiptRequest>(rawBody) }.getOrNull() else null
+
+        when {
+            peer == null -> call.respondJsonError(HttpStatusCode.Unauthorized, auth.errorReason)
+            req == null || !req.senderPeerId.equals(peer.peerId, ignoreCase = true) ->
+                call.respondJsonError(HttpStatusCode.BadRequest, "Invalid receipt payload")
+            else -> {
+                val updated = onReceiptReceived(peer.peerId, req.messageIds, req.status)
+                val resp = P2pReceiptResponse(updatedCount = updated)
+                call.respondText(AppJson.encodeToString(resp), ContentType.Application.Json, HttpStatusCode.OK)
+            }
+        }
+    }
+
     private suspend fun handleWebSocketSession(session: io.ktor.server.websocket.DefaultWebSocketServerSession) {
         val identity = currentIdentity ?: P2pIdentityStore.ensureLocalIdentity(credentialRepository)
         for (frame in session.incoming) {
@@ -558,7 +584,12 @@ class P2pTlsServer(
 
         return when {
             targetMismatch -> EnvelopeProcessResult(error = "Target peerId mismatch")
+            envelope.messageId.isBlank() -> EnvelopeProcessResult(error = "Missing messageId")
             plaintextBody == null -> EnvelopeProcessResult(error = "Failed to decrypt E2EE payload")
+            !messageIdCache.recordIfFresh(peer.peerId, envelope.messageId) -> {
+                maybeUpdateSenderEndpoints(envelope, peer)
+                EnvelopeProcessResult(triggeredCount = 0)
+            }
             else -> {
                 maybeUpdateSenderEndpoints(envelope, peer)
                 val senderPrimary = envelope.senderVpnEndpoint.ifBlank { envelope.senderLanEndpoint }
@@ -596,22 +627,26 @@ class P2pTlsServer(
         envelope: P2pEnvelope,
         peer: P2pPeerConfig,
     ) {
-        val senderPrimary = envelope.senderVpnEndpoint.ifBlank { envelope.senderLanEndpoint }
-        if (senderPrimary.isBlank()) return
-        val senderFallback =
-            if (envelope.senderVpnEndpoint.isNotBlank() && envelope.senderLanEndpoint.isNotBlank()) {
-                envelope.senderLanEndpoint
-            } else {
-                ""
-            }
-        val primaryChanged = senderPrimary != peer.primaryEndpoint
-        val fallbackChanged = senderFallback.isNotBlank() && senderFallback != peer.fallbackEndpoint
-        if (primaryChanged || fallbackChanged) {
+        val incomingVpn = envelope.senderVpnEndpoint.trim().trimEnd('/')
+        val incomingLan = envelope.senderLanEndpoint.trim().trimEnd('/')
+        val incomingList = listOf(incomingVpn, incomingLan).filter { it.isNotBlank() }.distinct()
+        if (incomingList.isEmpty()) return
+
+        val currentPrimary = peer.primaryEndpoint.trim().trimEnd('/')
+        val currentFallback = peer.fallbackEndpoint.trim().trimEnd('/')
+        val nextPrimary = if (currentPrimary in incomingList) currentPrimary else incomingVpn.ifBlank { incomingLan }
+        val nextFallback =
+            incomingList.firstOrNull { it != nextPrimary }
+                ?: currentPrimary.takeIf { it.isNotBlank() && it != nextPrimary }
+                ?: currentFallback.takeIf { it.isNotBlank() && it != nextPrimary }.orEmpty()
+
+        val nameChanged = envelope.senderDeviceName.isNotBlank() && envelope.senderDeviceName != peer.deviceName
+        if (nextPrimary != currentPrimary || nextFallback != currentFallback || nameChanged) {
             P2pIdentityStore.updatePeerEndpoints(
                 credentialRepository = credentialRepository,
                 peerId = peer.peerId,
-                primaryEndpoint = senderPrimary,
-                fallbackEndpoint = senderFallback.ifBlank { peer.fallbackEndpoint },
+                primaryEndpoint = nextPrimary,
+                fallbackEndpoint = nextFallback,
                 deviceName = envelope.senderDeviceName,
             )
         }
@@ -693,6 +728,8 @@ class P2pTlsServer(
     companion object {
         private const val TAG = "P2pTlsServer"
         private const val MAX_CONCURRENT_CONNECTIONS = 32
-        private const val SOCKET_SO_TIMEOUT_MS = 30_000
+        private const val SOCKET_SO_TIMEOUT_MS = 90_000
+        private const val MESSAGE_DEDUP_TTL_MS = 24L * 60L * 60L * 1000L
+        private const val MAX_DEDUP_MESSAGE_IDS = 8192
     }
 }

@@ -14,8 +14,15 @@ import java.net.InetAddress
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 data class P2pDeliveryOutcome(
@@ -41,29 +48,42 @@ data class P2pMessageSendRequest(
     val localIdentity: P2pIdentity,
     val topic: String,
     val body: String,
+    val messageId: String = "",
     val transport: String = "HTTPS",
     val encryptPayload: Boolean = true,
     val requireVpn: Boolean = false,
     val endpointOverride: String = "",
+    val extraEndpoints: List<String> = emptyList(),
     val localVpnEndpoint: String = "",
     val localLanEndpoint: String = "",
     val timeoutSeconds: Long = 10L,
+    val onTransportSent: (() -> Unit)? = null,
 )
 
 class P2pClient {
+    private val lastWorkingEndpointByPeer = ConcurrentHashMap<String, String>()
+
     fun resolveCandidateEndpoints(
         peer: P2pPeerConfig,
         endpointOverride: String = "",
         requireVpn: Boolean = false,
+        extraEndpoints: List<String> = emptyList(),
     ): List<String> {
         val raw =
             if (endpointOverride.isNotBlank()) {
                 listOf(endpointOverride.trim().trimEnd('/'))
             } else {
-                listOf(peer.primaryEndpoint, peer.fallbackEndpoint)
-                    .map { it.trim().trimEnd('/') }
-                    .filter { it.isNotBlank() }
-                    .distinct()
+                val configured =
+                    (listOf(peer.primaryEndpoint, peer.fallbackEndpoint) + extraEndpoints)
+                        .map { it.trim().trimEnd('/') }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                val remembered = lastWorkingEndpointByPeer[peer.peerId]
+                if (remembered != null && remembered in configured) {
+                    listOf(remembered) + configured.filterNot { it == remembered }
+                } else {
+                    configured
+                }
             }
         return raw.filter { endpoint ->
             UrlSecurityValidator.isValidUrl(endpoint, allowInsecurePrivateHttp = false) &&
@@ -85,25 +105,47 @@ class P2pClient {
             return P2pDeliveryOutcome(false, errorReason = validationError)
         }
 
-        val client = P2pOkHttpClientFactory.createPinnedClient(
-            pinSha256 = request.peer.pinSha256,
-            previousPinSha256 = request.peer.previousPinSha256,
-            timeoutSeconds = request.timeoutSeconds,
-        )
+        val sentNotified = AtomicBoolean(false)
+        val stableRequest =
+            request.copy(
+                messageId = request.messageId.ifBlank { UUID.randomUUID().toString() },
+                onTransportSent =
+                    request.onTransportSent?.let { cb ->
+                        {
+                            if (sentNotified.compareAndSet(false, true)) {
+                                cb()
+                            }
+                        }
+                    },
+            )
+        val client =
+            P2pOkHttpClientFactory.createPinnedClient(
+                pinSha256 = stableRequest.peer.pinSha256,
+                previousPinSha256 = stableRequest.peer.previousPinSha256,
+                timeoutSeconds = stableRequest.timeoutSeconds,
+            )
 
-        var lastError = "Failed to connect to peer"
-        var finalOutcome: P2pDeliveryOutcome? = null
-        for (endpoint in endpoints) {
-            val startMs = System.currentTimeMillis()
-            val outcome = deliverToEndpoint(client, endpoint, request)
-            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-            if (outcome.isSuccess) {
-                finalOutcome = outcome.copy(latencyMs = elapsed)
-                break
+        val raceResult =
+            executeStaggered(endpoints) { endpoint, registerCancel ->
+                val startMs = System.currentTimeMillis()
+                val outcome = deliverToEndpoint(client, endpoint, stableRequest, registerCancel)
+                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                if (outcome.isSuccess) {
+                    AttemptResult.Success(endpoint, outcome.copy(latencyMs = elapsed))
+                } else {
+                    AttemptResult.Failure(endpoint, outcome.errorReason)
+                }
             }
-            lastError = outcome.errorReason
+
+        return when (raceResult) {
+            is AttemptResult.Success -> {
+                if (stableRequest.peer.peerId.isNotBlank()) {
+                    lastWorkingEndpointByPeer[stableRequest.peer.peerId] = raceResult.endpoint
+                }
+                raceResult.value
+            }
+            is AttemptResult.Failure -> P2pDeliveryOutcome(false, errorReason = raceResult.errorReason)
         }
-        return finalOutcome ?: P2pDeliveryOutcome(false, errorReason = lastError)
     }
 
     private fun validateAndResolveEndpoints(request: P2pMessageSendRequest): Pair<List<String>, String?> {
@@ -113,6 +155,7 @@ class P2pClient {
                 peer = peer,
                 endpointOverride = request.endpointOverride,
                 requireVpn = request.requireVpn,
+                extraEndpoints = request.extraEndpoints,
             )
         val error =
             when {
@@ -133,14 +176,15 @@ class P2pClient {
         client: OkHttpClient,
         endpoint: String,
         request: P2pMessageSendRequest,
+        registerCancel: (() -> Unit) -> Unit,
     ): P2pDeliveryOutcome =
         when (request.transport.uppercase()) {
-            "WSS" -> sendViaWebSocket(client, endpoint, request)
+            "WSS" -> sendViaWebSocket(client, endpoint, request, registerCancel)
             "AUTO" -> {
-                val wsOutcome = sendViaWebSocket(client, endpoint, request)
-                if (wsOutcome.isSuccess) wsOutcome else sendViaHttpsPost(client, endpoint, request)
+                val wsOutcome = sendViaWebSocket(client, endpoint, request, registerCancel)
+                if (wsOutcome.isSuccess) wsOutcome else sendViaHttpsPost(client, endpoint, request, registerCancel)
             }
-            else -> sendViaHttpsPost(client, endpoint, request)
+            else -> sendViaHttpsPost(client, endpoint, request, registerCancel)
         }
 
     private fun buildSignedEnvelope(
@@ -150,7 +194,7 @@ class P2pClient {
         val peer = request.peer
         val timestamp = System.currentTimeMillis()
         val nonce = P2pCrypto.generateNonce()
-        val messageId = UUID.randomUUID().toString()
+        val messageId = request.messageId.ifBlank { UUID.randomUUID().toString() }
         val (plainBody, encBody) =
             if (request.encryptPayload) {
                 "" to P2pCrypto.encryptE2eePayload(request.body, peer.sharedSecret)
@@ -196,6 +240,7 @@ class P2pClient {
         client: OkHttpClient,
         baseEndpoint: String,
         request: P2pMessageSendRequest,
+        registerCancel: (() -> Unit) -> Unit,
     ): P2pDeliveryOutcome {
         val url = "$baseEndpoint${P2pConstants.PATH_MESSAGE}"
         val (envelope, signedBytes) = buildSignedEnvelope(request, P2pConstants.PATH_MESSAGE)
@@ -223,9 +268,12 @@ class P2pClient {
                 .build()
 
         return try {
-            client.newCall(httpReq).execute().use { resp ->
+            val call = client.newCall(httpReq)
+            registerCancel { call.cancel() }
+            call.execute().use { resp ->
                 val respBody = resp.body?.string().orEmpty()
                 if (resp.isSuccessful) {
+                    request.onTransportSent?.invoke()
                     val ack = runCatching { AppJson.decodeFromString<P2pMessageAck>(respBody) }.getOrNull()
                     P2pDeliveryOutcome(
                         isSuccess = true,
@@ -251,6 +299,7 @@ class P2pClient {
         client: OkHttpClient,
         baseEndpoint: String,
         request: P2pMessageSendRequest,
+        registerCancel: (() -> Unit) -> Unit,
     ): P2pDeliveryOutcome {
         val wsUrl =
             baseEndpoint
@@ -278,6 +327,7 @@ class P2pClient {
                         response: Response,
                     ) {
                         webSocket.send(payloadText)
+                        request.onTransportSent?.invoke()
                     }
 
                     override fun onMessage(
@@ -315,6 +365,10 @@ class P2pClient {
                     }
                 },
             )
+        registerCancel {
+            ws.cancel()
+            latch.countDown()
+        }
 
         val awaited = latch.await(request.timeoutSeconds.coerceIn(2L, 60L), TimeUnit.SECONDS)
         if (!awaited) {
@@ -329,6 +383,7 @@ class P2pClient {
         }
     }
 
+    @Suppress("LongParameterList")
     fun sendPairHandshake(
         targetEndpoint: String,
         targetPinSha256: String,
@@ -402,56 +457,89 @@ class P2pClient {
         localIdentity: P2pIdentity,
         localVpnEndpoint: String,
         localLanEndpoint: String,
-    ): Result<P2pHelloResponse> {
-        val helloReq =
-            P2pHelloRequest(
-                senderPeerId = localIdentity.peerId,
-                senderDeviceName = localIdentity.deviceName,
-                senderVpnEndpoint = localVpnEndpoint,
-                senderLanEndpoint = localLanEndpoint,
-                senderPinSha256 = localIdentity.pinSha256,
-                timestamp = System.currentTimeMillis(),
-                nonce = P2pCrypto.generateNonce(),
-                keyVersion = peer.keyVersion,
-            )
-        val bodyBytes = AppJson.encodeToString(helloReq).toByteArray(StandardCharsets.UTF_8)
-        return postSignedJson(
+        extraEndpoints: List<String> = emptyList(),
+    ): Result<P2pHelloResponse> =
+        postSignedJson(
             peer = peer,
             path = P2pConstants.PATH_HELLO,
             senderPeerId = localIdentity.peerId,
-            timestamp = helloReq.timestamp,
-            nonce = helloReq.nonce,
             keyVersion = peer.keyVersion,
-            bodyBytes = bodyBytes,
-        ) { respBody -> AppJson.decodeFromString<P2pHelloResponse>(respBody) }
-    }
+            extraEndpoints = extraEndpoints,
+            payloadBuilder = { timestamp, nonce ->
+                val helloReq =
+                    P2pHelloRequest(
+                        senderPeerId = localIdentity.peerId,
+                        senderDeviceName = localIdentity.deviceName,
+                        senderVpnEndpoint = localVpnEndpoint,
+                        senderLanEndpoint = localLanEndpoint,
+                        senderPinSha256 = localIdentity.pinSha256,
+                        timestamp = timestamp,
+                        nonce = nonce,
+                        keyVersion = peer.keyVersion,
+                    )
+                AppJson.encodeToString(helloReq).toByteArray(StandardCharsets.UTF_8)
+            },
+            parser = { respBody -> AppJson.decodeFromString<P2pHelloResponse>(respBody) },
+        )
 
+    @Suppress("LongParameterList")
     fun sendRotateKey(
         peer: P2pPeerConfig,
         localIdentity: P2pIdentity,
         newSharedSecret: String = "",
         newPinSha256: String = "",
         newKeyVersion: Int,
-    ): Result<P2pRotateKeyResponse> {
-        val rotateReq =
-            P2pRotateKeyRequest(
-                senderPeerId = localIdentity.peerId,
-                newSharedSecret = newSharedSecret,
-                newPinSha256 = newPinSha256,
-                newKeyVersion = newKeyVersion,
-                timestamp = System.currentTimeMillis(),
-                nonce = P2pCrypto.generateNonce(),
-            )
-        val bodyBytes = AppJson.encodeToString(rotateReq).toByteArray(StandardCharsets.UTF_8)
-        return postSignedJson(
+        extraEndpoints: List<String> = emptyList(),
+    ): Result<P2pRotateKeyResponse> =
+        postSignedJson(
             peer = peer,
             path = P2pConstants.PATH_ROTATE_KEY,
             senderPeerId = localIdentity.peerId,
-            timestamp = rotateReq.timestamp,
-            nonce = rotateReq.nonce,
             keyVersion = peer.keyVersion,
-            bodyBytes = bodyBytes,
-        ) { respBody -> AppJson.decodeFromString<P2pRotateKeyResponse>(respBody) }
+            extraEndpoints = extraEndpoints,
+            payloadBuilder = { timestamp, nonce ->
+                val rotateReq =
+                    P2pRotateKeyRequest(
+                        senderPeerId = localIdentity.peerId,
+                        newSharedSecret = newSharedSecret,
+                        newPinSha256 = newPinSha256,
+                        newKeyVersion = newKeyVersion,
+                        timestamp = timestamp,
+                        nonce = nonce,
+                    )
+                AppJson.encodeToString(rotateReq).toByteArray(StandardCharsets.UTF_8)
+            },
+            parser = { respBody -> AppJson.decodeFromString<P2pRotateKeyResponse>(respBody) },
+        )
+
+    fun sendReadReceipt(
+        peer: P2pPeerConfig,
+        localIdentity: P2pIdentity,
+        messageIds: List<String>,
+        status: String = "READ",
+        extraEndpoints: List<String> = emptyList(),
+    ): Result<P2pReceiptResponse> {
+        if (messageIds.isEmpty()) return Result.success(P2pReceiptResponse(updatedCount = 0))
+        return postSignedJson(
+            peer = peer,
+            path = P2pConstants.PATH_RECEIPT,
+            senderPeerId = localIdentity.peerId,
+            keyVersion = peer.keyVersion,
+            extraEndpoints = extraEndpoints,
+            payloadBuilder = { timestamp, nonce ->
+                val receiptReq =
+                    P2pReceiptRequest(
+                        senderPeerId = localIdentity.peerId,
+                        messageIds = messageIds,
+                        status = status,
+                        timestamp = timestamp,
+                        nonce = nonce,
+                        keyVersion = peer.keyVersion,
+                    )
+                AppJson.encodeToString(receiptReq).toByteArray(StandardCharsets.UTF_8)
+            },
+            parser = { respBody -> AppJson.decodeFromString<P2pReceiptResponse>(respBody) },
+        )
     }
 
     fun createPingClient(
@@ -462,8 +550,15 @@ class P2pClient {
     fun pingPeer(
         peer: P2pPeerConfig,
         localIdentity: P2pIdentity,
+        extraEndpoints: List<String> = emptyList(),
     ): Result<Pair<P2pHealthResponse, Long>> {
-        val sample = pingSinglePacket(peer = peer, localIdentity = localIdentity, sequence = 1)
+        val sample =
+            pingSinglePacket(
+                peer = peer,
+                localIdentity = localIdentity,
+                sequence = 1,
+                extraEndpoints = extraEndpoints,
+            )
         return if (sample.isSuccess && sample.health != null) {
             Result.success(sample.health to sample.latencyMs)
         } else {
@@ -476,8 +571,9 @@ class P2pClient {
         localIdentity: P2pIdentity,
         sequence: Int,
         existingClient: OkHttpClient? = null,
+        extraEndpoints: List<String> = emptyList(),
     ): P2pPingPacketResult {
-        val endpoints = resolveCandidateEndpoints(peer)
+        val endpoints = resolveCandidateEndpoints(peer, extraEndpoints = extraEndpoints)
         val hasPins = peer.pinSha256.isNotBlank() || peer.previousPinSha256.isNotBlank()
         val hasSecret = peer.sharedSecret.isNotBlank()
 
@@ -495,35 +591,51 @@ class P2pClient {
 
         if (endpoints.isNotEmpty() && hasPins && hasSecret) {
             val client = existingClient ?: createPingClient(peer)
-            val errors = mutableListOf<String>()
-            for (endpoint in endpoints) {
-                val attempt =
-                    pingSingleEndpoint(
-                        client = client,
-                        endpoint = endpoint,
-                        peer = peer,
-                        localIdentity = localIdentity,
-                        closeConnection = existingClient == null,
-                    ).copy(sequence = sequence)
-                if (attempt.isSuccess) {
-                    finalSample = attempt
-                    break
+            val raceResult =
+                executeStaggered(endpoints) { endpoint, registerCancel ->
+                    val attempt =
+                        pingSingleEndpoint(
+                            client = client,
+                            endpoint = endpoint,
+                            peer = peer,
+                            localIdentity = localIdentity,
+                            closeConnection = existingClient == null,
+                            registerCancel = registerCancel,
+                        ).copy(sequence = sequence)
+                    if (attempt.isSuccess) {
+                        AttemptResult.Success(endpoint, attempt)
+                    } else {
+                        AttemptResult.Failure(endpoint, "[$endpoint] ${attempt.errorReason}")
+                    }
                 }
-                errors += "[$endpoint] ${attempt.errorReason}"
-            }
-            if (!finalSample.isSuccess && errors.isNotEmpty()) {
-                finalSample = finalSample.copy(errorReason = errors.joinToString(" | "))
-            }
+            finalSample =
+                when (raceResult) {
+                    is AttemptResult.Success -> {
+                        if (peer.peerId.isNotBlank()) {
+                            lastWorkingEndpointByPeer[peer.peerId] = raceResult.endpoint
+                        }
+                        raceResult.value
+                    }
+                    is AttemptResult.Failure ->
+                        P2pPingPacketResult(
+                            sequence = sequence,
+                            isSuccess = false,
+                            endpointUsed = endpoints.first(),
+                            errorReason = raceResult.errorReason,
+                        )
+                }
         }
         return finalSample
     }
 
+    @Suppress("LongParameterList")
     private fun pingSingleEndpoint(
         client: OkHttpClient,
         endpoint: String,
         peer: P2pPeerConfig,
         localIdentity: P2pIdentity,
         closeConnection: Boolean,
+        registerCancel: (() -> Unit) -> Unit,
     ): P2pPingPacketResult {
         val timestamp = System.currentTimeMillis()
         val nonce = P2pCrypto.generateNonce()
@@ -554,7 +666,9 @@ class P2pClient {
         val req = reqBuilder.build()
         val start = System.currentTimeMillis()
         return try {
-            client.newCall(req).execute().use { resp ->
+            val call = client.newCall(req)
+            registerCancel { call.cancel() }
+            call.execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
                 if (!resp.isSuccessful) {
@@ -596,58 +710,236 @@ class P2pClient {
         }
     }
 
+    @Suppress("LongParameterList")
     private fun <T> postSignedJson(
         peer: P2pPeerConfig,
         path: String,
         senderPeerId: String,
-        timestamp: Long,
-        nonce: String,
         keyVersion: Int,
-        bodyBytes: ByteArray,
+        extraEndpoints: List<String> = emptyList(),
+        payloadBuilder: (timestamp: Long, nonce: String) -> ByteArray,
         parser: (String) -> T,
     ): Result<T> {
-        val endpoints = resolveCandidateEndpoints(peer)
-        var outcome: Result<T> = Result.failure(IllegalArgumentException("No valid endpoint for peer"))
-        if (endpoints.isNotEmpty()) {
-            val client = P2pOkHttpClientFactory.createPinnedClient(peer.pinSha256, peer.previousPinSha256)
-            val canonical =
-                P2pCrypto.buildCanonicalSignaturePayload(
-                    method = "POST",
-                    path = path,
-                    peerId = senderPeerId,
-                    timestamp = timestamp,
-                    nonce = nonce,
-                    keyVersion = keyVersion,
-                    bodyBytes = bodyBytes,
-                )
-            val sig = P2pCrypto.signHmacSha256(peer.sharedSecret, canonical)
-            for (endpoint in endpoints) {
-                val req =
-                    Request
-                        .Builder()
-                        .url("$endpoint$path")
-                        .post(bodyBytes.toRequestBody(JSON_MEDIA_TYPE))
-                        .addHeader(P2pConstants.HEADER_PEER_ID, senderPeerId)
-                        .addHeader(P2pConstants.HEADER_TIMESTAMP, timestamp.toString())
-                        .addHeader(P2pConstants.HEADER_NONCE, nonce)
-                        .addHeader(P2pConstants.HEADER_KEY_VERSION, keyVersion.toString())
-                        .addHeader(P2pConstants.HEADER_SIGNATURE, sig)
-                        .build()
-                outcome =
-                    runCatching {
-                        client.newCall(req).execute().use { resp ->
-                            val body = resp.body?.string().orEmpty()
-                            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}: $body")
-                            parser(body)
-                        }
-                    }
-                if (outcome.isSuccess) break
-            }
+        val endpoints = resolveCandidateEndpoints(peer, extraEndpoints = extraEndpoints)
+        if (endpoints.isEmpty()) {
+            return Result.failure(IllegalArgumentException("No valid endpoint for peer"))
         }
-        return outcome
+
+        val client = P2pOkHttpClientFactory.createPinnedClient(peer.pinSha256, peer.previousPinSha256)
+        val raceResult =
+            executeStaggered(endpoints) { endpoint, registerCancel ->
+                executeSingleSignedJson(
+                    client = client,
+                    endpoint = endpoint,
+                    path = path,
+                    peer = peer,
+                    senderPeerId = senderPeerId,
+                    keyVersion = keyVersion,
+                    payloadBuilder = payloadBuilder,
+                    parser = parser,
+                    registerCancel = registerCancel,
+                )
+            }
+
+        return when (raceResult) {
+            is AttemptResult.Success -> {
+                if (peer.peerId.isNotBlank()) {
+                    lastWorkingEndpointByPeer[peer.peerId] = raceResult.endpoint
+                }
+                Result.success(raceResult.value)
+            }
+            is AttemptResult.Failure -> Result.failure(IOException(raceResult.errorReason))
+        }
     }
 
+    @Suppress("LongParameterList")
+    private fun <T> executeSingleSignedJson(
+        client: OkHttpClient,
+        endpoint: String,
+        path: String,
+        peer: P2pPeerConfig,
+        senderPeerId: String,
+        keyVersion: Int,
+        payloadBuilder: (Long, String) -> ByteArray,
+        parser: (String) -> T,
+        registerCancel: (() -> Unit) -> Unit,
+    ): AttemptResult<T> {
+        val timestamp = System.currentTimeMillis()
+        val nonce = P2pCrypto.generateNonce()
+        val bodyBytes = payloadBuilder(timestamp, nonce)
+        val canonical =
+            P2pCrypto.buildCanonicalSignaturePayload(
+                method = "POST",
+                path = path,
+                peerId = senderPeerId,
+                timestamp = timestamp,
+                nonce = nonce,
+                keyVersion = keyVersion,
+                bodyBytes = bodyBytes,
+            )
+        val sig = P2pCrypto.signHmacSha256(peer.sharedSecret, canonical)
+        val req =
+            Request
+                .Builder()
+                .url("$endpoint$path")
+                .post(bodyBytes.toRequestBody(JSON_MEDIA_TYPE))
+                .addHeader(P2pConstants.HEADER_PEER_ID, senderPeerId)
+                .addHeader(P2pConstants.HEADER_TIMESTAMP, timestamp.toString())
+                .addHeader(P2pConstants.HEADER_NONCE, nonce)
+                .addHeader(P2pConstants.HEADER_KEY_VERSION, keyVersion.toString())
+                .addHeader(P2pConstants.HEADER_SIGNATURE, sig)
+                .build()
+
+        return try {
+            val call = client.newCall(req)
+            registerCancel { call.cancel() }
+            call.execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    AttemptResult.Failure(endpoint, "HTTP ${resp.code}: $body")
+                } else {
+                    AttemptResult.Success(endpoint, parser(body))
+                }
+            }
+        } catch (e: IOException) {
+            AttemptResult.Failure(endpoint, e.message ?: "Network error ($endpoint)")
+        } catch (e: IllegalArgumentException) {
+            AttemptResult.Failure(endpoint, e.message ?: "Invalid response ($endpoint)")
+        }
+    }
+
+    private fun <T> executeStaggered(
+        endpoints: List<String>,
+        attempt: (endpoint: String, registerCancel: (() -> Unit) -> Unit) -> AttemptResult<T>,
+    ): AttemptResult<T> {
+        if (endpoints.size == 1) {
+            return attempt(endpoints.first()) {}
+        }
+
+        val state = RaceCoordinatorState<T>(endpoints)
+        try {
+            runStaggeredRaceLoop(state, attempt)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            state.cancelAll()
+            state.errors[0] = "Interrupted"
+        }
+
+        val combinedError =
+            endpoints.indices
+                .mapNotNull { idx -> state.errors[idx]?.takeIf { it.isNotBlank() } }
+                .joinToString(" | ")
+                .ifBlank { "Failed to connect to peer" }
+        return state.winner ?: AttemptResult.Failure(endpoints.last(), combinedError)
+    }
+
+    private fun <T> runStaggeredRaceLoop(
+        state: RaceCoordinatorState<T>,
+        attempt: (endpoint: String, registerCancel: (() -> Unit) -> Unit) -> AttemptResult<T>,
+    ) {
+        launchNextRaceAttempt(state, attempt)
+        while (state.finishedCount < state.endpoints.size && state.winner == null) {
+            val item = state.pollNextCompletion()
+            if (item == null) {
+                launchNextRaceAttempt(state, attempt)
+                continue
+            }
+            state.finishedCount++
+            when (val r = item.result) {
+                is AttemptResult.Success -> {
+                    state.cancelAll()
+                    state.winner = r
+                }
+                is AttemptResult.Failure -> {
+                    state.errors[item.index] = r.errorReason
+                    if (state.finishedCount >= state.launchedCount) {
+                        launchNextRaceAttempt(state, attempt)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun <T> launchNextRaceAttempt(
+        state: RaceCoordinatorState<T>,
+        attempt: (endpoint: String, registerCancel: (() -> Unit) -> Unit) -> AttemptResult<T>,
+    ) {
+        if (state.launchedCount >= state.endpoints.size) return
+        val index = state.launchedCount++
+        val endpoint = state.endpoints[index]
+        RACE_EXECUTOR.execute {
+            var result: AttemptResult<T>? = null
+            try {
+                if (!state.cancelled.get()) {
+                    result =
+                        attempt(endpoint) { cancelFn ->
+                            state.activeCancellers.add(cancelFn)
+                            if (state.cancelled.get()) {
+                                runCatching { cancelFn() }
+                            }
+                        }
+                }
+            } finally {
+                state.queue.offer(
+                    AttemptCompletion(
+                        index = index,
+                        result = result ?: AttemptResult.Failure(endpoint, "Cancelled"),
+                    ),
+                )
+            }
+        }
+    }
+
+    private class RaceCoordinatorState<T>(
+        val endpoints: List<String>,
+    ) {
+        val queue = LinkedBlockingQueue<AttemptCompletion<T>>()
+        val activeCancellers = CopyOnWriteArrayList<() -> Unit>()
+        val cancelled = AtomicBoolean(false)
+        val errors = arrayOfNulls<String>(endpoints.size)
+        var launchedCount = 0
+        var finishedCount = 0
+        var winner: AttemptResult.Success<T>? = null
+
+        fun pollNextCompletion(): AttemptCompletion<T>? =
+            if (launchedCount < endpoints.size) {
+                queue.poll(STAGGER_DELAY_MS, TimeUnit.MILLISECONDS)
+            } else {
+                queue.take()
+            }
+
+        fun cancelAll() {
+            cancelled.set(true)
+            activeCancellers.forEach { runCatching { it() } }
+        }
+    }
+
+    private sealed interface AttemptResult<out T> {
+        data class Success<T>(
+            val endpoint: String,
+            val value: T,
+        ) : AttemptResult<T>
+
+        data class Failure(
+            val endpoint: String,
+            val errorReason: String,
+        ) : AttemptResult<Nothing>
+    }
+
+    private data class AttemptCompletion<T>(
+        val index: Int,
+        val result: AttemptResult<T>,
+    )
+
     companion object {
+        private const val STAGGER_DELAY_MS = 300L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val THREAD_COUNTER = AtomicInteger(1)
+        private val RACE_EXECUTOR: ExecutorService =
+            Executors.newCachedThreadPool { runnable ->
+                Thread(runnable, "P2pRace-${THREAD_COUNTER.getAndIncrement()}").apply {
+                    isDaemon = true
+                }
+            }
     }
 }

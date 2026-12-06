@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.BatteryChargingFull
@@ -143,6 +144,17 @@ object WorkflowUiHelper {
                     put("title", "ZopHop Notification")
                     put("body", "\${body}")
                 }.toString()
+            type.contains("MESSAGE_SINK_ACTION", ignoreCase = true) ->
+                buildJsonObject {
+                    put("chatTitle", "\${sender}")
+                    put("chatThread", "")
+                    put("senderName", "\${sender}")
+                    put("messageBody", "\${body}")
+                    put("sourceLabel", "\${topic}")
+                    put("direction", "INCOMING")
+                    put("notifyMode", "NONE")
+                    put("notificationTitle", "")
+                }.toString()
             type.contains("SEND_SMS_ACTION", ignoreCase = true) ->
                 buildJsonObject {
                     put("recipient", "")
@@ -248,6 +260,7 @@ object WorkflowUiHelper {
             "ic_node_smtp", "ic_node_email" -> Icons.Default.Email
             "ic_node_p2p_trigger" -> Icons.Default.DeviceHub
             "ic_node_p2p_action" -> Icons.AutoMirrored.Filled.Send
+            "ic_node_message_sink" -> Icons.AutoMirrored.Filled.Chat
             else -> null
         }
 
@@ -273,6 +286,7 @@ object WorkflowUiHelper {
             type.contains("BATTERY_CHECK", ignoreCase = true) -> Icons.Default.BatteryChargingFull
             type.contains("HTTP_ACTION", ignoreCase = true) -> Icons.Default.Http
             type.contains("SEND_NOTIFICATION_ACTION", ignoreCase = true) -> Icons.Default.Notifications
+            type.contains("MESSAGE_SINK_ACTION", ignoreCase = true) -> Icons.AutoMirrored.Filled.Chat
             type.contains("SEND_SMS_ACTION", ignoreCase = true) -> Icons.Default.Sms
             else -> Icons.Default.Extension
         }

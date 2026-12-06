@@ -1,5 +1,8 @@
 package dev.zophop.ui.workflows
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -67,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -243,6 +247,10 @@ fun NodeConfigBottomSheet(
     var showCurlImportDialog by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val isHttpActionNode = remember(node.type) { node.type.contains("HTTP_ACTION", ignoreCase = true) }
+    val chatNotifMissingPerm =
+        remember(node.type, configStateMap["notifyMode"], permissionCheckTrigger, hasPostNotificationsPermission) {
+            isChatNotificationPermissionMissing(context, node.type, configStateMap)
+        }
 
     BackHandler(enabled = true) {
         onDismiss()
@@ -332,6 +340,16 @@ fun NodeConfigBottomSheet(
                     NodeConfigPermissionBanner(
                         permissionSummary = summary,
                         onRequestPermission = requestPermissionAction,
+                    )
+                }
+                if (permissionSummary == null && chatNotifMissingPerm) {
+                    NodeConfigPermissionBanner(
+                        permissionSummary = "Notification permission required for Chat Notification",
+                        onRequestPermission = {
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                multiplePermissionsLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                            }
+                        },
                     )
                 }
 
@@ -1479,4 +1497,19 @@ private fun NodeConfigPreconditionsSection(
             modifier = Modifier.fillMaxWidth(),
         )
     }
+}
+
+private fun isChatNotificationPermissionMissing(
+    context: android.content.Context,
+    nodeType: String,
+    configStateMap: Map<String, String>,
+): Boolean {
+    if (!nodeType.contains("MESSAGE_SINK_ACTION", ignoreCase = true)) return false
+    val notifyMode = configStateMap["notifyMode"]?.trim()?.uppercase().orEmpty()
+    val wantsNotif = notifyMode == "HIGH" || notifyMode == "SILENT" || notifyMode == "ALERT" || notifyMode == "TRUE"
+    if (!wantsNotif || Build.VERSION.SDK_INT < 33) return false
+    return ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.POST_NOTIFICATIONS,
+    ) != PackageManager.PERMISSION_GRANTED
 }

@@ -74,11 +74,28 @@ object P2pNetworkUtils {
                     accumulator.vpnIsMeshIp = isMeshVpnAddr
                 }
             } else if (isPrivateLanAddress(unwrapped)) {
-                if (accumulator.lanIp.isBlank() || (ifaceName.startsWith("wlan") && !accumulator.lanIface.startsWith("wlan"))) {
+                val currentIsIpv4 = accumulator.lanIp.contains('.')
+                val candidateIsIpv4 = unwrapped is Inet4Address
+                val currentPriority = lanInterfacePriority(accumulator.lanIface)
+                val candidatePriority = lanInterfacePriority(ifaceName)
+                val shouldPreferLan =
+                    accumulator.lanIp.isBlank() ||
+                        (candidateIsIpv4 && !currentIsIpv4) ||
+                        (candidateIsIpv4 == currentIsIpv4 && candidatePriority > currentPriority)
+                if (shouldPreferLan) {
                     accumulator.lanIp = hostAddr
                     accumulator.lanIface = iface.name.orEmpty()
                 }
             }
+        }
+    }
+
+    private fun lanInterfacePriority(ifaceName: String): Int {
+        val lower = ifaceName.lowercase()
+        return when {
+            lower.startsWith("wlan") -> 3
+            lower.startsWith("eth") || lower.startsWith("en") -> 2
+            else -> 1
         }
     }
 

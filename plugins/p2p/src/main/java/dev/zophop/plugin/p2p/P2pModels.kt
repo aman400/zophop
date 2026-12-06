@@ -27,9 +27,11 @@ object P2pConstants {
     const val PATH_PAIR = "/p2p/v1/pair"
     const val PATH_HELLO = "/p2p/v1/hello"
     const val PATH_ROTATE_KEY = "/p2p/v1/rotate-key"
+    const val PATH_RECEIPT = "/p2p/v1/receipt"
     const val PAIRING_URI_SCHEME = "zophop"
     const val PAIRING_URI_HOST = "p2p"
     const val PAIRING_URI_PATH = "/pair"
+    const val DIRECT_CHAT_TOPIC = "chat"
 }
 
 @Serializable
@@ -133,6 +135,22 @@ data class P2pRotateKeyResponse(
     val status: String = "rotated",
     val peerId: String,
     val activeKeyVersion: Int,
+)
+
+@Serializable
+data class P2pReceiptRequest(
+    val senderPeerId: String,
+    val messageIds: List<String>,
+    val status: String = "READ",
+    val timestamp: Long,
+    val nonce: String,
+    val keyVersion: Int = 1,
+)
+
+@Serializable
+data class P2pReceiptResponse(
+    val status: String = "ok",
+    val updatedCount: Int = 0,
 )
 
 @Serializable

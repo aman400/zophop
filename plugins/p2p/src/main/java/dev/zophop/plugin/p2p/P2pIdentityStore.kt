@@ -163,6 +163,38 @@ object P2pIdentityStore {
         return updated
     }
 
+    suspend fun recordSuccessfulEndpoint(
+        credentialRepository: CredentialRepository,
+        peerId: String,
+        endpointUsed: String,
+        secondaryCandidateEndpoint: String = "",
+        lastSeenAt: Long = System.currentTimeMillis(),
+    ): P2pPeerConfig? {
+        val existing = findPeerByPeerId(credentialRepository, peerId) ?: return null
+        val normalizedUsed = endpointUsed.trim().trimEnd('/')
+        val normalizedSecondary = secondaryCandidateEndpoint.trim().trimEnd('/')
+        val nextPrimary = normalizedUsed.ifBlank { existing.primaryEndpoint }
+        val nextFallback =
+            when {
+                normalizedUsed.isNotBlank() && normalizedUsed != existing.primaryEndpoint ->
+                    existing.primaryEndpoint.takeIf { it.isNotBlank() }
+                        ?: existing.fallbackEndpoint.takeIf { it.isNotBlank() && it != normalizedUsed }.orEmpty()
+                existing.fallbackEndpoint.isNotBlank() && existing.fallbackEndpoint != nextPrimary ->
+                    existing.fallbackEndpoint
+                normalizedSecondary.isNotBlank() && normalizedSecondary != nextPrimary ->
+                    normalizedSecondary
+                else -> ""
+            }
+        val updated =
+            existing.copy(
+                primaryEndpoint = nextPrimary,
+                fallbackEndpoint = nextFallback,
+                lastSeenAt = lastSeenAt,
+            )
+        upsertPeer(credentialRepository, updated, targetCredentialId = existing.credentialId)
+        return updated
+    }
+
     suspend fun applyPeerKeyRotation(
         credentialRepository: CredentialRepository,
         peerId: String,

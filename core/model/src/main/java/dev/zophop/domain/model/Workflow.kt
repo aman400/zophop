@@ -47,6 +47,7 @@ object NodeType {
     const val DISCONNECT_CALL_ACTION = "DISCONNECT_CALL_ACTION"
     const val ANSWER_CALL_ACTION = "ANSWER_CALL_ACTION"
     const val P2P_MESSAGE_ACTION = "P2P_MESSAGE_ACTION"
+    const val MESSAGE_SINK_ACTION = "MESSAGE_SINK_ACTION"
 }
 
 @Serializable

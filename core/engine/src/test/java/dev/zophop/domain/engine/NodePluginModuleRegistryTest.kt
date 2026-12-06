@@ -142,6 +142,7 @@ class NodePluginModuleRegistryTest {
                 "REGEX_PARSER",
                 "PARSE_NOTIFICATION",
                 "SEND_NOTIFICATION_ACTION",
+                "MESSAGE_SINK_ACTION",
             )
         types.forEach { type ->
             val error = CoreEngineNodesModule.validateConfig(type, "{}")
@@ -184,4 +185,24 @@ class NodePluginModuleRegistryTest {
             assertTrue(credSpecs.any { it.typeId == "P2P_PEER" })
             assertTrue(credSpecs.any { it.typeId == "P2P_IDENTITY" })
         }
+
+    @Test
+    fun testMessageSinkManifestHasNotificationFields() {
+        val manifest = BuiltInPluginRegistry.getBuiltInManifestByTypeId(CoreEngineNodesModule.MESSAGE_SINK_ACTION)
+        assertNotNull(manifest)
+        assertTrue(manifest!!.requiredPermissions.isEmpty())
+
+        val notifyField = manifest.configSchema.find { it.key == "notifyMode" }
+        assertTrue(notifyField is ConfigFieldSpec.DropdownField)
+        val options = (notifyField as ConfigFieldSpec.DropdownField).options.map { it.first }
+        assertEquals(listOf("NONE", "HIGH", "SILENT"), options)
+
+        val titleField = manifest.configSchema.find { it.key == "notificationTitle" }
+        assertTrue(titleField is ConfigFieldSpec.TextField)
+
+        val directionField = manifest.configSchema.find { it.key == "direction" }
+        assertTrue(directionField is ConfigFieldSpec.DropdownField)
+        val directionOptions = (directionField as ConfigFieldSpec.DropdownField).options.map { it.first }
+        assertEquals(listOf("INCOMING", "OUTGOING"), directionOptions)
+    }
 }

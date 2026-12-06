@@ -1,5 +1,6 @@
 package dev.zophop.plugin.p2p
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -125,4 +126,41 @@ class P2pPairingAndMdnsTest {
             )
         assertTrue("Dual-stack ::ffff:100.64.10.2 must be allowed in VPN_ONLY", vpnAllowed)
     }
+
+    @Test
+    fun testRecordSuccessfulEndpointPromotesWorkingLanWithoutLosingVpn() =
+        runBlocking {
+            val repo = InMemoryCredentialRepository()
+            val initialPeer =
+                P2pPeerConfig(
+                    name = "Work Phone",
+                    peerId = "peer-abc-123",
+                    deviceName = "Pixel",
+                    primaryEndpoint = "https://100.64.1.10:8443",
+                    fallbackEndpoint = "",
+                    pinSha256 = "sha256/testpin=",
+                    sharedSecret = "secret",
+                    keyVersion = 1,
+                )
+            P2pIdentityStore.upsertPeer(repo, initialPeer)
+
+            val promoted =
+                P2pIdentityStore.recordSuccessfulEndpoint(
+                    credentialRepository = repo,
+                    peerId = "peer-abc-123",
+                    endpointUsed = "https://192.168.1.40:8443",
+                )
+            assertNotNull(promoted)
+            assertEquals("https://192.168.1.40:8443", promoted?.primaryEndpoint)
+            assertEquals("https://100.64.1.10:8443", promoted?.fallbackEndpoint)
+
+            val samePrimary =
+                P2pIdentityStore.recordSuccessfulEndpoint(
+                    credentialRepository = repo,
+                    peerId = "peer-abc-123",
+                    endpointUsed = "https://192.168.1.40:8443",
+                )
+            assertEquals("https://192.168.1.40:8443", samePrimary?.primaryEndpoint)
+            assertEquals("https://100.64.1.10:8443", samePrimary?.fallbackEndpoint)
+        }
 }

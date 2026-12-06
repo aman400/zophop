@@ -15,6 +15,11 @@ import dev.zophop.core.ui.AppThemeMode
 import dev.zophop.core.ui.AppThemePalette
 import dev.zophop.data.AppDatabase
 import dev.zophop.data.AppSettings
+import dev.zophop.data.ChatDeliveryStatus
+import dev.zophop.data.ChatDirection
+import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatRepository
+import dev.zophop.data.ChatThreadSummary
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.DefaultWorkflowInitializer
 import dev.zophop.data.DeliveryNode
@@ -22,6 +27,7 @@ import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.data.MessageEntity
 import dev.zophop.data.PreconditionEntity
 import dev.zophop.data.PreconditionRepository
+import dev.zophop.data.RoomChatRepository
 import dev.zophop.data.RoomCredentialRepository
 import dev.zophop.data.RoomPreconditionRepository
 import dev.zophop.data.RoomWorkflowRepository
@@ -38,11 +44,13 @@ import dev.zophop.domain.engine.PreconditionEvaluator
 import dev.zophop.domain.engine.PreconditionResult
 import dev.zophop.domain.engine.WorkflowEngine
 import dev.zophop.domain.engine.WorkflowExecutionResult
+import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.domain.engine.markStepsAsCancelled
 import dev.zophop.domain.engine.plugin.ExternalPluginRegistry
 import dev.zophop.domain.engine.toJsonString
 import dev.zophop.domain.engine.toNodeExecutionSteps
 import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.NodeType
 import dev.zophop.domain.model.Workflow
 import dev.zophop.domain.model.WorkflowNode
@@ -58,6 +66,7 @@ import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
 import dev.zophop.plugin.p2p.P2pConstants
 import dev.zophop.plugin.p2p.P2pHealthResponse
 import dev.zophop.plugin.p2p.P2pIdentity
+import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.service.SmsForwarderService
 import dev.zophop.worker.ForwardingManager
@@ -76,6 +85,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -136,6 +146,7 @@ class MainViewModel @Inject constructor(
     val workflowRepository: WorkflowRepository,
     val credentialRepository: CredentialRepository,
     val preconditionRepository: PreconditionRepository,
+    val chatRepository: ChatRepository,
     private val workflowInitializer: DefaultWorkflowInitializer,
     private val externalPluginRegistry: ExternalPluginRegistry,
     private val preconditionEvaluator: PreconditionEvaluator,
@@ -159,6 +170,8 @@ class MainViewModel @Inject constructor(
             RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
         preconditionRepository =
             RoomPreconditionRepository(AppDatabase.getInstance(application).preconditionDao()),
+        chatRepository =
+            RoomChatRepository(AppDatabase.getInstance(application).chatDao()),
         workflowInitializer =
             DefaultWorkflowInitializer(
                 RoomWorkflowRepository(
@@ -263,6 +276,7 @@ class MainViewModel @Inject constructor(
                         ),
                         RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
                     ),
+                chatRepository = RoomChatRepository(AppDatabase.getInstance(application).chatDao()),
             ),
     )
 
@@ -270,11 +284,69 @@ class MainViewModel @Inject constructor(
     val discoveredMdnsPeers: StateFlow<List<DiscoveredMdnsPeer>> = p2pServiceManager.discoveredMdnsPeers
     val p2pPairingEvents: SharedFlow<P2pPeerConfig> = p2pServiceManager.pairingEvents
 
+    private val _peerReachability = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    val peerReachability: StateFlow<Map<String, Boolean>> = _peerReachability.asStateFlow()
+
+    private val _isRefreshingConnectedDevices = MutableStateFlow(false)
+    val isRefreshingConnectedDevices: StateFlow<Boolean> = _isRefreshingConnectedDevices.asStateFlow()
+
     private val _discoveredPlugins = MutableStateFlow<List<dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo>>(emptyList())
     val discoveredPlugins: StateFlow<List<dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo>> = _discoveredPlugins.asStateFlow()
 
     init {
         discoverInstalledPlugins()
+        observeAndReconcilePeerChatThreads()
+    }
+
+    private fun observeAndReconcilePeerChatThreads() {
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
+            kotlinx.coroutines.flow
+                .combine(
+                    credentialRepository.getAllCredentialsFlow(),
+                    chatRepository.getChatThreadsFlow(),
+                ) { creds, threads ->
+                    val peers =
+                        creds
+                            .asSequence()
+                            .filter { it.type.equals(CredentialType.P2P_PEER, ignoreCase = true) }
+                            .map(P2pIdentityStore::credentialToPeer)
+                            .filter { it.peerId.isNotBlank() }
+                            .toList()
+                    peers to threads.map { it.chatId }.toSet()
+                }.distinctUntilChanged()
+                .collect { (peers, _) ->
+                    reconcilePeerChatThreads(peers)
+                }
+        }
+    }
+
+    private suspend fun reconcilePeerChatThreads(peers: List<P2pPeerConfig>) {
+        for (peer in peers) {
+            val displayName =
+                peer.name
+                    .ifBlank { peer.deviceName }
+                    .ifBlank { "Peer ${peer.peerId.take(6)}" }
+            val canonicalChatId = ChatNotificationHelper.normalizeChatKey(displayName)
+            val aliasKeys =
+                listOf(displayName, peer.name, peer.deviceName, peer.peerId)
+                    .filter { it.isNotBlank() }
+                    .map(ChatNotificationHelper::normalizeChatKey)
+                    .distinct()
+            val peerChatIds = chatRepository.getDistinctChatIdsForPeer(peer.peerId)
+            val matchingAliasIds = chatRepository.findExistingChatIds(aliasKeys)
+            val staleChatIds =
+                (peerChatIds + matchingAliasIds)
+                    .filter { it.isNotBlank() && it != canonicalChatId }
+                    .distinct()
+            if (staleChatIds.isNotEmpty()) {
+                chatRepository.renamePeerChatThread(
+                    peerId = peer.peerId,
+                    oldChatIds = staleChatIds,
+                    newChatId = canonicalChatId,
+                    newChatTitle = displayName,
+                )
+            }
+        }
     }
 
     fun discoverInstalledPlugins() {
@@ -298,8 +370,27 @@ class MainViewModel @Inject constructor(
     private val _targetExecutingWorkflowId = MutableStateFlow<String?>(null)
     val targetExecutingWorkflowId: StateFlow<String?> = _targetExecutingWorkflowId.asStateFlow()
 
+    private val _selectedChatToOpen = MutableStateFlow<Pair<String, String>?>(null)
+    val selectedChatToOpen: StateFlow<Pair<String, String>?> = _selectedChatToOpen.asStateFlow()
+
     fun clearTargetExecutingWorkflowId() {
         _targetExecutingWorkflowId.value = null
+    }
+
+    fun openChatThread(
+        chatId: String,
+        chatTitle: String,
+    ) {
+        if (chatId.isBlank()) return
+        ChatNotificationHelper.cancelChatNotifications(
+            getApplication(),
+            collectChatNotificationAliases(chatId, chatTitle),
+        )
+        _selectedChatToOpen.value = chatId to chatTitle.ifBlank { chatId }
+    }
+
+    fun clearSelectedChatToOpen() {
+        _selectedChatToOpen.value = null
     }
 
     fun navigateToExecutingWorkflow(workflowId: String) {
@@ -379,6 +470,176 @@ class MainViewModel @Inject constructor(
                 started = SharingStarted.WhileSubscribed(5000),
                 initialValue = emptyList(),
             )
+
+    val chatThreads: StateFlow<List<ChatThreadSummary>> =
+        chatRepository
+            .getChatThreadsFlow()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList(),
+            )
+
+    val unreadChatCount: StateFlow<Int> =
+        chatRepository
+            .getUnreadCountFlow()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = 0,
+            )
+
+    fun getChatMessages(chatId: String): Flow<List<ChatMessageEntity>> =
+        chatRepository.getMessagesForChatFlow(chatId)
+
+    fun searchChatMessages(query: String): Flow<List<ChatMessageEntity>> =
+        if (query.isBlank()) {
+            kotlinx.coroutines.flow.flowOf(emptyList())
+        } else {
+            chatRepository.searchMessages(query)
+        }
+
+    fun markChatAsRead(chatId: String) {
+        ChatNotificationHelper.cancelChatNotifications(
+            getApplication(),
+            collectChatNotificationAliases(chatId),
+        )
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                p2pServiceManager.sendReadReceiptsForChat(chatId)
+            }
+        }
+    }
+
+    fun markAllChatsAsRead() {
+        ChatNotificationHelper.cancelAllChatNotifications(getApplication())
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatRepository.markAllChatsAsRead()
+            }
+        }
+    }
+
+    fun deleteChatMessage(messageId: String) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatRepository.deleteMessage(messageId)
+            }
+        }
+    }
+
+    fun deleteChatThread(chatId: String) {
+        ChatNotificationHelper.cancelChatNotifications(
+            getApplication(),
+            collectChatNotificationAliases(chatId),
+        )
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatRepository.deleteChatThread(chatId)
+            }
+        }
+    }
+
+    fun clearAllChats() {
+        ChatNotificationHelper.cancelAllChatNotifications(getApplication())
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatRepository.clearAllChats()
+            }
+        }
+    }
+
+    private fun collectChatNotificationAliases(
+        chatId: String,
+        extraTitle: String = "",
+    ): Set<String> {
+        val normalizedId = ChatNotificationHelper.normalizeChatKey(chatId)
+        val normalizedExtra = ChatNotificationHelper.normalizeChatKey(extraTitle)
+        return buildSet {
+            add(chatId)
+            if (extraTitle.isNotBlank()) add(extraTitle)
+            chatThreads.value
+                .firstOrNull { it.chatId == normalizedId }
+                ?.let { thread ->
+                    add(thread.chatId)
+                    if (thread.chatTitle.isNotBlank()) add(thread.chatTitle)
+                }
+            credentials.value
+                .asSequence()
+                .filter { it.type.equals(CredentialType.P2P_PEER, ignoreCase = true) }
+                .map(P2pIdentityStore::credentialToPeer)
+                .filter { peer ->
+                    val peerKeys =
+                        listOf(peer.name, peer.deviceName, peer.peerId)
+                            .filter { it.isNotBlank() }
+                            .map(ChatNotificationHelper::normalizeChatKey)
+                    normalizedId in peerKeys || (normalizedExtra.isNotBlank() && normalizedExtra in peerKeys)
+                }.forEach { peer ->
+                    if (peer.name.isNotBlank()) add(peer.name)
+                    if (peer.deviceName.isNotBlank()) add(peer.deviceName)
+                    if (peer.peerId.isNotBlank()) add(peer.peerId)
+                }
+        }
+    }
+
+    fun refreshConnectedDevicesStatus() {
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
+            if (_isRefreshingConnectedDevices.value) return@launch
+            _isRefreshingConnectedDevices.value = true
+            try {
+                p2pServiceManager.startMdnsDiscovery()
+                val peers = P2pIdentityStore.getAllPeers(credentialRepository)
+                val updates = mutableMapOf<String, Boolean>()
+                for (peer in peers) {
+                    val reachable = p2pServiceManager.pingPeer(peer).isSuccess
+                    updates[peer.peerId] = reachable
+                }
+                if (updates.isNotEmpty()) {
+                    _peerReachability.value = _peerReachability.value + updates
+                }
+            } finally {
+                _isRefreshingConnectedDevices.value = false
+            }
+        }
+    }
+
+    fun sendDirectChatMessageToPeer(
+        peer: P2pPeerConfig,
+        chatId: String,
+        chatTitle: String,
+        body: String,
+    ) {
+        val trimmed = body.trim()
+        if (trimmed.isBlank()) return
+        val message =
+            ChatMessageEntity(
+                id = java.util.UUID.randomUUID().toString(),
+                chatId = chatId,
+                chatTitle = chatTitle,
+                sender = "You",
+                body = trimmed,
+                topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                sourceType = "P2P",
+                direction = ChatDirection.OUTGOING,
+                isRead = true,
+                timestamp = System.currentTimeMillis(),
+                targetPeerId = peer.peerId,
+                deliveryStatus = ChatDeliveryStatus.PENDING,
+            )
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                p2pServiceManager.enqueueAndSyncOutgoingMessage(message)
+            }
+        }
+    }
+
+    fun retryChatMessage(messageId: String) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                p2pServiceManager.retryChatMessage(messageId)
+            }
+        }
+    }
 
     fun resumePendingQueue() {
         persistentMutationScope.launch {
@@ -496,6 +757,7 @@ class MainViewModel @Inject constructor(
         persistentMutationScope.launch {
             workflowInitializer.checkAndInitialize()
             workflowQueueManager.processQueuedWorkflows()
+            p2pServiceManager.syncPendingChatMessages()
         }
         viewModelScope.launch(backgroundExceptionHandler) {
             ActiveExecutionTracker.executions.collect { executions ->
@@ -939,8 +1201,54 @@ class MainViewModel @Inject constructor(
     fun saveCredential(credential: Credential) {
         persistentMutationScope.launch {
             withContext(NonCancellable) {
+                val previous = credentialRepository.getCredentialById(credential.id)
                 credentialRepository.saveCredential(credential)
+                if (credential.type.equals(CredentialType.P2P_PEER, ignoreCase = true)) {
+                    syncRenamedPeerChatThread(previous = previous, updated = credential)
+                }
             }
+        }
+    }
+
+    private suspend fun syncRenamedPeerChatThread(
+        previous: Credential?,
+        updated: Credential,
+    ) {
+        val updatedPeer = P2pIdentityStore.credentialToPeer(updated)
+        if (updatedPeer.peerId.isBlank()) return
+        val newDisplayName =
+            updatedPeer.name
+                .ifBlank { updatedPeer.deviceName }
+                .ifBlank { "Peer ${updatedPeer.peerId.take(6)}" }
+        val newChatId = ChatNotificationHelper.normalizeChatKey(newDisplayName)
+        val previousChatId =
+            previous?.let { prevCred ->
+                val prevPeer = P2pIdentityStore.credentialToPeer(prevCred)
+                val prevDisplayName = prevPeer.name.ifBlank { prevPeer.deviceName }
+                prevDisplayName.takeIf { it.isNotBlank() }?.let(ChatNotificationHelper::normalizeChatKey)
+            }
+        val peerAliasIds =
+            listOf(updatedPeer.name, updatedPeer.deviceName, updatedPeer.peerId)
+                .filter { it.isNotBlank() }
+                .map(ChatNotificationHelper::normalizeChatKey)
+        val dbPeerChatIds = chatRepository.getDistinctChatIdsForPeer(updatedPeer.peerId)
+        val oldChatIds =
+            (listOfNotNull(previousChatId) + peerAliasIds + dbPeerChatIds)
+                .filter { it.isNotBlank() && it != newChatId }
+                .distinct()
+
+        chatRepository.renamePeerChatThread(
+            peerId = updatedPeer.peerId,
+            oldChatIds = oldChatIds,
+            newChatId = newChatId,
+            newChatTitle = newDisplayName,
+        )
+
+        if (oldChatIds.isNotEmpty()) {
+            ChatNotificationHelper.cancelChatNotifications(
+                getApplication(),
+                oldChatIds + listOfNotNull(previous?.name),
+            )
         }
     }
 

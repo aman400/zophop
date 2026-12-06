@@ -57,6 +57,7 @@
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.ZopHop.Starting">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -97,6 +98,15 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="dev.zophop.ACTION_RETRY_QUEUED_WORKFLOWS" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".receiver.ChatNotificationActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="dev.zophop.ACTION_MARK_CHAT_READ" />
+                <action android:name="dev.zophop.ACTION_REPLY_CHAT" />
             </intent-filter>
         </receiver>
 

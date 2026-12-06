@@ -10,6 +10,7 @@ import dev.zophop.plugin.api.ExecutionLogFormatter
 import dev.zophop.plugin.api.NodeExecutionResult
 import dev.zophop.plugin.api.NodeExecutor
 import kotlinx.serialization.json.JsonObject
+import java.util.UUID
 
 class P2pActionExecutor(
     private val credentialRepository: Any? = null,
@@ -30,7 +31,7 @@ class P2pActionExecutor(
             credRepo == null -> NodeExecutionResult.Failed("Credential repository unavailable for P2P dispatch")
             peer == null -> NodeExecutionResult.Failed("No paired P2P Peer credential attached to node")
             body.isBlank() -> NodeExecutionResult.Failed("P2P message body is empty")
-            else -> dispatchMessage(credRepo, peer, config, context, topic, body)
+            else -> dispatchMessage(credRepo, peer, node.id, config, context, topic, body)
         }
     }
 
@@ -59,9 +60,11 @@ class P2pActionExecutor(
             }
         }
 
+    @Suppress("LongParameterList")
     private suspend fun dispatchMessage(
         credRepo: CredentialRepository,
         peer: P2pPeerConfig,
+        nodeId: String,
         config: JsonObject,
         context: ExecutionContext,
         topic: String,
@@ -72,6 +75,15 @@ class P2pActionExecutor(
         val requireVpn = config.optString("requireVpn", "false").equals("true", ignoreCase = true)
         val endpointOverride = context.interpolate(config.optString("endpointOverride", "")).trim()
         val timeoutSeconds = config.optString("timeoutSeconds", "10").toLongOrNull() ?: 10L
+        val executionId = context.getString("execution_id", "").trim()
+        val msgIdKey = "p2p_outbound_message_id_$nodeId"
+        val messageId =
+            context
+                .getString(msgIdKey, "")
+                .trim()
+                .ifBlank {
+                    if (executionId.isNotBlank()) "p2p_${executionId}_$nodeId" else UUID.randomUUID().toString()
+                }.also { context.set(msgIdKey, it) }
 
         val localIdentity = P2pIdentityStore.ensureLocalIdentity(credRepo)
         val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
@@ -83,6 +95,7 @@ class P2pActionExecutor(
                     localIdentity = localIdentity,
                     topic = topic,
                     body = body,
+                    messageId = messageId,
                     transport = transport,
                     encryptPayload = encryptPayload,
                     requireVpn = requireVpn,
@@ -102,18 +115,23 @@ class P2pActionExecutor(
             return NodeExecutionResult.Failed("P2P send to '${peer.name}' failed: $safeError")
         }
 
-        P2pIdentityStore.updatePeerEndpoints(
+        val secondaryCandidate =
+            listOf(peer.primaryEndpoint, peer.fallbackEndpoint)
+                .map { it.trim().trimEnd('/') }
+                .firstOrNull { it.isNotBlank() && it != outcome.endpointUsed }
+                .orEmpty()
+        P2pIdentityStore.recordSuccessfulEndpoint(
             credentialRepository = credRepo,
             peerId = peer.peerId,
-            primaryEndpoint = "",
-            fallbackEndpoint = "",
-            deviceName = "",
+            endpointUsed = outcome.endpointUsed,
+            secondaryCandidateEndpoint = secondaryCandidate,
             lastSeenAt = System.currentTimeMillis(),
         )
 
         val ackText = outcome.ack?.let { "${it.status} (${it.triggeredWorkflows} workflows)" } ?: "ok"
         context.set("p2p_status", outcome.ack?.status ?: "ok")
         context.set("p2p_ack", ackText)
+        context.set("p2p_message_id", messageId)
         context.set("p2p_endpoint_used", outcome.endpointUsed)
         context.set("p2p_peer_id", peer.peerId)
         context.set("p2p_latency_ms", outcome.latencyMs.toString())

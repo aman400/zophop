@@ -103,6 +103,13 @@ class P2pMdnsManager(
     }
 
     @Synchronized
+    fun ensureDiscoveryStarted(localPeerId: String) {
+        if (discoveryListener == null) {
+            startDiscovery(localPeerId)
+        }
+    }
+
+    @Synchronized
     fun startDiscovery(localPeerId: String) {
         stopDiscovery()
         val manager = nsdManager ?: return

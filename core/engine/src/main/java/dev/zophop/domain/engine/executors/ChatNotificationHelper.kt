@@ -1,0 +1,665 @@
+package dev.zophop.domain.engine.executors
+
+import android.Manifest
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.os.Build
+import android.os.Bundle
+import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.drawable.IconCompat
+import dev.zophop.data.ChatDirection
+import dev.zophop.data.ChatMessageEntity
+
+enum class ChatNotifyMode(
+    val configValue: String,
+) {
+    NONE("NONE"),
+    HIGH("HIGH"),
+    SILENT("SILENT"),
+    ;
+
+    companion object {
+        fun fromConfig(raw: String?): ChatNotifyMode =
+            when (raw?.trim()?.uppercase()) {
+                "HIGH", "ALERT", "TRUE" -> HIGH
+                "SILENT", "LOW" -> SILENT
+                else -> NONE
+            }
+    }
+}
+
+sealed interface ChatNotificationDispatchOutcome {
+    data object Disabled : ChatNotificationDispatchOutcome
+
+    data object Headless : ChatNotificationDispatchOutcome
+
+    data object MissingPermission : ChatNotificationDispatchOutcome
+
+    data class Posted(
+        val notificationId: Int,
+        val channelId: String,
+    ) : ChatNotificationDispatchOutcome
+
+    data class Failed(
+        val reason: String,
+    ) : ChatNotificationDispatchOutcome
+}
+
+@Suppress("TooManyFunctions")
+object ChatNotificationHelper {
+    const val CHANNEL_ID_HIGH = "zophop_chat_messages_high"
+    const val CHANNEL_ID_SILENT = "zophop_chat_messages_silent"
+    const val ACTION_SHOW_CHAT_NOTIFICATION = "dev.zophop.ACTION_SHOW_CHAT_NOTIFICATION"
+    const val ACTION_MARK_CHAT_READ = "dev.zophop.ACTION_MARK_CHAT_READ"
+    const val ACTION_REPLY_CHAT = "dev.zophop.ACTION_REPLY_CHAT"
+    const val FOREGROUND_RECEIVER_PRIORITY = 1000
+    const val GROUP_SUMMARY_NOTIFICATION_ID = 9_999
+
+    const val EXTRA_OPEN_CHAT_ID = "open_chat_id"
+    const val EXTRA_OPEN_CHAT_TITLE = "open_chat_title"
+    const val EXTRA_CHAT_ID = "chat_id"
+    const val EXTRA_CHAT_TITLE = "chat_title"
+    const val EXTRA_PEER_ID = "peer_id"
+    const val EXTRA_NOTIFY_MODE = "notify_mode"
+    const val EXTRA_DISPLAY_TITLE = "display_title"
+    const val EXTRA_MESSAGE_ID = "message_id"
+    const val EXTRA_SENDER = "sender"
+    const val EXTRA_BODY = "body"
+    const val EXTRA_TIMESTAMP = "timestamp"
+    const val EXTRA_CHAT_NOTIFICATION_ID = "chat_notification_id"
+    const val EXTRA_REPLY_TEXT_KEY = "key_text_reply"
+
+    private const val NOTIFICATION_GROUP_KEY = "zophop_chat_messages_group"
+    private const val NOTIFICATION_ID_MASK = 0x7FFFFFFF
+    private const val MIN_CHAT_NOTIFICATION_ID = 10_000
+    private const val MAX_STACKED_MESSAGES = 10
+    private const val AVATAR_SIZE_PX = 96
+    private const val AVATAR_TEXT_SIZE_RATIO = 0.42f
+    private const val WHATSAPP_ACCENT_COLOR = 0xFF00A884.toInt()
+    private val VIBRATION_PATTERN = longArrayOf(0L, 180L, 80L, 180L)
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val activeChatLock = Any()
+    private var activeChatAliases: Set<String> = emptySet()
+    private var activeChatPeerId: String = ""
+    private val AVATAR_COLORS =
+        intArrayOf(
+            0xFF00A884.toInt(),
+            0xFF027EB5.toInt(),
+            0xFF6B5CE7.toInt(),
+            0xFFD96B27.toInt(),
+            0xFF0F7B6C.toInt(),
+            0xFFB83B5E.toInt(),
+        )
+
+    fun normalizeChatKey(raw: String): String =
+        raw.trim().lowercase().replace(WHITESPACE_REGEX, " ")
+
+    fun notificationIdForChat(chatId: String): Int {
+        val rawHash = "zophop_chat:${normalizeChatKey(chatId)}".hashCode()
+        return (rawHash and NOTIFICATION_ID_MASK).coerceAtLeast(MIN_CHAT_NOTIFICATION_ID)
+    }
+
+    fun hasPostNotificationPermission(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+
+    fun setActiveOpenChat(
+        identifiers: Collection<String>,
+        peerId: String = "",
+    ) {
+        synchronized(activeChatLock) {
+            activeChatAliases =
+                identifiers
+                    .asSequence()
+                    .filter { it.isNotBlank() }
+                    .map(::normalizeChatKey)
+                    .toSet()
+            activeChatPeerId = peerId.trim()
+        }
+    }
+
+    fun clearActiveOpenChat() {
+        synchronized(activeChatLock) {
+            activeChatAliases = emptySet()
+            activeChatPeerId = ""
+        }
+    }
+
+    fun isChatWindowCurrentlyOpen(
+        chatId: String,
+        displayTitle: String = "",
+        peerId: String = "",
+    ): Boolean {
+        synchronized(activeChatLock) {
+            val normalizedChat = normalizeChatKey(chatId)
+            val normalizedTitle = normalizeChatKey(displayTitle)
+            val matchesAlias =
+                (normalizedChat.isNotBlank() && normalizedChat in activeChatAliases) ||
+                    (normalizedTitle.isNotBlank() && normalizedTitle in activeChatAliases) ||
+                    (peerId.isNotBlank() && normalizeChatKey(peerId) in activeChatAliases)
+            val matchesPeer =
+                peerId.isNotBlank() &&
+                    activeChatPeerId.isNotBlank() &&
+                    peerId.equals(activeChatPeerId, ignoreCase = true)
+            return matchesAlias || matchesPeer
+        }
+    }
+
+    fun cancelChatNotification(
+        context: Context?,
+        chatId: String,
+    ) {
+        if (chatId.isBlank()) return
+        cancelChatNotifications(context, listOf(chatId))
+    }
+
+    fun cancelChatNotifications(
+        context: Context?,
+        identifiers: Collection<String>,
+        explicitNotificationId: Int = -1,
+    ) {
+        if (context == null) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val normalizedTargets =
+            identifiers
+                .asSequence()
+                .filter { it.isNotBlank() }
+                .map(::normalizeChatKey)
+                .toSet()
+        val cancelledIds = mutableSetOf<Int>()
+        if (explicitNotificationId != -1) {
+            nm.cancel(explicitNotificationId)
+            cancelledIds.add(explicitNotificationId)
+        }
+        identifiers
+            .asSequence()
+            .filter { it.isNotBlank() }
+            .map { notificationIdForChat(it) }
+            .distinct()
+            .forEach { id ->
+                nm.cancel(id)
+                cancelledIds.add(id)
+            }
+        if (normalizedTargets.isNotEmpty()) {
+            runCatching { nm.activeNotifications }
+                .getOrNull()
+                .orEmpty()
+                .filter { sbn ->
+                    sbn.id != GROUP_SUMMARY_NOTIFICATION_ID &&
+                        (sbn.notification.group == NOTIFICATION_GROUP_KEY || sbn.id in cancelledIds)
+                }.forEach { sbn ->
+                    val extras = sbn.notification.extras
+                    val metaValues =
+                        listOfNotNull(
+                            extras?.getString(EXTRA_CHAT_ID),
+                            extras?.getString(EXTRA_DISPLAY_TITLE),
+                            extras?.getString(EXTRA_PEER_ID),
+                            extras?.getString(EXTRA_SENDER),
+                            extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+                            extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString(),
+                        ).filter { it.isNotBlank() }.map(::normalizeChatKey)
+                    if (metaValues.any { it in normalizedTargets }) {
+                        nm.cancel(sbn.tag, sbn.id)
+                        cancelledIds.add(sbn.id)
+                    }
+                }
+        }
+        reconcileGroupSummary(
+            context = context,
+            nm = nm,
+            channelId = CHANNEL_ID_HIGH,
+            postIfMultiple = false,
+            excludedIds = cancelledIds,
+        )
+    }
+
+    fun cancelAllChatNotifications(context: Context?) {
+        if (context == null) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        nm.activeNotifications
+            .filter { it.notification.group == NOTIFICATION_GROUP_KEY || it.id == GROUP_SUMMARY_NOTIFICATION_ID }
+            .forEach { nm.cancel(it.tag, it.id) }
+    }
+
+    @Suppress("LongParameterList")
+    fun dispatchChatNotification(
+        context: Context,
+        mode: ChatNotifyMode,
+        chatId: String,
+        displayTitle: String,
+        latestMessage: ChatMessageEntity,
+        unreadMessages: List<ChatMessageEntity>,
+    ): ChatNotificationDispatchOutcome {
+        if (mode == ChatNotifyMode.NONE) return ChatNotificationDispatchOutcome.Disabled
+        if (!hasPostNotificationPermission(context)) {
+            return ChatNotificationDispatchOutcome.MissingPermission
+        }
+        val broadcastIntent =
+            Intent(ACTION_SHOW_CHAT_NOTIFICATION).apply {
+                setPackage(context.packageName)
+                putExtra(EXTRA_CHAT_ID, chatId)
+                putExtra(EXTRA_DISPLAY_TITLE, displayTitle)
+                putExtra(EXTRA_NOTIFY_MODE, mode.configValue)
+                putExtra(EXTRA_MESSAGE_ID, latestMessage.id)
+                putExtra(EXTRA_SENDER, latestMessage.sender)
+                putExtra(EXTRA_BODY, latestMessage.body)
+                putExtra(EXTRA_TIMESTAMP, latestMessage.timestamp)
+                putExtra(EXTRA_PEER_ID, latestMessage.targetPeerId)
+            }
+        val resultReceiver =
+            object : BroadcastReceiver() {
+                override fun onReceive(
+                    ctx: Context?,
+                    intent: Intent?,
+                ) {
+                    val activeContext = ctx ?: context
+                    if (resultCode != Activity.RESULT_OK) return
+                    if (isChatWindowCurrentlyOpen(chatId, displayTitle, latestMessage.targetPeerId)) {
+                        cancelChatNotifications(
+                            activeContext,
+                            listOfNotNull(
+                                chatId,
+                                displayTitle,
+                                latestMessage.targetPeerId.takeIf { it.isNotBlank() },
+                            ),
+                        )
+                        return
+                    }
+                    postChatNotification(
+                        context = activeContext,
+                        mode = mode,
+                        chatId = chatId,
+                        displayTitle = displayTitle,
+                        latestMessage = latestMessage,
+                        unreadMessages = unreadMessages,
+                    )
+                }
+            }
+        context.sendOrderedBroadcast(
+            broadcastIntent,
+            null,
+            resultReceiver,
+            null,
+            Activity.RESULT_OK,
+            null,
+            null,
+        )
+        val channelId = if (mode == ChatNotifyMode.HIGH) CHANNEL_ID_HIGH else CHANNEL_ID_SILENT
+        return ChatNotificationDispatchOutcome.Posted(notificationIdForChat(chatId), channelId)
+    }
+
+    @Suppress("LongParameterList")
+    fun postChatNotification(
+        context: Context,
+        mode: ChatNotifyMode,
+        chatId: String,
+        displayTitle: String,
+        latestMessage: ChatMessageEntity,
+        unreadMessages: List<ChatMessageEntity>,
+    ): ChatNotificationDispatchOutcome {
+        if (mode == ChatNotifyMode.NONE) return ChatNotificationDispatchOutcome.Disabled
+        if (!hasPostNotificationPermission(context)) {
+            return ChatNotificationDispatchOutcome.MissingPermission
+        }
+        val nm =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return ChatNotificationDispatchOutcome.Failed("NotificationManager unavailable")
+
+        val channelId = ensureChannel(nm, mode)
+        val notificationId = notificationIdForChat(chatId)
+        val effectiveMessages =
+            unreadMessages
+                .ifEmpty { listOf(latestMessage) }
+                .takeLast(MAX_STACKED_MESSAGES)
+        val resolvedPeerId =
+            latestMessage.targetPeerId.ifBlank {
+                effectiveMessages.lastOrNull { it.targetPeerId.isNotBlank() }?.targetPeerId.orEmpty()
+            }
+
+        val avatarBitmap = createAvatarBitmap(displayTitle)
+        val style = buildMessagingStyle(displayTitle, effectiveMessages, avatarBitmap)
+        val openPendingIntent = buildOpenChatPendingIntent(context, chatId, displayTitle, notificationId)
+        val markReadAction = buildMarkReadAction(context, chatId, notificationId)
+
+        val priority =
+            if (mode == ChatNotifyMode.HIGH) {
+                NotificationCompat.PRIORITY_HIGH
+            } else {
+                NotificationCompat.PRIORITY_LOW
+            }
+
+        val notificationExtras =
+            Bundle().apply {
+                putString(EXTRA_CHAT_ID, chatId)
+                putString(EXTRA_DISPLAY_TITLE, displayTitle)
+                if (resolvedPeerId.isNotBlank()) {
+                    putString(EXTRA_PEER_ID, resolvedPeerId)
+                }
+                if (latestMessage.sender.isNotBlank()) {
+                    putString(EXTRA_SENDER, latestMessage.sender)
+                }
+            }
+
+        val builder =
+            NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(dev.zophop.core.engine.R.drawable.ic_notification)
+                .setLargeIcon(avatarBitmap)
+                .setColor(WHATSAPP_ACCENT_COLOR)
+                .setContentTitle(displayTitle)
+                .setContentText(latestMessage.body)
+                .setStyle(style)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setPriority(priority)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setNumber(effectiveMessages.size)
+                .setGroup(NOTIFICATION_GROUP_KEY)
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(mode == ChatNotifyMode.SILENT)
+                .setWhen(latestMessage.timestamp)
+                .setShowWhen(true)
+                .addExtras(notificationExtras)
+                .setContentIntent(openPendingIntent)
+
+        if (resolvedPeerId.isNotBlank()) {
+            builder.addAction(
+                buildReplyAction(
+                    context = context,
+                    chatId = chatId,
+                    chatTitle = displayTitle,
+                    peerId = resolvedPeerId,
+                    notificationId = notificationId,
+                ),
+            )
+        }
+        builder.addAction(markReadAction)
+
+        if (mode == ChatNotifyMode.HIGH) {
+            builder
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setVibrate(VIBRATION_PATTERN)
+        } else {
+            builder.setSilent(true)
+        }
+
+        return try {
+            nm.notify(notificationId, builder.build())
+            reconcileGroupSummary(context, nm, channelId, postIfMultiple = true)
+            ChatNotificationDispatchOutcome.Posted(notificationId, channelId)
+        } catch (e: SecurityException) {
+            ChatNotificationDispatchOutcome.Failed(e.message ?: "SecurityException")
+        } catch (e: IllegalStateException) {
+            ChatNotificationDispatchOutcome.Failed(e.message ?: "IllegalStateException")
+        }
+    }
+
+    private fun ensureChannel(
+        nm: NotificationManager,
+        mode: ChatNotifyMode,
+    ): String {
+        val isHigh = mode == ChatNotifyMode.HIGH
+        val channelId = if (isHigh) CHANNEL_ID_HIGH else CHANNEL_ID_SILENT
+        val channel =
+            if (isHigh) {
+                val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                val audioAttrs =
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                NotificationChannel(
+                    channelId,
+                    "Chat Messages",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "Heads-up alerts for incoming chat and Message Sink messages"
+                    enableVibration(true)
+                    vibrationPattern = VIBRATION_PATTERN
+                    enableLights(true)
+                    lightColor = WHATSAPP_ACCENT_COLOR
+                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                    setShowBadge(true)
+                    setSound(soundUri, audioAttrs)
+                }
+            } else {
+                NotificationChannel(
+                    channelId,
+                    "Chat Messages (Silent)",
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = "Silent notifications when Message Sink stores new chat messages"
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+            }
+        nm.createNotificationChannel(channel)
+        return channelId
+    }
+
+    private fun reconcileGroupSummary(
+        context: Context,
+        nm: NotificationManager,
+        channelId: String,
+        postIfMultiple: Boolean,
+        excludedIds: Set<Int> = emptySet(),
+    ) {
+        val activeChildren =
+            nm.activeNotifications.filter {
+                it.id != GROUP_SUMMARY_NOTIFICATION_ID &&
+                    it.id !in excludedIds &&
+                    it.notification.group == NOTIFICATION_GROUP_KEY
+            }
+        if (!postIfMultiple || activeChildren.size < 2) {
+            nm.cancel(GROUP_SUMMARY_NOTIFICATION_ID)
+            return
+        }
+        val inboxStyle =
+            NotificationCompat.InboxStyle()
+                .setBigContentTitle("${activeChildren.size} active chats")
+                .setSummaryText("ZopHop Chats")
+        activeChildren.take(MAX_STACKED_MESSAGES).forEach { sbn ->
+            val title = sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            val text = sbn.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+            if (title.isNotBlank() || text.isNotBlank()) {
+                inboxStyle.addLine(if (title.isNotBlank()) "$title: $text" else text)
+            }
+        }
+        val summary =
+            NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(dev.zophop.core.engine.R.drawable.ic_notification)
+                .setColor(WHATSAPP_ACCENT_COLOR)
+                .setContentTitle("ZopHop Chats")
+                .setContentText("${activeChildren.size} unread conversations")
+                .setStyle(inboxStyle)
+                .setGroup(NOTIFICATION_GROUP_KEY)
+                .setGroupSummary(true)
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .setAutoCancel(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .build()
+        runCatching { nm.notify(GROUP_SUMMARY_NOTIFICATION_ID, summary) }
+    }
+
+    private fun buildMessagingStyle(
+        displayTitle: String,
+        messages: List<ChatMessageEntity>,
+        avatarBitmap: Bitmap,
+    ): NotificationCompat.MessagingStyle {
+        val localUser =
+            Person.Builder()
+                .setName("You")
+                .setKey("zophop_local_user")
+                .build()
+        val distinctSenders = messages.map { it.sender.trim().lowercase() }.distinct()
+        val isGroup =
+            distinctSenders.size > 1 ||
+                messages.lastOrNull()?.sender?.equals(displayTitle, ignoreCase = true) == false
+        val avatarIcon = IconCompat.createWithBitmap(avatarBitmap)
+
+        val style =
+            NotificationCompat.MessagingStyle(localUser)
+                .setConversationTitle(displayTitle)
+                .setGroupConversation(isGroup)
+
+        messages.forEach { msg ->
+            if (msg.direction == ChatDirection.OUTGOING) {
+                style.addMessage(msg.body, msg.timestamp, null as Person?)
+            } else {
+                val senderName = msg.sender.ifBlank { "System" }
+                val senderIcon =
+                    if (senderName.equals(displayTitle, ignoreCase = true)) {
+                        avatarIcon
+                    } else {
+                        IconCompat.createWithBitmap(createAvatarBitmap(senderName))
+                    }
+                val senderPerson =
+                    Person.Builder()
+                        .setName(senderName)
+                        .setKey(senderName.lowercase())
+                        .setIcon(senderIcon)
+                        .build()
+                style.addMessage(msg.body, msg.timestamp, senderPerson)
+            }
+        }
+        return style
+    }
+
+    private fun createAvatarBitmap(name: String): Bitmap {
+        val bitmap = createBitmap(AVATAR_SIZE_PX, AVATAR_SIZE_PX)
+        val canvas = Canvas(bitmap)
+        val bgColor = AVATAR_COLORS[(normalizeChatKey(name).hashCode() and NOTIFICATION_ID_MASK) % AVATAR_COLORS.size]
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
+        val radius = AVATAR_SIZE_PX / 2f
+        canvas.drawCircle(radius, radius, radius, bgPaint)
+
+        val initials = extractInitials(name)
+        val textPaint =
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.WHITE
+                textSize = AVATAR_SIZE_PX * AVATAR_TEXT_SIZE_RATIO
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+        val textY = radius - (textPaint.descent() + textPaint.ascent()) / 2f
+        canvas.drawText(initials, radius, textY, textPaint)
+        return bitmap
+    }
+
+    private fun extractInitials(name: String): String {
+        val parts = name.trim().split(WHITESPACE_REGEX).filter { it.isNotBlank() }
+        return when {
+            parts.isEmpty() -> "Z"
+            parts.size == 1 -> parts[0].take(2).uppercase()
+            else -> "${parts[0].first()}${parts[1].first()}".uppercase()
+        }
+    }
+
+    private fun buildOpenChatPendingIntent(
+        context: Context,
+        chatId: String,
+        chatTitle: String,
+        notificationId: Int,
+    ): PendingIntent {
+        val intent =
+            Intent().apply {
+                setClassName(context, "dev.zophop.ui.MainActivity")
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_CHAT_ID, chatId)
+                putExtra(EXTRA_OPEN_CHAT_TITLE, chatTitle)
+                putExtra(EXTRA_CHAT_NOTIFICATION_ID, notificationId)
+            }
+        return PendingIntent.getActivity(
+            context,
+            notificationId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun buildMarkReadAction(
+        context: Context,
+        chatId: String,
+        notificationId: Int,
+    ): NotificationCompat.Action {
+        val intent =
+            Intent(ACTION_MARK_CHAT_READ).apply {
+                setPackage(context.packageName)
+                setClassName(context, "dev.zophop.receiver.ChatNotificationActionReceiver")
+                putExtra(EXTRA_CHAT_ID, chatId)
+                putExtra(EXTRA_CHAT_NOTIFICATION_ID, notificationId)
+            }
+        val markReadPendingIntent =
+            PendingIntent.getBroadcast(
+                context,
+                notificationId + 1,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        return NotificationCompat.Action.Builder(
+            dev.zophop.core.engine.R.drawable.ic_mark_read,
+            "Mark as read",
+            markReadPendingIntent,
+        ).setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+            .setShowsUserInterface(false)
+            .build()
+    }
+
+    private fun buildReplyAction(
+        context: Context,
+        chatId: String,
+        chatTitle: String,
+        peerId: String,
+        notificationId: Int,
+    ): NotificationCompat.Action {
+        val remoteInput =
+            RemoteInput.Builder(EXTRA_REPLY_TEXT_KEY)
+                .setLabel("Reply")
+                .build()
+        val intent =
+            Intent(ACTION_REPLY_CHAT).apply {
+                setPackage(context.packageName)
+                setClassName(context, "dev.zophop.receiver.ChatNotificationActionReceiver")
+                putExtra(EXTRA_CHAT_ID, chatId)
+                putExtra(EXTRA_CHAT_TITLE, chatTitle)
+                putExtra(EXTRA_PEER_ID, peerId)
+                putExtra(EXTRA_CHAT_NOTIFICATION_ID, notificationId)
+            }
+        val replyPendingIntent =
+            PendingIntent.getBroadcast(
+                context,
+                notificationId + 2,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+            )
+        return NotificationCompat.Action.Builder(
+            dev.zophop.core.engine.R.drawable.ic_reply,
+            "Reply",
+            replyPendingIntent,
+        ).addRemoteInput(remoteInput)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .setShowsUserInterface(false)
+            .setAllowGeneratedReplies(true)
+            .build()
+    }
+}

@@ -43,6 +43,7 @@ object NodeConfigValidator {
         when {
             nodeType.contains("SEND_SMS_ACTION", ignoreCase = true) -> validateSmsAction(config)
             nodeType.contains("SEND_NOTIFICATION_ACTION", ignoreCase = true) -> validateNotificationAction(config)
+            nodeType.contains("MESSAGE_SINK_ACTION", ignoreCase = true) -> validateMessageSinkAction(config)
             nodeType.contains("HTTP_ACTION", ignoreCase = true) -> validateHttpAction(config)
             nodeType.contains("TELEGRAM_ACTION", ignoreCase = true) -> validateTelegramAction(config)
             nodeType.contains("REGEX_PARSER", ignoreCase = true) ||
@@ -76,6 +77,11 @@ object NodeConfigValidator {
             body.isBlank() -> "Notification content body cannot be blank."
             else -> null
         }
+    }
+
+    private fun validateMessageSinkAction(config: Map<String, String>): String? {
+        val messageBody = config["messageBody"]?.trim() ?: config["body"]?.trim() ?: ""
+        return if (messageBody.isBlank()) "Message body cannot be blank." else null
     }
 
     private fun validateHttpAction(config: Map<String, String>): String? {
