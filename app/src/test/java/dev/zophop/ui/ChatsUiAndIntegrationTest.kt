@@ -20,6 +20,7 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -1804,15 +1805,30 @@ class ChatsUiAndIntegrationTest {
             }
 
             composeTestRule.onAllNodesWithText("Chats")[0].performClick()
-            composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                composeTestRule
+                    .onAllNodesWithContentDescription("Search chats")
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
 
             composeTestRule.onNodeWithContentDescription("Search chats").performClick()
             composeTestRule.onNodeWithText("Search chats or messages").performTextInput("canary")
-            composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                composeTestRule
+                    .onAllNodesWithText("DeployBot: Alpha canary rollout ready")
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
 
             composeTestRule.onNodeWithText("Messages").assertIsDisplayed()
             composeTestRule.onNodeWithText("DeployBot: Alpha canary rollout ready").performClick()
-            composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                composeTestRule
+                    .onAllNodesWithText("Alpha canary rollout ready")
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
 
             composeTestRule.onNodeWithText("Alpha canary rollout ready").assertIsDisplayed()
             viewModel.cancelViewModelScopeForTest()
