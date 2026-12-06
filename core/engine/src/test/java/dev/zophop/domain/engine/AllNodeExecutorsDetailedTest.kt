@@ -43,6 +43,7 @@ class AllNodeExecutorsDetailedTest {
         assertEquals("NtfyActionExecutor", factory.getExecutor(NodeType.NTFY_ACTION)::class.java.simpleName)
         assertEquals("GotifyActionExecutor", factory.getExecutor(NodeType.GOTIFY_ACTION)::class.java.simpleName)
         assertEquals("SendNotificationExecutor", factory.getExecutor(NodeType.SEND_NOTIFICATION_ACTION)::class.java.simpleName)
+        assertEquals("MessageSinkExecutor", factory.getExecutor(NodeType.MESSAGE_SINK_ACTION)::class.java.simpleName)
         assertEquals("SendSmsExecutor", factory.getExecutor("dev.zophop.plugin.sms.SEND_SMS_ACTION")::class.java.simpleName)
         assertEquals("CallTriggerExecutor", factory.getExecutor("dev.zophop.plugin.call.CALL_TRIGGER")::class.java.simpleName)
         assertEquals("DisconnectCallExecutor", factory.getExecutor("dev.zophop.plugin.call.DISCONNECT_CALL_ACTION")::class.java.simpleName)

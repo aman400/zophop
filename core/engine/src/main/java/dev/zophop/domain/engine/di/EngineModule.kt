@@ -6,6 +6,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dev.zophop.data.ChatRepository
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.domain.engine.NodeExecutorFactory
@@ -66,11 +67,13 @@ object EngineModule {
         @ApplicationContext context: Context,
         credentialRepository: CredentialRepository,
         externalPluginRegistry: ExternalPluginRegistry,
+        chatRepository: ChatRepository,
     ): NodeExecutorFactory =
         NodeExecutorFactory(
             okHttpClient = createEngineHttpClient(context, timeoutSeconds = 10),
             credentialRepository = credentialRepository,
             pluginRegistry = externalPluginRegistry,
+            chatRepository = chatRepository,
         )
 
     @Provides

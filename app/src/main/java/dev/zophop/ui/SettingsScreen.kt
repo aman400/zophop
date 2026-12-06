@@ -76,6 +76,9 @@ import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo
 import dev.zophop.feature.backup.ExportBackupDialog
 import dev.zophop.feature.backup.ImportBackupDialog
+import dev.zophop.ui.p2p.P2pListenerSettingsCard
+import dev.zophop.ui.p2p.P2pPairingBottomSheet
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
@@ -94,6 +97,9 @@ fun SettingsScreen(
     var showNotificationPermissionRationaleDialog by remember { mutableStateOf(false) }
     var showExportBackupDialog by remember { mutableStateOf(false) }
     var showImportBackupDialog by remember { mutableStateOf(false) }
+    var showP2pPairingSheet by remember { mutableStateOf(false) }
+    val p2pServerStatus by viewModel.p2pServerStatus.collectAsState()
+    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
     val uiPrefs = remember(context) { context.getSharedPreferences("zophop_ui_prefs", Context.MODE_PRIVATE) }
 
     LaunchedEffect(hasNotificationPermission) {
@@ -208,6 +214,30 @@ fun SettingsScreen(
                 )
             }
 
+            item {
+                P2pListenerSettingsCard(
+                    p2pEnabled = uiState.p2pServerEnabled,
+                    listenPort = uiState.p2pListenPort,
+                    networkMode = uiState.p2pNetworkMode,
+                    serverStatus = p2pServerStatus,
+                    onToggleEnabled = { viewModel.toggleP2pServerEnabled(it) },
+                    onApplyPort = { viewModel.updateP2pListenPort(it) },
+                    onSelectNetworkMode = { viewModel.updateP2pNetworkMode(it) },
+                    onRefreshEndpoints = { viewModel.refreshLocalP2pEndpoints() },
+                    onOpenPairing = { showP2pPairingSheet = true },
+                    onRotateDeviceCert = {
+                        coroutineScope.launch {
+                            val (rotated, notified) = viewModel.rotateLocalP2pIdentity()
+                            Toast.makeText(
+                                context,
+                                "Rotated TLS key (v${rotated.keyVersion}). Notified $notified peer(s).",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                )
+            }
+
             // System Permissions & Optimization Section
             item {
                 SettingsPermissionsSection(
@@ -289,6 +319,13 @@ fun SettingsScreen(
             backupService = viewModel.backupService,
             isBiometricLockEnabled = uiState.lockCredentialsWithBiometric,
             onDismiss = { showImportBackupDialog = false },
+        )
+    }
+
+    if (showP2pPairingSheet) {
+        P2pPairingBottomSheet(
+            viewModel = viewModel,
+            onDismiss = { showP2pPairingSheet = false },
         )
     }
 

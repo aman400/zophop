@@ -408,11 +408,18 @@ private fun CredentialTypeSelector(
             modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
         )
 
+        val selectableSpecs =
+            remember(credentialSpecs, selectedTypeId) {
+                credentialSpecs.filterNot {
+                    it.typeId.equals(CredentialType.P2P_IDENTITY, ignoreCase = true) &&
+                        !selectedTypeId.equals(CredentialType.P2P_IDENTITY, ignoreCase = true)
+                }
+            }
         ExposedDropdownMenu(
             expanded = expandedTypeMenu,
             onDismissRequest = { expandedTypeMenu = false },
         ) {
-            credentialSpecs.forEach { spec ->
+            selectableSpecs.forEach { spec ->
                 DropdownMenuItem(
                     text = { Text(spec.displayName) },
                     onClick = {

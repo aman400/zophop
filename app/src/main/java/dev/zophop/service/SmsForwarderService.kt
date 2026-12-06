@@ -15,13 +15,24 @@ import androidx.core.app.NotificationCompat
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.R
 import dev.zophop.network.ConnectivityMonitor
+import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
 class SmsForwarderService : Service() {
     @Inject
     lateinit var connectivityMonitor: ConnectivityMonitor
+
+    @Inject
+    lateinit var p2pServiceManager: P2pServiceManager
+
+    private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     override fun onCreate() {
         super.onCreate()
@@ -48,6 +59,9 @@ class SmsForwarderService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            serviceScope.launch {
+                p2pServiceManager.syncListenerState()
+            }
             START_STICKY
         } catch (e: IllegalStateException) {
             Log.w(TAG, "Unable to promote SmsForwarderService to foreground: ${e.message}")
@@ -58,6 +72,12 @@ class SmsForwarderService : Service() {
             stopSelf(startId)
             START_NOT_STICKY
         }
+    }
+
+    override fun onDestroy() {
+        p2pServiceManager.stopServer()
+        serviceScope.cancel()
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

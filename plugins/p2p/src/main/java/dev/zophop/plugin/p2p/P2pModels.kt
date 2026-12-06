@@ -1,0 +1,305 @@
+package dev.zophop.plugin.p2p
+
+import dev.zophop.domain.model.AppJson
+import kotlinx.serialization.Serializable
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
+object P2pConstants {
+    const val PROTOCOL_VERSION = 1
+    const val DEFAULT_PORT = 8443
+    const val MIN_PORT = 1024
+    const val MAX_PORT = 65535
+    const val MDNS_SERVICE_TYPE = "_zophop-p2p._tcp."
+    const val LOCAL_IDENTITY_CREDENTIAL_ID = "p2p-local-identity"
+    const val MODE_VPN_ONLY = "VPN_ONLY"
+    const val MODE_VPN_AND_LAN = "VPN_AND_LAN"
+    const val HEADER_PEER_ID = "X-ZopHop-Peer-Id"
+    const val HEADER_TIMESTAMP = "X-ZopHop-Timestamp"
+    const val HEADER_NONCE = "X-ZopHop-Nonce"
+    const val HEADER_KEY_VERSION = "X-ZopHop-Key-Version"
+    const val HEADER_SIGNATURE = "X-ZopHop-Signature"
+    const val PATH_HEALTH = "/p2p/v1/health"
+    const val PATH_MESSAGE = "/p2p/v1/message"
+    const val PATH_WS = "/p2p/v1/ws"
+    const val PATH_PAIR = "/p2p/v1/pair"
+    const val PATH_HELLO = "/p2p/v1/hello"
+    const val PATH_ROTATE_KEY = "/p2p/v1/rotate-key"
+    const val PATH_RECEIPT = "/p2p/v1/receipt"
+    const val PAIRING_URI_SCHEME = "zophop"
+    const val PAIRING_URI_HOST = "p2p"
+    const val PAIRING_URI_PATH = "/pair"
+    const val DIRECT_CHAT_TOPIC = "chat"
+}
+
+@Serializable
+data class P2pEnvelope(
+    val messageId: String,
+    val senderPeerId: String,
+    val targetPeerId: String = "",
+    val topic: String = "message",
+    val body: String = "",
+    val encryptedBody: String = "",
+    val isEncrypted: Boolean = false,
+    val timestamp: Long,
+    val nonce: String,
+    val keyVersion: Int = 1,
+    val signature: String = "",
+    val senderVpnEndpoint: String = "",
+    val senderLanEndpoint: String = "",
+    val senderDeviceName: String = "",
+)
+
+@Serializable
+data class P2pMessageAck(
+    val status: String = "ok",
+    val messageId: String,
+    val receiverPeerId: String,
+    val triggeredWorkflows: Int = 0,
+    val timestamp: Long = System.currentTimeMillis(),
+    val serverKeyVersion: Int = 1,
+)
+
+@Serializable
+data class P2pHealthResponse(
+    val status: String = "ok",
+    val peerId: String,
+    val deviceName: String,
+    val keyVersion: Int,
+    val networkMode: String,
+    val timestamp: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class P2pPairRequest(
+    val senderPeerId: String,
+    val senderDeviceName: String,
+    val senderPinSha256: String,
+    val senderVpnEndpoint: String = "",
+    val senderLanEndpoint: String = "",
+    val pairingToken: String = "",
+    val proposedSharedSecret: String = "",
+    val timestamp: Long,
+    val nonce: String,
+    val keyVersion: Int = 1,
+    val signature: String = "",
+)
+
+@Serializable
+data class P2pPairResponse(
+    val status: String = "paired",
+    val peerId: String,
+    val deviceName: String,
+    val pinSha256: String,
+    val vpnEndpoint: String = "",
+    val lanEndpoint: String = "",
+    val keyVersion: Int = 1,
+)
+
+@Serializable
+data class P2pHelloRequest(
+    val senderPeerId: String,
+    val senderDeviceName: String,
+    val senderVpnEndpoint: String = "",
+    val senderLanEndpoint: String = "",
+    val senderPinSha256: String = "",
+    val timestamp: Long,
+    val nonce: String,
+    val keyVersion: Int = 1,
+)
+
+@Serializable
+data class P2pHelloResponse(
+    val status: String = "updated",
+    val receiverPeerId: String,
+    val receiverDeviceName: String,
+    val receiverVpnEndpoint: String = "",
+    val receiverLanEndpoint: String = "",
+    val keyVersion: Int = 1,
+)
+
+@Serializable
+data class P2pRotateKeyRequest(
+    val senderPeerId: String,
+    val newSharedSecret: String = "",
+    val newPinSha256: String = "",
+    val newKeyVersion: Int,
+    val timestamp: Long,
+    val nonce: String,
+)
+
+@Serializable
+data class P2pRotateKeyResponse(
+    val status: String = "rotated",
+    val peerId: String,
+    val activeKeyVersion: Int,
+)
+
+@Serializable
+data class P2pReceiptRequest(
+    val senderPeerId: String,
+    val messageIds: List<String>,
+    val status: String = "READ",
+    val timestamp: Long,
+    val nonce: String,
+    val keyVersion: Int = 1,
+)
+
+@Serializable
+data class P2pReceiptResponse(
+    val status: String = "ok",
+    val updatedCount: Int = 0,
+)
+
+@Serializable
+data class P2pInboundMessage(
+    val messageId: String,
+    val peerId: String,
+    val peerName: String,
+    val peerIp: String,
+    val vpnInterface: String,
+    val topic: String,
+    val body: String,
+    val timestamp: Long,
+    val keyVersion: Int,
+    val credentialId: String,
+    val viaWebSocket: Boolean = false,
+)
+
+@Serializable
+data class P2pPairingPayload(
+    val version: Int = P2pConstants.PROTOCOL_VERSION,
+    val peerId: String,
+    val deviceName: String,
+    val pinSha256: String,
+    val vpnEndpoint: String = "",
+    val lanEndpoint: String = "",
+    val port: Int = P2pConstants.DEFAULT_PORT,
+    val sharedSecret: String = "",
+    val pairingToken: String = "",
+    val keyVersion: Int = 1,
+    val generatedAtMs: Long = System.currentTimeMillis(),
+) {
+    fun toQrUri(): String {
+        val params =
+            listOf(
+                "v" to version.toString(),
+                "peerId" to peerId,
+                "name" to deviceName,
+                "pin" to pinSha256,
+                "vpn" to vpnEndpoint,
+                "lan" to lanEndpoint,
+                "port" to port.toString(),
+                "secret" to sharedSecret,
+                "token" to pairingToken,
+                "kv" to keyVersion.toString(),
+                "ts" to generatedAtMs.toString(),
+            ).filter { it.second.isNotBlank() }
+                .joinToString("&") { (k, v) -> "${urlEncode(k)}=${urlEncode(v)}" }
+        return "${P2pConstants.PAIRING_URI_SCHEME}://${P2pConstants.PAIRING_URI_HOST}${P2pConstants.PAIRING_URI_PATH}?$params"
+    }
+
+    companion object {
+        fun parse(rawInput: String): P2pPairingPayload? {
+            val trimmed = rawInput.trim()
+            if (trimmed.isBlank()) return null
+            return if (trimmed.startsWith("{")) {
+                runCatching { AppJson.decodeFromString<P2pPairingPayload>(trimmed) }.getOrNull()
+                    ?.takeIf { it.peerId.isNotBlank() && it.pinSha256.isNotBlank() }
+            } else {
+                parseUri(trimmed)
+            }
+        }
+
+        private fun parseUri(uriString: String): P2pPairingPayload? {
+            val uri = runCatching { URI.create(uriString) }.getOrNull()
+            val validScheme = uri?.scheme.equals(P2pConstants.PAIRING_URI_SCHEME, ignoreCase = true)
+            val validHost = uri?.host.equals(P2pConstants.PAIRING_URI_HOST, ignoreCase = true)
+            val query = if (uri != null && validScheme && validHost) parseQueryParams(uri.rawQuery.orEmpty()) else emptyMap()
+            val peerId = query["peerId"].orEmpty().trim()
+            val pin = query["pin"].orEmpty().trim()
+            return if (peerId.isNotBlank() && pin.isNotBlank()) {
+                P2pPairingPayload(
+                    version = query["v"]?.toIntOrNull() ?: P2pConstants.PROTOCOL_VERSION,
+                    peerId = peerId,
+                    deviceName = query["name"].orEmpty().ifBlank { "ZopHop Peer" },
+                    pinSha256 = pin,
+                    vpnEndpoint = query["vpn"].orEmpty().trim(),
+                    lanEndpoint = query["lan"].orEmpty().trim(),
+                    port = query["port"]?.toIntOrNull()?.coerceIn(P2pConstants.MIN_PORT, P2pConstants.MAX_PORT)
+                        ?: P2pConstants.DEFAULT_PORT,
+                    sharedSecret = query["secret"].orEmpty().trim(),
+                    pairingToken = query["token"].orEmpty().trim(),
+                    keyVersion = query["kv"]?.toIntOrNull() ?: 1,
+                    generatedAtMs = query["ts"]?.toLongOrNull() ?: 0L,
+                )
+            } else {
+                null
+            }
+        }
+
+        private fun parseQueryParams(rawQuery: String): Map<String, String> {
+            if (rawQuery.isBlank()) return emptyMap()
+            return rawQuery
+                .split("&")
+                .mapNotNull { pair ->
+                    val idx = pair.indexOf('=')
+                    if (idx <= 0) {
+                        null
+                    } else {
+                        urlDecode(pair.substring(0, idx)) to urlDecode(pair.substring(idx + 1))
+                    }
+                }.toMap()
+        }
+
+        private fun urlEncode(value: String): String =
+            URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+
+        private fun urlDecode(value: String): String =
+            runCatching { URLDecoder.decode(value, StandardCharsets.UTF_8.name()) }.getOrDefault(value)
+    }
+}
+
+data class DiscoveredMdnsPeer(
+    val serviceName: String,
+    val peerId: String,
+    val deviceName: String,
+    val host: String,
+    val port: Int,
+    val pinSha256: String,
+    val vpnEndpoint: String,
+    val lanEndpoint: String,
+    val keyVersion: Int = 1,
+)
+
+data class P2pIdentity(
+    val credentialId: String = P2pConstants.LOCAL_IDENTITY_CREDENTIAL_ID,
+    val peerId: String,
+    val deviceName: String,
+    val listenPort: Int,
+    val networkMode: String,
+    val certPem: String,
+    val privateKey: String,
+    val pinSha256: String,
+    val previousCertPem: String = "",
+    val previousPrivateKey: String = "",
+    val previousPinSha256: String = "",
+    val keyVersion: Int = 1,
+)
+
+data class P2pPeerConfig(
+    val credentialId: String = "",
+    val name: String = "",
+    val peerId: String = "",
+    val deviceName: String = "",
+    val primaryEndpoint: String = "",
+    val fallbackEndpoint: String = "",
+    val pinSha256: String = "",
+    val previousPinSha256: String = "",
+    val sharedSecret: String = "",
+    val previousSharedSecret: String = "",
+    val keyVersion: Int = 1,
+    val lastSeenAt: Long = 0L,
+)

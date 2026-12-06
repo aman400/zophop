@@ -93,6 +93,7 @@ android {
                 "/META-INF/DEPENDENCIES",
                 "/META-INF/LICENSE*",
                 "/META-INF/NOTICE*",
+                "/META-INF/versions/9/OSGI-INF/MANIFEST.MF",
             )
         }
     }
@@ -139,6 +140,7 @@ dependencies {
     implementation(project(":plugins:ntfy"))
     implementation(project(":plugins:gotify"))
     implementation(project(":plugins:notification"))
+    implementation(project(":plugins:p2p"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.fragment.ktx)
@@ -162,6 +164,11 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.zxing.core)
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)

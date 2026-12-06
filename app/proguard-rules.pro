@@ -104,3 +104,16 @@
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
 -dontwarn org.checkerframework.**
+
+# ------------------------------------------------------------------------------
+# P2P Plugin (Ktor CIO / WebSockets, BouncyCastle, ZXing, CameraX)
+# ------------------------------------------------------------------------------
+-keep class dev.zophop.plugin.p2p.** { *; }
+-dontwarn io.ktor.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.slf4j.**
+-dontwarn java.lang.instrument.**
+-dontwarn java.management.**
+-dontwarn javax.naming.**
+-dontwarn com.google.zxing.**
+-dontwarn androidx.camera.**

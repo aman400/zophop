@@ -178,7 +178,56 @@ private fun queryTableColumns(
     return existingColumns
 }
 
-val ALL_MIGRATIONS = arrayOf(MIGRATION_4_5, MIGRATION_5_6)
+val MIGRATION_6_7 =
+    object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `chat_messages` (
+                    `id` TEXT NOT NULL,
+                    `chatId` TEXT NOT NULL,
+                    `chatTitle` TEXT NOT NULL,
+                    `sender` TEXT NOT NULL,
+                    `body` TEXT NOT NULL,
+                    `topic` TEXT NOT NULL,
+                    `workflowId` TEXT NOT NULL,
+                    `workflowName` TEXT NOT NULL,
+                    `executionId` TEXT NOT NULL,
+                    `nodeId` TEXT NOT NULL,
+                    `sourceType` TEXT NOT NULL,
+                    `direction` TEXT NOT NULL,
+                    `isRead` INTEGER NOT NULL,
+                    `timestamp` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_chat_messages_chatId_timestamp` ON `chat_messages` (`chatId`, `timestamp`)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_chat_messages_timestamp` ON `chat_messages` (`timestamp`)",
+            )
+        }
+    }
+
+val MIGRATION_7_8 =
+    object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            val cols = queryTableColumns(db, "chat_messages")
+            if ("targetPeerId" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `targetPeerId` TEXT NOT NULL DEFAULT ''")
+            }
+            if ("deliveryStatus" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `deliveryStatus` TEXT NOT NULL DEFAULT 'DELIVERED'")
+            }
+            if ("errorMessage" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `errorMessage` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+    }
+
+val ALL_MIGRATIONS = arrayOf(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
 
 @Database(
     entities = [
@@ -187,8 +236,9 @@ val ALL_MIGRATIONS = arrayOf(MIGRATION_4_5, MIGRATION_5_6)
         WorkflowExecutionLogEntity::class,
         CredentialEntity::class,
         PreconditionEntity::class,
+        ChatMessageEntity::class,
     ],
-    version = 6,
+    version = 8,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -199,6 +249,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun credentialDao(): CredentialDao
 
     abstract fun preconditionDao(): PreconditionDao
+
+    abstract fun chatDao(): ChatDao
 
     companion object {
         @Volatile

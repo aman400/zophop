@@ -1,5 +1,6 @@
 package dev.zophop.core.ui
 
+import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -51,6 +52,32 @@ class ThemeTest {
                 "Expected distinct light/dark background for ${palette.name}",
                 palette.lightColorScheme.background,
                 palette.darkColorScheme.background,
+            )
+        }
+    }
+
+    @Test
+    fun allCuratedPalettes_overrideSurfaceContainerAndOutlineTokens() {
+        val m3DefaultLightContainer = Color(0xFFF3EDF7)
+        val m3DefaultLightOutlineVariant = Color(0xFFCAC4D0)
+        val m3DefaultDarkContainer = Color(0xFF211F26)
+
+        val curated = AppThemePalette.availablePalettes(supportsDynamicColor = false)
+        curated.forEach { palette ->
+            assertNotEquals(
+                "Expected custom light surfaceContainer for ${palette.name}",
+                m3DefaultLightContainer,
+                palette.lightColorScheme.surfaceContainer,
+            )
+            assertNotEquals(
+                "Expected custom light outlineVariant for ${palette.name}",
+                m3DefaultLightOutlineVariant,
+                palette.lightColorScheme.outlineVariant,
+            )
+            assertNotEquals(
+                "Expected custom dark surfaceContainer for ${palette.name}",
+                m3DefaultDarkContainer,
+                palette.darkColorScheme.surfaceContainer,
             )
         }
     }
