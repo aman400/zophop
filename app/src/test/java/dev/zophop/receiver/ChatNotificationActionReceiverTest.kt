@@ -2,12 +2,17 @@ package dev.zophop.receiver
 
 import android.Manifest
 import android.app.Application
+import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.UserHandle
+import android.service.notification.StatusBarNotification
+import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -21,6 +26,7 @@ import dev.zophop.data.ChatRepository
 import dev.zophop.data.CredentialRepository
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.domain.engine.executors.ChatNotifyMode
+import dev.zophop.domain.engine.executors.ExternalNotificationReplyRegistry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -60,6 +66,7 @@ class ChatNotificationActionReceiverTest {
         notificationManager =
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.cancelAll()
+        ExternalNotificationReplyRegistry.clear()
         receiver = ChatNotificationActionReceiver()
         runBlocking {
             chatRepository.clearAllChats()
@@ -72,6 +79,7 @@ class ChatNotificationActionReceiverTest {
     @After
     fun tearDown() {
         notificationManager.cancelAll()
+        ExternalNotificationReplyRegistry.clear()
         runBlocking {
             chatRepository.clearAllChats()
             credentialRepository.getAllCredentialsFlow().first().forEach {
@@ -264,4 +272,167 @@ class ChatNotificationActionReceiverTest {
             }
             assertEquals(0, unread)
         }
+
+    @Test
+    fun onReceive_replyAction_withExternalNotificationTarget_dispatchesRemoteInputAndStoresOutgoing() =
+        runBlocking {
+            Shadows.shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+
+            val externalReplyPendingIntent =
+                PendingIntent.getBroadcast(
+                    context,
+                    777,
+                    Intent("dev.zophop.TEST_EXTERNAL_REPLY").setPackage(context.packageName),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                )
+            val extRemoteInput = android.app.RemoteInput.Builder("wa_reply_key").setLabel("Reply").build()
+            val extAction =
+                Notification.Action
+                    .Builder(null, "Reply", externalReplyPendingIntent)
+                    .addRemoteInput(extRemoteInput)
+                    .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+                    .build()
+            val extNotification =
+                Notification
+                    .Builder(context, ChatNotificationHelper.CHANNEL_ID_HIGH)
+                    .setSmallIcon(dev.zophop.core.engine.R.drawable.ic_notification)
+                    .setContentTitle("Alice")
+                    .setContentText("Dinner tonight?")
+                    .addAction(extAction)
+                    .build()
+
+            @Suppress("DEPRECATION")
+            val sbn =
+                StatusBarNotification(
+                    "com.whatsapp",
+                    "com.whatsapp",
+                    42,
+                    null,
+                    1001,
+                    0,
+                    0,
+                    extNotification,
+                    UserHandle.getUserHandleForUid(1001),
+                    1000L,
+                )
+            val registeredTarget = ExternalNotificationReplyRegistry.registerFromNotification(sbn)
+            assertTrue(registeredTarget != null)
+
+            val incoming =
+                ChatMessageEntity(
+                    id = "ext_notif_in_1",
+                    chatId = "alice",
+                    chatTitle = "Alice",
+                    sender = "Alice",
+                    body = "Dinner tonight?",
+                    topic = "com.whatsapp",
+                    sourceType = "NOTIFICATION",
+                    direction = ChatDirection.INCOMING,
+                    isRead = false,
+                    timestamp = 40_000L,
+                )
+            chatRepository.saveMessage(incoming)
+            ChatNotificationHelper.postChatNotification(
+                context = context,
+                mode = ChatNotifyMode.HIGH,
+                chatId = "alice",
+                displayTitle = "Alice",
+                latestMessage = incoming,
+                unreadMessages = listOf(incoming),
+            )
+
+            val shadowNm = Shadows.shadowOf(notificationManager)
+            val notifId = ChatNotificationHelper.notificationIdForChat("alice")
+            val posted = shadowNm.getNotification(notifId)
+            assertEquals(ChatNotificationHelper.shortcutIdForChat("alice"), posted.shortcutId)
+            assertTrue(posted.bubbleMetadata != null)
+            assertEquals("Reply", posted.actions[0].title.toString())
+            assertEquals(NotificationCompat.Action.SEMANTIC_ACTION_REPLY, posted.actions[0].semanticAction)
+
+            val replyIntent =
+                Intent(ChatNotificationHelper.ACTION_REPLY_CHAT).apply {
+                    putExtra(ChatNotificationHelper.EXTRA_CHAT_ID, "alice")
+                    putExtra(ChatNotificationHelper.EXTRA_CHAT_TITLE, "Alice")
+                    putExtra(ChatNotificationHelper.EXTRA_EXTERNAL_REPLY_KEY, registeredTarget?.key.orEmpty())
+                    putExtra(ChatNotificationHelper.EXTRA_CHAT_NOTIFICATION_ID, notifId)
+                }
+            val remoteInput = RemoteInput.Builder(ChatNotificationHelper.EXTRA_REPLY_TEXT_KEY).build()
+            val resultsBundle =
+                Bundle().apply {
+                    putCharSequence(ChatNotificationHelper.EXTRA_REPLY_TEXT_KEY, "Yes, at 8!")
+                }
+            RemoteInput.addResultsToIntent(arrayOf(remoteInput), replyIntent, resultsBundle)
+
+            receiver.onReceive(context, replyIntent)
+
+            var messages = chatRepository.getMessagesForChatFlow("alice").first()
+            var attempts = 0
+            while (messages.none { it.direction == ChatDirection.OUTGOING } && attempts < 40) {
+                delay(50.milliseconds)
+                messages = chatRepository.getMessagesForChatFlow("alice").first()
+                attempts++
+            }
+            val outgoing = messages.firstOrNull { it.direction == ChatDirection.OUTGOING }
+            assertEquals("Yes, at 8!", outgoing?.body)
+            assertEquals("NOTIFICATION", outgoing?.sourceType)
+            assertEquals("com.whatsapp", outgoing?.topic)
+            assertEquals(ChatDeliveryStatus.SENT, outgoing?.deliveryStatus)
+            assertEquals(0, chatRepository.getUnreadCountFlow().first())
+
+            val shadowApp = Shadows.shadowOf(context as Application)
+            val externalIntent =
+                shadowApp.broadcastIntents.lastOrNull { it.action == "dev.zophop.TEST_EXTERNAL_REPLY" }
+            assertTrue(externalIntent != null)
+            val sentResults = android.app.RemoteInput.getResultsFromIntent(externalIntent)
+            assertEquals("Yes, at 8!", sentResults?.getCharSequence("wa_reply_key")?.toString())
+        }
+
+    @Test
+    fun cancelChatNotifications_preserveActiveBubbles_suppressesBadgeWithoutCancellingBubble() {
+        Shadows.shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val msg =
+            ChatMessageEntity(
+                id = "bubble_msg_1",
+                chatId = "pixel 9",
+                chatTitle = "Pixel 9",
+                sender = "Pixel 9",
+                body = "Active bubble",
+                isRead = false,
+                timestamp = 50_000L,
+                targetPeerId = "peer-p9",
+            )
+        ChatNotificationHelper.postChatNotification(
+            context = context,
+            mode = ChatNotifyMode.HIGH,
+            chatId = "pixel 9",
+            displayTitle = "Pixel 9",
+            latestMessage = msg,
+            unreadMessages = listOf(msg),
+        )
+        val notifId = ChatNotificationHelper.notificationIdForChat("pixel 9")
+        val shadowNm = Shadows.shadowOf(notificationManager)
+        val posted = shadowNm.getNotification(notifId)
+        posted.flags = posted.flags or Notification.FLAG_BUBBLE
+        notificationManager.notify(notifId, posted)
+
+        ChatNotificationHelper.cancelChatNotifications(
+            context = context,
+            identifiers = listOf("pixel 9"),
+            preserveActiveBubbles = true,
+        )
+
+        val updated = shadowNm.getNotification(notifId)
+        assertTrue("Active FLAG_BUBBLE notification must not be cancelled on open", updated != null)
+        assertTrue(
+            "Opening a bubbled chat should suppress its badge notification",
+            updated.bubbleMetadata?.isNotificationSuppressed == true,
+        )
+
+        ChatNotificationHelper.cancelChatNotifications(
+            context = context,
+            identifiers = listOf("pixel 9"),
+            preserveActiveBubbles = false,
+        )
+        assertTrue(shadowNm.allNotifications.isEmpty())
+    }
 }

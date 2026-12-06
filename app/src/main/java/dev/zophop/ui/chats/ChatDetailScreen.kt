@@ -202,6 +202,7 @@ fun ChatDetailScreen(
     onSendMessage: ((String) -> Unit)? = null,
     onRetryMessage: (String) -> Unit = {},
     linkPreviewFetcher: (suspend (String) -> ChatLinkPreview?)? = null,
+    isBubbleMode: Boolean = false,
     onBack: () -> Unit,
     onMarkAsRead: () -> Unit,
     onDeleteMessage: (String) -> Unit,
@@ -250,22 +251,34 @@ fun ChatDetailScreen(
             buildChatAliases(chatId, chatTitle, connectedDevice, extraAliases, messages)
         }
 
-    BackHandler(enabled = true) {
-        when {
-            activeEntityForAction != null -> activeEntityForAction = null
-            infoMessage != null -> infoMessage = null
-            textSelectionMessage != null -> textSelectionMessageId = null
-            selectedMessages.isNotEmpty() -> selectedMessageIds = emptySet()
-            isSearchInChatActive -> {
-                isSearchInChatActive = false
-                inChatSearchQuery = ""
-            }
-            else -> onBack()
-        }
+    ChatDetailBackHandler(
+        isBubbleMode = isBubbleMode,
+        hasActiveEntity = activeEntityForAction != null,
+        hasInfoMessage = infoMessage != null,
+        hasTextSelection = textSelectionMessage != null,
+        hasSelectedMessages = selectedMessages.isNotEmpty(),
+        isSearchActive = isSearchInChatActive,
+        onClearActiveEntity = { activeEntityForAction = null },
+        onClearInfoMessage = { infoMessage = null },
+        onClearTextSelection = { textSelectionMessageId = null },
+        onClearSelectedMessages = { selectedMessageIds = emptySet() },
+        onCloseSearch = {
+            isSearchInChatActive = false
+            inChatSearchQuery = ""
+        },
+        onBack = onBack,
+    )
+
+    LaunchedEffect(chatId, chatTitle) {
+        ChatNotificationHelper.publishConversationShortcut(context, chatId, chatTitle)
     }
 
     LaunchedEffect(chatAliases) {
-        ChatNotificationHelper.cancelChatNotifications(context, chatAliases)
+        ChatNotificationHelper.cancelChatNotifications(
+            context = context,
+            identifiers = chatAliases,
+            preserveActiveBubbles = true,
+        )
     }
 
     ChatNotificationSuppressorEffect(
@@ -276,7 +289,11 @@ fun ChatDetailScreen(
     )
 
     LaunchedEffect(chatId, messages.size, targetMessageId) {
-        ChatNotificationHelper.cancelChatNotifications(context, chatAliases)
+        ChatNotificationHelper.cancelChatNotifications(
+            context = context,
+            identifiers = chatAliases,
+            preserveActiveBubbles = true,
+        )
         if (messages.any { !it.isRead }) {
             onMarkAsRead()
         }
@@ -387,7 +404,7 @@ fun ChatDetailScreen(
                 )
             },
             bottomBar = {
-                if (connectedDevice != null && onSendMessage != null) {
+                if (onSendMessage != null) {
                     WhatsAppReplyComposerBar(
                         palette = palette,
                         draftMessage = draftMessage,
@@ -457,6 +474,40 @@ fun ChatDetailScreen(
             onBack()
         },
     )
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun ChatDetailBackHandler(
+    isBubbleMode: Boolean,
+    hasActiveEntity: Boolean,
+    hasInfoMessage: Boolean,
+    hasTextSelection: Boolean,
+    hasSelectedMessages: Boolean,
+    isSearchActive: Boolean,
+    onClearActiveEntity: () -> Unit,
+    onClearInfoMessage: () -> Unit,
+    onClearTextSelection: () -> Unit,
+    onClearSelectedMessages: () -> Unit,
+    onCloseSearch: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val hasUiBackState =
+        hasActiveEntity ||
+            hasInfoMessage ||
+            hasTextSelection ||
+            hasSelectedMessages ||
+            isSearchActive
+    BackHandler(enabled = !isBubbleMode || hasUiBackState) {
+        when {
+            hasActiveEntity -> onClearActiveEntity()
+            hasInfoMessage -> onClearInfoMessage()
+            hasTextSelection -> onClearTextSelection()
+            hasSelectedMessages -> onClearSelectedMessages()
+            isSearchActive -> onCloseSearch()
+            else -> onBack()
+        }
+    }
 }
 
 @Composable
@@ -634,7 +685,11 @@ private fun ChatNotificationSuppressorEffect(
     LaunchedEffect(lifecycleOwner, chatAliases, peerId) {
         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             ChatNotificationHelper.setActiveOpenChat(chatAliases, peerId)
-            ChatNotificationHelper.cancelChatNotifications(context, chatAliases)
+            ChatNotificationHelper.cancelChatNotifications(
+                context = context,
+                identifiers = chatAliases,
+                preserveActiveBubbles = true,
+            )
         }
     }
 
@@ -661,8 +716,9 @@ private fun ChatNotificationSuppressorEffect(
                         resultCode = Activity.RESULT_CANCELED
                         abortBroadcast()
                         ChatNotificationHelper.cancelChatNotifications(
-                            ctx ?: context,
-                            currentAliases + incomingChatId,
+                            context = ctx ?: context,
+                            identifiers = currentAliases + incomingChatId,
+                            preserveActiveBubbles = true,
                         )
                         currentOnMarkAsRead()
                     }
@@ -685,7 +741,11 @@ private fun ChatNotificationSuppressorEffect(
                 isRegistered = true
             }
             ChatNotificationHelper.setActiveOpenChat(currentAliases, currentPeerId)
-            ChatNotificationHelper.cancelChatNotifications(context, currentAliases)
+            ChatNotificationHelper.cancelChatNotifications(
+                context = context,
+                identifiers = currentAliases,
+                preserveActiveBubbles = true,
+            )
         }
         val unregisterSuppressor = {
             ChatNotificationHelper.clearActiveOpenChat()
@@ -699,7 +759,11 @@ private fun ChatNotificationSuppressorEffect(
             registerSuppressor()
         } else if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             ChatNotificationHelper.setActiveOpenChat(currentAliases, currentPeerId)
-            ChatNotificationHelper.cancelChatNotifications(context, currentAliases)
+            ChatNotificationHelper.cancelChatNotifications(
+                context = context,
+                identifiers = currentAliases,
+                preserveActiveBubbles = true,
+            )
         }
 
         val observer =
@@ -707,7 +771,11 @@ private fun ChatNotificationSuppressorEffect(
                 when (event) {
                     Lifecycle.Event.ON_START -> {
                         ChatNotificationHelper.setActiveOpenChat(currentAliases, currentPeerId)
-                        ChatNotificationHelper.cancelChatNotifications(context, currentAliases)
+                        ChatNotificationHelper.cancelChatNotifications(
+                            context = context,
+                            identifiers = currentAliases,
+                            preserveActiveBubbles = true,
+                        )
                     }
                     Lifecycle.Event.ON_RESUME -> registerSuppressor()
                     Lifecycle.Event.ON_PAUSE -> unregisterSuppressor()

@@ -45,6 +45,7 @@ import dev.zophop.domain.engine.PreconditionResult
 import dev.zophop.domain.engine.WorkflowEngine
 import dev.zophop.domain.engine.WorkflowExecutionResult
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
+import dev.zophop.domain.engine.executors.ExternalNotificationReplyRegistry
 import dev.zophop.domain.engine.markStepsAsCancelled
 import dev.zophop.domain.engine.plugin.ExternalPluginRegistry
 import dev.zophop.domain.engine.toJsonString
@@ -389,8 +390,9 @@ class MainViewModel @Inject constructor(
     ) {
         if (chatId.isBlank()) return
         ChatNotificationHelper.cancelChatNotifications(
-            getApplication(),
-            collectChatNotificationAliases(chatId, chatTitle),
+            context = getApplication(),
+            identifiers = collectChatNotificationAliases(chatId, chatTitle),
+            preserveActiveBubbles = true,
         )
         _selectedChatToOpen.value = chatId to chatTitle.ifBlank { chatId }
     }
@@ -505,10 +507,70 @@ class MainViewModel @Inject constructor(
             chatRepository.searchMessages(query)
         }
 
+    val externalReplyTargetsVersion: StateFlow<Long> = ExternalNotificationReplyRegistry.changes
+
+    fun hasExternalReplyTarget(
+        chatId: String,
+        chatTitle: String,
+        messages: List<ChatMessageEntity>,
+        explicitKey: String = "",
+    ): Boolean =
+        ExternalNotificationReplyRegistry.findTarget(
+            explicitKey = explicitKey,
+            chatId = chatId,
+            chatTitle = chatTitle,
+            messages = messages,
+        ) != null
+
+    fun sendExternalNotificationReply(
+        chatId: String,
+        chatTitle: String,
+        messages: List<ChatMessageEntity>,
+        body: String,
+        explicitKey: String = "",
+    ) {
+        val trimmed = body.trim()
+        if (trimmed.isBlank()) return
+        val target =
+            ExternalNotificationReplyRegistry.findTarget(
+                explicitKey = explicitKey,
+                chatId = chatId,
+                chatTitle = chatTitle,
+                messages = messages,
+            ) ?: return
+        val appContext = getApplication<Application>()
+        val result = ExternalNotificationReplyRegistry.sendReply(appContext, target.key, trimmed)
+        val resolvedTitle = chatTitle.ifBlank { target.conversationTitle.ifBlank { chatId } }
+        val message =
+            ChatMessageEntity(
+                id = java.util.UUID.randomUUID().toString(),
+                chatId = chatId,
+                chatTitle = resolvedTitle,
+                sender = "You",
+                body = trimmed,
+                topic = target.packageName,
+                sourceType = "NOTIFICATION",
+                direction = ChatDirection.OUTGOING,
+                isRead = true,
+                timestamp = System.currentTimeMillis(),
+                deliveryStatus =
+                    if (result.isSuccess) ChatDeliveryStatus.SENT else ChatDeliveryStatus.FAILED,
+                errorMessage = result.exceptionOrNull()?.message.orEmpty(),
+            )
+        ChatNotificationHelper.publishConversationShortcut(appContext, chatId, resolvedTitle)
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatRepository.saveMessageIfAbsent(message)
+                chatRepository.markChatAsRead(chatId)
+            }
+        }
+    }
+
     fun markChatAsRead(chatId: String) {
         ChatNotificationHelper.cancelChatNotifications(
-            getApplication(),
-            collectChatNotificationAliases(chatId),
+            context = getApplication(),
+            identifiers = collectChatNotificationAliases(chatId),
+            preserveActiveBubbles = true,
         )
         persistentMutationScope.launch {
             withContext(NonCancellable) {
@@ -539,6 +601,7 @@ class MainViewModel @Inject constructor(
             getApplication(),
             collectChatNotificationAliases(chatId),
         )
+        ChatNotificationHelper.removeConversationShortcut(getApplication(), chatId)
         persistentMutationScope.launch {
             withContext(NonCancellable) {
                 chatRepository.deleteChatThread(chatId)
@@ -632,6 +695,7 @@ class MainViewModel @Inject constructor(
                 targetPeerId = peer.peerId,
                 deliveryStatus = ChatDeliveryStatus.PENDING,
             )
+        ChatNotificationHelper.publishConversationShortcut(getApplication(), chatId, chatTitle)
         persistentMutationScope.launch {
             withContext(NonCancellable) {
                 p2pServiceManager.enqueueAndSyncOutgoingMessage(message)

@@ -803,48 +803,66 @@ class P2pServiceManager
             chatTitle: String,
             peerId: String,
             body: String,
-        ) {
+        ): ChatMessageEntity? {
             val trimmed = body.trim()
-            if (trimmed.isBlank()) return
+            if (trimmed.isBlank()) return null
             sendReadReceiptsForChat(chatId)
-            val resolvedPeer =
-                peerId
-                    .takeIf { it.isNotBlank() }
-                    ?.let { P2pIdentityStore.findPeerByPeerId(credentialRepository, it) }
-                    ?: run {
-                        val normalizedChat = ChatNotificationHelper.normalizeChatKey(chatId)
-                        val normalizedTitle = ChatNotificationHelper.normalizeChatKey(chatTitle)
-                        P2pIdentityStore.getAllPeers(credentialRepository).firstOrNull { peer ->
-                            val keys =
-                                listOf(peer.name, peer.deviceName, peer.peerId)
-                                    .filter { it.isNotBlank() }
-                                    .map(ChatNotificationHelper::normalizeChatKey)
-                            normalizedChat in keys || (normalizedTitle.isNotBlank() && normalizedTitle in keys)
+            val resolvedPeer = resolvePeerForNotificationReply(chatId, chatTitle, peerId)
+            val resolvedPeerId = resolvedPeer?.peerId ?: peerId
+            val message =
+                if (resolvedPeerId.isBlank()) {
+                    null
+                } else {
+                    val resolvedTitle =
+                        chatTitle.ifBlank {
+                            resolvedPeer?.name?.ifBlank { resolvedPeer.deviceName } ?: chatId
+                        }
+                    ChatMessageEntity(
+                        id = java.util.UUID.randomUUID().toString(),
+                        chatId = chatId,
+                        chatTitle = resolvedTitle,
+                        sender = "You",
+                        body = trimmed,
+                        topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                        sourceType = "P2P",
+                        direction = ChatDirection.OUTGOING,
+                        isRead = true,
+                        timestamp = System.currentTimeMillis(),
+                        targetPeerId = resolvedPeerId,
+                        deliveryStatus = ChatDeliveryStatus.PENDING,
+                    ).also { entity ->
+                        val repo = chatRepository
+                        if (repo != null && repo.saveMessageIfAbsent(entity)) {
+                            ChatNotificationHelper.publishConversationShortcut(appContext, chatId, resolvedTitle)
+                            val delivered = syncOutgoingMessageById(entity.id)
+                            if (!delivered) {
+                                ChatSyncWorker.schedule(appContext)
+                            }
                         }
                     }
-            val resolvedPeerId = resolvedPeer?.peerId ?: peerId
-            if (resolvedPeerId.isBlank()) return
-            val resolvedTitle =
-                chatTitle.ifBlank {
-                    resolvedPeer?.name?.ifBlank { resolvedPeer.deviceName } ?: chatId
                 }
-            val message =
-                ChatMessageEntity(
-                    id = java.util.UUID.randomUUID().toString(),
-                    chatId = chatId,
-                    chatTitle = resolvedTitle,
-                    sender = "You",
-                    body = trimmed,
-                    topic = P2pConstants.DIRECT_CHAT_TOPIC,
-                    sourceType = "P2P",
-                    direction = ChatDirection.OUTGOING,
-                    isRead = true,
-                    timestamp = System.currentTimeMillis(),
-                    targetPeerId = resolvedPeerId,
-                    deliveryStatus = ChatDeliveryStatus.PENDING,
-                )
-            enqueueAndSyncOutgoingMessage(message)
+            return message
         }
+
+        private suspend fun resolvePeerForNotificationReply(
+            chatId: String,
+            chatTitle: String,
+            peerId: String,
+        ): P2pPeerConfig? =
+            peerId
+                .takeIf { it.isNotBlank() }
+                ?.let { P2pIdentityStore.findPeerByPeerId(credentialRepository, it) }
+                ?: run {
+                    val normalizedChat = ChatNotificationHelper.normalizeChatKey(chatId)
+                    val normalizedTitle = ChatNotificationHelper.normalizeChatKey(chatTitle)
+                    P2pIdentityStore.getAllPeers(credentialRepository).firstOrNull { peer ->
+                        val keys =
+                            listOf(peer.name, peer.deviceName, peer.peerId)
+                                .filter { it.isNotBlank() }
+                                .map(ChatNotificationHelper::normalizeChatKey)
+                        normalizedChat in keys || (normalizedTitle.isNotBlank() && normalizedTitle in keys)
+                    }
+                }
 
         fun createPingClient(peer: P2pPeerConfig): okhttp3.OkHttpClient = p2pClient.createPingClient(peer)
 

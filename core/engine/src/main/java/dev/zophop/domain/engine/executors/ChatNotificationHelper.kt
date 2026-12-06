@@ -21,10 +21,14 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.CalendarContract
 import android.provider.ContactsContract
+import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
+import androidx.core.content.LocusIdCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.IconCompat
 import androidx.core.net.toUri
@@ -91,20 +95,28 @@ object ChatNotificationHelper {
     const val EXTRA_CHAT_NOTIFICATION_ID = "chat_notification_id"
     const val EXTRA_REPLY_TEXT_KEY = "key_text_reply"
     const val EXTRA_OTP_CODE = "otp_code"
+    const val EXTRA_EXTERNAL_REPLY_KEY = "external_reply_key"
 
     private const val NOTIFICATION_GROUP_KEY = "zophop_chat_messages_group"
     private const val NOTIFICATION_ID_MASK = 0x7FFFFFFF
     private const val MIN_CHAT_NOTIFICATION_ID = 10_000
     private const val MAX_STACKED_MESSAGES = 10
     private const val AVATAR_SIZE_PX = 96
+    private const val ADAPTIVE_AVATAR_SIZE_PX = 108
     private const val AVATAR_TEXT_SIZE_RATIO = 0.42f
+    private const val ADAPTIVE_AVATAR_TEXT_RATIO = 0.30f
+    private const val BUBBLE_DESIRED_HEIGHT_DP = 600
     private const val ACTION_REQUEST_CODE_CONTEXTUAL_OFFSET = 3
+    private const val ACTION_REQUEST_CODE_BUBBLE_OFFSET = 4
+    private const val MAX_SHORTCUT_SLUG_LENGTH = 24
+    private const val SHORTCUT_PREFIX = "zophop_chat_"
     private const val DEFAULT_CALENDAR_EVENT_DURATION_MS = 3_600_000L
     private const val PREFS_FILE_NAME = "zophop_encrypted_prefs"
     private const val KEY_ENABLE_SMART_CHAT_ACTIONS = "enable_smart_chat_actions"
     private const val WHATSAPP_ACCENT_COLOR = 0xFF00A884.toInt()
     private val VIBRATION_PATTERN = longArrayOf(0L, 180L, 80L, 180L)
     private val WHITESPACE_REGEX = Regex("\\s+")
+    private val SHORTCUT_SANITIZE_REGEX = Regex("[^a-z0-9_-]")
     private val activeChatLock = Any()
     private var activeChatAliases: Set<String> = emptySet()
     private var activeChatPeerId: String = ""
@@ -124,6 +136,60 @@ object ChatNotificationHelper {
     fun notificationIdForChat(chatId: String): Int {
         val rawHash = "zophop_chat:${normalizeChatKey(chatId)}".hashCode()
         return (rawHash and NOTIFICATION_ID_MASK).coerceAtLeast(MIN_CHAT_NOTIFICATION_ID)
+    }
+
+    fun shortcutIdForChat(chatId: String): String {
+        val normalized = normalizeChatKey(chatId).ifBlank { "default" }
+        val hash = (normalized.hashCode() and NOTIFICATION_ID_MASK).toString(16)
+        val slug =
+            normalized
+                .replace(SHORTCUT_SANITIZE_REGEX, "_")
+                .take(MAX_SHORTCUT_SLUG_LENGTH)
+                .trim('_')
+                .ifBlank { "chat" }
+        return "$SHORTCUT_PREFIX${slug}_$hash"
+    }
+
+    fun publishConversationShortcut(
+        context: Context,
+        chatId: String,
+        displayTitle: String,
+    ): ShortcutInfoCompat {
+        val safeTitle = displayTitle.ifBlank { chatId }.ifBlank { "Chat" }
+        val effectiveChatId = chatId.ifBlank { safeTitle }
+        val shortcutId = shortcutIdForChat(effectiveChatId)
+        val adaptiveIcon = IconCompat.createWithAdaptiveBitmap(createAdaptiveAvatarBitmap(safeTitle))
+        val chatPartner = buildChatPartnerPerson(safeTitle, shortcutId, adaptiveIcon)
+        val shortcutIntent =
+            Intent(Intent.ACTION_VIEW).apply {
+                setClassName(context, "dev.zophop.ui.MainActivity")
+                data = "zophop://chat/${Uri.encode(normalizeChatKey(effectiveChatId))}".toUri()
+                putExtra(EXTRA_OPEN_CHAT_ID, effectiveChatId)
+                putExtra(EXTRA_OPEN_CHAT_TITLE, safeTitle)
+            }
+        val shortcut =
+            ShortcutInfoCompat.Builder(context, shortcutId)
+                .setShortLabel(safeTitle)
+                .setLongLabel(safeTitle)
+                .setIntent(shortcutIntent)
+                .setLongLived(true)
+                .setPerson(chatPartner)
+                .setIcon(adaptiveIcon)
+                .setLocusId(LocusIdCompat(shortcutId))
+                .setIsConversation()
+                .build()
+        runCatching { ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) }
+        return shortcut
+    }
+
+    fun removeConversationShortcut(
+        context: Context?,
+        chatId: String,
+    ) {
+        if (context == null || chatId.isBlank()) return
+        runCatching {
+            ShortcutManagerCompat.removeLongLivedShortcuts(context, listOf(shortcutIdForChat(chatId)))
+        }
     }
 
     fun hasPostNotificationPermission(context: Context): Boolean =
@@ -187,6 +253,7 @@ object ChatNotificationHelper {
         context: Context?,
         identifiers: Collection<String>,
         explicitNotificationId: Int = -1,
+        preserveActiveBubbles: Boolean = false,
     ) {
         if (context == null) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -196,44 +263,42 @@ object ChatNotificationHelper {
                 .filter { it.isNotBlank() }
                 .map(::normalizeChatKey)
                 .toSet()
-        val cancelledIds = mutableSetOf<Int>()
+        val targetIds =
+            identifiers
+                .asSequence()
+                .filter { it.isNotBlank() }
+                .map { notificationIdForChat(it) }
+                .toMutableSet()
         if (explicitNotificationId != -1) {
-            nm.cancel(explicitNotificationId)
-            cancelledIds.add(explicitNotificationId)
+            targetIds.add(explicitNotificationId)
         }
-        identifiers
-            .asSequence()
-            .filter { it.isNotBlank() }
-            .map { notificationIdForChat(it) }
-            .distinct()
+        val cancelledIds = mutableSetOf<Int>()
+        val preservedBubbleIds = mutableSetOf<Int>()
+        if (normalizedTargets.isNotEmpty() || targetIds.isNotEmpty()) {
+            val matchingActive =
+                runCatching { nm.activeNotifications }
+                    .getOrNull()
+                    .orEmpty()
+                    .filter { sbn ->
+                        sbn.id != GROUP_SUMMARY_NOTIFICATION_ID &&
+                            isMatchingChatNotification(sbn, targetIds, normalizedTargets)
+                    }
+            matchingActive.forEach { sbn ->
+                if (preserveActiveBubbles && isBubbleActive(sbn)) {
+                    suppressBubbleNotificationBadge(context, nm, sbn)
+                    preservedBubbleIds.add(sbn.id)
+                } else {
+                    nm.cancel(sbn.tag, sbn.id)
+                    cancelledIds.add(sbn.id)
+                }
+            }
+        }
+        targetIds
+            .filter { it !in preservedBubbleIds }
             .forEach { id ->
                 nm.cancel(id)
                 cancelledIds.add(id)
             }
-        if (normalizedTargets.isNotEmpty()) {
-            runCatching { nm.activeNotifications }
-                .getOrNull()
-                .orEmpty()
-                .filter { sbn ->
-                    sbn.id != GROUP_SUMMARY_NOTIFICATION_ID &&
-                        (sbn.notification.group == NOTIFICATION_GROUP_KEY || sbn.id in cancelledIds)
-                }.forEach { sbn ->
-                    val extras = sbn.notification.extras
-                    val metaValues =
-                        listOfNotNull(
-                            extras?.getString(EXTRA_CHAT_ID),
-                            extras?.getString(EXTRA_DISPLAY_TITLE),
-                            extras?.getString(EXTRA_PEER_ID),
-                            extras?.getString(EXTRA_SENDER),
-                            extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
-                            extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString(),
-                        ).filter { it.isNotBlank() }.map(::normalizeChatKey)
-                    if (metaValues.any { it in normalizedTargets }) {
-                        nm.cancel(sbn.tag, sbn.id)
-                        cancelledIds.add(sbn.id)
-                    }
-                }
-        }
         reconcileGroupSummary(
             context = context,
             nm = nm,
@@ -241,6 +306,90 @@ object ChatNotificationHelper {
             postIfMultiple = false,
             excludedIds = cancelledIds,
         )
+    }
+
+    fun hasActiveBubbleNotification(
+        context: Context?,
+        identifiers: Collection<String>,
+        explicitNotificationId: Int = -1,
+    ): Boolean {
+        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        val normalizedTargets =
+            identifiers
+                .asSequence()
+                .filter { it.isNotBlank() }
+                .map(::normalizeChatKey)
+                .toSet()
+        val targetIds =
+            identifiers
+                .asSequence()
+                .filter { it.isNotBlank() }
+                .map { notificationIdForChat(it) }
+                .toMutableSet()
+        if (explicitNotificationId != -1) {
+            targetIds.add(explicitNotificationId)
+        }
+        return runCatching { nm.activeNotifications }
+            .getOrNull()
+            .orEmpty()
+            .any { sbn ->
+                sbn.id != GROUP_SUMMARY_NOTIFICATION_ID &&
+                    isBubbleActive(sbn) &&
+                    isMatchingChatNotification(sbn, targetIds, normalizedTargets)
+            }
+    }
+
+    private fun isMatchingChatNotification(
+        sbn: StatusBarNotification,
+        targetIds: Set<Int>,
+        normalizedTargets: Set<String>,
+    ): Boolean {
+        if (sbn.id in targetIds) return true
+        if (sbn.notification.group != NOTIFICATION_GROUP_KEY || normalizedTargets.isEmpty()) return false
+        val extras = sbn.notification.extras
+        val metaValues =
+            listOfNotNull(
+                extras?.getString(EXTRA_CHAT_ID),
+                extras?.getString(EXTRA_DISPLAY_TITLE),
+                extras?.getString(EXTRA_PEER_ID),
+                extras?.getString(EXTRA_SENDER),
+                extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+                extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString(),
+            ).filter { it.isNotBlank() }.map(::normalizeChatKey)
+        return metaValues.any { it in normalizedTargets }
+    }
+
+    private fun isBubbleActive(sbn: StatusBarNotification): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            (sbn.notification.flags and Notification.FLAG_BUBBLE) != 0
+
+    private fun suppressBubbleNotificationBadge(
+        context: Context,
+        nm: NotificationManager,
+        sbn: StatusBarNotification,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val existingBubble = sbn.notification.bubbleMetadata ?: return
+        if (existingBubble.isNotificationSuppressed) return
+        val pendingIntent = existingBubble.intent ?: return
+        val icon = existingBubble.icon ?: return
+        runCatching {
+            val updatedBubble =
+                Notification.BubbleMetadata.Builder(pendingIntent, icon).apply {
+                    if (existingBubble.desiredHeight > 0) {
+                        setDesiredHeight(existingBubble.desiredHeight)
+                    } else if (existingBubble.desiredHeightResId != 0) {
+                        setDesiredHeightResId(existingBubble.desiredHeightResId)
+                    }
+                    setAutoExpandBubble(existingBubble.autoExpandBubble)
+                    setSuppressNotification(true)
+                }.build()
+            val recovered = Notification.Builder.recoverBuilder(context, sbn.notification)
+            recovered.setBubbleMetadata(updatedBubble)
+            recovered.setOnlyAlertOnce(true)
+            nm.notify(sbn.tag, sbn.id, recovered.build())
+        }
     }
 
     fun cancelAllChatNotifications(context: Context?) {
@@ -259,6 +408,7 @@ object ChatNotificationHelper {
         displayTitle: String,
         latestMessage: ChatMessageEntity,
         unreadMessages: List<ChatMessageEntity>,
+        externalReplyKey: String = "",
     ): ChatNotificationDispatchOutcome {
         if (mode == ChatNotifyMode.NONE) return ChatNotificationDispatchOutcome.Disabled
         if (!hasPostNotificationPermission(context)) {
@@ -275,6 +425,9 @@ object ChatNotificationHelper {
                 putExtra(EXTRA_BODY, latestMessage.body)
                 putExtra(EXTRA_TIMESTAMP, latestMessage.timestamp)
                 putExtra(EXTRA_PEER_ID, latestMessage.targetPeerId)
+                if (externalReplyKey.isNotBlank()) {
+                    putExtra(EXTRA_EXTERNAL_REPLY_KEY, externalReplyKey)
+                }
             }
         val resultReceiver =
             object : BroadcastReceiver() {
@@ -286,12 +439,14 @@ object ChatNotificationHelper {
                     if (resultCode != Activity.RESULT_OK) return
                     if (isChatWindowCurrentlyOpen(chatId, displayTitle, latestMessage.targetPeerId)) {
                         cancelChatNotifications(
-                            activeContext,
-                            listOfNotNull(
-                                chatId,
-                                displayTitle,
-                                latestMessage.targetPeerId.takeIf { it.isNotBlank() },
-                            ),
+                            context = activeContext,
+                            identifiers =
+                                listOfNotNull(
+                                    chatId,
+                                    displayTitle,
+                                    latestMessage.targetPeerId.takeIf { it.isNotBlank() },
+                                ),
+                            preserveActiveBubbles = true,
                         )
                         return
                     }
@@ -302,6 +457,7 @@ object ChatNotificationHelper {
                         displayTitle = displayTitle,
                         latestMessage = latestMessage,
                         unreadMessages = unreadMessages,
+                        externalReplyKey = externalReplyKey,
                     )
                 }
             }
@@ -326,6 +482,9 @@ object ChatNotificationHelper {
         displayTitle: String,
         latestMessage: ChatMessageEntity,
         unreadMessages: List<ChatMessageEntity>,
+        suppressBubbleNotification: Boolean = false,
+        onlyAlertOnce: Boolean = (mode == ChatNotifyMode.SILENT),
+        externalReplyKey: String = "",
     ): ChatNotificationDispatchOutcome {
         if (mode == ChatNotifyMode.NONE) return ChatNotificationDispatchOutcome.Disabled
         if (!hasPostNotificationPermission(context)) {
@@ -345,10 +504,38 @@ object ChatNotificationHelper {
             latestMessage.targetPeerId.ifBlank {
                 effectiveMessages.lastOrNull { it.targetPeerId.isNotBlank() }?.targetPeerId.orEmpty()
             }
+        val resolvedExternalReplyKey =
+            if (resolvedPeerId.isBlank()) {
+                externalReplyKey.ifBlank {
+                    ExternalNotificationReplyRegistry
+                        .findTarget(
+                            chatId = chatId,
+                            chatTitle = displayTitle,
+                            messages = effectiveMessages,
+                        )?.key
+                        .orEmpty()
+                }
+            } else {
+                ""
+            }
 
         val avatarBitmap = createAvatarBitmap(displayTitle)
-        val style = buildMessagingStyle(displayTitle, effectiveMessages, avatarBitmap)
+        val adaptiveAvatarIcon = IconCompat.createWithAdaptiveBitmap(createAdaptiveAvatarBitmap(displayTitle))
+        val shortcut = publishConversationShortcut(context, chatId, displayTitle)
+        val chatPartner = buildChatPartnerPerson(displayTitle.ifBlank { chatId }, shortcut.id, adaptiveAvatarIcon)
+        val style = buildMessagingStyle(displayTitle, effectiveMessages, avatarBitmap, shortcut.id)
         val openPendingIntent = buildOpenChatPendingIntent(context, chatId, displayTitle, notificationId)
+        val bubbleMetadata =
+            buildBubbleMetadata(
+                context = context,
+                chatId = chatId,
+                displayTitle = displayTitle,
+                peerId = resolvedPeerId,
+                externalReplyKey = resolvedExternalReplyKey,
+                notificationId = notificationId,
+                adaptiveIcon = adaptiveAvatarIcon,
+                suppressNotification = suppressBubbleNotification,
+            )
         val markReadAction = buildMarkReadAction(context, chatId, notificationId)
 
         val priority =
@@ -364,6 +551,9 @@ object ChatNotificationHelper {
                 putString(EXTRA_DISPLAY_TITLE, displayTitle)
                 if (resolvedPeerId.isNotBlank()) {
                     putString(EXTRA_PEER_ID, resolvedPeerId)
+                }
+                if (resolvedExternalReplyKey.isNotBlank()) {
+                    putString(EXTRA_EXTERNAL_REPLY_KEY, resolvedExternalReplyKey)
                 }
                 if (latestMessage.sender.isNotBlank()) {
                     putString(EXTRA_SENDER, latestMessage.sender)
@@ -382,22 +572,31 @@ object ChatNotificationHelper {
                 .setPriority(priority)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setNumber(effectiveMessages.size)
+                .setShortcutId(shortcut.id)
+                .setLocusId(LocusIdCompat(shortcut.id))
+                .addPerson(chatPartner)
+                .setAllowSystemGeneratedContextualActions(true)
                 .setGroup(NOTIFICATION_GROUP_KEY)
                 .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
                 .setAutoCancel(true)
-                .setOnlyAlertOnce(mode == ChatNotifyMode.SILENT)
+                .setOnlyAlertOnce(onlyAlertOnce || suppressBubbleNotification)
                 .setWhen(latestMessage.timestamp)
                 .setShowWhen(true)
                 .addExtras(notificationExtras)
                 .setContentIntent(openPendingIntent)
 
-        if (resolvedPeerId.isNotBlank()) {
+        if (bubbleMetadata != null) {
+            builder.setBubbleMetadata(bubbleMetadata)
+        }
+
+        if (resolvedPeerId.isNotBlank() || resolvedExternalReplyKey.isNotBlank()) {
             builder.addAction(
                 buildReplyAction(
                     context = context,
                     chatId = chatId,
                     chatTitle = displayTitle,
                     peerId = resolvedPeerId,
+                    externalReplyKey = resolvedExternalReplyKey,
                     notificationId = notificationId,
                 ),
             )
@@ -427,7 +626,7 @@ object ChatNotificationHelper {
         }
         builder.addAction(markReadAction)
 
-        if (mode == ChatNotifyMode.HIGH) {
+        if (mode == ChatNotifyMode.HIGH && !suppressBubbleNotification) {
             builder
                 .setDefaults(NotificationCompat.DEFAULT_ALL)
                 .setVibrate(VIBRATION_PATTERN)
@@ -497,10 +696,15 @@ object ChatNotificationHelper {
         excludedIds: Set<Int> = emptySet(),
     ) {
         val activeChildren =
-            nm.activeNotifications.filter {
-                it.id != GROUP_SUMMARY_NOTIFICATION_ID &&
-                    it.id !in excludedIds &&
-                    it.notification.group == NOTIFICATION_GROUP_KEY
+            nm.activeNotifications.filter { sbn ->
+                val isSuppressedBubble =
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        (sbn.notification.flags and Notification.FLAG_BUBBLE) != 0 &&
+                        sbn.notification.bubbleMetadata?.isNotificationSuppressed == true
+                sbn.id != GROUP_SUMMARY_NOTIFICATION_ID &&
+                    sbn.id !in excludedIds &&
+                    sbn.notification.group == NOTIFICATION_GROUP_KEY &&
+                    !isSuppressedBubble
             }
         if (!postIfMultiple || activeChildren.size < 2) {
             nm.cancel(GROUP_SUMMARY_NOTIFICATION_ID)
@@ -534,20 +738,76 @@ object ChatNotificationHelper {
         runCatching { nm.notify(GROUP_SUMMARY_NOTIFICATION_ID, summary) }
     }
 
+    private fun buildChatPartnerPerson(
+        name: String,
+        shortcutId: String,
+        icon: IconCompat,
+    ): Person =
+        Person.Builder()
+            .setName(name.ifBlank { "Chat" })
+            .setKey(shortcutId)
+            .setIcon(icon)
+            .setImportant(true)
+            .build()
+
+    @Suppress("LongParameterList")
+    private fun buildBubbleMetadata(
+        context: Context,
+        chatId: String,
+        displayTitle: String,
+        peerId: String,
+        externalReplyKey: String,
+        notificationId: Int,
+        adaptiveIcon: IconCompat,
+        suppressNotification: Boolean,
+    ): NotificationCompat.BubbleMetadata? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val safeTitle = displayTitle.ifBlank { chatId }.ifBlank { "Chat" }
+        val bubbleIntent =
+            Intent(Intent.ACTION_VIEW).apply {
+                setClassName(context, "dev.zophop.ui.chats.ChatBubbleActivity")
+                data = "zophop://chat/${Uri.encode(normalizeChatKey(chatId.ifBlank { safeTitle }))}".toUri()
+                putExtra(EXTRA_OPEN_CHAT_ID, chatId)
+                putExtra(EXTRA_OPEN_CHAT_TITLE, safeTitle)
+                if (peerId.isNotBlank()) {
+                    putExtra(EXTRA_PEER_ID, peerId)
+                }
+                if (externalReplyKey.isNotBlank()) {
+                    putExtra(EXTRA_EXTERNAL_REPLY_KEY, externalReplyKey)
+                }
+                putExtra(EXTRA_CHAT_NOTIFICATION_ID, notificationId)
+            }
+        val bubblePendingIntent =
+            PendingIntent.getActivity(
+                context,
+                notificationId + ACTION_REQUEST_CODE_BUBBLE_OFFSET,
+                bubbleIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        return NotificationCompat.BubbleMetadata
+            .Builder(bubblePendingIntent, adaptiveIcon)
+            .setDesiredHeight(BUBBLE_DESIRED_HEIGHT_DP)
+            .setAutoExpandBubble(false)
+            .setSuppressNotification(suppressNotification)
+            .build()
+    }
+
     private fun buildMessagingStyle(
         displayTitle: String,
         messages: List<ChatMessageEntity>,
         avatarBitmap: Bitmap,
+        shortcutId: String,
     ): NotificationCompat.MessagingStyle {
         val localUser =
             Person.Builder()
                 .setName("You")
                 .setKey("zophop_local_user")
                 .build()
-        val distinctSenders = messages.map { it.sender.trim().lowercase() }.distinct()
+        val incomingMessages = messages.filter { it.direction != ChatDirection.OUTGOING }
+        val distinctIncomingSenders = incomingMessages.map { it.sender.trim().lowercase() }.distinct()
         val isGroup =
-            distinctSenders.size > 1 ||
-                messages.lastOrNull()?.sender?.equals(displayTitle, ignoreCase = true) == false
+            distinctIncomingSenders.size > 1 ||
+                incomingMessages.lastOrNull()?.sender?.equals(displayTitle, ignoreCase = true) == false
         val avatarIcon = IconCompat.createWithBitmap(avatarBitmap)
 
         val style =
@@ -560,8 +820,9 @@ object ChatNotificationHelper {
                 style.addMessage(msg.body, msg.timestamp, null as Person?)
             } else {
                 val senderName = msg.sender.ifBlank { "System" }
+                val matchesPartner = senderName.equals(displayTitle, ignoreCase = true)
                 val senderIcon =
-                    if (senderName.equals(displayTitle, ignoreCase = true)) {
+                    if (matchesPartner) {
                         avatarIcon
                     } else {
                         IconCompat.createWithBitmap(createAvatarBitmap(senderName))
@@ -569,13 +830,33 @@ object ChatNotificationHelper {
                 val senderPerson =
                     Person.Builder()
                         .setName(senderName)
-                        .setKey(senderName.lowercase())
+                        .setKey(if (matchesPartner) shortcutId else senderName.lowercase())
                         .setIcon(senderIcon)
                         .build()
                 style.addMessage(msg.body, msg.timestamp, senderPerson)
             }
         }
         return style
+    }
+
+    private fun createAdaptiveAvatarBitmap(name: String): Bitmap {
+        val bitmap = createBitmap(ADAPTIVE_AVATAR_SIZE_PX, ADAPTIVE_AVATAR_SIZE_PX)
+        val canvas = Canvas(bitmap)
+        val bgColor = AVATAR_COLORS[(normalizeChatKey(name).hashCode() and NOTIFICATION_ID_MASK) % AVATAR_COLORS.size]
+        canvas.drawColor(bgColor)
+
+        val initials = extractInitials(name)
+        val textPaint =
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.WHITE
+                textSize = ADAPTIVE_AVATAR_SIZE_PX * ADAPTIVE_AVATAR_TEXT_RATIO
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+        val center = ADAPTIVE_AVATAR_SIZE_PX / 2f
+        val textY = center - (textPaint.descent() + textPaint.ascent()) / 2f
+        canvas.drawText(initials, center, textY, textPaint)
+        return bitmap
     }
 
     private fun createAvatarBitmap(name: String): Bitmap {
@@ -658,11 +939,13 @@ object ChatNotificationHelper {
             .build()
     }
 
+    @Suppress("LongParameterList")
     private fun buildReplyAction(
         context: Context,
         chatId: String,
         chatTitle: String,
         peerId: String,
+        externalReplyKey: String,
         notificationId: Int,
     ): NotificationCompat.Action {
         val remoteInput =
@@ -675,7 +958,12 @@ object ChatNotificationHelper {
                 setClassName(context, "dev.zophop.receiver.ChatNotificationActionReceiver")
                 putExtra(EXTRA_CHAT_ID, chatId)
                 putExtra(EXTRA_CHAT_TITLE, chatTitle)
-                putExtra(EXTRA_PEER_ID, peerId)
+                if (peerId.isNotBlank()) {
+                    putExtra(EXTRA_PEER_ID, peerId)
+                }
+                if (externalReplyKey.isNotBlank()) {
+                    putExtra(EXTRA_EXTERNAL_REPLY_KEY, externalReplyKey)
+                }
                 putExtra(EXTRA_CHAT_NOTIFICATION_ID, notificationId)
             }
         val replyPendingIntent =

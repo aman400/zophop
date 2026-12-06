@@ -6,8 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.os.Looper
 import android.provider.CalendarContract
@@ -36,6 +38,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.core.app.NotificationCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
@@ -64,6 +67,7 @@ import dev.zophop.domain.engine.WorkflowEngine
 import dev.zophop.domain.engine.WorkflowExecutionResult
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.domain.engine.executors.ChatNotifyMode
+import dev.zophop.domain.engine.executors.ExternalNotificationReplyRegistry
 import dev.zophop.domain.engine.executors.MessageSinkExecutor
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
@@ -140,6 +144,9 @@ class ChatsUiAndIntegrationTest {
     @After
     fun tearDown() {
         notificationManager.cancelAll()
+        ChatNotificationHelper.clearActiveOpenChat()
+        ExternalNotificationReplyRegistry.clear()
+        ShortcutManagerCompat.removeAllDynamicShortcuts(application)
         inMemoryDb.close()
         runBlocking {
             kotlinx.coroutines.withTimeoutOrNull(2.seconds) {
@@ -1762,7 +1769,12 @@ class ChatsUiAndIntegrationTest {
             }
 
             composeTestRule.onAllNodesWithText("Chats")[0].performClick()
-            composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                composeTestRule
+                    .onAllNodesWithText("Alerts")
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
 
             composeTestRule.onNodeWithText("Alerts").assertIsDisplayed()
             composeTestRule.onNodeWithText("1 Threads • 1 Messages • 1 Unread").assertDoesNotExist()
@@ -3434,5 +3446,110 @@ class ChatsUiAndIntegrationTest {
         composeTestRule.onNodeWithTag("chats_dismiss_notifications_banner").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("chats_notification_permission_banner").assertDoesNotExist()
+    }
+
+    @Test
+    fun chatNotificationHelper_publishesLongLivedShortcutLocusIdAndBubbleMetadata() {
+        Shadows.shadowOf(application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val msg =
+            ChatMessageEntity(
+                id = "bubble_meta_1",
+                chatId = "pixel 9",
+                chatTitle = "Pixel 9",
+                sender = "Pixel 9",
+                body = "Hey, free to chat?",
+                sourceType = "P2P",
+                direction = ChatDirection.INCOMING,
+                isRead = false,
+                timestamp = 12_000L,
+                targetPeerId = "peer-pixel-9",
+            )
+
+        ChatNotificationHelper.postChatNotification(
+            context = application,
+            mode = ChatNotifyMode.HIGH,
+            chatId = "pixel 9",
+            displayTitle = "Pixel 9",
+            latestMessage = msg,
+            unreadMessages = listOf(msg),
+        )
+
+        val shadowNm = Shadows.shadowOf(notificationManager)
+        val posted = shadowNm.getNotification(ChatNotificationHelper.notificationIdForChat("pixel 9"))
+        assertNotNull(posted)
+
+        val expectedShortcutId = ChatNotificationHelper.shortcutIdForChat("pixel 9")
+        assertEquals(expectedShortcutId, posted!!.shortcutId)
+        assertEquals(expectedShortcutId, NotificationCompat.getLocusId(posted)?.id)
+
+        val bubbleMetadata = NotificationCompat.getBubbleMetadata(posted)
+        assertNotNull(bubbleMetadata)
+        assertEquals(600, bubbleMetadata?.desiredHeight)
+        assertFalse(bubbleMetadata?.isNotificationSuppressed ?: true)
+
+        val bubbleTargetIntent = Shadows.shadowOf(bubbleMetadata!!.intent!!).savedIntent
+        assertEquals(
+            "dev.zophop.ui.chats.ChatBubbleActivity",
+            bubbleTargetIntent.component?.className,
+        )
+        assertEquals("pixel 9", bubbleTargetIntent.getStringExtra(ChatNotificationHelper.EXTRA_OPEN_CHAT_ID))
+        assertEquals("Pixel 9", bubbleTargetIntent.getStringExtra(ChatNotificationHelper.EXTRA_OPEN_CHAT_TITLE))
+        assertEquals("peer-pixel-9", bubbleTargetIntent.getStringExtra(ChatNotificationHelper.EXTRA_PEER_ID))
+
+        val shortcuts = ShortcutManagerCompat.getDynamicShortcuts(application)
+        val publishedShortcut = shortcuts.firstOrNull { it.id == expectedShortcutId }
+        assertNotNull(publishedShortcut)
+        assertEquals("Pixel 9", publishedShortcut?.shortLabel?.toString())
+        assertEquals(expectedShortcutId, publishedShortcut?.locusId?.id)
+    }
+
+    @Test
+    fun chatDetailScreen_bubbleMode_rendersComposerWithoutConnectedDeviceForExternalReply() {
+        var sentReply = ""
+        val msg =
+            ChatMessageEntity(
+                id = "ext_bubble_ui_1",
+                chatId = "alice",
+                chatTitle = "Alice",
+                sender = "Alice",
+                body = "Ping from WhatsApp",
+                topic = "com.whatsapp",
+                sourceType = "NOTIFICATION",
+                direction = ChatDirection.INCOMING,
+                isRead = false,
+                timestamp = 20_000L,
+            )
+
+        composeTestRule.setContent {
+            ChatDetailScreen(
+                chatId = "alice",
+                chatTitle = "Alice",
+                messages = listOf(msg),
+                connectedDevice = null,
+                isBubbleMode = true,
+                onSendMessage = { sentReply = it },
+                onBack = {},
+                onMarkAsRead = {},
+                onDeleteMessage = {},
+                onDeleteChat = {},
+            )
+        }
+
+        composeTestRule.onNodeWithText("Ping from WhatsApp").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Message").performTextInput("On my way")
+        composeTestRule.onNodeWithContentDescription("Send message").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("On my way", sentReply)
+    }
+
+    @Test
+    fun chatBubbleActivity_manifestConfigAllowsEmbeddedDocumentBubble() {
+        val activityInfo =
+            application.packageManager.getActivityInfo(
+                ComponentName(application, dev.zophop.ui.chats.ChatBubbleActivity::class.java),
+                0,
+            )
+        assertFalse(activityInfo.exported)
+        assertEquals(ActivityInfo.DOCUMENT_LAUNCH_ALWAYS, activityInfo.documentLaunchMode)
     }
 }

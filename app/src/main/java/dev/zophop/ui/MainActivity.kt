@@ -144,6 +144,7 @@ class MainActivity : FragmentActivity() {
                 context = this,
                 identifiers = listOf(chatId, chatTitle),
                 explicitNotificationId = chatNotificationId,
+                preserveActiveBubbles = true,
             )
             viewModel.openChatThread(chatId, chatTitle)
             return
