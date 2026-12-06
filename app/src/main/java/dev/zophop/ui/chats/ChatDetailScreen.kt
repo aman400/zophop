@@ -107,6 +107,8 @@ import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
+import dev.zophop.domain.engine.executors.ChatContextualAction
+import dev.zophop.domain.engine.executors.ChatContextualActionEngine
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -195,6 +197,7 @@ fun ChatDetailScreen(
     targetMessageId: String? = null,
     searchHighlightQuery: String = "",
     isRefreshingDevice: Boolean = false,
+    enableContextualActions: Boolean = true,
     onRefreshDeviceStatus: (() -> Unit)? = null,
     onSendMessage: ((String) -> Unit)? = null,
     onRetryMessage: (String) -> Unit = {},
@@ -429,6 +432,7 @@ fun ChatDetailScreen(
                         }
                 },
                 onClearTextSelection = { textSelectionMessageId = null },
+                enableContextualActions = enableContextualActions,
                 linkPreviewFetcher = linkPreviewFetcher,
                 onEntityClick = handleEntityClick,
                 onOpenPreviewUrl = { url -> openExternalUrl(context, url) },
@@ -737,6 +741,7 @@ private fun ChatDetailBody(
     targetMessageId: String?,
     onToggleSelectMessage: (String) -> Unit,
     onClearTextSelection: () -> Unit,
+    enableContextualActions: Boolean,
     linkPreviewFetcher: (suspend (String) -> ChatLinkPreview?)?,
     onEntityClick: (ChatDetectedEntity) -> Unit,
     onOpenPreviewUrl: (String) -> Unit,
@@ -839,6 +844,7 @@ private fun ChatDetailBody(
                 isTextSelectionActive = textSelectionMessageId == message.id,
                 isSearchHighlighted = highlightedMessageId == message.id,
                 highlightQuery = bubbleHighlightQuery,
+                enableContextualActions = enableContextualActions,
                 linkPreviewFetcher = linkPreviewFetcher,
                 onClick = {
                     when {
@@ -1423,6 +1429,7 @@ private fun WhatsAppMessageBubble(
     isTextSelectionActive: Boolean = false,
     isSearchHighlighted: Boolean = false,
     highlightQuery: String = "",
+    enableContextualActions: Boolean = true,
     linkPreviewFetcher: (suspend (String) -> ChatLinkPreview?)? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -1430,6 +1437,7 @@ private fun WhatsAppMessageBubble(
     onOpenPreviewUrl: (String) -> Unit = {},
     onRetry: () -> Unit,
 ) {
+    val context = LocalContext.current
     val isOutgoing = message.direction == ChatDirection.OUTGOING
     val isFailed = isOutgoing && message.deliveryStatus == ChatDeliveryStatus.FAILED
     val isWorkflow = remember(message) { isWorkflowMessage(message) }
@@ -1441,6 +1449,11 @@ private fun WhatsAppMessageBubble(
         remember(message.id, message.body) {
             detectChatEntities(message.body)
         }
+    val contextualActions =
+        rememberChatContextualActions(
+            message = message,
+            enabled = enableContextualActions,
+        )
     val linkPreview =
         rememberChatLinkPreview(
             detectedEntities = detectedEntities,
@@ -1495,7 +1508,7 @@ private fun WhatsAppMessageBubble(
         ) {
             val maxBubbleWidth = (maxWidth * 0.80f).coerceAtLeast(160.dp).coerceAtMost(310.dp)
             val minBubbleWidth =
-                if (isWorkflow || linkPreview != null) {
+                if (isWorkflow || linkPreview != null || contextualActions.isNotEmpty()) {
                     210.dp.coerceAtMost(maxBubbleWidth)
                 } else {
                     84.dp
@@ -1541,6 +1554,7 @@ private fun WhatsAppMessageBubble(
                         isWorkflow = isWorkflow,
                         sourceVisual = sourceVisual,
                         detectedEntities = detectedEntities,
+                        contextualActions = contextualActions,
                         linkPreview = linkPreview,
                         highlightQuery = highlightQuery,
                         highlightColor = palette.accent,
@@ -1555,6 +1569,7 @@ private fun WhatsAppMessageBubble(
                         onBubbleClick = onClick,
                         onBubbleLongClick = onLongClick,
                         onEntityClick = onEntityClick,
+                        onContextualActionClick = { action -> executeChatContextualAction(context, action) },
                         onOpenPreviewUrl = onOpenPreviewUrl,
                     )
 
@@ -1574,6 +1589,58 @@ private fun WhatsAppMessageBubble(
             FailedMessageRetryRow(onRetry = onRetry)
         }
     }
+}
+
+@Composable
+private fun rememberChatContextualActions(
+    message: ChatMessageEntity,
+    enabled: Boolean,
+): List<ChatContextualAction> {
+    val context = LocalContext.current
+    val initialActions =
+        remember(
+            message.id,
+            message.body,
+            message.sender,
+            message.topic,
+            message.workflowName,
+            message.direction,
+            enabled,
+        ) {
+            if (!enabled) {
+                emptyList()
+            } else {
+                ChatContextualActionEngine.extractFastActions(
+                    body = message.body,
+                    sender = message.sender,
+                    topic = message.topic,
+                    workflowName = message.workflowName,
+                    direction = message.direction,
+                )
+            }
+        }
+    val actionsState =
+        produceState(
+            initialValue = initialActions,
+            key1 = message.id,
+            key2 = message.body,
+            key3 = enabled,
+        ) {
+            value =
+                if (!enabled) {
+                    emptyList()
+                } else {
+                    ChatContextualActionEngine.extractContextualActions(
+                        context = context,
+                        body = message.body,
+                        sender = message.sender,
+                        topic = message.topic,
+                        workflowName = message.workflowName,
+                        direction = message.direction,
+                    )
+                }
+        }
+    return actionsState.value
 }
 
 @Composable
@@ -1618,6 +1685,7 @@ private fun WhatsAppBubbleContent(
     isWorkflow: Boolean,
     sourceVisual: WorkflowSourceVisual?,
     detectedEntities: List<ChatDetectedEntity>,
+    contextualActions: List<ChatContextualAction>,
     linkPreview: ChatLinkPreview?,
     highlightQuery: String,
     highlightColor: Color,
@@ -1632,6 +1700,7 @@ private fun WhatsAppBubbleContent(
     onBubbleClick: () -> Unit,
     onBubbleLongClick: () -> Unit,
     onEntityClick: (ChatDetectedEntity) -> Unit,
+    onContextualActionClick: (ChatContextualAction) -> Unit,
     onOpenPreviewUrl: (String) -> Unit,
 ) {
     val renderPreviewCard: @Composable () -> Unit = {
@@ -1683,6 +1752,17 @@ private fun WhatsAppBubbleContent(
             onEntityClick = onEntityClick,
         )
     }
+
+    ChatContextualActionsRow(
+        actions = contextualActions,
+        isOutgoing = isOutgoing,
+        isDark = isDark,
+        hasActiveSelection = hasActiveSelection,
+        isTextSelectionActive = isTextSelectionActive,
+        onActionClick = onContextualActionClick,
+        onBubbleClick = onBubbleClick,
+        onBubbleLongClick = onBubbleLongClick,
+    )
 }
 
 private fun resolveBubbleShape(

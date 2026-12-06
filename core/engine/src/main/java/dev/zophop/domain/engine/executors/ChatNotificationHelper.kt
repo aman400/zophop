@@ -16,14 +16,18 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.CalendarContract
+import android.provider.ContactsContract
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.IconCompat
+import androidx.core.net.toUri
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 
@@ -69,6 +73,7 @@ object ChatNotificationHelper {
     const val ACTION_SHOW_CHAT_NOTIFICATION = "dev.zophop.ACTION_SHOW_CHAT_NOTIFICATION"
     const val ACTION_MARK_CHAT_READ = "dev.zophop.ACTION_MARK_CHAT_READ"
     const val ACTION_REPLY_CHAT = "dev.zophop.ACTION_REPLY_CHAT"
+    const val ACTION_COPY_OTP = "dev.zophop.ACTION_COPY_OTP"
     const val FOREGROUND_RECEIVER_PRIORITY = 1000
     const val GROUP_SUMMARY_NOTIFICATION_ID = 9_999
 
@@ -85,6 +90,7 @@ object ChatNotificationHelper {
     const val EXTRA_TIMESTAMP = "timestamp"
     const val EXTRA_CHAT_NOTIFICATION_ID = "chat_notification_id"
     const val EXTRA_REPLY_TEXT_KEY = "key_text_reply"
+    const val EXTRA_OTP_CODE = "otp_code"
 
     private const val NOTIFICATION_GROUP_KEY = "zophop_chat_messages_group"
     private const val NOTIFICATION_ID_MASK = 0x7FFFFFFF
@@ -92,6 +98,10 @@ object ChatNotificationHelper {
     private const val MAX_STACKED_MESSAGES = 10
     private const val AVATAR_SIZE_PX = 96
     private const val AVATAR_TEXT_SIZE_RATIO = 0.42f
+    private const val ACTION_REQUEST_CODE_CONTEXTUAL_OFFSET = 3
+    private const val DEFAULT_CALENDAR_EVENT_DURATION_MS = 3_600_000L
+    private const val PREFS_FILE_NAME = "zophop_encrypted_prefs"
+    private const val KEY_ENABLE_SMART_CHAT_ACTIONS = "enable_smart_chat_actions"
     private const val WHATSAPP_ACCENT_COLOR = 0xFF00A884.toInt()
     private val VIBRATION_PATTERN = longArrayOf(0L, 180L, 80L, 180L)
     private val WHITESPACE_REGEX = Regex("\\s+")
@@ -392,6 +402,29 @@ object ChatNotificationHelper {
                 ),
             )
         }
+        if (latestMessage.direction == ChatDirection.INCOMING && isSmartChatActionsEnabled(context)) {
+            ChatContextualActionEngine
+                .extractFastActions(
+                    body = latestMessage.body,
+                    sender = latestMessage.sender,
+                    topic = latestMessage.topic,
+                    workflowName = latestMessage.workflowName,
+                    direction = latestMessage.direction,
+                    maxActions = 1,
+                ).firstOrNull()
+                ?.let { contextualAction ->
+                    builder.addAction(
+                        buildContextualNotificationAction(
+                            context = context,
+                            chatId = chatId,
+                            chatTitle = displayTitle,
+                            peerId = resolvedPeerId,
+                            notificationId = notificationId,
+                            action = contextualAction,
+                        ),
+                    )
+                }
+        }
         builder.addAction(markReadAction)
 
         if (mode == ChatNotifyMode.HIGH) {
@@ -662,4 +695,107 @@ object ChatNotificationHelper {
             .setAllowGeneratedReplies(true)
             .build()
     }
+
+    private fun isSmartChatActionsEnabled(context: Context): Boolean =
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_FILE_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_ENABLE_SMART_CHAT_ACTIONS, true)
+        }.getOrDefault(true)
+
+    @Suppress("LongParameterList")
+    private fun buildContextualNotificationAction(
+        context: Context,
+        chatId: String,
+        chatTitle: String,
+        peerId: String,
+        notificationId: Int,
+        action: ChatContextualAction,
+    ): NotificationCompat.Action {
+        val pendingIntent =
+            if (action.type == ChatContextualActionType.COPY_OTP) {
+                val otpCode = action.payload["otp"].orEmpty().ifBlank { action.primaryValue }
+                val intent =
+                    Intent(ACTION_COPY_OTP).apply {
+                        setPackage(context.packageName)
+                        setClassName(context, "dev.zophop.receiver.ChatNotificationActionReceiver")
+                        putExtra(EXTRA_CHAT_ID, chatId)
+                        putExtra(EXTRA_CHAT_TITLE, chatTitle)
+                        if (peerId.isNotBlank()) putExtra(EXTRA_PEER_ID, peerId)
+                        putExtra(EXTRA_CHAT_NOTIFICATION_ID, notificationId)
+                        putExtra(EXTRA_OTP_CODE, otpCode)
+                    }
+                PendingIntent.getBroadcast(
+                    context,
+                    notificationId + ACTION_REQUEST_CODE_CONTEXTUAL_OFFSET,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            } else {
+                val targetIntent = buildContextualActivityIntent(action)
+                PendingIntent.getActivity(
+                    context,
+                    notificationId + ACTION_REQUEST_CODE_CONTEXTUAL_OFFSET,
+                    targetIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
+        return NotificationCompat.Action
+            .Builder(0, action.label, pendingIntent)
+            .setShowsUserInterface(action.type != ChatContextualActionType.COPY_OTP)
+            .build()
+    }
+
+    private fun buildContextualActivityIntent(action: ChatContextualAction): Intent =
+        when (action.type) {
+            ChatContextualActionType.OPEN_MAPS -> {
+                val query = action.payload["query"].orEmpty().ifBlank { action.primaryValue }
+                val geoUri = action.payload["geoUri"].orEmpty().ifBlank { "geo:0,0?q=${Uri.encode(query)}" }
+                Intent(Intent.ACTION_VIEW, geoUri.toUri()).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            ChatContextualActionType.SAVE_CONTACT ->
+                Intent(ContactsContract.Intents.Insert.ACTION).apply {
+                    type = ContactsContract.RawContacts.CONTENT_TYPE
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    action.payload["name"]?.takeIf { it.isNotBlank() }?.let {
+                        putExtra(ContactsContract.Intents.Insert.NAME, it)
+                    }
+                    action.payload["phone"]?.takeIf { it.isNotBlank() }?.let {
+                        putExtra(ContactsContract.Intents.Insert.PHONE, it)
+                    }
+                    action.payload["email"]?.takeIf { it.isNotBlank() }?.let {
+                        putExtra(ContactsContract.Intents.Insert.EMAIL, it)
+                    }
+                    action.payload["company"]?.takeIf { it.isNotBlank() }?.let {
+                        putExtra(ContactsContract.Intents.Insert.COMPANY, it)
+                    }
+                }
+            ChatContextualActionType.ADD_CALENDAR_EVENT ->
+                Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    putExtra(
+                        CalendarContract.Events.TITLE,
+                        action.payload["title"].orEmpty().ifBlank { "Event" },
+                    )
+                    action.payload["description"]?.takeIf { it.isNotBlank() }?.let {
+                        putExtra(CalendarContract.Events.DESCRIPTION, it)
+                    }
+                    action.payload["beginMillis"]?.toLongOrNull()?.takeIf { it > 0L }?.let { begin ->
+                        putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, begin)
+                        putExtra(
+                            CalendarContract.EXTRA_EVENT_END_TIME,
+                            begin + DEFAULT_CALENDAR_EVENT_DURATION_MS,
+                        )
+                    }
+                }
+            ChatContextualActionType.OPEN_LINK -> {
+                val url = action.payload["url"].orEmpty().ifBlank { action.primaryValue }
+                Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            ChatContextualActionType.COPY_OTP -> Intent()
+        }
 }

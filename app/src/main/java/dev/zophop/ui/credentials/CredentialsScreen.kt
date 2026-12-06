@@ -35,6 +35,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -399,14 +400,42 @@ fun CredentialsScreen(
                 },
             )
         } else {
+            val isPeerCredential = cred.type.equals(CredentialType.P2P_PEER, ignoreCase = true)
+            var deletePeerChatHistory by remember(cred.id) { mutableStateOf(false) }
             AlertDialog(
                 onDismissRequest = { pendingDeleteCredential = null },
                 title = { Text("Delete Credential?") },
-                text = { Text("Are you sure you want to delete credential '${cred.name}'?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Are you sure you want to delete credential '${cred.name}'?")
+                        if (isPeerCredential) {
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable { deletePeerChatHistory = !deletePeerChatHistory },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Checkbox(
+                                    checked = deletePeerChatHistory,
+                                    onCheckedChange = { deletePeerChatHistory = it },
+                                )
+                                Text(
+                                    text = "Also delete chat history for this peer",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                    }
+                },
                 confirmButton = {
                     Button(
                         onClick = {
-                            viewModel.deleteCredential(cred.id)
+                            viewModel.deleteCredential(
+                                id = cred.id,
+                                deletePeerChatHistory = isPeerCredential && deletePeerChatHistory,
+                            )
                             pendingDeleteCredential = null
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),

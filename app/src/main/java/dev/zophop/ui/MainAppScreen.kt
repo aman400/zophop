@@ -421,6 +421,7 @@ fun MainAppScreen(
                     targetMessageId = destination.targetMessageId,
                     searchHighlightQuery = destination.highlightQuery,
                     isRefreshingDevice = isRefreshingConnectedDevices,
+                    enableContextualActions = uiState.enableSmartChatActions,
                     onRefreshDeviceStatus = { viewModel.refreshConnectedDevicesStatus() },
                     onSendMessage =
                         connectedDevice?.let { device ->
@@ -1284,6 +1285,8 @@ private fun MainTabContent(
                 connectedDevices = connectedChatDevices,
                 searchQuery = chatSearchQuery,
                 matchingMessages = searchedChatMessages,
+                hasNotificationPermission = hasNotificationPermission,
+                onRequestNotificationPermission = onRequestNotificationPermission,
                 onOpenChat = onOpenChat,
                 onOpenSearchedMessage = onOpenSearchedMessage,
                 onDeleteChat = { chatId -> viewModel.deleteChatThread(chatId) },

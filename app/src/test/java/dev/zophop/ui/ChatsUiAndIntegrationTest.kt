@@ -4,11 +4,14 @@ import android.Manifest
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Looper
+import android.provider.CalendarContract
+import android.provider.ContactsContract
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -17,12 +20,15 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -41,12 +47,17 @@ import dev.zophop.core.ui.AppThemePalette
 import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.core.ui.ZopHopTheme
 import dev.zophop.data.AppDatabase
+import dev.zophop.data.AppSettings
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatThreadSummary
+import dev.zophop.data.DefaultWorkflowInitializer
+import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.data.MIGRATION_7_8
 import dev.zophop.data.RoomChatRepository
+import dev.zophop.data.RoomCredentialRepository
+import dev.zophop.data.RoomWorkflowRepository
 import dev.zophop.domain.engine.NodeExecutorFactory
 import dev.zophop.domain.engine.PreconditionEvaluator
 import dev.zophop.domain.engine.WorkflowEngine
@@ -60,9 +71,12 @@ import dev.zophop.domain.model.NodeType
 import dev.zophop.domain.model.Workflow
 import dev.zophop.domain.model.WorkflowConnection
 import dev.zophop.domain.model.WorkflowNode
+import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.plugin.api.NodeExecutionResult
 import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
+import dev.zophop.plugin.p2p.P2pIdentityStore
+import dev.zophop.plugin.p2p.P2pInboundMessage
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.chats.ChatDetailScreen
 import dev.zophop.ui.chats.ChatEntityType
@@ -115,6 +129,11 @@ class ChatsUiAndIntegrationTest {
         notificationManager =
             application.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.cancelAll()
+        application
+            .getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
         Shadows.shadowOf(application).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
     }
 
@@ -2759,5 +2778,661 @@ class ChatsUiAndIntegrationTest {
         composeTestRule.onNodeWithText("3").assertIsDisplayed()
         composeTestRule.onNodeWithText("Server Alerts").assertIsDisplayed()
         composeTestRule.onNodeWithText("#ops").assertIsDisplayed()
+    }
+
+    @Test
+    fun chatDetailScreen_otpMessage_showsCopyOtpChipAndCopiesSensitively() {
+        val otpMessage =
+            ChatMessageEntity(
+                id = "ctx_otp_1",
+                chatId = "hdfc",
+                chatTitle = "HDFC Bank",
+                sender = "HDFCBK",
+                body = "Your OTP is 482910. Valid for 10 mins. Do not share with anyone.",
+                sourceType = "SMS",
+                direction = ChatDirection.INCOMING,
+                isRead = true,
+                timestamp = 1000L,
+            )
+
+        composeTestRule.setContent {
+            ChatDetailScreen(
+                chatId = "hdfc",
+                chatTitle = "HDFC Bank",
+                messages = listOf(otpMessage),
+                onBack = {},
+                onMarkAsRead = {},
+                onDeleteMessage = {},
+                onDeleteChat = {},
+            )
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Copy OTP 482910").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        val cm = application.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = cm.primaryClip
+        assertNotNull(clip)
+        assertEquals("482910", clip!!.getItemAt(0).text.toString())
+        assertTrue(clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true)
+    }
+
+    @Test
+    fun chatDetailScreen_mapsContactCalendarAndLinkChips_launchExpectedIntents() {
+        val messages =
+            listOf(
+                ChatMessageEntity(
+                    id = "ctx_maps_1",
+                    chatId = "team",
+                    chatTitle = "Team",
+                    sender = "Alice",
+                    body = "Drop pin: 12.971599, 77.594566",
+                    sourceType = "P2P",
+                    direction = ChatDirection.INCOMING,
+                    isRead = true,
+                    timestamp = 1000L,
+                ),
+                ChatMessageEntity(
+                    id = "ctx_contact_1",
+                    chatId = "team",
+                    chatTitle = "Team",
+                    sender = "Alice",
+                    body = "Name: Anita Sharma\nPhone: +91 98765 43210",
+                    sourceType = "P2P",
+                    direction = ChatDirection.INCOMING,
+                    isRead = true,
+                    timestamp = 2000L,
+                ),
+                ChatMessageEntity(
+                    id = "ctx_event_1",
+                    chatId = "team",
+                    chatTitle = "Team",
+                    sender = "Alice",
+                    body = "Project meeting scheduled on 2026-12-20 at 14:30",
+                    sourceType = "P2P",
+                    direction = ChatDirection.INCOMING,
+                    isRead = true,
+                    timestamp = 3000L,
+                ),
+                ChatMessageEntity(
+                    id = "ctx_link_1",
+                    chatId = "team",
+                    chatTitle = "Team",
+                    sender = "Alice",
+                    body = "Docs: https://zophop.dev/guide",
+                    sourceType = "P2P",
+                    direction = ChatDirection.INCOMING,
+                    isRead = true,
+                    timestamp = 4000L,
+                ),
+            )
+
+        composeTestRule.setContent {
+            ChatDetailScreen(
+                chatId = "team",
+                chatTitle = "Team",
+                messages = messages,
+                onBack = {},
+                onMarkAsRead = {},
+                onDeleteMessage = {},
+                onDeleteChat = {},
+            )
+        }
+        composeTestRule.waitForIdle()
+
+        val shadowApp = Shadows.shadowOf(application)
+
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("contextual_action_OPEN_MAPS"))
+        composeTestRule.onNodeWithTag("contextual_action_OPEN_MAPS").performClick()
+        val mapsIntent = shadowApp.nextStartedActivity
+        assertNotNull(mapsIntent)
+        assertEquals(Intent.ACTION_VIEW, mapsIntent.action)
+        assertTrue(mapsIntent.dataString.orEmpty().startsWith("geo:12.971599,77.594566"))
+
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("contextual_action_SAVE_CONTACT"))
+        composeTestRule.onNodeWithTag("contextual_action_SAVE_CONTACT").performClick()
+        val contactIntent = shadowApp.nextStartedActivity
+        assertNotNull(contactIntent)
+        assertEquals(ContactsContract.Intents.Insert.ACTION, contactIntent.action)
+        assertEquals("Anita Sharma", contactIntent.getStringExtra(ContactsContract.Intents.Insert.NAME))
+        assertEquals("+91 98765 43210", contactIntent.getStringExtra(ContactsContract.Intents.Insert.PHONE))
+
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("contextual_action_ADD_CALENDAR_EVENT"))
+        composeTestRule.onNodeWithTag("contextual_action_ADD_CALENDAR_EVENT").performClick()
+        val calendarIntent = shadowApp.nextStartedActivity
+        assertNotNull(calendarIntent)
+        assertEquals(Intent.ACTION_INSERT, calendarIntent.action)
+        assertEquals(CalendarContract.Events.CONTENT_URI, calendarIntent.data)
+
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("contextual_action_OPEN_LINK"))
+        composeTestRule.onNodeWithTag("contextual_action_OPEN_LINK").performClick()
+        val linkIntent = shadowApp.nextStartedActivity
+        assertNotNull(linkIntent)
+        assertEquals(Intent.ACTION_VIEW, linkIntent.action)
+        assertEquals("https://zophop.dev/guide", linkIntent.dataString)
+    }
+
+    @Test
+    fun chatDetailScreen_whenContextualActionsDisabled_hidesActionChips() {
+        val otpMessage =
+            ChatMessageEntity(
+                id = "ctx_disabled_1",
+                chatId = "hdfc",
+                chatTitle = "HDFC Bank",
+                sender = "HDFCBK",
+                body = "Your OTP is 482910.",
+                sourceType = "SMS",
+                direction = ChatDirection.INCOMING,
+                isRead = true,
+                timestamp = 1000L,
+            )
+
+        composeTestRule.setContent {
+            ChatDetailScreen(
+                chatId = "hdfc",
+                chatTitle = "HDFC Bank",
+                messages = listOf(otpMessage),
+                enableContextualActions = false,
+                onBack = {},
+                onMarkAsRead = {},
+                onDeleteMessage = {},
+                onDeleteChat = {},
+            )
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onAllNodesWithTag("contextual_action_COPY_OTP").assertCountEquals(0)
+        composeTestRule.onAllNodesWithText("Copy OTP 482910").assertCountEquals(0)
+    }
+
+    @Test
+    fun roomChatRepository_renamePeerChatThread_migratesOrphanedPeerMessagesAndKeepsActivePeersSeparate() =
+        runBlocking {
+            val repo = RoomChatRepository(inMemoryDb.chatDao())
+            repo.saveMessage(
+                ChatMessageEntity(
+                    id = "orphan_old_1",
+                    chatId = "pixel 9",
+                    chatTitle = "Pixel 9",
+                    sender = "Pixel 9",
+                    body = "Before delete and re-pair",
+                    sourceType = "P2P",
+                    direction = ChatDirection.INCOMING,
+                    isRead = true,
+                    timestamp = 1000L,
+                    targetPeerId = "peer-deleted-old",
+                ),
+            )
+            repo.saveMessage(
+                ChatMessageEntity(
+                    id = "active_other_1",
+                    chatId = "pixel 9",
+                    chatTitle = "Pixel 9",
+                    sender = "Pixel 9",
+                    body = "Another active peer message",
+                    sourceType = "P2P",
+                    direction = ChatDirection.INCOMING,
+                    isRead = true,
+                    timestamp = 1500L,
+                    targetPeerId = "peer-still-active",
+                ),
+            )
+            repo.saveMessage(
+                ChatMessageEntity(
+                    id = "new_peer_1",
+                    chatId = "work phone",
+                    chatTitle = "Work Phone",
+                    sender = "You",
+                    body = "After re-pair",
+                    sourceType = "P2P",
+                    direction = ChatDirection.OUTGOING,
+                    isRead = true,
+                    timestamp = 2000L,
+                    targetPeerId = "peer-repaired-new",
+                ),
+            )
+
+            repo.renamePeerChatThread(
+                peerId = "peer-repaired-new",
+                oldChatIds = listOf("pixel 9"),
+                newChatId = "work phone",
+                newChatTitle = "Work Phone",
+                activePeerIds = listOf("peer-repaired-new", "peer-still-active"),
+            )
+
+            val workMessages = repo.getMessagesForChatFlow("work phone").first()
+            assertEquals(listOf("orphan_old_1", "new_peer_1"), workMessages.map { it.id })
+            assertEquals("peer-repaired-new", workMessages[0].targetPeerId)
+            assertEquals("Work Phone", workMessages[0].sender)
+
+            val otherActiveMessages = repo.getMessagesForChatFlow("pixel 9").first()
+            assertEquals(listOf("active_other_1"), otherActiveMessages.map { it.id })
+            assertEquals("peer-still-active", otherActiveMessages[0].targetPeerId)
+        }
+
+    @Test
+    fun mainViewModel_deleteOldPeerAndRepairWithNewPeerId_mergesOrphanedChatIntoSingleThread() =
+        runBlocking {
+            val db = AppDatabase.getInstance(application)
+            db.chatDao().clearAllChats()
+            val oldCredId = "cred_p2p_old_deleted"
+            val newCredId = "cred_p2p_new_repaired"
+            db.credentialDao().deleteCredentialById(oldCredId)
+            db.credentialDao().deleteCredentialById(newCredId)
+
+            val viewModel = MainViewModel(application)
+            viewModel.saveCredential(
+                Credential(
+                    id = oldCredId,
+                    name = "Pixel 9",
+                    type = CredentialType.P2P_PEER,
+                    dataMap =
+                        mapOf(
+                            "peerId" to "peer-old-reinstall",
+                            "deviceName" to "Pixel 9",
+                            "primaryEndpoint" to "https://100.64.0.21:8443",
+                        ),
+                ),
+            )
+            MainViewModel.awaitPendingMutationsForTest()
+
+            db.chatDao().insertMessage(
+                ChatMessageEntity(
+                    id = "old_peer_msg_1",
+                    chatId = "pixel 9",
+                    chatTitle = "Pixel 9",
+                    sender = "Pixel 9",
+                    body = "Stale message from deleted pairing",
+                    topic = "chat",
+                    sourceType = "P2P",
+                    direction = ChatDirection.INCOMING,
+                    isRead = true,
+                    timestamp = 1000L,
+                    targetPeerId = "peer-old-reinstall",
+                ),
+            )
+
+            viewModel.deleteCredential(oldCredId, deletePeerChatHistory = false)
+            MainViewModel.awaitPendingMutationsForTest()
+
+            viewModel.saveCredential(
+                Credential(
+                    id = newCredId,
+                    name = "Pixel 9 Home",
+                    type = CredentialType.P2P_PEER,
+                    dataMap =
+                        mapOf(
+                            "peerId" to "peer-new-uri",
+                            "deviceName" to "Pixel 9",
+                            "primaryEndpoint" to "https://100.64.0.21:8443",
+                        ),
+                ),
+            )
+            MainViewModel.awaitPendingMutationsForTest()
+
+            val threads =
+                withTimeout(5.seconds) {
+                    db.chatDao().getChatThreadsFlow().first { list ->
+                        list.size == 1 && list.single().chatId == "pixel 9 home" && list.single().messageCount == 1
+                    }
+                }
+            assertEquals("Pixel 9 Home", threads.single().chatTitle)
+            val mergedMessages = db.chatDao().getMessagesForChatFlow("pixel 9 home").first()
+            assertEquals("peer-new-uri", mergedMessages.single().targetPeerId)
+            assertEquals("Pixel 9 Home", mergedMessages.single().sender)
+
+            viewModel.cancelViewModelScopeForTest()
+            db.chatDao().clearAllChats()
+            db.credentialDao().deleteCredentialById(oldCredId)
+            db.credentialDao().deleteCredentialById(newCredId)
+        }
+
+    @Test
+    fun findConnectedDeviceForChat_doesNotBindSingleDeviceToDuplicateThreadWhenClaimed() {
+        val device =
+            ConnectedChatDevice(
+                peer = P2pPeerConfig(peerId = "peer-new", name = "Work Phone", deviceName = "Pixel 9"),
+                displayName = "Work Phone",
+                chatId = "work phone",
+                isMdnsNearby = false,
+                isOnline = true,
+                endpointLabel = "LAN",
+                lastSeenAt = 1000L,
+            )
+        val claimedIds = setOf("work phone", "pixel 9")
+
+        assertEquals(device, findConnectedDeviceForChat("work phone", "Work Phone", listOf(device), claimedIds))
+        assertNull(findConnectedDeviceForChat("pixel 9", "Pixel 9", listOf(device), claimedIds))
+        assertEquals(device, findConnectedDeviceForChat("pixel 9", "Pixel 9", listOf(device), setOf("pixel 9")))
+    }
+
+    @Test
+    fun p2pServiceManager_handleInboundMessage_workflowMessageWithoutTriggerOrSink_storesInPeerChatWindow() =
+        runBlocking {
+            val chatRepo = RoomChatRepository(inMemoryDb.chatDao())
+            val credRepo = RoomCredentialRepository(inMemoryDb.credentialDao())
+            val workflowRepo = RoomWorkflowRepository(inMemoryDb.workflowDao(), inMemoryDb.preconditionDao())
+            val settingsRepo = EncryptedSettingsRepository(application)
+            settingsRepo.saveSettings(AppSettings(globalWorkflowsEnabled = true, p2pServerEnabled = true))
+
+            P2pIdentityStore.upsertPeer(
+                credRepo,
+                P2pPeerConfig(
+                    credentialId = "cred_p2p_inbound_1",
+                    name = "Sender Phone",
+                    peerId = "peer-sender-1",
+                    deviceName = "Pixel 9",
+                ),
+            )
+
+            // Active workflow with P2P trigger -> HTTP action (no MESSAGE_SINK_ACTION) AND another with non-matching topic filter -> sink
+            workflowRepo.saveWorkflow(
+                Workflow(
+                    id = "wf_p2p_no_sink",
+                    name = "Forward to Webhook",
+                    isEnabled = true,
+                    nodes =
+                        listOf(
+                            WorkflowNode("n1", "P2P Trigger", NodeType.P2P_MESSAGE_TRIGGER, configJson = "{}"),
+                            WorkflowNode("n2", "HTTP", NodeType.HTTP_ACTION, configJson = """{"url":"http://127.0.0.1:1/noop"}"""),
+                        ),
+                    connections = listOf(WorkflowConnection(fromNodeId = "n1", toNodeId = "n2")),
+                ),
+            )
+            workflowRepo.saveWorkflow(
+                Workflow(
+                    id = "wf_p2p_filtered_sink",
+                    name = "Only Alerts Sink",
+                    isEnabled = true,
+                    nodes =
+                        listOf(
+                            WorkflowNode("t1", "P2P Alerts", NodeType.P2P_MESSAGE_TRIGGER, configJson = """{"topicFilter":"^alerts$"}"""),
+                            WorkflowNode("s1", "Sink", NodeType.MESSAGE_SINK_ACTION, configJson = """{"notifyMode":"NONE"}"""),
+                        ),
+                    connections = listOf(WorkflowConnection(fromNodeId = "t1", toNodeId = "s1")),
+                ),
+            )
+
+            val manager =
+                P2pServiceManager(
+                    context = application,
+                    settingsRepository = settingsRepo,
+                    credentialRepository = credRepo,
+                    workflowRepository = workflowRepo,
+                    workflowEngine = WorkflowEngine(PreconditionEvaluator(application, credentialRepository = credRepo), credRepo),
+                    chatRepository = chatRepo,
+                )
+
+            manager.handleInboundMessage(
+                P2pInboundMessage(
+                    messageId = "p2p_exec_1_node_1",
+                    peerId = "peer-sender-1",
+                    peerName = "Pixel 9",
+                    peerIp = "100.64.0.10",
+                    vpnInterface = "tun0",
+                    topic = "message",
+                    body = "Your verification code is 918273",
+                    timestamp = 5000L,
+                    keyVersion = 1,
+                    credentialId = "cred_p2p_inbound_1",
+                ),
+            )
+
+            val messages = chatRepo.getMessagesForChatFlow("sender phone").first()
+            assertEquals(1, messages.size)
+            assertEquals("p2p_exec_1_node_1", messages.single().id)
+            assertEquals("Your verification code is 918273", messages.single().body)
+            assertEquals("message", messages.single().topic)
+            assertEquals("peer-sender-1", messages.single().targetPeerId)
+            assertEquals("Sender Phone", messages.single().sender)
+        }
+
+    @Test
+    fun p2pServiceManager_handleInboundMessage_withMatchingTriggerAndReachableSink_doesNotDuplicateMessage() =
+        runBlocking {
+            val chatRepo = RoomChatRepository(inMemoryDb.chatDao())
+            val credRepo = RoomCredentialRepository(inMemoryDb.credentialDao())
+            val workflowRepo = RoomWorkflowRepository(inMemoryDb.workflowDao(), inMemoryDb.preconditionDao())
+            val settingsRepo = EncryptedSettingsRepository(application)
+            settingsRepo.saveSettings(AppSettings(globalWorkflowsEnabled = true, p2pServerEnabled = true))
+
+            P2pIdentityStore.upsertPeer(
+                credRepo,
+                P2pPeerConfig(
+                    credentialId = "cred_p2p_inbound_2",
+                    name = "Office Phone",
+                    peerId = "peer-sender-2",
+                    deviceName = "Pixel 8",
+                ),
+            )
+
+            val sinkWorkflow =
+                Workflow(
+                    id = "wf_p2p_matching_sink",
+                    name = "Store OTP Sink",
+                    isEnabled = true,
+                    nodes =
+                        listOf(
+                            WorkflowNode("t1", "P2P OTP", NodeType.P2P_MESSAGE_TRIGGER, configJson = """{"topicFilter":"^otp$"}"""),
+                            WorkflowNode("s1", "Sink", NodeType.MESSAGE_SINK_ACTION, configJson = """{"notifyMode":"NONE"}"""),
+                        ),
+                    connections = listOf(WorkflowConnection(fromNodeId = "t1", toNodeId = "s1")),
+                )
+            workflowRepo.saveWorkflow(sinkWorkflow)
+
+            val engine =
+                WorkflowEngine(
+                    preconditionEvaluator = PreconditionEvaluator(application, credentialRepository = credRepo),
+                    credentialRepository = credRepo,
+                    executorFactory =
+                        NodeExecutorFactory(
+                            credentialRepository = credRepo,
+                            chatRepository = chatRepo,
+                        ),
+                )
+            val manager =
+                P2pServiceManager(
+                    context = application,
+                    settingsRepository = settingsRepo,
+                    credentialRepository = credRepo,
+                    workflowRepository = workflowRepo,
+                    workflowEngine = engine,
+                    chatRepository = chatRepo,
+                )
+
+            val launched =
+                manager.handleInboundMessage(
+                    P2pInboundMessage(
+                        messageId = "p2p_exec_2_node_2",
+                        peerId = "peer-sender-2",
+                        peerName = "Pixel 8",
+                        peerIp = "100.64.0.12",
+                        vpnInterface = "tun0",
+                        topic = "otp",
+                        body = "Login OTP 771122",
+                        timestamp = 6000L,
+                        keyVersion = 1,
+                        credentialId = "cred_p2p_inbound_2",
+                    ),
+                )
+            assertEquals(1, launched)
+
+            val stored =
+                withTimeout(5.seconds) {
+                    chatRepo.getMessagesForChatFlow("office phone").first { it.isNotEmpty() }
+                }
+            assertEquals(1, stored.size)
+            assertEquals("p2p_exec_2_node_2", stored.single().id)
+            assertEquals("Login OTP 771122", stored.single().body)
+            assertEquals("wf_p2p_matching_sink", stored.single().workflowId)
+        }
+
+    @Test
+    fun deletedStarterWorkflow_isNotRecreatedByInboundP2pMessageOrRestart() =
+        runBlocking {
+            val chatRepo = RoomChatRepository(inMemoryDb.chatDao())
+            val credRepo = RoomCredentialRepository(inMemoryDb.credentialDao())
+            val workflowRepo = RoomWorkflowRepository(inMemoryDb.workflowDao(), inMemoryDb.preconditionDao())
+            val settingsRepo = EncryptedSettingsRepository(application)
+            settingsRepo.saveSettings(AppSettings(globalWorkflowsEnabled = true, p2pServerEnabled = true))
+
+            val firstRunInitializer = DefaultWorkflowInitializer(workflowRepo, application)
+            firstRunInitializer.checkAndInitialize()
+            assertEquals(1, workflowRepo.getWorkflowCount())
+
+            // Simulate user deleting the starter workflow
+            firstRunInitializer.markInitialized()
+            workflowRepo.deleteWorkflow(DefaultWorkflowInitializer.DEFAULT_WORKFLOW_ID)
+            assertEquals(0, workflowRepo.getWorkflowCount())
+
+            P2pIdentityStore.upsertPeer(
+                credRepo,
+                P2pPeerConfig(
+                    credentialId = "cred_p2p_starter_test",
+                    name = "Peer Phone",
+                    peerId = "peer-starter-1",
+                    deviceName = "Pixel 9",
+                ),
+            )
+
+            val manager =
+                P2pServiceManager(
+                    context = application,
+                    settingsRepository = settingsRepo,
+                    credentialRepository = credRepo,
+                    workflowRepository = workflowRepo,
+                    workflowEngine = WorkflowEngine(PreconditionEvaluator(application, credentialRepository = credRepo), credRepo),
+                    chatRepository = chatRepo,
+                )
+
+            manager.handleInboundMessage(
+                P2pInboundMessage(
+                    messageId = "p2p_remote_1",
+                    peerId = "peer-starter-1",
+                    peerName = "Pixel 9",
+                    peerIp = "100.64.0.10",
+                    vpnInterface = "tun0",
+                    topic = "message",
+                    body = "Hello after deleting starter workflow",
+                    timestamp = 7000L,
+                    keyVersion = 1,
+                    credentialId = "cred_p2p_starter_test",
+                ),
+            )
+
+            // Remote P2P message still lands in chat, and starter workflow stays deleted
+            val chatMessages = chatRepo.getMessagesForChatFlow("peer phone").first()
+            assertEquals(1, chatMessages.size)
+            assertEquals(0, workflowRepo.getWorkflowCount())
+
+            // Simulating app restart with a fresh DefaultWorkflowInitializer instance must also keep it deleted
+            val restartInitializer = DefaultWorkflowInitializer(workflowRepo, application)
+            restartInitializer.checkAndInitialize()
+            assertEquals(0, workflowRepo.getWorkflowCount())
+        }
+
+    @Test
+    fun chatsScreen_whenNotificationPermissionMissing_showsBannerAndRequestsNativePermissionFirst() {
+        val hasNotifPermission = mutableStateOf(false)
+        var nativePermissionRequests = 0
+        val threads =
+            listOf(
+                ChatThreadSummary(
+                    chatId = "bank",
+                    chatTitle = "Bank",
+                    lastSender = "HDFC",
+                    lastBody = "Your OTP is 445566",
+                    lastTopic = "otp",
+                    lastSourceType = "SMS",
+                    lastWorkflowName = "",
+                    lastTimestamp = 1_700_000_000_000L,
+                    messageCount = 1,
+                    unreadCount = 1,
+                ),
+            )
+
+        composeTestRule.setContent {
+            ChatsScreen(
+                threads = threads,
+                hasNotificationPermission = hasNotifPermission.value,
+                onRequestNotificationPermission = {
+                    nativePermissionRequests++
+                    hasNotifPermission.value = true
+                },
+                onOpenChat = {},
+                onDeleteChat = {},
+            )
+        }
+
+        composeTestRule.onNodeWithTag("chats_notification_permission_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Enable App Notifications").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chats_enable_notifications_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(1, nativePermissionRequests)
+        composeTestRule.onNodeWithText("Notification Permission Required").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("chats_notification_permission_banner").assertDoesNotExist()
+    }
+
+    @Test
+    fun chatsScreen_subsequentClickAfterDenial_opensNotificationRationaleDialog() {
+        var nativePermissionRequests = 0
+
+        composeTestRule.setContent {
+            ChatsScreen(
+                threads = emptyList(),
+                hasNotificationPermission = false,
+                onRequestNotificationPermission = { nativePermissionRequests++ },
+                onOpenChat = {},
+                onDeleteChat = {},
+            )
+        }
+
+        composeTestRule.onNodeWithTag("chats_notification_permission_banner").assertIsDisplayed()
+
+        // First click launches Android native permission prompt (simulated denial)
+        composeTestRule.onNodeWithTag("chats_enable_notifications_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, nativePermissionRequests)
+        composeTestRule.onNodeWithText("Notification Permission Required").assertDoesNotExist()
+
+        // Second click opens rationale dialog instead of re-invoking native prompt
+        composeTestRule.onNodeWithTag("chats_enable_notifications_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(1, nativePermissionRequests)
+        composeTestRule.onNodeWithText("Notification Permission Required").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Open Settings").assertIsDisplayed()
+
+        composeTestRule.onNodeWithText("Cancel").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Notification Permission Required").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("chats_notification_permission_banner").assertIsDisplayed()
+    }
+
+    @Test
+    fun chatsScreen_whenNotificationPermissionGranted_hidesBannerAndDismissWorks() {
+        val hasNotifPermission = mutableStateOf(true)
+
+        composeTestRule.setContent {
+            ChatsScreen(
+                threads = emptyList(),
+                hasNotificationPermission = hasNotifPermission.value,
+                onRequestNotificationPermission = {},
+                onOpenChat = {},
+                onDeleteChat = {},
+            )
+        }
+
+        composeTestRule.onNodeWithTag("chats_notification_permission_banner").assertDoesNotExist()
+
+        hasNotifPermission.value = false
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chats_notification_permission_banner").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("chats_dismiss_notifications_banner").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chats_notification_permission_banner").assertDoesNotExist()
     }
 }

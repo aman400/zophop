@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
@@ -46,7 +47,9 @@ class MainActivity : FragmentActivity() {
         registerForActivityResult(
             ActivityResultContracts.RequestPermission(),
         ) { isGranted ->
-            hasNotificationPermission = isGranted
+            hasNotificationPermission =
+                isGranted &&
+                NotificationManagerCompat.from(this).areNotificationsEnabled()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -165,7 +168,7 @@ class MainActivity : FragmentActivity() {
             Manifest.permission.RECEIVE_SMS,
         ) == PackageManager.PERMISSION_GRANTED
 
-        hasNotificationPermission =
+        val runtimeNotifGranted =
             if (Build.VERSION.SDK_INT >= 33) {
                 ContextCompat.checkSelfPermission(
                     this,
@@ -174,5 +177,8 @@ class MainActivity : FragmentActivity() {
             } else {
                 true
             }
+        hasNotificationPermission =
+            runtimeNotifGranted &&
+            NotificationManagerCompat.from(this).areNotificationsEnabled()
     }
 }

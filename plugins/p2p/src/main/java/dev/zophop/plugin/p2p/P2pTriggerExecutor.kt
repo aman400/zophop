@@ -86,6 +86,30 @@ class P2pTriggerExecutor(
         return NodeExecutionResult.Success(logMessage = log)
     }
 
+    suspend fun matchesInbound(
+        node: WorkflowNode,
+        peerId: String,
+        peerName: String,
+        topic: String,
+        body: String,
+    ): Boolean {
+        val config = parseJsonObjectSafe(node.configJson)
+        val requiredCredId = config.optString("credentialId", "").trim()
+        val peerIdFilter = config.optString("peerIdFilter", ".*").trim().ifBlank { ".*" }
+        val topicFilter = config.optString("topicFilter", ".*").trim().ifBlank { ".*" }
+        val bodyRegex = config.optString("bodyRegex", ".*").trim().ifBlank { ".*" }
+        return checkCredentialAndFilters(
+            requiredCredId = requiredCredId,
+            peerIdFilter = peerIdFilter,
+            topicFilter = topicFilter,
+            bodyRegex = bodyRegex,
+            incomingPeerId = peerId,
+            incomingPeerName = peerName,
+            incomingTopic = topic,
+            incomingBody = body,
+        ) == null
+    }
+
     @Suppress("LongParameterList")
     private suspend fun checkCredentialAndFilters(
         requiredCredId: String,

@@ -3,6 +3,8 @@ package dev.zophop.receiver
 import android.Manifest
 import android.app.Application
 import android.app.NotificationManager
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -203,5 +205,63 @@ class ChatNotificationActionReceiverTest {
             assertEquals("Got it, thanks!", outgoing?.body)
             assertEquals("peer-pixel-9", outgoing?.targetPeerId)
             assertEquals(0, chatRepository.getUnreadCountFlow().first())
+        }
+
+    @Test
+    fun onReceive_copyOtpAction_attachesNotificationActionCopiesSensitivelyAndMarksRead() =
+        runBlocking {
+            Shadows.shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+
+            val otpMsg =
+                ChatMessageEntity(
+                    id = "notif_otp_copy_1",
+                    chatId = "bank alerts",
+                    chatTitle = "Bank Alerts",
+                    sender = "HDFC",
+                    body = "Your OTP is 555666. Valid for 5 mins.",
+                    isRead = false,
+                    timestamp = 30_000L,
+                )
+            chatRepository.saveMessage(otpMsg)
+            ChatNotificationHelper.postChatNotification(
+                context = context,
+                mode = ChatNotifyMode.HIGH,
+                chatId = "bank alerts",
+                displayTitle = "Bank Alerts",
+                latestMessage = otpMsg,
+                unreadMessages = listOf(otpMsg),
+            )
+
+            val shadowNm = Shadows.shadowOf(notificationManager)
+            val notifId = ChatNotificationHelper.notificationIdForChat("bank alerts")
+            val posted = shadowNm.getNotification(notifId)
+            assertEquals(2, posted.actions.size)
+            assertEquals("Copy OTP 555666", posted.actions[0].title.toString())
+            assertEquals("Mark as read", posted.actions[1].title.toString())
+
+            val copyIntent =
+                Intent(ChatNotificationHelper.ACTION_COPY_OTP).apply {
+                    putExtra(ChatNotificationHelper.EXTRA_CHAT_ID, "bank alerts")
+                    putExtra(ChatNotificationHelper.EXTRA_CHAT_TITLE, "Bank Alerts")
+                    putExtra(ChatNotificationHelper.EXTRA_CHAT_NOTIFICATION_ID, notifId)
+                    putExtra(ChatNotificationHelper.EXTRA_OTP_CODE, "555666")
+                }
+            receiver.onReceive(context, copyIntent)
+
+            assertTrue(shadowNm.allNotifications.isEmpty())
+
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = cm.primaryClip
+            assertEquals("555666", clip?.getItemAt(0)?.text?.toString())
+            assertTrue(clip?.description?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true)
+
+            var unread = chatRepository.getUnreadCountFlow().first()
+            var attempts = 0
+            while (unread > 0 && attempts < 30) {
+                delay(50.milliseconds)
+                unread = chatRepository.getUnreadCountFlow().first()
+                attempts++
+            }
+            assertEquals(0, unread)
         }
 }

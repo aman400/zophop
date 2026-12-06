@@ -107,6 +107,7 @@
             <intent-filter>
                 <action android:name="dev.zophop.ACTION_MARK_CHAT_READ" />
                 <action android:name="dev.zophop.ACTION_REPLY_CHAT" />
+                <action android:name="dev.zophop.ACTION_COPY_OTP" />
             </intent-filter>
         </receiver>
 

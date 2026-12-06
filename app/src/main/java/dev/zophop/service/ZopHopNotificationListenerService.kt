@@ -5,7 +5,6 @@ import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import dagger.hilt.android.AndroidEntryPoint
-import dev.zophop.data.DefaultWorkflowInitializer
 import dev.zophop.data.SettingsRepository
 import dev.zophop.data.WorkflowExecutionLogEntity
 import dev.zophop.data.WorkflowRepository
@@ -38,9 +37,6 @@ class ZopHopNotificationListenerService : NotificationListenerService() {
 
     @Inject
     lateinit var workflowRepository: WorkflowRepository
-
-    @Inject
-    lateinit var workflowInitializer: DefaultWorkflowInitializer
 
     @Inject
     lateinit var workflowEngine: WorkflowEngine
@@ -88,7 +84,6 @@ class ZopHopNotificationListenerService : NotificationListenerService() {
     }
 
     private suspend fun processNotificationWorkflows(data: NotificationData) {
-        workflowInitializer.checkAndInitialize()
         dev.zophop.domain.engine.plugin.BuiltInPluginRegistry.discoverBundledModules()
 
         val activeWorkflows = workflowRepository.getActiveWorkflows()

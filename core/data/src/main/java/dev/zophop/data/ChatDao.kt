@@ -128,9 +128,27 @@ interface ChatDao {
     @Query("SELECT targetPeerId FROM chat_messages WHERE chatId = :chatId AND targetPeerId != '' ORDER BY timestamp DESC, rowid DESC LIMIT 1")
     suspend fun getPeerIdForChat(chatId: String): String?
 
+    @Query("SELECT DISTINCT targetPeerId FROM chat_messages WHERE chatId IN (:chatIds) AND targetPeerId != ''")
+    suspend fun getDistinctPeerIdsInChats(chatIds: List<String>): List<String>
+
     @Query("UPDATE chat_messages SET chatId = :newChatId, chatTitle = :newChatTitle WHERE targetPeerId = :peerId")
     suspend fun updateChatMetadataByPeerId(
         peerId: String,
+        newChatId: String,
+        newChatTitle: String,
+    )
+
+    @Query(
+        """
+        UPDATE chat_messages
+        SET chatId = :newChatId, chatTitle = :newChatTitle, targetPeerId = :newPeerId
+        WHERE chatId = :oldChatId AND targetPeerId = :oldPeerId
+        """,
+    )
+    suspend fun migratePeerChatMetadataByOldPeerId(
+        oldChatId: String,
+        oldPeerId: String,
+        newPeerId: String,
         newChatId: String,
         newChatTitle: String,
     )
@@ -153,12 +171,25 @@ interface ChatDao {
         newSender: String,
     )
 
+    @Query(
+        """
+        UPDATE chat_messages SET sender = :newSender
+        WHERE chatId = :chatId AND targetPeerId = :peerId AND direction = 'INCOMING' AND sourceType = 'P2P'
+        """,
+    )
+    suspend fun updateIncomingP2pSenderInChat(
+        chatId: String,
+        peerId: String,
+        newSender: String,
+    )
+
     @Transaction
     suspend fun renamePeerChatThread(
         peerId: String,
         oldChatIds: List<String>,
         newChatId: String,
         newChatTitle: String,
+        activePeerIds: Collection<String> = emptyList(),
     ) {
         if (peerId.isNotBlank()) {
             updateChatMetadataByPeerId(
@@ -171,17 +202,69 @@ interface ChatDao {
                 newSender = newChatTitle,
             )
         }
-        oldChatIds
-            .filter { it.isNotBlank() }
-            .distinct()
-            .forEach { oldId ->
-                updateUntargetedChatMetadataByChatId(
+        val distinctOldChatIds = oldChatIds.filter { it.isNotBlank() }.distinct()
+        distinctOldChatIds.forEach { oldId ->
+            updateUntargetedChatMetadataByChatId(
+                oldChatId = oldId,
+                newChatId = newChatId,
+                newChatTitle = newChatTitle,
+            )
+        }
+        val scopeChatIds = (distinctOldChatIds + newChatId).filter { it.isNotBlank() }.distinct()
+        if (peerId.isNotBlank() && scopeChatIds.isNotEmpty()) {
+            migrateOrphanedPeersInChats(
+                scopeChatIds = scopeChatIds,
+                newPeerId = peerId,
+                newChatId = newChatId,
+                newChatTitle = newChatTitle,
+                activePeerIds = activePeerIds,
+            )
+        }
+    }
+
+    private suspend fun migrateOrphanedPeersInChats(
+        scopeChatIds: List<String>,
+        newPeerId: String,
+        newChatId: String,
+        newChatTitle: String,
+        activePeerIds: Collection<String>,
+    ) {
+        val activePeerSet =
+            activePeerIds
+                .asSequence()
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .toSet()
+        val normalizedNewPeerId = newPeerId.trim().lowercase()
+        val orphanedPeerIds =
+            getDistinctPeerIdsInChats(scopeChatIds)
+                .filter { candidatePeerId ->
+                    val normalized = candidatePeerId.trim().lowercase()
+                    normalized.isNotBlank() &&
+                        normalized != normalizedNewPeerId &&
+                        normalized !in activePeerSet
+                }
+        if (orphanedPeerIds.isEmpty()) return
+        for (oldId in scopeChatIds) {
+            for (orphanPeerId in orphanedPeerIds) {
+                migratePeerChatMetadataByOldPeerId(
                     oldChatId = oldId,
+                    oldPeerId = orphanPeerId,
+                    newPeerId = newPeerId,
                     newChatId = newChatId,
                     newChatTitle = newChatTitle,
                 )
             }
+        }
+        updateIncomingP2pSenderInChat(
+            chatId = newChatId,
+            peerId = newPeerId,
+            newSender = newChatTitle,
+        )
     }
+
+    @Query("DELETE FROM chat_messages WHERE targetPeerId = :peerId")
+    suspend fun deleteMessagesForPeer(peerId: String)
 
     @Query("DELETE FROM chat_messages WHERE id = :messageId")
     suspend fun deleteMessage(messageId: String)
