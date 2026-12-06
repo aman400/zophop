@@ -5,9 +5,9 @@
 [![Tech](https://img.shields.io/badge/Kotlin-Jetpack%20Compose%20M3-f59e0b?style=flat-square)](https://kotlinlang.org)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=flat-square)](LICENSE)
 
-**ZopHop** (`dev.zophop`) is an open-source, privacy-first Android automation and notification forwarding platform built in Kotlin and Jetpack Compose. It captures incoming SMS messages, app notifications, phone calls, and cron schedules; verifies network, VPN, hardware, and chained pipeline preconditions; runs visual workflow graphs with Regex/JSON parsing and conditional branching; and delivers payloads to **ntfy**, **Gotify**, **HTTP webhooks (with cURL import)**, **SMS**, **Telegram & Email (SMTP) (via external plugins)**, or your own **custom AIDL plugins**.
+**ZopHop** (`dev.zophop`) is an open-source, privacy-first Android automation, encrypted P2P messaging, and notification forwarding platform built in Kotlin and Jetpack Compose. It captures incoming SMS messages, app notifications, phone calls, cron schedules, and encrypted peer-to-peer messages; verifies network, VPN, hardware, and chained pipeline preconditions; runs visual workflow graphs with Regex/JSON parsing and conditional branching; stores alerts in unified **P2P & Workflow Chats**; and delivers payloads to **paired P2P peers**, **ntfy**, **Gotify**, **HTTP webhooks (with cURL import)**, **SMS**, **Telegram & Email (SMTP) (via external plugins)**, or your own **custom AIDL plugins**.
 
-It is engineered for personal automation, home-lab owners, and self-hosters operating servers behind private VPNs (Tailscale, WireGuard) or strict on-device security constraints.
+It is engineered for personal automation, home-lab owners, and self-hosters operating servers or peer devices behind private VPNs (Tailscale, WireGuard) or strict on-device security constraints.
 
 ---
 
@@ -31,31 +31,37 @@ It is engineered for personal automation, home-lab owners, and self-hosters oper
 
 ## Key Features (v3.3.0)
 
-### 1. Visual Workflow Engine & 20+ Built-In Nodes
-- **4 Trigger Types**: SMS Message (`*sender*`, keyword regex), App Notification (package name + title/body match), Manual Trigger, and Cron Schedule (6 presets + custom 5-field cron).
+### 1. Visual Workflow Engine & 24+ Built-In Nodes
+- **5 Trigger Types**: SMS Message (`*sender*`, keyword regex), App Notification (package name + title/body match), Incoming Call, **Encrypted P2P Message**, Manual Trigger, and Cron Schedule (6 presets + custom 5-field cron).
 - **Parsers & Logic**:
   - **Regex Parser**: Named/numbered capture groups (`${code}`, `${otp}`, `${group1}`) with fallback defaults.
   - **JSON Parser**: Extracts values using dot paths (`data.user.id`), array/negative indexing (`items[-1].code`), wildcards (`items[*].id`), recursive descent (`..code`), and 8 typed targets (`STRING`, `INTEGER`, `DECIMAL`, `BOOLEAN`, `JSON_OBJECT`, `JSON_ARRAY`, `ARRAY_LENGTH`, `EXISTS`).
   - **Condition Evaluator**: 14 comparison operators (`EQUALS`, `NOT_EQUALS`, `CONTAINS`, `REGEX_MATCH`, `GREATER_THAN`, `IS_EMPTY`, etc.) with case-sensitivity toggle.
 - **Hardware & Context Checks**: VPN active check, GPS enabled check, Internet connectivity, Bluetooth status, Cellular/SIM readiness, Battery level threshold.
-- **Action & Delivery Nodes**: **ntfy Push**, **Gotify Push**, **HTTP Webhook** (with one-tap **cURL Command Import**), **System Notification**, **Send SMS**, **Get GPS Location**, **Answer / Disconnect Phone Call**, plus **External AIDL Plugins** (`Telegram Bot`, `SMTP Email`, or custom 3rd-party plugins).
+- **Action & Delivery Nodes**: **Send P2P Message** (SPKI-pinned TLS + E2EE), **Message Sink (Save to Chat)**, **ntfy Push**, **Gotify Push**, **HTTP Webhook** (with one-tap **cURL Command Import**), **System Notification**, **Send SMS**, **Get GPS Location**, **Answer / Disconnect Phone Call**, plus **External AIDL Plugins** (`Telegram Bot`, `SMTP Email`, or custom 3rd-party plugins).
 
-### 2. Preconditions, Chained Pipelines & Backoff Retries
+### 2. Encrypted P2P Mesh & Unified Chats
+- **SPKI-Pinned P2P Mesh**: Pair Android devices via **QR code** or **mDNS LAN discovery** from the collapsible **P2P Mesh Devices** card in the Vault tab. Exchanges use ECDSA P-256 certificate pinning, HMAC authentication, and optional **AES-256-GCM body E2EE** over Tailscale/WireGuard VPN or LAN (`HTTPS` / `WSS`), plus live peer health pings.
+- **Unified Chats Tab**: Direct P2P conversations and workflow-generated threads (from `Message Sink` nodes) live together with source-coded workflow cards, unread badges, confirmation-guarded Clear All, and a FAB device picker (`New chat`) for paired peers.
+- **Rich Chat Window**: Nested workflow inner bubbles with `#executionId` badges, delivery ticks (`Pending` / `Sent` / `Delivered` / `Read`) with background `ChatSyncWorker` retries, clickable URLs/phone numbers/emails, cached SSRF-safe OpenGraph **link previews**, multi-select & free text selection/copy, Share, Message Info, and iconified global + in-chat search with highlighted jump-to-message.
+- **Heads-Up Chat Notifications**: Conversation alerts support inline **Reply** and **Mark as read** actions from the notification shade and are automatically suppressed while viewing the active chat.
+
+### 3. Preconditions, Chained Pipelines & Backoff Retries
 - **7 Reusable Precondition Types**: Internet Connected, VPN Active, Bluetooth Enabled, Battery Level, HTTP Healthcheck Probe, Carrier SIM Status, and **Chained Pipelines** (`PRECONDITION_CHAIN` with circular dependency detection).
 - **Failure Policies & Retries**: Configure `FAIL_IMMEDIATELY`, `RETRY`, or `QUEUE`, with 4 backoff strategies (`FIXED`, `LINEAR`, `EXPONENTIAL`, `EXPONENTIAL_JITTER`) and up to 20 retry attempts.
 
-### 3. Real-Time Execution Stepper & Queue Control
+### 4. Real-Time Execution Stepper & Queue Control
 - **Live Step-by-Step Progress**: Inspect every running, queued, and historical workflow node execution in real time, plus view full JSON/payload details in the **Complete Execution Log** modal.
 - **Safe Cancellation**: Built-in confirmation dialog prevents accidental cancellation of active or queued runs.
 - **Tunable Engine Concurrency**: Adjust max parallel workers (`1–10`) and max queued executions (`5–100`) right from Settings.
 
-### 4. Privacy, Vault & Customization
-- **Hardware-Backed Encrypted Vault**: Store `BEARER_TOKEN`, `BASIC_AUTH`, `HEADER_SET`, `NTFY_AUTH`, `GOTIFY_AUTH`, and `CUSTOM_SECRET` credentials using `EncryptedSharedPreferences` (AES-256-GCM + Android KeyStore), guarded by **BiometricPrompt** / device lock and `FLAG_SECURE`.
+### 5. Privacy, Vault & Customization
+- **Hardware-Backed Encrypted Vault**: Store `BEARER_TOKEN`, `BASIC_AUTH`, `HEADER_SET`, `NTFY_AUTH`, `GOTIFY_AUTH`, `P2P_PEER` / `P2P_IDENTITY`, and plugin credentials using `EncryptedSharedPreferences` (AES-256-GCM + Android KeyStore), guarded by **BiometricPrompt** / device lock and `FLAG_SECURE`.
 - **Zero Plaintext Secret Leakage**: Vault secrets are resolved only at execution time and masked from logs.
-- **7 Color Palettes & Material You**: Emerald, Ocean, Sunset, Amethyst, Crimson, Midnight, Forest, plus Android 12+ dynamic color and Light/Dark/System modes.
+- **7 Color Palettes & Material You**: **Emerald & Amber**, **Ocean & Teal**, **Indigo & Violet**, **Crimson & Coral**, **Forest & Citrus**, **Slate & Steel**, plus Android 12+ **Material You** dynamic color with tuned Light/Dark/System surface & container tokens across every screen including Chats.
 - **Selective & Password-Encrypted Backups**: Export/import workflows, preconditions, and vault credentials using PBKDF2-HMAC-SHA256 + AES-256-GCM `.zophop` archives.
 
-### 5. External Plugin Ecosystem (AIDL IPC)
+### 6. External Plugin Ecosystem (AIDL IPC)
 - Install external Android plugin APKs (such as the official **`ZopHop-Telegram-Plugin-v3.3.0.apk`** and **`ZopHop-SMTP-Plugin-v3.3.0.apk`**) or build your own plugin APK using `com.github.aman400.zophop:plugin-api:v3.3.0` (served publicly via JitPack and attached as `.aar` release assets).
 - Plugins automatically appear inside ZopHop's Node Catalog and Settings → Plugins with package-signature security checks and automatic Vault credential injection.
 
