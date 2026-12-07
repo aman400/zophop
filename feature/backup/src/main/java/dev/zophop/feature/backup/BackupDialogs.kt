@@ -180,6 +180,10 @@ fun ExportBackupBottomSheet(
     var includeStandaloneCredentials by remember { mutableStateOf(false) }
     var includeStandalonePreconditions by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        cleanupStaleBackupTempFiles(context)
+    }
+
     LaunchedEffect(backupService) {
         counts = backupService.getAvailableCounts()
         availableWorkflows = backupService.getAvailableWorkflows()
@@ -226,6 +230,7 @@ fun ExportBackupBottomSheet(
                     uri = uri,
                     json = json,
                     onSuccess = {
+                        cleanupStaleBackupTempFiles(context, maxAgeMs = 0L)
                         Toast.makeText(context, "Backup exported successfully", Toast.LENGTH_SHORT).show()
                         onExportFinished(json)
                         onDismiss()
@@ -433,6 +438,7 @@ fun ExportBackupBottomSheet(
                                         }
                                     }
                                 clipboard.setPrimaryClip(clip)
+                                cleanupStaleBackupTempFiles(context, maxAgeMs = 0L)
                                 Toast.makeText(context, "Backup JSON copied to clipboard", Toast.LENGTH_SHORT).show()
                                 onExportFinished(json)
                                 onDismiss()
@@ -615,7 +621,12 @@ fun ImportBackupBottomSheet(
             contract = ActivityResultContracts.OpenDocument(),
         ) { uri ->
             if (uri != null) {
-                processImportJson(readTextFromUri(context, uri))
+                val (text, readError) = readTextFromUri(context, uri)
+                if (readError != null) {
+                    parseError = readError
+                } else {
+                    processImportJson(text)
+                }
             }
         }
 
@@ -1512,7 +1523,7 @@ private fun ExportPasswordCard(
                 )
             } else {
                 Text(
-                    text = "Unencrypted export: API tokens, passwords, and headers will be stored in plaintext JSON. Enable password encryption before copying or sharing.",
+                    text = "Unencrypted export: API tokens, passwords, and headers will be stored in plaintext JSON (local P2P ECDSA private keys are excluded for safety). Enable password encryption before copying or sharing.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -1521,14 +1532,61 @@ private fun ExportPasswordCard(
     }
 }
 
-private fun readTextFromUri(context: Context, uri: Uri): String? =
-    try {
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            stream.bufferedReader(Charsets.UTF_8).readText()
+private const val MAX_BACKUP_IMPORT_BYTES = 10L * 1024 * 1024
+private const val BACKUP_TEMP_MAX_AGE_MS = 10L * 60 * 1000
+
+internal fun cleanupStaleBackupTempFiles(
+    context: Context,
+    maxAgeMs: Long = BACKUP_TEMP_MAX_AGE_MS,
+) {
+    runCatching {
+        val backupsDir = File(context.cacheDir, "backups")
+        if (!backupsDir.exists()) return
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        backupsDir.listFiles()?.forEach { file ->
+            if (maxAgeMs <= 0L || file.lastModified() < cutoff) {
+                file.delete()
+            }
         }
-    } catch (_: Exception) {
-        null
     }
+}
+
+private fun readTextFromUri(context: Context, uri: Uri): Pair<String?, String?> =
+    try {
+        val stream = context.contentResolver.openInputStream(uri)
+        if (stream == null) {
+            null to "Unable to open selected backup file."
+        } else {
+            val text = stream.use(::readBoundedUtf8Text)
+            if (text == null) {
+                null to "Backup file exceeds the 10 MB maximum size limit."
+            } else {
+                text to null
+            }
+        }
+    } catch (_: IOException) {
+        null to "Failed to read backup file."
+    } catch (_: SecurityException) {
+        null to "Permission denied while reading backup file."
+    }
+
+private fun readBoundedUtf8Text(input: java.io.InputStream): String? {
+    val buffer = ByteArray(8192)
+    val output = java.io.ByteArrayOutputStream()
+    var totalBytes = 0L
+    var exceeded = false
+    var read = input.read(buffer)
+    while (read != -1 && !exceeded) {
+        totalBytes += read
+        if (totalBytes > MAX_BACKUP_IMPORT_BYTES) {
+            exceeded = true
+        } else {
+            output.write(buffer, 0, read)
+            read = input.read(buffer)
+        }
+    }
+    return if (exceeded) null else output.toString(Charsets.UTF_8.name())
+}
 
 private fun readTextFromClipboard(context: Context): String? {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager

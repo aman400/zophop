@@ -69,7 +69,7 @@ class P2pTlsServer(
     private val messageIdCache = NonceReplayCache(ttlMs = MESSAGE_DEDUP_TTL_MS, maxEntries = MAX_DEDUP_MESSAGE_IDS)
     private val isRunning = AtomicBoolean(false)
     private val connectionSemaphore = Semaphore(MAX_CONCURRENT_CONNECTIONS)
-    private val backendPortToIsVpn = ConcurrentHashMap<Int, Boolean>()
+    private val backendPortToMeta = ConcurrentHashMap<Int, InboundConnectionMeta>()
 
     private var serverScope: CoroutineScope? = null
     private var sslServerSocket: SSLServerSocket? = null
@@ -159,7 +159,7 @@ class P2pTlsServer(
         isRunning.set(false)
         activePort = 0
         loopbackBackendPort = 0
-        backendPortToIsVpn.clear()
+        backendPortToMeta.clear()
         runCatching { sslServerSocket?.close() }
         sslServerSocket = null
         runCatching { ktorEngine?.stop(150L, 400L) }
@@ -220,13 +220,12 @@ class P2pTlsServer(
             tlsSocket.tcpNoDelay = true
             tlsSocket.startHandshake()
 
+            val remoteIp = tlsSocket.inetAddress?.let { P2pNetworkUtils.cleanHostAddressPublic(it) }.orEmpty()
             val backend = Socket("127.0.0.1", loopbackBackendPort)
             backendSocket = backend
-            backendPortToIsVpn[backend.localPort] = classification.isVpn
+            backendPortToMeta[backend.localPort] = InboundConnectionMeta(isVpn = classification.isVpn, remoteIp = remoteIp)
             backend.soTimeout = SOCKET_SO_TIMEOUT_MS
             backend.tcpNoDelay = true
-
-            val remoteIp = tlsSocket.inetAddress?.hostAddress?.substringBefore('%').orEmpty()
             withContext(Dispatchers.IO) {
                 val upstreamJob =
                     launch {
@@ -255,7 +254,7 @@ class P2pTlsServer(
         } catch (_: IOException) {
             // Expected on normal socket close / abrupt peer disconnect
         } finally {
-            backendSocket?.let { backendPortToIsVpn.remove(it.localPort) }
+            backendSocket?.let { backendPortToMeta.remove(it.localPort) }
             runCatching { backendSocket?.close() }
             runCatching { tlsSocket.close() }
         }
@@ -356,25 +355,34 @@ class P2pTlsServer(
             return
         }
 
-        val finalSharedSecret = req.proposedSharedSecret.trim().ifBlank { verified.sharedSecret }
+        val proposedSecret = req.proposedSharedSecret.trim()
+        val rotatedSecret = proposedSecret.isNotBlank() && proposedSecret != verified.sharedSecret
+        val finalSharedSecret = if (rotatedSecret) proposedSecret else verified.sharedSecret
         val existingPeer = P2pIdentityStore.findPeerByPeerId(credentialRepository, req.senderPeerId)
-        val validVpn = sanitizePeerEndpoint(req.senderVpnEndpoint)
         val validLan = sanitizePeerEndpoint(req.senderLanEndpoint)
-        val primaryEndpoint = validVpn.ifBlank { validLan }
-        val fallbackEndpoint =
-            if (validVpn.isNotBlank() && validLan.isNotBlank()) {
-                validLan
-            } else {
-                ""
-            }
+        val validVpn =
+            resolveObservedVpnEndpoint(
+                declaredVpn = req.senderVpnEndpoint,
+                declaredLan = validLan,
+                senderListenPort = req.senderListenPort,
+                meta = callMeta(call),
+                existingPeer = existingPeer,
+            )
+        val (primaryEndpoint, fallbackEndpoint) =
+            P2pIdentityStore.mergeEndpoints(
+                existingPrimary = existingPeer?.primaryEndpoint.orEmpty(),
+                existingFallback = existingPeer?.fallbackEndpoint.orEmpty(),
+                incomingVpn = validVpn,
+                incomingLan = validLan,
+            )
         val peerConfig =
             P2pPeerConfig(
                 credentialId = existingPeer?.credentialId.orEmpty(),
                 name = existingPeer?.name?.ifBlank { req.senderDeviceName } ?: req.senderDeviceName.ifBlank { "Peer ${req.senderPeerId.take(6)}" },
                 peerId = req.senderPeerId,
                 deviceName = req.senderDeviceName,
-                primaryEndpoint = primaryEndpoint.ifBlank { existingPeer?.primaryEndpoint.orEmpty() },
-                fallbackEndpoint = fallbackEndpoint.ifBlank { existingPeer?.fallbackEndpoint.orEmpty() },
+                primaryEndpoint = primaryEndpoint,
+                fallbackEndpoint = fallbackEndpoint,
                 pinSha256 = P2pCrypto.normalizePin(req.senderPinSha256),
                 previousPinSha256 = existingPeer?.pinSha256?.takeIf { it != P2pCrypto.normalizePin(req.senderPinSha256) }.orEmpty(),
                 sharedSecret = finalSharedSecret,
@@ -398,6 +406,7 @@ class P2pTlsServer(
                 vpnEndpoint = localEndpoints.vpnEndpoint,
                 lanEndpoint = localEndpoints.lanEndpoint,
                 keyVersion = identity.keyVersion,
+                sharedSecretRotated = rotatedSecret,
             )
         call.respondText(AppJson.encodeToString(response), ContentType.Application.Json, HttpStatusCode.OK)
     }
@@ -461,21 +470,21 @@ class P2pTlsServer(
             req == null || !req.senderPeerId.equals(peer.peerId, ignoreCase = true) ->
                 call.respondJsonError(HttpStatusCode.BadRequest, "Invalid hello payload")
             else -> {
-                val validVpn = sanitizePeerEndpoint(req.senderVpnEndpoint)
                 val validLan = sanitizePeerEndpoint(req.senderLanEndpoint)
+                val validVpn =
+                    resolveObservedVpnEndpoint(
+                        declaredVpn = req.senderVpnEndpoint,
+                        declaredLan = validLan,
+                        senderListenPort = req.senderListenPort,
+                        meta = callMeta(call),
+                        existingPeer = peer,
+                    )
                 if (validVpn.isNotBlank() || validLan.isNotBlank() || req.senderDeviceName.isNotBlank()) {
-                    val nextPrimary = validVpn.ifBlank { validLan }.ifBlank { peer.primaryEndpoint }
-                    val nextFallback =
-                        if (validVpn.isNotBlank() && validLan.isNotBlank()) {
-                            validLan
-                        } else {
-                            peer.fallbackEndpoint
-                        }
-                    P2pIdentityStore.updatePeerEndpoints(
+                    P2pIdentityStore.mergePeerEndpoints(
                         credentialRepository = credentialRepository,
                         peerId = peer.peerId,
-                        primaryEndpoint = nextPrimary,
-                        fallbackEndpoint = nextFallback,
+                        incomingVpnEndpoint = validVpn,
+                        incomingLanEndpoint = validLan,
                         deviceName = req.senderDeviceName,
                     )
                 }
@@ -749,17 +758,17 @@ class P2pTlsServer(
     ) {
         val incomingVpn = sanitizePeerEndpoint(envelope.senderVpnEndpoint)
         val incomingLan = sanitizePeerEndpoint(envelope.senderLanEndpoint)
-        val incomingList = listOf(incomingVpn, incomingLan).filter { it.isNotBlank() }.distinct()
-        if (incomingList.isEmpty()) return
+        if (incomingVpn.isBlank() && incomingLan.isBlank() && envelope.senderDeviceName.isBlank()) return
 
+        val (nextPrimary, nextFallback) =
+            P2pIdentityStore.mergeEndpoints(
+                existingPrimary = peer.primaryEndpoint,
+                existingFallback = peer.fallbackEndpoint,
+                incomingVpn = incomingVpn,
+                incomingLan = incomingLan,
+            )
         val currentPrimary = peer.primaryEndpoint.trim().trimEnd('/')
         val currentFallback = peer.fallbackEndpoint.trim().trimEnd('/')
-        val nextPrimary = if (currentPrimary in incomingList) currentPrimary else incomingVpn.ifBlank { incomingLan }
-        val nextFallback =
-            incomingList.firstOrNull { it != nextPrimary }
-                ?: currentPrimary.takeIf { it.isNotBlank() && it != nextPrimary }
-                ?: currentFallback.takeIf { it.isNotBlank() && it != nextPrimary }.orEmpty()
-
         val nameChanged = envelope.senderDeviceName.isNotBlank() && envelope.senderDeviceName != peer.deviceName
         if (nextPrimary != currentPrimary || nextFallback != currentFallback || nameChanged) {
             P2pIdentityStore.updatePeerEndpoints(
@@ -821,8 +830,39 @@ class P2pTlsServer(
         return if (errorReason.isBlank()) AuthCheckResult(peer = peer) else AuthCheckResult(errorReason = errorReason)
     }
 
+    private fun callMeta(call: io.ktor.server.routing.RoutingCall): InboundConnectionMeta? =
+        backendPortToMeta[call.request.local.remotePort]
+
     private fun isCallOverVpn(call: io.ktor.server.routing.RoutingCall): Boolean =
-        backendPortToIsVpn[call.request.local.remotePort] == true
+        callMeta(call)?.isVpn == true
+
+    private fun resolveObservedVpnEndpoint(
+        declaredVpn: String,
+        declaredLan: String,
+        senderListenPort: Int,
+        meta: InboundConnectionMeta?,
+        existingPeer: P2pPeerConfig?,
+    ): String {
+        val sanitizedDeclared = sanitizePeerEndpoint(declaredVpn)
+        return if (sanitizedDeclared.isNotBlank()) {
+            sanitizedDeclared
+        } else if (meta != null && meta.isVpn && meta.remoteIp.isNotBlank()) {
+            val port =
+                senderListenPort.takeIf { it in P2pConstants.MIN_PORT..P2pConstants.MAX_PORT }
+                    ?: extractPortFromUrl(declaredLan)
+                    ?: extractPortFromUrl(existingPeer?.primaryEndpoint.orEmpty())
+                    ?: P2pConstants.DEFAULT_PORT
+            sanitizePeerEndpoint(P2pNetworkUtils.formatHttpsEndpoint(meta.remoteIp, port))
+        } else {
+            ""
+        }
+    }
+
+    private fun extractPortFromUrl(endpoint: String): Int? =
+        runCatching {
+            val port = java.net.URI.create(endpoint.trim()).port
+            port.takeIf { it in P2pConstants.MIN_PORT..P2pConstants.MAX_PORT }
+        }.getOrNull()
 
     private fun sanitizePeerEndpoint(rawEndpoint: String): String {
         val cleaned = rawEndpoint.trim().trimEnd('/')
@@ -881,6 +921,11 @@ class P2pTlsServer(
         val body = """{"status":"error","error":${AppJson.encodeToString(message)}}"""
         respondText(body, ContentType.Application.Json, status)
     }
+
+    private data class InboundConnectionMeta(
+        val isVpn: Boolean,
+        val remoteIp: String,
+    )
 
     private data class PairRequestVerification(
         val errorStatus: HttpStatusCode? = null,

@@ -101,28 +101,29 @@ class RoomWorkflowRepository(
     override suspend fun getWorkflowCount(): Int = workflowDao.getWorkflowCount()
 
     override suspend fun saveExecutionLog(log: WorkflowExecutionLogEntity) {
-        workflowDao.insertExecutionLog(log)
+        workflowDao.insertExecutionLog(log.encryptedForStorage())
     }
 
     override suspend fun getExecutionLogById(id: String): WorkflowExecutionLogEntity? =
-        workflowDao.getExecutionLogById(id)
+        workflowDao.getExecutionLogById(id)?.decryptedForDomain()
 
     override fun getRecentExecutionLogsFlow(limit: Int): Flow<List<WorkflowExecutionLogEntity>> =
-        workflowDao.getRecentExecutionLogsFlow(limit)
+        workflowDao.getRecentExecutionLogsFlow(limit).map { list -> list.map { it.decryptedForDomain() } }
 
     override fun getLogsForWorkflowFlow(
         workflowId: String,
         limit: Int,
-    ): Flow<List<WorkflowExecutionLogEntity>> = workflowDao.getLogsForWorkflowFlow(workflowId, limit)
+    ): Flow<List<WorkflowExecutionLogEntity>> =
+        workflowDao.getLogsForWorkflowFlow(workflowId, limit).map { list -> list.map { it.decryptedForDomain() } }
 
     override fun getQueuedWorkflowLogsFlow(): Flow<List<WorkflowExecutionLogEntity>> =
-        workflowDao.getQueuedWorkflowLogsFlow()
+        workflowDao.getQueuedWorkflowLogsFlow().map { list -> list.map { it.decryptedForDomain() } }
 
     override suspend fun getQueuedWorkflowLogs(): List<WorkflowExecutionLogEntity> =
-        workflowDao.getQueuedWorkflowLogs()
+        workflowDao.getQueuedWorkflowLogs().map { it.decryptedForDomain() }
 
     override suspend fun getRunningWorkflowLogs(): List<WorkflowExecutionLogEntity> =
-        workflowDao.getRunningWorkflowLogs()
+        workflowDao.getRunningWorkflowLogs().map { it.decryptedForDomain() }
 
     override suspend fun deleteExecutionLogById(id: String) {
         workflowDao.deleteExecutionLogById(id)
@@ -134,5 +135,32 @@ class RoomWorkflowRepository(
 
     override suspend fun purgeOldTerminalExecutionLogs(keepCount: Int) {
         workflowDao.purgeOldTerminalExecutionLogs(keepCount)
+    }
+
+    private fun WorkflowExecutionLogEntity.encryptedForStorage(): WorkflowExecutionLogEntity {
+        val encLogs =
+            if (logs.isBlank() || DatabaseEncryption.isEncrypted(logs)) {
+                logs
+            } else {
+                DatabaseEncryption.encrypt(logs)
+            }
+        val encErr =
+            if (errorReason.isNullOrBlank() || DatabaseEncryption.isEncrypted(errorReason)) {
+                errorReason
+            } else {
+                DatabaseEncryption.encrypt(errorReason)
+            }
+        return if (encLogs == logs && encErr == errorReason) this else copy(logs = encLogs, errorReason = encErr)
+    }
+
+    private fun WorkflowExecutionLogEntity.decryptedForDomain(): WorkflowExecutionLogEntity {
+        val decLogs = if (DatabaseEncryption.isEncrypted(logs)) DatabaseEncryption.decrypt(logs) else logs
+        val decErr =
+            if (errorReason != null && DatabaseEncryption.isEncrypted(errorReason)) {
+                DatabaseEncryption.decrypt(errorReason)
+            } else {
+                errorReason
+            }
+        return if (decLogs == logs && decErr == errorReason) this else copy(logs = decLogs, errorReason = decErr)
     }
 }

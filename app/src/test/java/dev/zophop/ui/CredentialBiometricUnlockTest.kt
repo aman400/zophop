@@ -152,6 +152,27 @@ class CredentialBiometricUnlockTest {
     }
 
     @Test
+    fun testRequestBiometricUnlock_disallowsBypassOnEnableWhenNoLockEnrolled() {
+        val activity = composeTestRule.activity
+        configureBiometricEnvironment(isDeviceSecure = false, canAuthenticate = false)
+
+        var succeeded = false
+        var errorMsg: String? = null
+        BiometricAuthHelper.requestBiometricUnlock(
+            context = activity,
+            title = "Enable Lock",
+            subtitle = "Subtitle",
+            onSuccess = { succeeded = true },
+            onError = { errorMsg = it },
+            allowBypassWhenNoLockEnrolled = false,
+        )
+
+        assertFalse(succeeded)
+        assertNotNull(errorMsg)
+        assertTrue(errorMsg!!.contains("PIN", ignoreCase = true))
+    }
+
+    @Test
     fun testRequestBiometricUnlock_failsClosedWithErrorWhenDeviceSecureButBiometricUnavailable() {
         val activity = composeTestRule.activity
         configureBiometricEnvironment(isDeviceSecure = true, canAuthenticate = false)

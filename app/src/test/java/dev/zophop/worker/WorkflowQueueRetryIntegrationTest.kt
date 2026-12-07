@@ -426,7 +426,10 @@ class WorkflowQueueRetryIntegrationTest {
 
             val logs = db.workflowDao().getQueuedWorkflowLogs()
             assertTrue(logs.none { it.workflowId == workflow.id })
-            val recentLogs = db.workflowDao().getLogsForWorkflowFlow(workflow.id, 10).first()
+            val rawLogs = db.workflowDao().getLogsForWorkflowFlow(workflow.id, 10).first()
+            val rawFinalLog = rawLogs.firstOrNull()
+            assertTrue(dev.zophop.data.DatabaseEncryption.isEncrypted(rawFinalLog?.errorReason.orEmpty()))
+            val recentLogs = workflowRepo.getLogsForWorkflowFlow(workflow.id, 10).first()
             val finalLog = recentLogs.firstOrNull()
             assertEquals(execId, finalLog?.id)
             assertEquals("FAILED", finalLog?.status)

@@ -104,11 +104,16 @@ object GotifyPluginModule : NodePluginModule {
 }
 
 class GotifyNodePluginService : Service() {
+    private fun isInsecureHttpAllowed(): Boolean =
+        runCatching {
+            dev.zophop.data.EncryptedSettingsRepository(this).getSettings().allowInsecureHttp
+        }.getOrDefault(false)
+
     private val okHttpClient =
         OkHttpClient
             .Builder()
-            .dns(UrlSecurityValidator.createSsrfDns { true })
-            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor { true })
+            .dns(UrlSecurityValidator.createSsrfDns { isInsecureHttpAllowed() })
+            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor { isInsecureHttpAllowed() })
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .build()
@@ -145,7 +150,7 @@ class GotifyNodePluginService : Service() {
                 val encodedToken = java.net.URLEncoder.encode(cleanToken, Charsets.UTF_8.name())
                 val explicitSecrets = listOfNotNull(cleanToken.takeIf { it.isNotBlank() }, encodedToken.takeIf { it.isNotBlank() })
                 val targetUrl = "${params.serverUrl}/message"
-                if (!UrlSecurityValidator.isValidUrl(targetUrl, allowInsecurePrivateHttp = true)) {
+                if (!UrlSecurityValidator.isValidUrl(targetUrl, allowInsecurePrivateHttp = isInsecureHttpAllowed())) {
                     return fail("Invalid or insecure Gotify URL")
                 }
                 val jsonBody =

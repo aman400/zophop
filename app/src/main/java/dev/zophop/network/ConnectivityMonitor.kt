@@ -2,6 +2,7 @@ package dev.zophop.network
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -52,6 +53,17 @@ class ConnectivityMonitor @Inject constructor(
             ) {
                 triggerFlush()
             }
+
+            override fun onLinkPropertiesChanged(
+                network: Network,
+                linkProperties: LinkProperties,
+            ) {
+                triggerFlush()
+            }
+
+            override fun onLost(network: Network) {
+                triggerFlush()
+            }
         }
 
     private val vpnNetworkCallback =
@@ -66,6 +78,17 @@ class ConnectivityMonitor @Inject constructor(
             ) {
                 triggerFlush()
             }
+
+            override fun onLinkPropertiesChanged(
+                network: Network,
+                linkProperties: LinkProperties,
+            ) {
+                triggerFlush()
+            }
+
+            override fun onLost(network: Network) {
+                triggerFlush()
+            }
         }
 
     private fun triggerFlush() {
@@ -75,6 +98,7 @@ class ConnectivityMonitor @Inject constructor(
             activeScope.launch {
                 delay(CONNECTIVITY_DEBOUNCE_MS.milliseconds)
                 try {
+                    p2pServiceManager.onNetworkChanged()
                     forwardingManager.processPendingQueue()
                     workflowQueueManager.processQueuedWorkflows(ignoreBackoff = true)
                     p2pServiceManager.syncPendingChatMessages(ignoreBackoff = true)

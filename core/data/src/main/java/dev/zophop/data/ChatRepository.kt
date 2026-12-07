@@ -2,6 +2,7 @@ package dev.zophop.data
 
 import android.content.Context
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
 interface ChatRepository {
     suspend fun saveMessage(message: ChatMessageEntity)
@@ -109,16 +110,17 @@ class RoomChatRepository(
     private val chatDao: ChatDao,
 ) : ChatRepository {
     override suspend fun saveMessage(message: ChatMessageEntity) {
-        chatDao.insertMessage(message)
+        chatDao.insertMessage(message.encryptedForStorage())
     }
 
     override suspend fun saveMessageIfAbsent(message: ChatMessageEntity): Boolean =
-        chatDao.insertMessageIfAbsent(message) != -1L
+        chatDao.insertMessageIfAbsent(message.encryptedForStorage()) != -1L
 
-    override fun getChatThreadsFlow(): Flow<List<ChatThreadSummary>> = chatDao.getChatThreadsFlow()
+    override fun getChatThreadsFlow(): Flow<List<ChatThreadSummary>> =
+        chatDao.getChatThreadsFlow().map { list -> list.map { it.decryptedForDomain() } }
 
     override fun getMessagesForChatFlow(chatId: String): Flow<List<ChatMessageEntity>> =
-        chatDao.getMessagesForChatFlow(chatId)
+        chatDao.getMessagesForChatFlow(chatId).map { list -> list.map { it.decryptedForDomain() } }
 
     override fun searchMessages(
         query: String,
@@ -126,25 +128,34 @@ class RoomChatRepository(
     ): Flow<List<ChatMessageEntity>> {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return kotlinx.coroutines.flow.flowOf(emptyList())
-        val escaped =
-            trimmed
-                .replace("\\", "\\\\")
-                .replace("%", "\\%")
-                .replace("_", "\\_")
-        return chatDao.searchMessagesFlow(likePattern = "%$escaped%", limit = limit)
+        val scanLimit = maxOf(limit * 5, SEARCH_SCAN_LIMIT)
+        return chatDao.getRecentMessagesForSearchFlow(scanLimit).map { rows ->
+            rows
+                .asSequence()
+                .map { it.decryptedForDomain() }
+                .filter { msg ->
+                    listOf(msg.body, msg.sender, msg.chatTitle, msg.topic)
+                        .any { it.contains(trimmed, ignoreCase = true) }
+                }.take(limit)
+                .toList()
+        }
     }
 
     override suspend fun getMessageById(messageId: String): ChatMessageEntity? =
-        chatDao.getMessageById(messageId)
+        chatDao.getMessageById(messageId)?.decryptedForDomain()
 
     override suspend fun getPendingOutgoingMessages(): List<ChatMessageEntity> =
-        chatDao.getPendingOutgoingMessages()
+        chatDao.getPendingOutgoingMessages().map { it.decryptedForDomain() }
 
     override suspend fun getRetryableOutgoingMessages(): List<ChatMessageEntity> =
-        chatDao.getRetryableOutgoingMessages()
+        chatDao.getRetryableOutgoingMessages().map { it.decryptedForDomain() }
 
     override suspend fun getQueuedOutgoingMessagesForPeer(peerId: String): List<ChatMessageEntity> =
-        if (peerId.isBlank()) emptyList() else chatDao.getQueuedOutgoingMessagesForPeer(peerId)
+        if (peerId.isBlank()) {
+            emptyList()
+        } else {
+            chatDao.getQueuedOutgoingMessagesForPeer(peerId).map { it.decryptedForDomain() }
+        }
 
     override suspend fun countQueuedOutgoingMessagesForPeer(peerId: String): Int =
         if (peerId.isBlank()) 0 else chatDao.countQueuedOutgoingMessagesForPeer(peerId)
@@ -156,7 +167,7 @@ class RoomChatRepository(
         chatDao.getQueuedOutgoingCountFlow()
 
     override suspend fun getUnreadIncomingP2pMessagesForChat(chatId: String): List<ChatMessageEntity> =
-        chatDao.getUnreadIncomingP2pMessagesForChat(chatId)
+        chatDao.getUnreadIncomingP2pMessagesForChat(chatId).map { it.decryptedForDomain() }
 
     override suspend fun updateDeliveryStatus(
         messageId: String,
@@ -218,7 +229,8 @@ class RoomChatRepository(
     override suspend fun getUnreadMessagesForChat(
         chatId: String,
         limit: Int,
-    ): List<ChatMessageEntity> = chatDao.getRecentUnreadMessagesDesc(chatId, limit).asReversed()
+    ): List<ChatMessageEntity> =
+        chatDao.getRecentUnreadMessagesDesc(chatId, limit).asReversed().map { it.decryptedForDomain() }
 
     override fun getUnreadCountFlow(): Flow<Int> = chatDao.getUnreadCountFlow()
 
@@ -279,7 +291,29 @@ class RoomChatRepository(
         chatDao.clearAllChats()
     }
 
+    private fun ChatMessageEntity.encryptedForStorage(): ChatMessageEntity =
+        if (body.isBlank() || DatabaseEncryption.isEncrypted(body)) {
+            this
+        } else {
+            copy(body = DatabaseEncryption.encrypt(body))
+        }
+
+    private fun ChatMessageEntity.decryptedForDomain(): ChatMessageEntity =
+        if (DatabaseEncryption.isEncrypted(body)) {
+            copy(body = DatabaseEncryption.decrypt(body))
+        } else {
+            this
+        }
+
+    private fun ChatThreadSummary.decryptedForDomain(): ChatThreadSummary =
+        if (DatabaseEncryption.isEncrypted(lastBody)) {
+            copy(lastBody = DatabaseEncryption.decrypt(lastBody))
+        } else {
+            this
+        }
+
     private companion object {
         private const val SQLITE_IN_CHUNK_SIZE = 500
+        private const val SEARCH_SCAN_LIMIT = 500
     }
 }

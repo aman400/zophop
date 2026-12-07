@@ -259,8 +259,12 @@ class ChatsUiAndIntegrationTest {
             assertTrue(result is WorkflowExecutionResult.Success)
 
             val db = AppDatabase.getInstance(application)
-            val stored = db.chatDao().getMessagesForChatFlow("infra watch").first()
+            val rawStored = db.chatDao().getMessagesForChatFlow("infra watch").first()
+            assertTrue(rawStored.any { dev.zophop.data.DatabaseEncryption.isEncrypted(it.body) && it.topic == "alerts" })
+            val stored = RoomChatRepository(db.chatDao()).getMessagesForChatFlow("infra watch").first()
             assertTrue(stored.any { it.body == "Server CPU 92%" && it.topic == "alerts" })
+            val searchResults = RoomChatRepository(db.chatDao()).searchMessages("CPU 92%").first()
+            assertTrue(searchResults.any { it.body == "Server CPU 92%" })
             db.chatDao().clearAllChats()
         }
 

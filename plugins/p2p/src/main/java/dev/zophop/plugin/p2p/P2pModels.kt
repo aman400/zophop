@@ -82,6 +82,7 @@ data class P2pPairRequest(
     val senderPinSha256: String,
     val senderVpnEndpoint: String = "",
     val senderLanEndpoint: String = "",
+    val senderListenPort: Int = 0,
     val pairingToken: String = "",
     val proposedSharedSecret: String = "",
     val timestamp: Long,
@@ -99,6 +100,7 @@ data class P2pPairResponse(
     val vpnEndpoint: String = "",
     val lanEndpoint: String = "",
     val keyVersion: Int = 1,
+    val sharedSecretRotated: Boolean = false,
 )
 
 @Serializable
@@ -107,6 +109,7 @@ data class P2pHelloRequest(
     val senderDeviceName: String,
     val senderVpnEndpoint: String = "",
     val senderLanEndpoint: String = "",
+    val senderListenPort: Int = 0,
     val senderPinSha256: String = "",
     val timestamp: Long,
     val nonce: String,
@@ -203,19 +206,21 @@ data class P2pPairingPayload(
     val generatedAtMs: Long = System.currentTimeMillis(),
 ) {
     fun toQrUri(): String {
+        val includePort =
+            port != P2pConstants.DEFAULT_PORT ||
+                (vpnEndpoint.isBlank() && lanEndpoint.isBlank())
         val params =
-            listOf(
-                "v" to version.toString(),
+            listOfNotNull(
+                ("v" to version.toString()).takeIf { version != P2pConstants.PROTOCOL_VERSION },
                 "peerId" to peerId,
                 "name" to deviceName,
                 "pin" to pinSha256,
                 "vpn" to vpnEndpoint,
                 "lan" to lanEndpoint,
-                "port" to port.toString(),
+                ("port" to port.toString()).takeIf { includePort },
                 "secret" to sharedSecret,
                 "token" to pairingToken,
-                "kv" to keyVersion.toString(),
-                "ts" to generatedAtMs.toString(),
+                ("kv" to keyVersion.toString()).takeIf { keyVersion != 1 },
             ).filter { it.second.isNotBlank() }
                 .joinToString("&") { (k, v) -> "${urlEncode(k)}=${urlEncode(v)}" }
         return "${P2pConstants.PAIRING_URI_SCHEME}://${P2pConstants.PAIRING_URI_HOST}${P2pConstants.PAIRING_URI_PATH}?$params"

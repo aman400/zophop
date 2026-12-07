@@ -171,6 +171,23 @@ class ServiceAndReceiverIntegrationTest {
     }
 
     @Test
+    fun testSmsForwarderServiceStopsItselfOnTimeout() {
+        val controller = org.robolectric.Robolectric.buildService(dev.zophop.service.SmsForwarderService::class.java)
+        val service = controller.create().startCommand(0, 1).get()
+        val shadowService = Shadows.shadowOf(service)
+        assertTrue("Service should enter foreground on startCommand", shadowService.lastForegroundNotification != null)
+
+        service.onTimeout(1)
+        assertTrue("Service should stop itself after single-arg onTimeout", shadowService.isStoppedBySelf)
+
+        val controller2 = org.robolectric.Robolectric.buildService(dev.zophop.service.SmsForwarderService::class.java)
+        val service2 = controller2.create().startCommand(0, 2).get()
+        val shadowService2 = Shadows.shadowOf(service2)
+        service2.onTimeout(2, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
+        assertTrue("Service should stop itself after two-arg onTimeout", shadowService2.isStoppedBySelf)
+    }
+
+    @Test
     fun testBootReceiverHandlesBootCompletedSafelyWithoutThrowing() {
         val repo = dev.zophop.data.EncryptedSettingsRepository(context)
         repo.saveSettings(dev.zophop.data.AppSettings(isEnabled = false, globalWorkflowsEnabled = true))
@@ -178,5 +195,22 @@ class ServiceAndReceiverIntegrationTest {
         val receiver = dev.zophop.receiver.BootReceiver()
         val intent = Intent(Intent.ACTION_BOOT_COMPLETED)
         receiver.onReceive(context, intent)
+    }
+
+    @Test
+    fun testSecurityManifestDeclarations_setupActivityNotExportedAndPluginIpcSignatureProtected() {
+        val pm = context.packageManager
+        val setupActivity =
+            pm.getActivityInfo(
+                android.content.ComponentName(context, "dev.zophop.plugin.call.SetupActivity"),
+                0,
+            )
+        assertFalse("SetupActivity must not be exported", setupActivity.exported)
+
+        val permInfo = pm.getPermissionInfo("dev.zophop.permission.PLUGIN_IPC", 0)
+        org.junit.Assert.assertEquals(
+            android.content.pm.PermissionInfo.PROTECTION_SIGNATURE,
+            permInfo.protection,
+        )
     }
 }

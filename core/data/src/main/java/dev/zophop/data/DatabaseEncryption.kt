@@ -29,12 +29,25 @@ object DatabaseEncryption {
     @Volatile
     private var cachedTestKey: SecretKey? = null
 
+    internal fun isTestRuntime(): Boolean {
+        if (runCatching { Class.forName("org.robolectric.Robolectric") }.isSuccess) return true
+        val fingerprint =
+            runCatching {
+                val buildClass = Class.forName("android.os.Build")
+                buildClass.getField("FINGERPRINT").get(null) as? String
+            }.getOrNull()
+        return fingerprint.isNullOrBlank() || fingerprint.equals("robolectric", ignoreCase = true)
+    }
+
     @Synchronized
-    private fun getOrInitSecretKey(): SecretKey =
-        if (Security.getProvider(ANDROID_KEYSTORE) != null) {
-            cachedKeyStoreKey ?: getOrGenerateKeyStoreKey().also { cachedKeyStoreKey = it }
-        } else {
-            cachedTestKey ?: generateJvmTestKey().also { cachedTestKey = it }
+    internal fun getOrInitSecretKey(
+        hasKeyStore: Boolean = Security.getProvider(ANDROID_KEYSTORE) != null,
+        isTestEnv: Boolean = isTestRuntime(),
+    ): SecretKey =
+        when {
+            hasKeyStore -> cachedKeyStoreKey ?: getOrGenerateKeyStoreKey().also { cachedKeyStoreKey = it }
+            isTestEnv -> cachedTestKey ?: generateJvmTestKey().also { cachedTestKey = it }
+            else -> error("AndroidKeyStore provider is unavailable; refusing static key fallback")
         }
 
     private fun getOrGenerateKeyStoreKey(): SecretKey {
