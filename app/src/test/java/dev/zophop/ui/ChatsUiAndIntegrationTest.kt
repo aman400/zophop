@@ -3552,4 +3552,54 @@ class ChatsUiAndIntegrationTest {
         assertFalse(activityInfo.exported)
         assertEquals(ActivityInfo.DOCUMENT_LAUNCH_ALWAYS, activityInfo.documentLaunchMode)
     }
+
+    @Test
+    fun chatDetailScreen_queuedMessages_showsBannerRetryAllAndBubbleStatus() {
+        val retriedIds = mutableListOf<String>()
+        var retryAllClicks = 0
+        val now = System.currentTimeMillis()
+        val queuedMsg =
+            ChatMessageEntity(
+                id = "m_queued_1",
+                chatId = "pixel 8",
+                chatTitle = "Pixel 8",
+                sender = "You",
+                body = "Waiting for VPN",
+                sourceType = "P2P",
+                direction = ChatDirection.OUTGOING,
+                deliveryStatus = ChatDeliveryStatus.QUEUED,
+                retryAttemptCount = 1,
+                nextRetryAtMs = now + 60_000L,
+                queueDeadlineMs = now + 3_600_000L,
+                errorMessage = "Queued (attempt 1/5) • VPN offline",
+                isRead = true,
+                timestamp = now - 1000L,
+                targetPeerId = "peer-p8",
+            )
+
+        composeTestRule.setContent {
+            ChatDetailScreen(
+                chatId = "pixel 8",
+                chatTitle = "Pixel 8",
+                messages = listOf(queuedMsg),
+                onRetryMessage = { retriedIds.add(it) },
+                onRetryAllQueued = { retryAllClicks++ },
+                onBack = {},
+                onMarkAsRead = {},
+                onDeleteMessage = {},
+                onDeleteChat = {},
+            )
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("1 queued for auto-retry").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Retry all").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Queued (attempt 1/5) • VPN offline", substring = true).assertIsDisplayed()
+
+        composeTestRule.onNodeWithText("Retry all").performClick()
+        assertEquals(1, retryAllClicks)
+
+        composeTestRule.onNodeWithText("Queued (attempt 1/5) • VPN offline", substring = true).performClick()
+        assertEquals(listOf("m_queued_1"), retriedIds)
+    }
 }

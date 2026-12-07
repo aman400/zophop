@@ -28,6 +28,8 @@ object P2pConstants {
     const val PATH_HELLO = "/p2p/v1/hello"
     const val PATH_ROTATE_KEY = "/p2p/v1/rotate-key"
     const val PATH_RECEIPT = "/p2p/v1/receipt"
+    const val PATH_PULL = "/p2p/v1/pull"
+    const val PATH_PULL_ACK = "/p2p/v1/pull-ack"
     const val PAIRING_URI_SCHEME = "zophop"
     const val PAIRING_URI_HOST = "p2p"
     const val PAIRING_URI_PATH = "/pair"
@@ -70,6 +72,7 @@ data class P2pHealthResponse(
     val keyVersion: Int,
     val networkMode: String,
     val timestamp: Long = System.currentTimeMillis(),
+    val pendingMessageCount: Int = 0,
 )
 
 @Serializable
@@ -118,6 +121,7 @@ data class P2pHelloResponse(
     val receiverVpnEndpoint: String = "",
     val receiverLanEndpoint: String = "",
     val keyVersion: Int = 1,
+    val pendingMessageCount: Int = 0,
 )
 
 @Serializable
@@ -151,6 +155,22 @@ data class P2pReceiptRequest(
 data class P2pReceiptResponse(
     val status: String = "ok",
     val updatedCount: Int = 0,
+)
+
+@Serializable
+data class P2pPullRequest(
+    val senderPeerId: String,
+    val limit: Int = 50,
+    val timestamp: Long,
+    val nonce: String,
+    val keyVersion: Int = 1,
+)
+
+@Serializable
+data class P2pPullResponse(
+    val status: String = "ok",
+    val envelopes: List<P2pEnvelope> = emptyList(),
+    val hasMore: Boolean = false,
 )
 
 @Serializable
@@ -302,4 +322,8 @@ data class P2pPeerConfig(
     val previousSharedSecret: String = "",
     val keyVersion: Int = 1,
     val lastSeenAt: Long = 0L,
+    val requireVpnOverride: Boolean? = null,
+    val requireHealthCheckOverride: Boolean? = null,
+    val preconditionIds: List<String> = emptyList(),
+    val maxAutoRetriesOverride: Int? = null,
 )

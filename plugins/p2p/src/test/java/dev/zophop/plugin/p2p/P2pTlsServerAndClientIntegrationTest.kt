@@ -94,7 +94,7 @@ class P2pTlsServerAndClientIntegrationTest {
             val endpointA = "https://127.0.0.1:$portA"
             val endpointB = "https://127.0.0.1:$portB"
 
-            val client = P2pClient()
+            val client = P2pClient(allowLoopbackEndpoints = true)
 
             // 1. Mutual Pair Handshake: B pairs with A over pinned TLS + HMAC
             val pairResult =
@@ -315,7 +315,7 @@ class P2pTlsServerAndClientIntegrationTest {
                     keyVersion = 1,
                 )
 
-            val client = P2pClient()
+            val client = P2pClient(allowLoopbackEndpoints = true)
             val receiptRes =
                 client.sendReadReceipt(
                     peer = aOnB,
@@ -378,7 +378,7 @@ class P2pTlsServerAndClientIntegrationTest {
                     keyVersion = 1,
                 )
 
-            val client = P2pClient()
+            val client = P2pClient(allowLoopbackEndpoints = true)
             val first =
                 client.sendMessage(
                     P2pMessageSendRequest(
@@ -477,7 +477,7 @@ class P2pTlsServerAndClientIntegrationTest {
                         keyVersion = 1,
                     )
 
-                val client = P2pClient()
+                val client = P2pClient(allowLoopbackEndpoints = true)
                 val startMs = System.currentTimeMillis()
                 val outcome =
                     client.sendMessage(
@@ -572,7 +572,7 @@ class P2pTlsServerAndClientIntegrationTest {
                     keyVersion = 1,
                 )
 
-            val client = P2pClient()
+            val client = P2pClient(allowLoopbackEndpoints = true)
             val vpnOnlyCandidates =
                 client.resolveCandidateEndpoints(
                     peer = aOnB,
@@ -597,5 +597,254 @@ class P2pTlsServerAndClientIntegrationTest {
             assertTrue("Delivery via extraEndpoints must succeed: ${outcome.errorReason}", outcome.isSuccess)
             assertEquals(endpointA, outcome.endpointUsed)
             assertEquals(1, receivedOnA.size)
+        }
+
+    @Test
+    fun testPullOnPingReturnsPeerScopedEnvelopesAndAcksDelivered() =
+        runBlocking {
+            val repoA = InMemoryCredentialRepository()
+            val repoB = InMemoryCredentialRepository()
+            val repoC = InMemoryCredentialRepository()
+            val idA = P2pIdentityStore.ensureLocalIdentity(repoA, defaultDeviceName = "Phone A")
+            val idB = P2pIdentityStore.ensureLocalIdentity(repoB, defaultDeviceName = "Phone B")
+            val idC = P2pIdentityStore.ensureLocalIdentity(repoC, defaultDeviceName = "Phone C")
+            val secretB = P2pCrypto.generateSharedSecret()
+            val secretC = P2pCrypto.generateSharedSecret()
+
+            P2pIdentityStore.upsertPeer(
+                repoA,
+                P2pPeerConfig(
+                    name = "Phone B",
+                    peerId = idB.peerId,
+                    deviceName = idB.deviceName,
+                    primaryEndpoint = "https://127.0.0.1:1",
+                    pinSha256 = idB.pinSha256,
+                    sharedSecret = secretB,
+                    keyVersion = 1,
+                ),
+            )
+            P2pIdentityStore.upsertPeer(
+                repoA,
+                P2pPeerConfig(
+                    name = "Phone C",
+                    peerId = idC.peerId,
+                    deviceName = idC.deviceName,
+                    primaryEndpoint = "https://127.0.0.1:2",
+                    pinSha256 = idC.pinSha256,
+                    sharedSecret = secretC,
+                    keyVersion = 1,
+                ),
+            )
+
+            data class QueuedItem(
+                val targetPeerId: String,
+                val messageId: String,
+                val body: String,
+                val timestamp: Long,
+            )
+
+            val queue =
+                mutableListOf(
+                    QueuedItem(idB.peerId, "q-b-1", "First queued for B", 1_000_000L),
+                    QueuedItem(idB.peerId, "q-b-2", "Second queued for B", 1_000_500L),
+                    QueuedItem(idC.peerId, "q-c-1", "Secret queued for C", 1_000_900L),
+                )
+
+            val ackedByPeer = CopyOnWriteArrayList<Pair<String, List<String>>>()
+
+            val serverA =
+                P2pTlsServer(
+                    credentialRepository = repoA,
+                    onMessageReceived = { 0 },
+                    allowLoopback = true,
+                    onCountPendingForPeer = { peerId, _ ->
+                        synchronized(queue) { queue.count { it.targetPeerId == peerId } }
+                    },
+                    onPullPendingForPeer = { peerId, limit, _ ->
+                        val peer = P2pIdentityStore.findPeerByPeerId(repoA, peerId)!!
+                        synchronized(queue) {
+                            queue
+                                .filter { it.targetPeerId == peerId }
+                                .take(limit)
+                                .map { item ->
+                                    P2pClient.createSignedEncryptedEnvelope(
+                                        peer = peer,
+                                        localIdentity = idA,
+                                        messageId = item.messageId,
+                                        topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                                        body = item.body,
+                                        messageTimestampMs = item.timestamp,
+                                    )
+                                }
+                        }
+                    },
+                    onPullAckFromPeer = { peerId, messageIds ->
+                        ackedByPeer.add(peerId to messageIds)
+                        synchronized(queue) {
+                            val before = queue.size
+                            queue.removeAll { it.targetPeerId == peerId && it.messageId in messageIds }
+                            before - queue.size
+                        }
+                    },
+                ).also { activeServers.add(it) }
+
+            val portA = serverA.start(idA, requestedPort = 0)
+            val endpointA = "https://127.0.0.1:$portA"
+            val aOnB =
+                P2pPeerConfig(
+                    name = "Phone A",
+                    peerId = idA.peerId,
+                    deviceName = idA.deviceName,
+                    primaryEndpoint = endpointA,
+                    pinSha256 = idA.pinSha256,
+                    sharedSecret = secretB,
+                    keyVersion = 1,
+                )
+
+            val client = P2pClient(allowLoopbackEndpoints = true)
+
+            // 1. Ping sees only B's pending count (2), not C's message
+            val ping1 = client.pingPeer(aOnB, idB)
+            assertTrue(ping1.isSuccess)
+            assertEquals(2, ping1.getOrNull()?.first?.pendingMessageCount)
+
+            // 2. Pull page 1 (limit = 1) -> returns 1 envelope with hasMore = true
+            val pullPage1 = client.pullPendingMessages(aOnB, idB, limit = 1)
+            assertTrue("Pull page 1 failed: ${pullPage1.exceptionOrNull()}", pullPage1.isSuccess)
+            val resp1 = pullPage1.getOrNull()!!
+            assertTrue(resp1.hasMore)
+            assertEquals(1, resp1.envelopes.size)
+            val env1 = resp1.envelopes.single()
+            assertEquals("q-b-1", env1.messageId)
+            assertEquals(idB.peerId, env1.targetPeerId)
+            assertTrue(env1.isEncrypted)
+            assertEquals("First queued for B", P2pCrypto.decryptE2eePayload(env1.encryptedBody, secretB))
+
+            // 3. Peer B trying to ACK Peer C's message ID must NOT affect C's queue; ACK of q-b-1 succeeds
+            val ack1 = client.ackPulledMessages(aOnB, idB, listOf("q-b-1", "q-c-1"))
+            assertTrue(ack1.isSuccess)
+            assertEquals(1, ack1.getOrNull()?.updatedCount)
+            assertEquals(1, synchronized(queue) { queue.count { it.targetPeerId == idB.peerId } })
+            assertEquals(1, synchronized(queue) { queue.count { it.targetPeerId == idC.peerId } })
+
+            // 4. Ping now shows pendingMessageCount == 1 for B
+            val ping2 = client.pingPeer(aOnB, idB)
+            assertEquals(1, ping2.getOrNull()?.first?.pendingMessageCount)
+
+            // 5. Pull page 2 returns remaining message for B, ACK leaves 0 for B and 1 untouched for C
+            val pullPage2 = client.pullPendingMessages(aOnB, idB, limit = 10)
+            val resp2 = pullPage2.getOrNull()!!
+            assertFalse(resp2.hasMore)
+            assertEquals("Second queued for B", P2pCrypto.decryptE2eePayload(resp2.envelopes.single().encryptedBody, secretB))
+            client.ackPulledMessages(aOnB, idB, listOf("q-b-2"))
+
+            val ping3 = client.pingPeer(aOnB, idB)
+            assertEquals(0, ping3.getOrNull()?.first?.pendingMessageCount)
+            assertEquals(listOf("q-c-1"), synchronized(queue) { queue.map { it.messageId } })
+        }
+
+    @Test
+    fun testProductionClientRejectsLoopbackAndUrlValidatorRejectsUntrustedPeerEndpoints() {
+        val prodClient = P2pClient()
+        val peer =
+            P2pPeerConfig(
+                name = "Mixed",
+                peerId = "peer-1",
+                primaryEndpoint = "https://127.0.0.1:8443",
+                fallbackEndpoint = "https://100.64.2.5:8443",
+                pinSha256 = "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                sharedSecret = "secret-123",
+            )
+        val candidates =
+            prodClient.resolveCandidateEndpoints(
+                peer = peer,
+                extraEndpoints = listOf("https://localhost:8443", "https://[::1]:8443", "https://192.168.1.25:8443"),
+            )
+        assertEquals(listOf("https://100.64.2.5:8443", "https://192.168.1.25:8443"), candidates)
+        assertTrue(prodClient.sendPairHandshake("https://127.0.0.1:8443", peer.pinSha256, "sec", "tok", localIdentity = P2pIdentity(peerId = "p", deviceName = "d", listenPort = 8443, networkMode = P2pConstants.MODE_VPN_AND_LAN, certPem = "", privateKey = "", pinSha256 = ""), localVpnEndpoint = "", localLanEndpoint = "").isFailure)
+
+        assertFalse(P2pNetworkUtils.isValidPeerEndpointUrl("https://127.0.0.1:8443", allowLoopback = false))
+        assertFalse(P2pNetworkUtils.isValidPeerEndpointUrl("https://localhost:8443", allowLoopback = false))
+        assertFalse(P2pNetworkUtils.isValidPeerEndpointUrl("https://[::ffff:127.0.0.1]:8443", allowLoopback = false))
+        assertFalse(P2pNetworkUtils.isValidPeerEndpointUrl("https://8.8.8.8:8443", allowLoopback = false))
+        assertFalse(P2pNetworkUtils.isValidPeerEndpointUrl("https://evil.example.com:8443", allowLoopback = false))
+        assertFalse(P2pNetworkUtils.isValidPeerEndpointUrl("http://192.168.1.10:8443", allowLoopback = false))
+        assertFalse(P2pNetworkUtils.isValidPeerEndpointUrl("https://100.64.2.5:8443/steal?x=1", allowLoopback = false))
+
+        assertTrue(P2pNetworkUtils.isValidPeerEndpointUrl("https://100.64.2.5:8443", allowLoopback = false))
+        assertTrue(P2pNetworkUtils.isValidPeerEndpointUrl("https://[fd7a:115c:a1e0::1]:8443", allowLoopback = false))
+        assertTrue(P2pNetworkUtils.isValidPeerEndpointUrl("https://192.168.1.10:8443", allowLoopback = false))
+        assertTrue(P2pNetworkUtils.isValidPeerEndpointUrl("https://phone.tailnet.ts.net:8443", allowLoopback = false))
+        assertTrue(P2pNetworkUtils.isValidPeerEndpointUrl("https://127.0.0.1:8443", allowLoopback = true))
+    }
+
+    @Test
+    fun testServerRejectsOversizedControlPayloadWith413AndCapsBulkMessageIds() =
+        runBlocking {
+            val repoA = InMemoryCredentialRepository()
+            val repoB = InMemoryCredentialRepository()
+            val idA = P2pIdentityStore.ensureLocalIdentity(repoA, defaultDeviceName = "Phone A")
+            val idB = P2pIdentityStore.ensureLocalIdentity(repoB, defaultDeviceName = "Phone B")
+            val sharedSecret = P2pCrypto.generateSharedSecret()
+
+            val receivedAckSizes = CopyOnWriteArrayList<Int>()
+            val receivedReceiptSizes = CopyOnWriteArrayList<Int>()
+            val serverA =
+                P2pTlsServer(
+                    credentialRepository = repoA,
+                    onMessageReceived = { 0 },
+                    allowLoopback = true,
+                    onReceiptReceived = { _, ids, _ ->
+                        receivedReceiptSizes.add(ids.size)
+                        ids.size
+                    },
+                    onPullAckFromPeer = { _, ids ->
+                        receivedAckSizes.add(ids.size)
+                        ids.size
+                    },
+                ).also { activeServers.add(it) }
+            val portA = serverA.start(idA, requestedPort = 0)
+            val endpointA = "https://127.0.0.1:$portA"
+
+            P2pIdentityStore.upsertPeer(
+                repoA,
+                P2pPeerConfig(
+                    name = "Phone B",
+                    peerId = idB.peerId,
+                    deviceName = idB.deviceName,
+                    primaryEndpoint = "https://100.64.0.9:8443",
+                    pinSha256 = idB.pinSha256,
+                    sharedSecret = sharedSecret,
+                ),
+            )
+            val aOnB =
+                P2pPeerConfig(
+                    name = "Phone A",
+                    peerId = idA.peerId,
+                    deviceName = idA.deviceName,
+                    primaryEndpoint = endpointA,
+                    pinSha256 = idA.pinSha256,
+                    sharedSecret = sharedSecret,
+                )
+
+            val client = P2pClient(allowLoopbackEndpoints = true)
+
+            // 1. >100 messageIds on pull-ack and receipt are capped to 100
+            val bulkIds = (1..250).map { "msg-$it" }
+            val ackRes = client.ackPulledMessages(aOnB, idB, bulkIds)
+            assertTrue(ackRes.isSuccess)
+            assertEquals(100, ackRes.getOrNull()?.updatedCount)
+            assertEquals(listOf(100), receivedAckSizes)
+
+            val receiptRes = client.sendReadReceipt(aOnB, idB, bulkIds, status = "READ")
+            assertTrue(receiptRes.isSuccess)
+            assertEquals(100, receiptRes.getOrNull()?.updatedCount)
+            assertEquals(listOf(100), receivedReceiptSizes)
+
+            // 2. >256 KB control payload on /pull-ack is rejected with HTTP 413 Payload Too Large
+            val oversizedIds = (1..9_000).map { "oversized-id-$it-${"x".repeat(24)}" }
+            val tooLargeRes = client.ackPulledMessages(aOnB, idB, oversizedIds)
+            assertTrue(tooLargeRes.isFailure)
+            assertTrue(tooLargeRes.exceptionOrNull()?.message?.contains("413") == true)
         }
 }

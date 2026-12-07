@@ -1,6 +1,6 @@
 # ZopHop — Visual Workflow, OTP Forwarding & Android Automation Engine
 
-[![Version](https://img.shields.io/badge/Version-v3.4.0-10b981?style=flat-square)](https://github.com/aman400/zophop/releases)
+[![Version](https://img.shields.io/badge/Version-v3.5.0-10b981?style=flat-square)](https://github.com/aman400/zophop/releases)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--37)-34d399?style=flat-square)](https://developer.android.com)
 [![Tech](https://img.shields.io/badge/Kotlin-Jetpack%20Compose%20M3-f59e0b?style=flat-square)](https://kotlinlang.org)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=flat-square)](LICENSE)
@@ -29,9 +29,10 @@ It is engineered for personal automation, home-lab owners, and self-hosters oper
 
 ---
 
-## Key Features (v3.4.0)
+## Key Features (v3.5.0)
 
 ### 1. Visual Workflow Engine & 24+ Built-In Nodes
+- **Instant Node & Precondition Search**: Filter workflow steps (`AddNodeScreen`) and chained precondition nodes (`AddChainNodeDialog`) in real time by display name or description.
 - **6 Trigger Types**: SMS Message (`*sender*`, keyword regex), App Notification (package name + title/body match), Incoming Call, **Encrypted P2P Message**, Manual Trigger, and Cron Schedule (6 presets + custom 5-field cron).
 - **Parsers & Logic**:
   - **Regex Parser**: Named/numbered capture groups (`${code}`, `${otp}`, `${group1}`) with fallback defaults.
@@ -42,8 +43,10 @@ It is engineered for personal automation, home-lab owners, and self-hosters oper
 
 ### 2. Encrypted P2P Mesh, Conversation Bubbles & Unified Chats
 - **SPKI-Pinned P2P Mesh**: Pair Android devices via **QR code** or **mDNS LAN discovery** from the collapsible **P2P Mesh Devices** card in the Vault tab. Exchanges use ECDSA P-256 certificate pinning, HMAC authentication, and optional **AES-256-GCM body E2EE** over Tailscale/WireGuard VPN or LAN (`HTTPS` / `WSS`), plus live peer health pings, thread reconciliation on re-pairing, and optional chat history deletion when removing a paired peer.
+- **Precondition-Gated P2P Queue, Exponential Backoff & Pull-on-Ping**: Outgoing P2P chat messages support global defaults in **Settings** and per-peer **Queue Rules** (Require VPN, live `/p2p/v1/health` probe, attached Vault Preconditions, Max Retries `0–25`, Base Interval `5–3600s`, Queue Timeout `1–10080m`). `ConnectivityMonitor` (OS network & `TRANSPORT_VPN` callbacks) and `ChatSyncWorker` drain queued batches with bounded exponential backoff before transitioning exhausted runs to `FAILED` for one-tap / **Retry all** manual retry. Peers also advertise deliverable `pendingMessageCount` on `/p2p/v1/health` and `/p2p/v1/hello`, triggering paginated `/p2p/v1/pull` + `/p2p/v1/pull-ack` sync and opportunistic peer flushes.
+- **Hardened P2P Transport & Biometric Queue Rules**: Enforces E2EE + HMAC-SHA256 verification on pulled envelopes, far-future timestamp clamping, VPN-transport socket enforcement (`VPN_ONLY` / `requireVpn`), non-loopback production checks, bounded request bodies (256 KB control / 2 MB messages), and **BiometricPrompt** gating when opening per-peer Queue Rules.
 - **Unified Chats & Zero-Config P2P Delivery**: Direct P2P conversations and workflow-generated threads (from `Message Sink` nodes or remote workflow P2P messages—even when the receiving device has no local P2P workflow configured) live together with source-coded workflow cards, unread badges, confirmation-guarded Clear All, and a FAB device picker (`New chat`) for paired peers.
-- **Rich Chat Window & Smart Chat Actions**: Nested workflow inner bubbles with `#executionId` badges, delivery ticks (`Pending` / `Sent` / `Delivered` / `Read`) with `ChatSyncWorker` retries, clickable URLs/phones/emails, SSRF-safe OpenGraph **link previews**, multi-select & free text selection/copy, Share, Message Info, iconified search, and **100% offline Smart Chat Actions** (`Copy OTP` with Android 13+ sensitive clipboard marking, `Open Maps`, `Save Contact`, `Add Calendar Event`, `Open Link`).
+- **Rich Chat Window & Smart Chat Actions**: Nested workflow inner bubbles with `#executionId` badges, delivery ticks (`Pending` / `Queued` / `Sent` / `Delivered` / `Read` / `Failed`) with auto/manual retries, clickable URLs/phones/emails, SSRF-safe OpenGraph **link previews**, multi-select & free text selection/copy, Share, Message Info, iconified search, and **100% offline Smart Chat Actions** (`Copy OTP` with Android 13+ sensitive clipboard marking, `Open Maps`, `Save Contact`, `Add Calendar Event`, `Open Link`).
 - **Conversation Bubbles & External App Reply Bridge**: Supports **Android Conversation Bubbles** (`ChatBubbleActivity` with adaptive conversation shortcuts and preserved active bubbles on Android 11+), heads-up notifications with inline **Reply**, **Copy OTP**, and **Mark as read** actions, plus **External App Notification Reply Bridging** via `NotificationListenerService` so you can reply to captured messaging app notifications right from ZopHop's Chat Window, Bubble, or notification shade. An inline **Enable App Notifications** banner in Chats guides notification permission setup and rationale dialogs when disabled.
 
 ### 3. Preconditions, Chained Pipelines & Backoff Retries
@@ -63,7 +66,7 @@ It is engineered for personal automation, home-lab owners, and self-hosters oper
 - **Selective & Password-Encrypted Backups**: Export/import workflows, preconditions, and vault credentials using PBKDF2-HMAC-SHA256 + AES-256-GCM `.zophop` archives.
 
 ### 6. External Plugin Ecosystem (AIDL IPC)
-- Install external Android plugin APKs (such as the official **`ZopHop-Telegram-Plugin-v3.4.0.apk`** and **`ZopHop-SMTP-Plugin-v3.4.0.apk`**) or build your own plugin APK using `com.github.aman400.zophop:plugin-api:v3.4.0` (served publicly via JitPack and attached as `.aar` release assets).
+- Install external Android plugin APKs (such as the official **`ZopHop-Telegram-Plugin-v3.5.0.apk`** and **`ZopHop-SMTP-Plugin-v3.5.0.apk`**) or build your own plugin APK using `com.github.aman400.zophop:plugin-api:v3.5.0` (served publicly via JitPack and attached as `.aar` release assets).
 - Plugins automatically appear inside ZopHop's Node Catalog and Settings → Plugins with package-signature security checks and automatic Vault credential injection.
 
 ---
@@ -90,19 +93,19 @@ It is engineered for personal automation, home-lab owners, and self-hosters oper
 ./gradlew :core:plugin-api:assembleRelease :core:model:assembleRelease
 ```
 Generated outputs:
-- Main app: `app/build/outputs/apk/release/ZopHop-v3.4.0.apk`
-- Telegram plugin: `external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.4.0.apk`
-- SMTP Email plugin: `external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v3.4.0.apk`
-- SDK AARs: `core/plugin-api/build/outputs/aar/zophop-plugin-api-v3.4.0.aar`, `core/model/build/outputs/aar/zophop-core-model-v3.4.0.aar`
+- Main app: `app/build/outputs/apk/release/ZopHop-v3.5.0.apk`
+- Telegram plugin: `external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.5.0.apk`
+- SMTP Email plugin: `external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v3.5.0.apk`
+- SDK AARs: `core/plugin-api/build/outputs/aar/zophop-plugin-api-v3.5.0.aar`, `core/model/build/outputs/aar/zophop-core-model-v3.5.0.aar`
 
 ### 2. Install via ADB or Sideload
 ```bash
 # Install main app and auto-grant permissions
-adb install -r -g app/build/outputs/apk/release/ZopHop-v3.4.0.apk
+adb install -r -g app/build/outputs/apk/release/ZopHop-v3.5.0.apk
 
 # Optional: Install official external plugins (Telegram Bot & SMTP Email)
-adb install -r external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.4.0.apk
-adb install -r external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v3.4.0.apk
+adb install -r external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.5.0.apk
+adb install -r external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v3.5.0.apk
 ```
 
 > **Bypassing Google Play Protect prompts on sideloaded builds**:

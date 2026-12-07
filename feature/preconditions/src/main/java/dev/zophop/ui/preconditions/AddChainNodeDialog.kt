@@ -21,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,7 +34,10 @@ import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.engine.plugin.UnifiedPluginRegistry
 import dev.zophop.plugin.api.NodeCategory
 import dev.zophop.plugin.api.NodePluginManifest
+import dev.zophop.ui.workflows.NodeSearchEmptyState
+import dev.zophop.ui.workflows.NodeSearchField
 import dev.zophop.ui.workflows.WorkflowUiHelper
+import dev.zophop.ui.workflows.matchesNodeSearchQuery
 
 @Composable
 fun AddChainNodeDialog(
@@ -44,6 +48,7 @@ fun AddChainNodeDialog(
 ) {
     val context = LocalContext.current
     val unifiedRegistry = remember { UnifiedPluginRegistry(context) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var manifests by remember { mutableStateOf(BuiltInPluginRegistry.getBuiltInManifests()) }
 
     LaunchedEffect(Unit) {
@@ -53,25 +58,30 @@ fun AddChainNodeDialog(
         }
     }
 
+    val filteredManifests =
+        remember(manifests, searchQuery) {
+            manifests.filter { matchesNodeSearchQuery(it, searchQuery) }
+        }
+
     val conditionCheckNodes =
-        remember(manifests) {
-            manifests.filter {
+        remember(filteredManifests) {
+            filteredManifests.filter {
                 it.category == NodeCategory.LOGIC &&
                     (it.typeId.contains("CHECK", ignoreCase = true) || it.displayName.contains("Check", ignoreCase = true))
             }
         }
 
     val httpNodes =
-        remember(manifests) {
-            manifests.filter {
+        remember(filteredManifests) {
+            filteredManifests.filter {
                 it.typeId.contains("HTTP_ACTION", ignoreCase = true) ||
                     it.typeId.equals("HTTP", ignoreCase = true)
             }
         }
 
     val logicNodes =
-        remember(manifests) {
-            manifests.filter {
+        remember(filteredManifests) {
+            filteredManifests.filter {
                 it.category == NodeCategory.LOGIC &&
                     !it.typeId.contains("CHECK", ignoreCase = true) &&
                     !it.displayName.contains("Check", ignoreCase = true)
@@ -79,13 +89,23 @@ fun AddChainNodeDialog(
         }
 
     val actionNodes =
-        remember(manifests) {
-            manifests.filter { it.category == NodeCategory.ACTION }
+        remember(filteredManifests) {
+            filteredManifests.filter { it.category == NodeCategory.ACTION }
         }
 
     val extractionNodes =
-        remember(manifests) {
-            manifests.filter { it.category == NodeCategory.EXTRACTION }
+        remember(filteredManifests) {
+            filteredManifests.filter { it.category == NodeCategory.EXTRACTION }
+        }
+
+    val hasVisibleResults =
+        if (isInitialPrecondition) {
+            conditionCheckNodes.isNotEmpty() || httpNodes.isNotEmpty()
+        } else {
+            conditionCheckNodes.isNotEmpty() ||
+                logicNodes.isNotEmpty() ||
+                actionNodes.isNotEmpty() ||
+                extractionNodes.isNotEmpty()
         }
 
     NoSwipeBottomSheet(
@@ -119,88 +139,104 @@ fun AddChainNodeDialog(
                 }
             }
 
-            Column(
-                modifier =
-                    Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (isInitialPrecondition) {
-                    if (conditionCheckNodes.isNotEmpty()) {
-                        Text(
-                            text = "System & Hardware Checks",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        conditionCheckNodes.forEach { manifest ->
-                            NodeSelectionCard(manifest = manifest, onClick = { onSelectType(manifest.typeId) })
-                        }
-                    }
+            NodeSearchField(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                modifier = Modifier.padding(bottom = 12.dp),
+                testTag = "add_chain_node_search_field",
+            )
 
-                    if (httpNodes.isNotEmpty()) {
-                        Text(
-                            text = "Network & HTTP/HTTPS Checks",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        httpNodes.forEach { manifest ->
-                            NodeSelectionCard(manifest = manifest, onClick = { onSelectType(manifest.typeId) })
-                        }
-                    }
-                } else {
-                    if (conditionCheckNodes.isNotEmpty()) {
-                        Text(
-                            text = "System & Hardware Checks",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        conditionCheckNodes.forEach { manifest ->
-                            NodeSelectionCard(manifest = manifest, onClick = { onSelectType(manifest.typeId) })
-                        }
-                    }
-
-                    if (logicNodes.isNotEmpty()) {
-                        Text(
-                            text = "Logic & Filtering",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        logicNodes.forEach { manifest ->
-                            NodeSelectionCard(manifest = manifest, onClick = { onSelectType(manifest.typeId) })
-                        }
-                    }
-
-                    if (actionNodes.isNotEmpty()) {
-                        Text(
-                            text = "Actions & Delivery",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        actionNodes.forEach { manifest ->
-                            NodeSelectionCard(manifest = manifest, onClick = { onSelectType(manifest.typeId) })
-                        }
-                    }
-
-                    if (extractionNodes.isNotEmpty()) {
-                        Text(
-                            text = "Extraction & Parsing",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        extractionNodes.forEach { manifest ->
-                            NodeSelectionCard(manifest = manifest, onClick = { onSelectType(manifest.typeId) })
-                        }
-                    }
-                }
-            }
+            ChainNodeSelectionList(
+                isInitialPrecondition = isInitialPrecondition,
+                searchQuery = searchQuery,
+                hasVisibleResults = hasVisibleResults,
+                conditionCheckNodes = conditionCheckNodes,
+                httpNodes = httpNodes,
+                logicNodes = logicNodes,
+                actionNodes = actionNodes,
+                extractionNodes = extractionNodes,
+                onClearSearch = { searchQuery = "" },
+                onSelectType = onSelectType,
+                modifier = Modifier.weight(1f, fill = false),
+            )
         }
+    }
+}
+
+@Composable
+private fun ChainNodeSelectionList(
+    isInitialPrecondition: Boolean,
+    searchQuery: String,
+    hasVisibleResults: Boolean,
+    conditionCheckNodes: List<NodePluginManifest>,
+    httpNodes: List<NodePluginManifest>,
+    logicNodes: List<NodePluginManifest>,
+    actionNodes: List<NodePluginManifest>,
+    extractionNodes: List<NodePluginManifest>,
+    onClearSearch: () -> Unit,
+    onSelectType: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (!hasVisibleResults && searchQuery.isNotBlank()) {
+            NodeSearchEmptyState(
+                query = searchQuery,
+                onClearSearch = onClearSearch,
+            )
+        } else if (isInitialPrecondition) {
+            ChainNodeCategorySection(
+                title = "System & Hardware Checks",
+                nodes = conditionCheckNodes,
+                onSelectType = onSelectType,
+            )
+            ChainNodeCategorySection(
+                title = "Network & HTTP/HTTPS Checks",
+                nodes = httpNodes,
+                onSelectType = onSelectType,
+            )
+        } else {
+            ChainNodeCategorySection(
+                title = "System & Hardware Checks",
+                nodes = conditionCheckNodes,
+                onSelectType = onSelectType,
+            )
+            ChainNodeCategorySection(
+                title = "Logic & Filtering",
+                nodes = logicNodes,
+                onSelectType = onSelectType,
+            )
+            ChainNodeCategorySection(
+                title = "Actions & Delivery",
+                nodes = actionNodes,
+                onSelectType = onSelectType,
+            )
+            ChainNodeCategorySection(
+                title = "Extraction & Parsing",
+                nodes = extractionNodes,
+                onSelectType = onSelectType,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChainNodeCategorySection(
+    title: String,
+    nodes: List<NodePluginManifest>,
+    onSelectType: (String) -> Unit,
+) {
+    if (nodes.isEmpty()) return
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.primary,
+    )
+    nodes.forEach { manifest ->
+        NodeSelectionCard(manifest = manifest, onClick = { onSelectType(manifest.typeId) })
     }
 }
 

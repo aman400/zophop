@@ -236,6 +236,20 @@ fun SettingsScreen(
                             ).show()
                         }
                     },
+                    p2pChatRequireVpn = uiState.p2pChatRequireVpn,
+                    p2pChatRequireHealthCheck = uiState.p2pChatRequireHealthCheck,
+                    p2pChatPreconditionIds = uiState.p2pChatPreconditionIds,
+                    p2pChatMaxAutoRetries = uiState.p2pChatMaxAutoRetries,
+                    p2pChatRetryIntervalSeconds = uiState.p2pChatRetryIntervalSeconds,
+                    p2pChatQueueTimeoutMinutes = uiState.p2pChatQueueTimeoutMinutes,
+                    availablePreconditions = preconditions,
+                    onToggleChatRequireVpn = { viewModel.updateP2pChatRequireVpn(it) },
+                    onToggleChatRequireHealthCheck = { viewModel.updateP2pChatRequireHealthCheck(it) },
+                    onUpdateChatPreconditionIds = { viewModel.updateP2pChatPreconditionIds(it) },
+                    onUpdateChatRetryConfig = { retries, interval, timeout ->
+                        viewModel.updateP2pChatRetryConfig(retries, interval, timeout)
+                        Toast.makeText(context, "Updated P2P chat retry policy", Toast.LENGTH_SHORT).show()
+                    },
                 )
             }
 

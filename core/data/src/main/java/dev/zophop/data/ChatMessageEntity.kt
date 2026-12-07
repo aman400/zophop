@@ -12,6 +12,7 @@ object ChatDirection {
 
 object ChatDeliveryStatus {
     const val PENDING = "PENDING"
+    const val QUEUED = "QUEUED"
     const val SENT = "SENT"
     const val DELIVERED = "DELIVERED"
     const val READ = "READ"
@@ -43,6 +44,10 @@ data class ChatMessageEntity(
     val targetPeerId: String = "",
     val deliveryStatus: String = ChatDeliveryStatus.DELIVERED,
     val errorMessage: String = "",
+    val retryAttemptCount: Int = 0,
+    val nextRetryAtMs: Long = 0L,
+    val queueDeadlineMs: Long = 0L,
+    val preconditionIdsJson: String = "",
 )
 
 data class ChatThreadSummary(

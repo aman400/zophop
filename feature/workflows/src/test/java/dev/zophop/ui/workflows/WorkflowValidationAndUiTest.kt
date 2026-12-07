@@ -459,4 +459,22 @@ class WorkflowValidationAndUiTest {
             ),
         )
     }
+
+    @Test
+    fun testMatchesNodeSearchQueryAcrossNameAndDescription() {
+        val manifest =
+            dev.zophop.plugin.api.NodePluginManifest(
+                typeId = "HTTP_ACTION",
+                displayName = "HTTP Webhook Action",
+                description = "Sends an HTTP POST/GET request to a target server",
+                category = dev.zophop.plugin.api.NodeCategory.ACTION,
+            )
+
+        assertTrue(matchesNodeSearchQuery(manifest, ""))
+        assertTrue(matchesNodeSearchQuery(manifest, "   "))
+        assertTrue(matchesNodeSearchQuery(manifest, "webhook"))
+        assertTrue(matchesNodeSearchQuery(manifest, "TARGET SERVER"))
+        assertTrue(matchesNodeSearchQuery(manifest, "  post/get  "))
+        assertFalse(matchesNodeSearchQuery(manifest, "telegram"))
+    }
 }

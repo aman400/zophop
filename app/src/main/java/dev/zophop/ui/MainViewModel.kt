@@ -126,6 +126,12 @@ data class MainUiState(
     val p2pListenPort: Int = P2pConstants.DEFAULT_PORT,
     val p2pNetworkMode: String = P2pConstants.MODE_VPN_AND_LAN,
     val enableSmartChatActions: Boolean = true,
+    val p2pChatRequireVpn: Boolean = false,
+    val p2pChatRequireHealthCheck: Boolean = false,
+    val p2pChatPreconditionIds: List<String> = emptyList(),
+    val p2pChatMaxAutoRetries: Int = 5,
+    val p2pChatRetryIntervalSeconds: Int = 15,
+    val p2pChatQueueTimeoutMinutes: Int = 60,
     val isRegexValid: Boolean = true,
     val isUrlValid: Boolean = true,
     val retryingMessageId: String? = null,
@@ -273,12 +279,23 @@ class MainViewModel @Inject constructor(
                         RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
                     ),
                 chatRepository = RoomChatRepository(AppDatabase.getInstance(application).chatDao()),
+                preconditionRepository =
+                    RoomPreconditionRepository(AppDatabase.getInstance(application).preconditionDao()),
+                preconditionEvaluator =
+                    PreconditionEvaluator(
+                        application,
+                        credentialRepository = RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
+                    ),
             ),
     )
 
     val p2pServerStatus: StateFlow<P2pServerStatus> = p2pServiceManager.serverStatus
     val discoveredMdnsPeers: StateFlow<List<DiscoveredMdnsPeer>> = p2pServiceManager.discoveredMdnsPeers
     val p2pPairingEvents: SharedFlow<P2pPeerConfig> = p2pServiceManager.pairingEvents
+    val queuedChatMessageCount: StateFlow<Int> =
+        chatRepository
+            .getQueuedOutgoingCountFlow()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     private val _peerReachability = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val peerReachability: StateFlow<Map<String, Boolean>> = _peerReachability.asStateFlow()
@@ -662,6 +679,9 @@ class MainViewModel @Inject constructor(
                 for (peer in peers) {
                     val reachable = p2pServiceManager.pingPeer(peer).isSuccess
                     updates[peer.peerId] = reachable
+                    if (reachable) {
+                        p2pServiceManager.syncPendingChatMessages(targetPeerId = peer.peerId, ignoreBackoff = true)
+                    }
                 }
                 if (updates.isNotEmpty()) {
                     _peerReachability.value = _peerReachability.value + updates
@@ -707,6 +727,42 @@ class MainViewModel @Inject constructor(
         persistentMutationScope.launch {
             withContext(NonCancellable) {
                 p2pServiceManager.retryChatMessage(messageId)
+            }
+        }
+    }
+
+    fun retryQueuedChatMessages(chatId: String? = null) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                p2pServiceManager.retryQueuedChatMessages(chatId)
+            }
+        }
+    }
+
+    fun cancelQueuedChatMessage(messageId: String) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                p2pServiceManager.cancelQueuedChatMessage(messageId)
+            }
+        }
+    }
+
+    fun updatePeerDeliveryPolicy(
+        peerId: String,
+        requireVpnOverride: Boolean?,
+        requireHealthCheckOverride: Boolean?,
+        preconditionIds: List<String>,
+        maxAutoRetriesOverride: Int?,
+    ) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                p2pServiceManager.updatePeerDeliveryPolicy(
+                    peerId = peerId,
+                    requireVpnOverride = requireVpnOverride,
+                    requireHealthCheckOverride = requireHealthCheckOverride,
+                    preconditionIds = preconditionIds,
+                    maxAutoRetriesOverride = maxAutoRetriesOverride,
+                )
             }
         }
     }
@@ -877,6 +933,12 @@ class MainViewModel @Inject constructor(
                 p2pListenPort = s.p2pListenPort,
                 p2pNetworkMode = s.p2pNetworkMode,
                 enableSmartChatActions = s.enableSmartChatActions,
+                p2pChatRequireVpn = s.p2pChatRequireVpn,
+                p2pChatRequireHealthCheck = s.p2pChatRequireHealthCheck,
+                p2pChatPreconditionIds = s.p2pChatPreconditionIds,
+                p2pChatMaxAutoRetries = s.p2pChatMaxAutoRetries,
+                p2pChatRetryIntervalSeconds = s.p2pChatRetryIntervalSeconds,
+                p2pChatQueueTimeoutMinutes = s.p2pChatQueueTimeoutMinutes,
                 isRegexValid = SmsFilter.isValidRegex(s.keywordRegex),
                 isUrlValid = true,
                 isBatteryOptimized = checkBatteryOptimizedInternal(),
@@ -1015,6 +1077,47 @@ class MainViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(p2pNetworkMode = normalized)
         saveCurrentSettings()
         syncP2pListenerAndService(forceRestart = true)
+    }
+
+    fun updateP2pChatRequireVpn(enabled: Boolean) {
+        _uiState.value = _uiState.value.copy(p2pChatRequireVpn = enabled)
+        saveCurrentSettings()
+        triggerQueuedP2pSync()
+    }
+
+    fun updateP2pChatRequireHealthCheck(enabled: Boolean) {
+        _uiState.value = _uiState.value.copy(p2pChatRequireHealthCheck = enabled)
+        saveCurrentSettings()
+        triggerQueuedP2pSync()
+    }
+
+    fun updateP2pChatPreconditionIds(ids: List<String>) {
+        _uiState.value =
+            _uiState.value.copy(
+                p2pChatPreconditionIds = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            )
+        saveCurrentSettings()
+        triggerQueuedP2pSync()
+    }
+
+    fun updateP2pChatRetryConfig(
+        maxAutoRetries: Int,
+        retryIntervalSeconds: Int,
+        queueTimeoutMinutes: Int,
+    ) {
+        _uiState.value =
+            _uiState.value.copy(
+                p2pChatMaxAutoRetries = maxAutoRetries.coerceIn(0, 25),
+                p2pChatRetryIntervalSeconds = retryIntervalSeconds.coerceIn(5, 3600),
+                p2pChatQueueTimeoutMinutes = queueTimeoutMinutes.coerceIn(1, 10080),
+            )
+        saveCurrentSettings()
+    }
+
+    fun triggerQueuedP2pSync() {
+        persistentMutationScope.launch {
+            p2pServiceManager.syncPendingChatMessages(ignoreBackoff = true)
+        }
     }
 
     fun syncP2pListenerAndService(forceRestart: Boolean = false) {
@@ -2196,6 +2299,12 @@ class MainViewModel @Inject constructor(
                 p2pListenPort = current.p2pListenPort,
                 p2pNetworkMode = current.p2pNetworkMode,
                 enableSmartChatActions = current.enableSmartChatActions,
+                p2pChatRequireVpn = current.p2pChatRequireVpn,
+                p2pChatRequireHealthCheck = current.p2pChatRequireHealthCheck,
+                p2pChatPreconditionIds = current.p2pChatPreconditionIds,
+                p2pChatMaxAutoRetries = current.p2pChatMaxAutoRetries,
+                p2pChatRetryIntervalSeconds = current.p2pChatRetryIntervalSeconds,
+                p2pChatQueueTimeoutMinutes = current.p2pChatQueueTimeoutMinutes,
             )
         settingsRepo.saveSettings(settings)
     }
