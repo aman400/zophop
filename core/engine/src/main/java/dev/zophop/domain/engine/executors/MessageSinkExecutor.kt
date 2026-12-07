@@ -187,6 +187,7 @@ class MessageSinkExecutor(
             )
         } else {
             val displayNotifTitle = resolvedNotifTitle.ifBlank { chatTitle }
+            val externalReplyKey = context.getString("reply_target_key", "").trim()
             val notifOutcome =
                 dispatchChatNotificationIfEnabled(
                     notifyMode = notifyMode,
@@ -195,6 +196,7 @@ class MessageSinkExecutor(
                     chatId = chatId,
                     displayTitle = displayNotifTitle,
                     latestMessage = entity,
+                    externalReplyKey = externalReplyKey,
                 )
 
             val modeSuffix = if (repository == null) " (headless)" else ""
@@ -217,6 +219,7 @@ class MessageSinkExecutor(
         }
     }
 
+    @Suppress("LongParameterList")
     private suspend fun dispatchChatNotificationIfEnabled(
         notifyMode: ChatNotifyMode,
         appContext: Context?,
@@ -224,6 +227,7 @@ class MessageSinkExecutor(
         chatId: String,
         displayTitle: String,
         latestMessage: ChatMessageEntity,
+        externalReplyKey: String = "",
     ): ChatNotificationDispatchOutcome {
         if (notifyMode == ChatNotifyMode.NONE) return ChatNotificationDispatchOutcome.Disabled
         if (appContext == null) return ChatNotificationDispatchOutcome.Headless
@@ -236,6 +240,7 @@ class MessageSinkExecutor(
             displayTitle = displayTitle,
             latestMessage = latestMessage,
             unreadMessages = unread,
+            externalReplyKey = externalReplyKey,
         )
     }
 

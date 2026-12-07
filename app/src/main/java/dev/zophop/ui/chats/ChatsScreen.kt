@@ -1,5 +1,7 @@
 package dev.zophop.ui.chats
 
+import android.content.Context
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,34 +30,42 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -63,11 +74,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.edit
 import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatThreadSummary
+import dev.zophop.ui.KEY_NOTIF_PERMISSION_REQUESTED
+import dev.zophop.ui.NotificationPermissionRationaleDialog
+import dev.zophop.ui.UI_PREFS_NAME
+import dev.zophop.ui.openAppNotificationSettings
+import dev.zophop.ui.shouldShowNotificationPermissionRationale
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -166,6 +183,8 @@ fun ChatsScreen(
     connectedDevices: List<ConnectedChatDevice> = emptyList(),
     searchQuery: String = "",
     matchingMessages: List<ChatMessageEntity> = emptyList(),
+    hasNotificationPermission: Boolean = true,
+    onRequestNotificationPermission: () -> Unit = {},
     onOpenChat: (ChatThreadSummary) -> Unit,
     onOpenSearchedMessage: (ChatMessageEntity) -> Unit = { msg ->
         onOpenChat(
@@ -187,18 +206,51 @@ fun ChatsScreen(
     },
     onDeleteChat: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    val uiPrefs = remember(context) { context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE) }
+    var dismissedNotificationBanner by rememberSaveable { mutableStateOf(false) }
+    var showNotificationPermissionRationaleDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(hasNotificationPermission) {
+        if (hasNotificationPermission) {
+            uiPrefs.edit { putBoolean(KEY_NOTIF_PERMISSION_REQUESTED, false) }
+            dismissedNotificationBanner = false
+            showNotificationPermissionRationaleDialog = false
+        }
+    }
+
+    val requestEnableNotifications = {
+        if (shouldShowNotificationPermissionRationale(context, activity, uiPrefs)) {
+            showNotificationPermissionRationaleDialog = true
+        } else {
+            uiPrefs.edit { putBoolean(KEY_NOTIF_PERMISSION_REQUESTED, true) }
+            onRequestNotificationPermission()
+        }
+    }
+
     var pendingDeleteThread by remember { mutableStateOf<ChatThreadSummary?>(null) }
     val normalizedQuery = searchQuery.trim()
     val isSearching = normalizedQuery.isNotEmpty()
+    val showNotificationBanner = !hasNotificationPermission && !dismissedNotificationBanner
+    val allThreadIds =
+        remember(threads) {
+            threads.map { normalizeChatThreadKey(it.chatId) }.toSet()
+        }
 
     val matchingThreads =
-        remember(threads, connectedDevices, normalizedQuery) {
+        remember(threads, connectedDevices, normalizedQuery, allThreadIds) {
             if (normalizedQuery.isBlank()) {
                 threads
             } else {
                 threads.filter { thread ->
                     val linkedDevice =
-                        findConnectedDeviceForChat(thread.chatId, thread.chatTitle, connectedDevices)
+                        findConnectedDeviceForChat(
+                            thread.chatId,
+                            thread.chatTitle,
+                            connectedDevices,
+                            allThreadIds,
+                        )
                     val displayTitle =
                         linkedDevice?.displayName?.ifBlank { thread.chatTitle } ?: thread.chatTitle
                     displayTitle.contains(normalizedQuery, ignoreCase = true) ||
@@ -216,24 +268,58 @@ fun ChatsScreen(
                 matchingThreads = matchingThreads,
                 matchingMessages = matchingMessages,
                 connectedDevices = connectedDevices,
+                allThreadIds = allThreadIds,
                 onOpenChat = onOpenChat,
                 onLongClickThread = { pendingDeleteThread = it },
                 onOpenSearchedMessage = onOpenSearchedMessage,
             )
-        threads.isEmpty() -> ChatsEmptyState(hasConnectedDevices = connectedDevices.isNotEmpty())
+        threads.isEmpty() ->
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (showNotificationBanner) {
+                    ChatsNotificationPermissionBanner(
+                        onEnableClick = requestEnableNotifications,
+                        onDismissClick = { dismissedNotificationBanner = true },
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp),
+                    )
+                }
+                ChatsEmptyState(
+                    hasConnectedDevices = connectedDevices.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                )
+            }
         else ->
             ChatsThreadListContent(
                 threads = threads,
                 connectedDevices = connectedDevices,
+                allThreadIds = allThreadIds,
+                showNotificationBanner = showNotificationBanner,
+                onEnableNotifications = requestEnableNotifications,
+                onDismissNotificationBanner = { dismissedNotificationBanner = true },
                 onOpenChat = onOpenChat,
                 onLongClickThread = { pendingDeleteThread = it },
             )
     }
 
+    if (showNotificationPermissionRationaleDialog) {
+        NotificationPermissionRationaleDialog(
+            message =
+                "To receive alerts for new chat messages, inline replies, and quick actions, please enable notifications for ZopHop in the app's settings.",
+            onDismiss = { showNotificationPermissionRationaleDialog = false },
+            onOpenSettings = {
+                showNotificationPermissionRationaleDialog = false
+                openAppNotificationSettings(context)
+            },
+        )
+    }
+
     pendingDeleteThread?.let { thread ->
         val displayTitle =
-            findConnectedDeviceForChat(thread.chatId, thread.chatTitle, connectedDevices)
-                ?.displayName
+            findConnectedDeviceForChat(
+                thread.chatId,
+                thread.chatTitle,
+                connectedDevices,
+                allThreadIds,
+            )?.displayName
                 ?.ifBlank { thread.chatTitle }
                 ?: thread.chatTitle
         AlertDialog(
@@ -270,6 +356,7 @@ private fun ChatsSearchResultsContent(
     matchingThreads: List<ChatThreadSummary>,
     matchingMessages: List<ChatMessageEntity>,
     connectedDevices: List<ConnectedChatDevice>,
+    allThreadIds: Set<String>,
     onOpenChat: (ChatThreadSummary) -> Unit,
     onLongClickThread: (ChatThreadSummary) -> Unit,
     onOpenSearchedMessage: (ChatMessageEntity) -> Unit,
@@ -292,11 +379,12 @@ private fun ChatsSearchResultsContent(
                 key = { "thread_${it.chatId}" },
             ) { thread ->
                 val linkedDevice =
-                    remember(thread.chatId, connectedDevices) {
+                    remember(thread.chatId, connectedDevices, allThreadIds) {
                         findConnectedDeviceForChat(
                             thread.chatId,
                             thread.chatTitle,
                             connectedDevices,
+                            allThreadIds,
                         )
                     }
                 WhatsAppThreadListItem(
@@ -318,8 +406,13 @@ private fun ChatsSearchResultsContent(
                 key = { "msg_${it.id}" },
             ) { msg ->
                 val linkedDevice =
-                    remember(msg.chatId, msg.chatTitle, connectedDevices) {
-                        findConnectedDeviceForChat(msg.chatId, msg.chatTitle, connectedDevices)
+                    remember(msg.chatId, msg.chatTitle, connectedDevices, allThreadIds) {
+                        findConnectedDeviceForChat(
+                            msg.chatId,
+                            msg.chatTitle,
+                            connectedDevices,
+                            allThreadIds,
+                        )
                     }
                 WhatsAppSearchedMessageRow(
                     message = msg,
@@ -341,6 +434,10 @@ private fun ChatsSearchResultsContent(
 private fun ChatsThreadListContent(
     threads: List<ChatThreadSummary>,
     connectedDevices: List<ConnectedChatDevice>,
+    allThreadIds: Set<String>,
+    showNotificationBanner: Boolean,
+    onEnableNotifications: () -> Unit,
+    onDismissNotificationBanner: () -> Unit,
     onOpenChat: (ChatThreadSummary) -> Unit,
     onLongClickThread: (ChatThreadSummary) -> Unit,
 ) {
@@ -348,13 +445,27 @@ private fun ChatsThreadListContent(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 6.dp, bottom = 88.dp),
     ) {
+        if (showNotificationBanner) {
+            item(key = "notification_permission_banner") {
+                ChatsNotificationPermissionBanner(
+                    onEnableClick = onEnableNotifications,
+                    onDismissClick = onDismissNotificationBanner,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
         items(
             items = threads,
             key = { it.chatId },
         ) { thread ->
             val linkedDevice =
-                remember(thread.chatId, connectedDevices) {
-                    findConnectedDeviceForChat(thread.chatId, thread.chatTitle, connectedDevices)
+                remember(thread.chatId, connectedDevices, allThreadIds) {
+                    findConnectedDeviceForChat(
+                        thread.chatId,
+                        thread.chatTitle,
+                        connectedDevices,
+                        allThreadIds,
+                    )
                 }
             WhatsAppThreadListItem(
                 thread = thread,
@@ -975,10 +1086,103 @@ private fun SearchEmptyState(query: String) {
 }
 
 @Composable
-private fun ChatsEmptyState(hasConnectedDevices: Boolean) {
+internal fun ChatsNotificationPermissionBanner(
+    onEnableClick: () -> Unit,
+    onDismissClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedCard(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .testTag("chats_notification_permission_banner"),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        colors =
+            CardDefaults.outlinedCardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.NotificationsOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "Enable App Notifications",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                IconButton(
+                    onClick = onDismissClick,
+                    modifier =
+                        Modifier
+                            .size(24.dp)
+                            .testTag("chats_dismiss_notifications_banner"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Dismiss notification banner",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            Text(
+                text = "Turn on app notifications to receive alerts, inline replies, and quick actions for new chat messages.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.sp,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Button(
+                    onClick = onEnableClick,
+                    modifier =
+                        Modifier
+                            .heightIn(min = 34.dp)
+                            .testTag("chats_enable_notifications_button"),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Enable Notifications", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatsEmptyState(
+    hasConnectedDevices: Boolean,
+    modifier: Modifier = Modifier,
+) {
     Box(
         modifier =
-            Modifier
+            modifier
                 .fillMaxSize()
                 .padding(24.dp),
         contentAlignment = Alignment.Center,

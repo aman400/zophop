@@ -91,7 +91,7 @@ class TelegramActionExecutor(
         return try {
             val response = okHttpClient.newCall(request).execute()
             response.use { resp ->
-                val responseBody = resp.body?.string() ?: ""
+                val responseBody = resp.body.string()
                 if (resp.isSuccessful) {
                     NodeExecutionResult.Success(logMessage = "Telegram message successfully sent to chat $chatId")
                 } else {

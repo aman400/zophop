@@ -52,7 +52,7 @@
           <li><a href="#builder" class="sidebar-link" data-keywords="workflows pipeline graph card dry run test">2. Visual Pipeline Builder</a></li>
           <li><a href="#nodes" class="sidebar-link" data-keywords="trigger sms notification cron call p2p message sink regex json condition vpn gps">3. Complete Node Catalog</a></li>
           <li><a href="#curl" class="sidebar-link" data-keywords="http webhook curl import headers">4. HTTP Webhook &amp; cURL Import</a></li>
-          <li><a href="#p2p-chats" class="sidebar-link" data-keywords="p2p mesh qr mdns chats link preview search reply">5. P2P Mesh &amp; Unified Chats</a></li>
+          <li><a href="#p2p-chats" class="sidebar-link" data-keywords="p2p mesh qr mdns chats bubble conversation external reply otp maps contact calendar smart actions notification banner">5. P2P Mesh, Bubbles &amp; Chats</a></li>
         </ul>
 
         <div class="sidebar-group-title">Reliability &amp; Execution</div>
@@ -64,8 +64,8 @@
         <div class="sidebar-group-title">Security &amp; Settings</div>
         <ul class="sidebar-nav">
           <li><a href="#vault" class="sidebar-link" data-keywords="vault biometric keystore encrypted bearer gotify ntfy p2p">8. Encrypted Vault</a></li>
-          <li><a href="#settings" class="sidebar-link" data-keywords="themes palettes light dark material you concurrency backup export import">9. Themes, Concurrency &amp; Backup</a></li>
-          <li><a href="#setup" class="sidebar-link" data-keywords="install apk docker ntfy gotify">10. Setup &amp; Self-Hosting</a></li>
+          <li><a href="#settings" class="sidebar-link" data-keywords="themes palettes light dark material you smart chat actions notifications concurrency backup export import">9. Settings, Smart Actions &amp; Backup</a></li>
+          <li><a href="#setup" class="sidebar-link" data-keywords="install apk docker ntfy gotify starter workflow">10. Setup &amp; Self-Hosting</a></li>
         </ul>
 
         <div class="sidebar-group-title">Reference</div>
@@ -83,7 +83,7 @@
           <span class="section-tag">Complete User &amp; Architecture Manual</span>
           <h1 class="section-title">ZopHop <span class="app-version-v">v1.0.0</span> Documentation</h1>
           <p class="section-subtitle" style="margin-bottom: 18px;">
-            ZopHop is an on-device Android automation and forwarding engine. Capture SMS, push notifications, calls, or cron schedules; validate chained preconditions; execute visual workflow graphs; and deliver alerts to ntfy, Gotify, Telegram, SMS, and HTTP webhooks.
+            ZopHop is an on-device Android automation, encrypted P2P messaging, and forwarding engine. Capture SMS, push notifications, calls, encrypted peer messages, or cron schedules; validate chained preconditions; execute visual workflow graphs; chat in Android Conversation Bubbles with offline Smart Chat Actions and external app reply bridging; and deliver alerts to paired peers, ntfy, Gotify, Telegram, Email (SMTP), SMS, and HTTP webhooks.
           </p>
           <div style="display:flex; gap:10px; flex-wrap:wrap;">
             <a href="plugins.html" class="btn btn-amber btn-sm">Build Custom Plugins (SDK) →</a>
@@ -141,11 +141,11 @@
                 <tr><th>Module</th><th>Responsibility</th></tr>
               </thead>
               <tbody>
-                <tr><td><code>:app</code></td><td>Main Android app, navigation shell (Workflows, Chats, Preconditions, Vault, Settings), <code>P2pServiceManager</code>, <code>ChatSyncWorker</code>, <code>ChatNotificationActionReceiver</code>, Quick Settings Tile, and <code>AppBackupBridge</code>.</td></tr>
+                <tr><td><code>:app</code></td><td>Main Android app, navigation shell (Workflows, Chats, Preconditions, Vault, Settings), <code>ChatBubbleActivity</code>, <code>ZopHopNotificationListenerService</code> (triggers &amp; external reply capture), <code>P2pServiceManager</code>, <code>ChatSyncWorker</code>, <code>ChatNotificationActionReceiver</code>, Quick Settings Tile, and <code>AppBackupBridge</code>.</td></tr>
                 <tr><td><code>:core:model</code></td><td>Domain models (<code>Workflow</code>, <code>Precondition</code>, <code>Credential</code>, <code>Serialization.kt</code>) — published via JitPack as <code>com.github.aman400.zophop:core-model</code>.</td></tr>
                 <tr><td><code>:core:plugin-api</code></td><td>AIDL contract (<code>INodePluginService</code>), <code>NodePluginManifest</code>, <code>NodePluginModule</code>, <code>ExecutionContext</code>, <code>HttpCredentialAdapter</code>, <code>ExecutionLogFormatter</code> — published via JitPack as <code>com.github.aman400.zophop:plugin-api</code>.</td></tr>
-                <tr><td><code>:core:data</code></td><td>Encrypted Vault storage (<code>CredentialRepository</code>), Room <code>AppDatabase</code> (v8 with <code>chat_messages</code>, <code>ChatDao</code>, <code>ChatRepository</code>), workflow &amp; log persistence, <code>SettingsRepository</code>.</td></tr>
-                <tr><td><code>:core:engine</code></td><td><code>WorkflowEngine</code>, <code>PreconditionEvaluator</code>, <code>UnifiedPluginRegistry</code>, <code>ExternalPluginExecutor</code>, <code>CurlCommandParser</code>, <code>MessageSinkExecutor</code>, <code>ChatNotificationHelper</code>, core node executors.</td></tr>
+                <tr><td><code>:core:data</code></td><td>Encrypted Vault storage (<code>CredentialRepository</code>), Room <code>AppDatabase</code> (v8 with <code>chat_messages</code>, <code>ChatDao</code>, <code>ChatRepository</code>), <code>DefaultWorkflowInitializer</code>, workflow &amp; log persistence, <code>SettingsRepository</code>.</td></tr>
+                <tr><td><code>:core:engine</code></td><td><code>WorkflowEngine</code>, <code>PreconditionEvaluator</code>, <code>UnifiedPluginRegistry</code>, <code>ExternalPluginExecutor</code>, <code>CurlCommandParser</code>, <code>MessageSinkExecutor</code>, <code>ChatNotificationHelper</code>, <code>ChatContextualActionEngine</code>, <code>ExternalNotificationReplyRegistry</code>, core node executors.</td></tr>
                 <tr><td><code>:core:ui</code></td><td>Material 3 theme engine (7 palettes with complete Light &amp; Dark <code>surfaceContainer*</code>/<code>outlineVariant</code> tokens), <code>LocalAppIsDark</code>, <code>BiometricAuthHelper</code>, shared Compose components.</td></tr>
                 <tr><td><code>:feature:workflows</code></td><td>Workflows list, Pipeline Builder editor, live <code>NodeExecutionStepper</code>, and Complete Execution Log modal.</td></tr>
                 <tr><td><code>:feature:preconditions</code></td><td>Reusable Preconditions list, Chained Pipeline editor, inline testing &amp; safe cancellation.</td></tr>
@@ -313,32 +313,33 @@
 
         <!-- Section 5: Encrypted P2P Mesh & Unified Chats -->
         <section class="doc-section" id="p2p-chats">
-          <h2>5. Encrypted P2P Mesh &amp; Unified Chats</h2>
-          <p>ZopHop pairs peer Android devices over Tailscale/WireGuard VPN or local LAN with SPKI-pinned TLS (<code>:plugins:p2p</code>) and unifies direct device conversations with workflow-generated alerts inside the <strong>Chats</strong> tab.</p>
+          <h2>5. Encrypted P2P Mesh, Conversation Bubbles &amp; Unified Chats</h2>
+          <p>ZopHop pairs peer Android devices over Tailscale/WireGuard VPN or local LAN with SPKI-pinned TLS (<code>:plugins:p2p</code>) and unifies direct device conversations, workflow-generated alerts, Android Conversation Bubbles, external app reply bridging, and offline Smart Chat Actions inside the <strong>Chats</strong> tab.</p>
 
           <div class="grid-2">
             <div class="subcard">
               <h4 style="margin-top:0;">SPKI-Pinned P2P Mesh</h4>
               <ul class="card-list">
                 <li><strong>Collapsible Device Card</strong>: Expand <strong>P2P Mesh Devices</strong> (collapsed by default) in the Vault tab to inspect your local Peer ID, SPKI fingerprint, mDNS discovery, or rotate keys.</li>
-                <li><strong>QR &amp; mDNS Pairing</strong>: Exchange QR payloads or discover nearby LAN peers; ZopHop pins the ECDSA P-256 SPKI SHA-256 hash and derives an HMAC/E2EE shared secret (<code>P2P_PEER</code>).</li>
-                <li><strong>Transport &amp; Ping</strong>: Supports <code>HTTPS</code>, <code>WSS</code>, and <code>AUTO</code> over VPN (<code>100.64.0.0/10</code> / <code>*.ts.net</code>) or LAN with live peer health pings.</li>
+                <li><strong>QR &amp; mDNS Pairing</strong>: Exchange QR payloads or discover nearby LAN peers; ZopHop pins the ECDSA P-256 SPKI SHA-256 hash and derives an HMAC/E2EE shared secret (<code>P2P_PEER</code>). Re-pairing reconciles threads cleanly by Peer ID with no duplicates.</li>
+                <li><strong>Transport &amp; Optional History Delete</strong>: Supports <code>HTTPS</code>, <code>WSS</code>, and <code>AUTO</code> over VPN (<code>100.64.0.0/10</code> / <code>*.ts.net</code>) or LAN with live pings; deleting a peer offers an optional <em>Also delete chat history for this peer</em> toggle.</li>
               </ul>
             </div>
             <div class="subcard">
-              <h4 style="margin-top:0;">Chat Listing &amp; New Chat Picker</h4>
+              <h4 style="margin-top:0;">Chat Listing, Zero-Config P2P &amp; Banner</h4>
               <ul class="card-list">
-                <li><strong>Unified Threads</strong>: Reconciles direct P2P messages and workflow sink alerts for the same peer into one chat, while rendering standalone workflow sinks with source-coded cards.</li>
-                <li><strong>Iconified Search</strong>: Top-bar search filters threads and stored messages with highlighted snippets, <code>#executionId</code> badges, and click-to-scroll navigation.</li>
-                <li><strong>New Chat &amp; Clear All</strong>: FAB opens <code>NewChatDevicesScreen</code> with live online/VPN/LAN status; overflow <em>Clear all chats</em> prompts confirmation.</li>
+                <li><strong>Unified &amp; Zero-Config Delivery</strong>: Reconciles direct P2P messages and workflow sink alerts for the same peer into one chat, and automatically delivers remote workflow P2P messages into Chats even if no local P2P workflow exists on the receiver.</li>
+                <li><strong>Enable App Notifications Banner</strong>: When notifications are disabled, Chats shows a banner triggering either the native <code>POST_NOTIFICATIONS</code> prompt or <code>NotificationPermissionRationaleDialog</code> → Settings.</li>
+                <li><strong>Iconified Search &amp; New Chat</strong>: Search filters threads and stored messages with <code>#executionId</code> jump-to-scroll; FAB opens paired devices; overflow <em>Clear all chats</em> prompts confirmation.</li>
               </ul>
             </div>
           </div>
 
           <ul>
-            <li><strong>Nested Workflow Inner Bubbles</strong>: Workflow messages inside chats display a structured inner bubble with source icon, workflow title, and top-right <code>#executionId</code> badge.</li>
-            <li><strong>Interactive Entities &amp; SSRF-Safe Link Previews</strong>: URLs, phone numbers, and emails become clickable (without false positives on OTPs or timestamps). Public HTTP/HTTPS URLs fetch cached OpenGraph previews while blocking private/LAN/Tailscale/loopback targets.</li>
-            <li><strong>Multi-Select, Free Text Selection &amp; Heads-Up Reply</strong>: Long-press messages for Copy, Share, Delete, Message Info, or free text selection (<code>SelectionContainer</code>). Incoming notifications support inline <strong>Reply</strong> and <strong>Mark as read</strong>, suppressed automatically while viewing the active thread.</li>
+            <li><strong>Android Conversation Bubbles (<code>ChatBubbleActivity</code>)</strong>: Publishes dynamic <code>Conversation</code> shortcuts (<code>ShortcutInfoCompat</code> + <code>LocusIdCompat</code>) on Android 11+ and hosts conversations in an embedded, resizable bubble activity while preserving active bubbles on thread open or inline reply.</li>
+            <li><strong>External App Notification Reply Bridging (<code>ExternalNotificationReplyRegistry</code>)</strong>: <code>ZopHopNotificationListenerService</code> captures inline-reply <code>PendingIntent</code> + <code>RemoteInput</code> actions from incoming messaging app notifications and cleans stale keys on dismissal. Reply directly from ZopHop's Chat Window, Bubble, or notification inline <strong>Reply</strong> action.</li>
+            <li><strong>Offline Smart Chat Actions (<code>ChatContextualActionEngine</code>)</strong>: Zero Play Services detector combining deterministic rules and AOSP <code>TextClassifier</code> for in-bubble chips (<code>Copy OTP</code> with Android 13+ <code>EXTRA_IS_SENSITIVE</code>, <code>Open Maps</code>, <code>Save Contact</code>, <code>Add Calendar Event</code>, <code>Open Link</code>) plus one-tap <code>Copy OTP</code> notification actions.</li>
+            <li><strong>Nested Workflow Bubbles &amp; Rich Entities</strong>: Workflow messages display inner cards with top-right <code>#executionId</code> badges; URLs, phone numbers, and emails become clickable with cached SSRF-safe OpenGraph previews, multi-select, free text selection, Share, and Message Info.</li>
           </ul>
         </section>
 
@@ -479,6 +480,7 @@
           </div>
 
           <ul>
+            <li><strong>Smart Chat Actions</strong>: Toggle <strong>On-Device Contextual Chips</strong> (offline <code>Copy OTP</code>, <code>Open Maps</code>, <code>Save Contact</code>, and <code>Calendar</code> chips in chats and notifications) and <strong>Workflow Execution Alerts</strong> (guarded by runtime permission &amp; rationale dialogs).</li>
             <li><strong>Selective Export &amp; Dependency Resolution</strong>: Pick specific workflows and ZopHop automatically bundles referenced Vault credentials and Preconditions (<code>Auto-Include Dependencies</code>).</li>
             <li><strong>Password-Encrypted Archives</strong>: Encrypt exported credentials with PBKDF2-HMAC-SHA256 + AES-256-GCM before sharing or saving to file.</li>
             <li><strong>Import Conflict Policies</strong>: Choose <code>OVERWRITE</code>, <code>KEEP_BOTH</code>, or <code>SKIP_EXISTING</code> when restoring.</li>
@@ -492,6 +494,7 @@
             <li>Download <code class="app-apk-name">ZopHop-v1.0.0.apk</code> (and optionally <code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</code> / <code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</code>) from <a href="https://github.com/aman400/zophop/releases" target="_blank">GitHub Releases</a>.</li>
             <li>On Google Play Protect prompts, tap <strong>More details → Install anyway</strong>.</li>
             <li>Open <strong>Settings &amp; Permissions</strong> inside ZopHop to grant <code>RECEIVE_SMS</code>, Notification Listener access, <code>POST_NOTIFICATIONS</code> (Android 13+), and <strong>Unrestricted</strong> battery usage.</li>
+            <li>On first launch, <code>DefaultWorkflowInitializer</code> creates the <strong>Initial Starter Workflow</strong> once (persisted in <code>zophop_workflow_init_prefs</code>) so deleting it keeps it deleted permanently.</li>
           </ol>
 
           <div class="grid-2">

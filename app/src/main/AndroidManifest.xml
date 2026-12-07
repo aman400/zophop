@@ -65,6 +65,15 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.chats.ChatBubbleActivity"
+            android:allowEmbedded="true"
+            android:documentLaunchMode="always"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:theme="@style/Theme.ZopHop"
+            android:windowSoftInputMode="adjustResize" />
+
         <receiver
             android:name=".receiver.SmsReceiver"
             android:permission="android.permission.BROADCAST_SMS"
@@ -107,6 +116,7 @@
             <intent-filter>
                 <action android:name="dev.zophop.ACTION_MARK_CHAT_READ" />
                 <action android:name="dev.zophop.ACTION_REPLY_CHAT" />
+                <action android:name="dev.zophop.ACTION_COPY_OTP" />
             </intent-filter>
         </receiver>
 

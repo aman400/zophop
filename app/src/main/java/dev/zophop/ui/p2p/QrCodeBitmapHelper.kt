@@ -1,9 +1,9 @@
 package dev.zophop.ui.p2p
 
-import android.graphics.Bitmap
 import androidx.camera.core.ImageProxy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.createBitmap
 import dev.zophop.plugin.p2p.QrCodeCodec
 
 object QrCodeBitmapHelper {
@@ -12,7 +12,7 @@ object QrCodeBitmapHelper {
         sizePx: Int = 512,
     ): ImageBitmap? {
         val matrix = QrCodeCodec.encodeMatrix(content, sizePx) ?: return null
-        val bitmap = Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(matrix.width, matrix.height)
         bitmap.setPixels(matrix.argbPixels, 0, matrix.width, 0, 0, matrix.width, matrix.height)
         return bitmap.asImageBitmap()
     }
