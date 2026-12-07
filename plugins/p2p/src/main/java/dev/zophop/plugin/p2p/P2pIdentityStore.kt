@@ -143,6 +143,70 @@ object P2pIdentityStore {
         return updatedCredential
     }
 
+    fun mergeEndpoints(
+        existingPrimary: String,
+        existingFallback: String,
+        incomingVpn: String,
+        incomingLan: String,
+    ): Pair<String, String> {
+        val curPrimary = existingPrimary.trim().trimEnd('/')
+        val curFallback = existingFallback.trim().trimEnd('/')
+        val vpn = incomingVpn.trim().trimEnd('/')
+        val lan = incomingLan.trim().trimEnd('/')
+        return when {
+            vpn.isNotBlank() && lan.isNotBlank() ->
+                vpn to lan.takeIf { it != vpn }.orEmpty()
+            vpn.isNotBlank() -> {
+                val preservedLan =
+                    listOf(curFallback, curPrimary)
+                        .firstOrNull { it.isNotBlank() && it != vpn && !P2pNetworkUtils.isVpnEndpointUrl(it) }
+                        .orEmpty()
+                vpn to preservedLan
+            }
+            lan.isNotBlank() -> {
+                val preservedVpn =
+                    listOf(curPrimary, curFallback)
+                        .firstOrNull { it.isNotBlank() && it != lan && P2pNetworkUtils.isVpnEndpointUrl(it) }
+                        .orEmpty()
+                val otherFallback =
+                    preservedVpn.ifBlank {
+                        listOf(curPrimary, curFallback)
+                            .firstOrNull { it.isNotBlank() && it != lan }
+                            .orEmpty()
+                    }
+                lan to otherFallback
+            }
+            else -> curPrimary to curFallback.takeIf { it != curPrimary }.orEmpty()
+        }
+    }
+
+    suspend fun mergePeerEndpoints(
+        credentialRepository: CredentialRepository,
+        peerId: String,
+        incomingVpnEndpoint: String,
+        incomingLanEndpoint: String,
+        deviceName: String,
+        lastSeenAt: Long = System.currentTimeMillis(),
+    ): P2pPeerConfig? {
+        val existing = findPeerByPeerId(credentialRepository, peerId) ?: return null
+        val (nextPrimary, nextFallback) =
+            mergeEndpoints(
+                existingPrimary = existing.primaryEndpoint,
+                existingFallback = existing.fallbackEndpoint,
+                incomingVpn = incomingVpnEndpoint,
+                incomingLan = incomingLanEndpoint,
+            )
+        val updated =
+            existing.copy(
+                deviceName = deviceName.ifBlank { existing.deviceName },
+                primaryEndpoint = nextPrimary,
+                fallbackEndpoint = nextFallback,
+                lastSeenAt = lastSeenAt,
+            )
+        upsertPeer(credentialRepository, updated, targetCredentialId = existing.credentialId)
+        return updated
+    }
+
     suspend fun updatePeerEndpoints(
         credentialRepository: CredentialRepository,
         peerId: String,
@@ -152,11 +216,19 @@ object P2pIdentityStore {
         lastSeenAt: Long = System.currentTimeMillis(),
     ): P2pPeerConfig? {
         val existing = findPeerByPeerId(credentialRepository, peerId) ?: return null
+        val resolvedPrimary = primaryEndpoint.trim().trimEnd('/').ifBlank { existing.primaryEndpoint }
+        val resolvedFallback =
+            fallbackEndpoint
+                .trim()
+                .trimEnd('/')
+                .ifBlank { existing.fallbackEndpoint }
+                .takeIf { it != resolvedPrimary }
+                .orEmpty()
         val updated =
             existing.copy(
                 deviceName = deviceName.ifBlank { existing.deviceName },
-                primaryEndpoint = primaryEndpoint.ifBlank { existing.primaryEndpoint },
-                fallbackEndpoint = fallbackEndpoint.ifBlank { existing.fallbackEndpoint },
+                primaryEndpoint = resolvedPrimary,
+                fallbackEndpoint = resolvedFallback,
                 lastSeenAt = lastSeenAt,
             )
         upsertPeer(credentialRepository, updated, targetCredentialId = existing.credentialId)

@@ -847,4 +847,59 @@ class P2pTlsServerAndClientIntegrationTest {
             assertTrue(tooLargeRes.isFailure)
             assertTrue(tooLargeRes.exceptionOrNull()?.message?.contains("413") == true)
         }
+
+    @Test
+    fun testHelloPreservesExistingVpnWhenPeerReportsOnlyLanEndpoint() =
+        runBlocking {
+            val repoA = InMemoryCredentialRepository()
+            val repoB = InMemoryCredentialRepository()
+            val idA = P2pIdentityStore.ensureLocalIdentity(repoA, defaultDeviceName = "Phone A")
+            val idB = P2pIdentityStore.ensureLocalIdentity(repoB, defaultDeviceName = "Phone B")
+            val sharedSecret = P2pCrypto.generateSharedSecret()
+
+            val serverA =
+                P2pTlsServer(
+                    credentialRepository = repoA,
+                    onMessageReceived = { 0 },
+                    allowLoopback = true,
+                ).also { activeServers.add(it) }
+            val portA = serverA.start(idA, requestedPort = 0)
+            val endpointA = "https://127.0.0.1:$portA"
+
+            P2pIdentityStore.upsertPeer(
+                repoA,
+                P2pPeerConfig(
+                    name = "Phone B",
+                    peerId = idB.peerId,
+                    deviceName = idB.deviceName,
+                    primaryEndpoint = "https://100.64.55.2:8443",
+                    fallbackEndpoint = "https://192.168.1.20:8443",
+                    pinSha256 = idB.pinSha256,
+                    sharedSecret = sharedSecret,
+                ),
+            )
+            val aOnB =
+                P2pPeerConfig(
+                    name = "Phone A",
+                    peerId = idA.peerId,
+                    deviceName = idA.deviceName,
+                    primaryEndpoint = endpointA,
+                    pinSha256 = idA.pinSha256,
+                    sharedSecret = sharedSecret,
+                )
+
+            val client = P2pClient(allowLoopbackEndpoints = true)
+            val helloRes =
+                client.sendHello(
+                    peer = aOnB,
+                    localIdentity = idB,
+                    localVpnEndpoint = "",
+                    localLanEndpoint = "https://192.168.1.77:8443",
+                )
+            assertTrue("Hello failed: ${helloRes.exceptionOrNull()}", helloRes.isSuccess)
+
+            val storedBOnA = P2pIdentityStore.findPeerByPeerId(repoA, idB.peerId)!!
+            assertEquals("https://192.168.1.77:8443", storedBOnA.primaryEndpoint)
+            assertEquals("https://100.64.55.2:8443", storedBOnA.fallbackEndpoint)
+        }
 }

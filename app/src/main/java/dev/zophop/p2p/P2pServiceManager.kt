@@ -164,6 +164,10 @@ class P2pServiceManager
         private val inFlightOutgoingMessageIds = ConcurrentHashMap.newKeySet<String>()
         private val inFlightPullPeers = ConcurrentHashMap.newKeySet<String>()
         private val lastPeerOpportunisticSyncMs = ConcurrentHashMap<String, Long>()
+        private val lastPeerHelloMs = ConcurrentHashMap<String, Long>()
+
+        @Volatile
+        private var lastAnnouncedEndpoints: Pair<String, String>? = null
 
         private val _serverStatus = MutableStateFlow(P2pServerStatus())
         val serverStatus: StateFlow<P2pServerStatus> = _serverStatus.asStateFlow()
@@ -177,6 +181,11 @@ class P2pServiceManager
         val discoveredMdnsPeers: StateFlow<List<DiscoveredMdnsPeer>> = mdnsManager.discoveredPeers
 
         private var activeServerIdentity: P2pIdentity? = null
+
+        init {
+            P2pNetworkUtils.registerContext(appContext)
+            observeTrustedMdnsEndpointUpdates()
+        }
 
         private val tlsServer =
             P2pTlsServer(
@@ -276,9 +285,10 @@ class P2pServiceManager
                     return
                 }
 
+                val wasRunning = tlsServer.isServerRunning()
                 val needsRestart =
                     forceRestart ||
-                        !tlsServer.isServerRunning() ||
+                        !wasRunning ||
                         activeServerIdentity?.listenPort != identity.listenPort ||
                         activeServerIdentity?.pinSha256 != identity.pinSha256 ||
                         activeServerIdentity?.networkMode != identity.networkMode
@@ -301,6 +311,7 @@ class P2pServiceManager
                                 vpnEndpoint = endpoints.vpnEndpoint,
                                 lanEndpoint = endpoints.lanEndpoint,
                             )
+                        scheduleHelloIfEndpointsChanged(endpoints, force = !wasRunning)
                     } catch (e: IOException) {
                         Log.w(TAG, "Failed to start P2P TLS server: ${e.message}")
                         _serverStatus.value =
@@ -333,6 +344,7 @@ class P2pServiceManager
                             lanEndpoint = endpoints.lanEndpoint,
                             lastError = "",
                         )
+                    scheduleHelloIfEndpointsChanged(endpoints, force = false)
                 }
             }
         }
@@ -380,6 +392,9 @@ class P2pServiceManager
                     networkMode = settings.p2pNetworkMode,
                 )
             val endpoints = P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
+            if (tlsServer.isServerRunning()) {
+                mdnsManager.register(identity, endpoints.vpnEndpoint, endpoints.lanEndpoint)
+            }
             val updated =
                 _serverStatus.value.copy(
                     isRunning = tlsServer.isServerRunning(),
@@ -394,6 +409,110 @@ class P2pServiceManager
                 )
             _serverStatus.value = updated
             return updated
+        }
+
+        suspend fun onNetworkChanged() {
+            withContext(Dispatchers.IO) {
+                syncListenerState()
+                val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                val endpoints = P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
+                announceEndpointsIfChanged(endpoints)
+            }
+        }
+
+        private fun scheduleHelloIfEndpointsChanged(
+            endpoints: LocalNetworkEndpoints,
+            force: Boolean,
+        ) {
+            val pair = endpoints.vpnEndpoint to endpoints.lanEndpoint
+            if (!force && pair == lastAnnouncedEndpoints) return
+            serviceScope.launch {
+                announceEndpointsToPairedPeers(endpoints, force = force)
+            }
+        }
+
+        private suspend fun announceEndpointsIfChanged(endpoints: LocalNetworkEndpoints) {
+            val pair = endpoints.vpnEndpoint to endpoints.lanEndpoint
+            if (pair != lastAnnouncedEndpoints) {
+                announceEndpointsToPairedPeers(endpoints, force = false)
+            }
+        }
+
+        suspend fun announceEndpointsToPairedPeers(
+            endpointsOverride: LocalNetworkEndpoints? = null,
+            force: Boolean = false,
+        ): Int =
+            withContext(Dispatchers.IO) {
+                val peers = P2pIdentityStore.getAllPeers(credentialRepository)
+                if (peers.isEmpty()) return@withContext 0
+                val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                val endpoints = endpointsOverride ?: P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
+                if (endpoints.vpnEndpoint.isBlank() && endpoints.lanEndpoint.isBlank()) {
+                    return@withContext 0
+                }
+                val currentPair = endpoints.vpnEndpoint to endpoints.lanEndpoint
+                val endpointsChanged = currentPair != lastAnnouncedEndpoints
+                lastAnnouncedEndpoints = currentPair
+                val now = currentTimeMsProvider()
+                var updatedCount = 0
+                for (peer in peers) {
+                    val lastHello = lastPeerHelloMs[peer.peerId] ?: 0L
+                    val withinCooldown = !force && !endpointsChanged && (now - lastHello < HELLO_ANNOUNCE_COOLDOWN_MS)
+                    if (withinCooldown) continue
+                    val res = sendPeerHello(peer, localEndpointsOverride = endpoints)
+                    if (res.isSuccess) {
+                        updatedCount++
+                    }
+                }
+                updatedCount
+            }
+
+        private fun observeTrustedMdnsEndpointUpdates() {
+            serviceScope.launch {
+                mdnsManager.discoveredPeers.collect { discoveredList ->
+                    if (discoveredList.isEmpty()) return@collect
+                    for (mdns in discoveredList) {
+                        val existing = P2pIdentityStore.findPeerByPeerId(credentialRepository, mdns.peerId) ?: continue
+                        val incomingPin = P2pCrypto.normalizePin(mdns.pinSha256)
+                        val pinMatches =
+                            incomingPin.isNotBlank() &&
+                                (
+                                    P2pCrypto.constantTimeEquals(incomingPin, P2pCrypto.normalizePin(existing.pinSha256)) ||
+                                        (
+                                            existing.previousPinSha256.isNotBlank() &&
+                                                P2pCrypto.constantTimeEquals(
+                                                    incomingPin,
+                                                    P2pCrypto.normalizePin(existing.previousPinSha256),
+                                                )
+                                        )
+                                )
+                        if (!pinMatches) continue
+                        val (mergedPrimary, mergedFallback) =
+                            P2pIdentityStore.mergeEndpoints(
+                                existingPrimary = existing.primaryEndpoint,
+                                existingFallback = existing.fallbackEndpoint,
+                                incomingVpn = mdns.vpnEndpoint,
+                                incomingLan = mdns.lanEndpoint,
+                            )
+                        val changed =
+                            mergedPrimary != existing.primaryEndpoint ||
+                                mergedFallback != existing.fallbackEndpoint
+                        if (changed) {
+                            val updated =
+                                P2pIdentityStore.mergePeerEndpoints(
+                                    credentialRepository = credentialRepository,
+                                    peerId = existing.peerId,
+                                    incomingVpnEndpoint = mdns.vpnEndpoint,
+                                    incomingLanEndpoint = mdns.lanEndpoint,
+                                    deviceName = mdns.deviceName,
+                                )
+                            if (updated != null) {
+                                sendPeerHello(updated)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         suspend fun createPairingSession(
@@ -512,12 +631,19 @@ class P2pServiceManager
                 val existing =
                     targetCredentialId?.let { P2pIdentityStore.findPeerByCredentialId(credentialRepository, it) }
                         ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, payload.peerId)
-                val primaryEp =
-                    handshakeResponse?.vpnEndpoint?.ifBlank { handshakeResponse.lanEndpoint }
-                        ?: payload.vpnEndpoint.ifBlank { payload.lanEndpoint }
-                val fallbackEp =
-                    handshakeResponse?.lanEndpoint?.takeIf { it.isNotBlank() && it != primaryEp }
-                        ?: payload.lanEndpoint.takeIf { it.isNotBlank() && it != primaryEp }.orEmpty()
+                val resolvedVpn =
+                    handshakeResponse?.vpnEndpoint?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+                        ?: payload.vpnEndpoint.trim().trimEnd('/')
+                val resolvedLan =
+                    handshakeResponse?.lanEndpoint?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+                        ?: payload.lanEndpoint.trim().trimEnd('/')
+                val (primaryEp, fallbackEp) =
+                    P2pIdentityStore.mergeEndpoints(
+                        existingPrimary = existing?.primaryEndpoint.orEmpty(),
+                        existingFallback = existing?.fallbackEndpoint.orEmpty(),
+                        incomingVpn = resolvedVpn,
+                        incomingLan = resolvedLan,
+                    )
                 val normalizedPin = P2pCrypto.normalizePin(handshakeResponse?.pinSha256 ?: payload.pinSha256)
 
                 val peerConfig =
@@ -605,11 +731,19 @@ class P2pServiceManager
                 val existing =
                     targetCredentialId?.let { P2pIdentityStore.findPeerByCredentialId(credentialRepository, it) }
                         ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, discoveredPeer.peerId)
-                val primaryEp = pairResp.vpnEndpoint.ifBlank { discoveredPeer.vpnEndpoint.ifBlank { discoveredPeer.lanEndpoint } }
-                val fallbackEp =
-                    pairResp.lanEndpoint.ifBlank { discoveredPeer.lanEndpoint }
-                        .takeIf { it.isNotBlank() && it != primaryEp }
-                        .orEmpty()
+                val resolvedVpn =
+                    pairResp.vpnEndpoint.trim().trimEnd('/').takeIf { it.isNotBlank() }
+                        ?: discoveredPeer.vpnEndpoint.trim().trimEnd('/')
+                val resolvedLan =
+                    pairResp.lanEndpoint.trim().trimEnd('/').takeIf { it.isNotBlank() }
+                        ?: discoveredPeer.lanEndpoint.trim().trimEnd('/')
+                val (primaryEp, fallbackEp) =
+                    P2pIdentityStore.mergeEndpoints(
+                        existingPrimary = existing?.primaryEndpoint.orEmpty(),
+                        existingFallback = existing?.fallbackEndpoint.orEmpty(),
+                        incomingVpn = resolvedVpn,
+                        incomingLan = resolvedLan,
+                    )
                 val normalizedPin = P2pCrypto.normalizePin(pairResp.pinSha256)
 
                 val peerConfig =
@@ -653,23 +787,16 @@ class P2pServiceManager
                         SecurityException("mDNS peer TLS pin does not match paired peer — use Re-pair QR instead"),
                     )
                 }
-                val primary = discoveredPeer.vpnEndpoint.ifBlank { discoveredPeer.lanEndpoint }
-                val fallback =
-                    discoveredPeer.lanEndpoint
-                        .takeIf { it.isNotBlank() && it != primary }
-                        ?: existing.fallbackEndpoint
                 val updated =
-                    P2pIdentityStore.updatePeerEndpoints(
+                    P2pIdentityStore.mergePeerEndpoints(
                         credentialRepository = credentialRepository,
                         peerId = existing.peerId,
-                        primaryEndpoint = primary,
-                        fallbackEndpoint = fallback,
+                        incomingVpnEndpoint = discoveredPeer.vpnEndpoint,
+                        incomingLanEndpoint = discoveredPeer.lanEndpoint,
                         deviceName = discoveredPeer.deviceName,
                     ) ?: return@withContext Result.failure(IllegalStateException("Failed to update peer"))
-                val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-                val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
-                p2pClient.sendHello(updated, localIdentity, localEndpoints.vpnEndpoint, localEndpoints.lanEndpoint)
-                Result.success(updated)
+                val helloResult = sendPeerHello(updated)
+                Result.success(helloResult.getOrDefault(updated))
             }
 
         private fun resolveTrustedMdnsEndpoints(peer: P2pPeerConfig): List<String> {
@@ -1605,10 +1732,13 @@ class P2pServiceManager
                 sample
             }
 
-        suspend fun sendPeerHello(peer: P2pPeerConfig): Result<P2pPeerConfig> =
+        suspend fun sendPeerHello(
+            peer: P2pPeerConfig,
+            localEndpointsOverride: LocalNetworkEndpoints? = null,
+        ): Result<P2pPeerConfig> =
             withContext(Dispatchers.IO) {
                 val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-                val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
+                val localEndpoints = localEndpointsOverride ?: P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
                 p2pClient.sendHello(
                     peer = peer,
                     localIdentity = localIdentity,
@@ -1628,23 +1758,18 @@ class P2pServiceManager
                         }.orEmpty()
                     val updatedPeer =
                         if (validVpn.isNotBlank() || validLan.isNotBlank() || resp.receiverDeviceName.isNotBlank()) {
-                            val primary = validVpn.ifBlank { validLan }.ifBlank { peer.primaryEndpoint }
-                            val fallback =
-                                if (validVpn.isNotBlank() && validLan.isNotBlank()) {
-                                    validLan
-                                } else {
-                                    peer.fallbackEndpoint
-                                }
-                            P2pIdentityStore.updatePeerEndpoints(
+                            P2pIdentityStore.mergePeerEndpoints(
                                 credentialRepository = credentialRepository,
                                 peerId = peer.peerId,
-                                primaryEndpoint = primary,
-                                fallbackEndpoint = fallback,
+                                incomingVpnEndpoint = validVpn,
+                                incomingLanEndpoint = validLan,
                                 deviceName = resp.receiverDeviceName,
+                                lastSeenAt = currentTimeMsProvider(),
                             ) ?: peer
                         } else {
                             peer
                         }
+                    lastPeerHelloMs[peer.peerId] = currentTimeMsProvider()
                     if (resp.pendingMessageCount > 0) {
                         serviceScope.launch { pullAndProcessPendingMessages(updatedPeer) }
                     }
@@ -2131,6 +2256,7 @@ class P2pServiceManager
             private const val MAX_PULL_PAGES = 10
             private const val DEFAULT_PULL_LIMIT = 50
             private const val OPPORTUNISTIC_SYNC_DEBOUNCE_MS = 5_000L
+            private const val HELLO_ANNOUNCE_COOLDOWN_MS = 15_000L
             private const val MAX_FUTURE_TIMESTAMP_SKEW_MS = 300_000L
 
             internal fun parsePreconditionIds(raw: String): List<String> =

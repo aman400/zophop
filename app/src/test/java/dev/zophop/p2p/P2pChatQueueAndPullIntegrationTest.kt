@@ -23,11 +23,13 @@ import dev.zophop.domain.engine.WorkflowEngine
 import dev.zophop.domain.model.Precondition
 import dev.zophop.domain.model.PreconditionFailurePolicy
 import dev.zophop.domain.model.PreconditionType
+import dev.zophop.plugin.p2p.LocalNetworkEndpoints
 import dev.zophop.plugin.p2p.P2pClient
 import dev.zophop.plugin.p2p.P2pConstants
 import dev.zophop.plugin.p2p.P2pCrypto
 import dev.zophop.plugin.p2p.P2pEnvelope
 import dev.zophop.plugin.p2p.P2pIdentityStore
+import dev.zophop.plugin.p2p.P2pPairingPayload
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.plugin.p2p.P2pTlsServer
 import dev.zophop.ui.TestApp
@@ -735,5 +737,112 @@ class P2pChatQueueAndPullIntegrationTest {
             assertEquals(1_200, deliveredCount)
             val readCount = chatRepoA.markMessagesAsReadReceipt(bulkIds)
             assertEquals(1_200, readCount)
+        }
+
+    @Test
+    fun announceEndpointsToPairedPeers_exchangesIpsAndQrPairingPreservesVpnOverride() =
+        runBlocking {
+            val chatRepoA = RoomChatRepository(dbA.chatDao())
+            val credRepoA = RoomCredentialRepository(dbA.credentialDao())
+            val wfRepoA = RoomWorkflowRepository(dbA.workflowDao(), dbA.preconditionDao())
+            val settingsRepoA =
+                FakeSettingsRepository(
+                    AppSettings(
+                        globalWorkflowsEnabled = true,
+                        p2pServerEnabled = true,
+                        p2pChatRequireVpn = false,
+                    ),
+                )
+
+            val idA = P2pIdentityStore.ensureLocalIdentity(credRepoA, defaultDeviceName = "Phone A")
+            val credRepoB = RoomCredentialRepository(dbB.credentialDao())
+            val idB = P2pIdentityStore.ensureLocalIdentity(credRepoB, defaultDeviceName = "Phone B")
+            val pairingSecret = P2pCrypto.generateSharedSecret()
+            val pairingToken = P2pCrypto.generateNonce()
+
+            val serverB =
+                P2pTlsServer(
+                    credentialRepository = credRepoB,
+                    onMessageReceived = { 0 },
+                    pairingValidator = { token ->
+                        if (token == pairingToken) {
+                            dev.zophop.plugin.p2p.ActivePairingValidationResult(true, sharedSecret = pairingSecret)
+                        } else {
+                            dev.zophop.plugin.p2p.ActivePairingValidationResult(false)
+                        }
+                    },
+                    allowLoopback = true,
+                ).also { activeServers.add(it) }
+            val portB = serverB.start(idB, requestedPort = 0)
+            val endpointB = "https://127.0.0.1:$portB"
+
+            val managerA =
+                P2pServiceManager(
+                    context = application,
+                    settingsRepository = settingsRepoA,
+                    credentialRepository = credRepoA,
+                    workflowRepository = wfRepoA,
+                    workflowEngine = WorkflowEngine(PreconditionEvaluator(application), credRepoA),
+                    chatRepository = chatRepoA,
+                ).apply {
+                    p2pClient = P2pClient(allowLoopbackEndpoints = true)
+                }
+
+            // 1. Offline QR pairing preserves custom MagicDNS VPN override & LAN fallback
+            val offlineQrUri =
+                P2pPairingPayload(
+                    peerId = "offline-peer-vpn",
+                    deviceName = "Offline Peer",
+                    pinSha256 = idB.pinSha256,
+                    vpnEndpoint = "https://phone-b.tailnet.ts.net:8443",
+                    lanEndpoint = "https://192.168.1.99:8443",
+                    sharedSecret = pairingSecret,
+                    pairingToken = pairingToken,
+                ).toQrUri()
+            val offlinePairRes = managerA.completeQrScanPairing(offlineQrUri, allowOfflineSave = true)
+            assertTrue("Offline QR pairing must succeed", offlinePairRes.isSuccess)
+            assertEquals("https://phone-b.tailnet.ts.net:8443", offlinePairRes.getOrNull()?.primaryEndpoint)
+            assertEquals("https://192.168.1.99:8443", offlinePairRes.getOrNull()?.fallbackEndpoint)
+
+            // 2. Live QR pairing + announceEndpointsToPairedPeers updates remote peer via /hello
+            val liveQrUri =
+                P2pPairingPayload(
+                    peerId = idB.peerId,
+                    deviceName = "Phone B",
+                    pinSha256 = idB.pinSha256,
+                    vpnEndpoint = "https://phone-b.tailnet.ts.net:8443",
+                    lanEndpoint = endpointB,
+                    sharedSecret = pairingSecret,
+                    pairingToken = pairingToken,
+                ).toQrUri()
+            val pairRes = managerA.completeQrScanPairing(liveQrUri)
+            assertTrue("QR pairing must succeed: ${pairRes.exceptionOrNull()}", pairRes.isSuccess)
+            val pairedB = pairRes.getOrNull()!!
+            assertTrue(
+                "Expected VPN primaryEndpoint, got ${pairedB.primaryEndpoint}",
+                P2pClient(allowLoopbackEndpoints = true).isVpnEndpointUrl(pairedB.primaryEndpoint),
+            )
+            // Ensure reachable loopback endpointB is present for the Robolectric /hello test call
+            P2pIdentityStore.upsertPeer(
+                credRepoA,
+                pairedB.copy(fallbackEndpoint = endpointB),
+                targetCredentialId = pairedB.credentialId,
+            )
+
+            val announced =
+                managerA.announceEndpointsToPairedPeers(
+                    endpointsOverride =
+                        LocalNetworkEndpoints(
+                            vpnIp = "100.64.10.1",
+                            lanIp = "192.168.1.50",
+                            vpnEndpoint = "https://100.64.10.1:8443",
+                            lanEndpoint = "https://192.168.1.50:8443",
+                        ),
+                    force = true,
+                )
+            assertTrue("Expected at least 1 peer synced, got $announced", announced >= 1)
+            val aOnB = P2pIdentityStore.findPeerByPeerId(credRepoB, idA.peerId)
+            assertEquals("https://100.64.10.1:8443", aOnB?.primaryEndpoint)
+            assertEquals("https://192.168.1.50:8443", aOnB?.fallbackEndpoint)
         }
 }

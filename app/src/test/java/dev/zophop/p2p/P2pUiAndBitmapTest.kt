@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -18,11 +19,13 @@ import dev.zophop.plugin.p2p.QrCodeCodec
 import dev.zophop.ui.TestApp
 import dev.zophop.ui.p2p.AutoRenewPairingSessionEffect
 import dev.zophop.ui.p2p.CameraXQrScannerSection
+import dev.zophop.ui.p2p.ExpandedQrCodeDialog
 import dev.zophop.ui.p2p.P2pListenerSettingsCard
 import dev.zophop.ui.p2p.P2pMeshDevicesCard
 import dev.zophop.ui.p2p.P2pMeshDevicesSummary
 import dev.zophop.ui.p2p.P2pPingTerminalDialog
 import dev.zophop.ui.p2p.PairingBottomBarState
+import dev.zophop.ui.p2p.PairingQrPreviewCard
 import dev.zophop.ui.p2p.PairingSheetBottomBar
 import dev.zophop.ui.p2p.QrCodeBitmapHelper
 import okhttp3.OkHttpClient
@@ -375,5 +378,47 @@ class P2pUiAndBitmapTest {
         assertEquals(1, renewCount)
         assertEquals("333444", currentSession.shortPinCode)
         assertEquals("token-2", currentSession.payload.pairingToken)
+    }
+
+    @Test
+    fun testPairingQrCardExpandsAndZoomsInDialog() {
+        val uri =
+            P2pPairingPayload(
+                peerId = "peer1234",
+                deviceName = "Pixel 9",
+                pinSha256 = "sha256/abc=",
+                vpnEndpoint = "https://100.64.0.1:8443",
+                sharedSecret = "secret123",
+            ).toQrUri()
+        val bitmap = QrCodeBitmapHelper.generateQrBitmap(uri, 256)!!
+
+        composeTestRule.setContent {
+            val expanded = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+            PairingQrPreviewCard(
+                qrBitmap = bitmap,
+                onExpandClick = { expanded.value = true },
+            )
+            if (expanded.value) {
+                ExpandedQrCodeDialog(
+                    qrBitmap = bitmap,
+                    deviceName = "Pixel 9",
+                    remainingSec = 120L,
+                    onDismiss = { expanded.value = false },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Tap QR to expand & zoom").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("pairing_qr_card").performClick()
+
+        composeTestRule.onNodeWithTag("expanded_qr_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithText("100%").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Zoom in QR").performClick()
+        composeTestRule.onNodeWithText("150%").assertIsDisplayed()
+        composeTestRule.onNodeWithText("150%").performClick()
+        composeTestRule.onNodeWithText("100%").assertIsDisplayed()
+
+        composeTestRule.onNodeWithContentDescription("Close expanded QR").performClick()
+        composeTestRule.onNodeWithTag("expanded_qr_dialog").assertDoesNotExist()
     }
 }

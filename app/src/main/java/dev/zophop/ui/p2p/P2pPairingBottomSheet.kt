@@ -4,11 +4,16 @@ import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,6 +31,9 @@ import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.WifiFind
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -42,11 +50,13 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,15 +66,25 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.zophop.core.ui.components.NoSwipeBottomSheet
 import dev.zophop.p2p.ActivePairingSession
 import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
@@ -72,6 +92,7 @@ import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.MainViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -305,7 +326,12 @@ fun P2pPairingBottomSheet(
                         isWorking = isWorking,
                     ),
                 onCopyUri = {
-                    val uri = pairingSession?.payload?.toQrUri().orEmpty()
+                    val overrideVpn = customVpnEndpoint.trim().trimEnd('/')
+                    val effectivePayload =
+                        pairingSession?.payload?.let { payload ->
+                            if (overrideVpn.isNotBlank()) payload.copy(vpnEndpoint = overrideVpn) else payload
+                        }
+                    val uri = effectivePayload?.toQrUri().orEmpty()
                     if (uri.isNotBlank()) {
                         clipboard.setText(AnnotatedString(uri))
                         Toast.makeText(context, "Pairing URI copied", Toast.LENGTH_SHORT).show()
@@ -572,6 +598,7 @@ private fun MyQrPairingTab(
     onCustomVpnEndpointChange: (String) -> Unit,
 ) {
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var showExpandedQr by remember { mutableStateOf(false) }
 
     LaunchedEffect(session) {
         while (session != null) {
@@ -593,9 +620,28 @@ private fun MyQrPairingTab(
         return
     }
 
-    val qrUri = remember(session) { session.payload.toQrUri() }
-    val qrBitmap = remember(qrUri) { QrCodeBitmapHelper.generateQrBitmap(qrUri, 560) }
+    val overrideVpn = customVpnEndpoint.trim().trimEnd('/')
+    val effectivePayload =
+        remember(session, overrideVpn) {
+            if (overrideVpn.isNotBlank()) {
+                session.payload.copy(vpnEndpoint = overrideVpn)
+            } else {
+                session.payload
+            }
+        }
+    val qrUri = remember(effectivePayload) { effectivePayload.toQrUri() }
+    val qrBitmap = remember(qrUri) { QrCodeBitmapHelper.generateQrBitmap(qrUri, 840) }
     val remainingSec = ((session.expiresAtMs - nowMs) / 1000L).coerceAtLeast(0L)
+
+    if (showExpandedQr && qrBitmap != null) {
+        val largeQrBitmap = remember(qrUri) { QrCodeBitmapHelper.generateQrBitmap(qrUri, 1024) } ?: qrBitmap
+        ExpandedQrCodeDialog(
+            qrBitmap = largeQrBitmap,
+            deviceName = effectivePayload.deviceName,
+            remainingSec = remainingSec,
+            onDismiss = { showExpandedQr = false },
+        )
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -603,21 +649,10 @@ private fun MyQrPairingTab(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (qrBitmap != null) {
-            Surface(
-                color = Color.White,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.padding(4.dp),
-            ) {
-                Image(
-                    bitmap = qrBitmap,
-                    contentDescription = "ZopHop P2P Pairing QR Code",
-                    modifier =
-                        Modifier
-                            .size(210.dp)
-                            .padding(12.dp),
-                )
-            }
+            PairingQrPreviewCard(
+                qrBitmap = qrBitmap,
+                onExpandClick = { showExpandedQr = true },
+            )
         }
 
         Surface(
@@ -664,21 +699,21 @@ private fun MyQrPairingTab(
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text("Peer ID: ${session.payload.peerId}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                Text("Peer ID: ${effectivePayload.peerId}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
                 Text(
-                    text = "VPN Endpoint: ${session.payload.vpnEndpoint.ifBlank { "Not detected" }}",
+                    text = "VPN Endpoint: ${effectivePayload.vpnEndpoint.ifBlank { "Not detected" }}",
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "LAN Endpoint: ${session.payload.lanEndpoint.ifBlank { "Not detected" }}",
+                    text = "LAN Endpoint: ${effectivePayload.lanEndpoint.ifBlank { "Not detected" }}",
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "TLS Pin: ${session.payload.pinSha256.take(28)}...",
+                    text = "TLS Pin: ${effectivePayload.pinSha256.take(28)}...",
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                 )
@@ -867,5 +902,285 @@ private fun NearbyMdnsPairingTab(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun PairingQrPreviewCard(
+    qrBitmap: ImageBitmap,
+    onExpandClick: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Surface(
+            color = Color.White,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier =
+                Modifier
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onExpandClick)
+                    .testTag("pairing_qr_card"),
+        ) {
+            Image(
+                bitmap = qrBitmap,
+                contentDescription = "ZopHop P2P Pairing QR Code",
+                contentScale = ContentScale.Fit,
+                filterQuality = FilterQuality.None,
+                modifier =
+                    Modifier
+                        .size(256.dp)
+                        .padding(14.dp),
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier =
+                Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onExpandClick)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.ZoomOutMap,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = "Tap QR to expand & zoom",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ExpandedQrCodeDialog(
+    qrBitmap: ImageBitmap,
+    deviceName: String,
+    remainingSec: Long,
+    onDismiss: () -> Unit,
+) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = Color.Black.copy(alpha = 0.92f),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .testTag("expanded_qr_dialog"),
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                ExpandedQrHeader(
+                    deviceName = deviceName,
+                    remainingSec = remainingSec,
+                    onDismiss = onDismiss,
+                )
+
+                ExpandedQrZoomableSurface(
+                    qrBitmap = qrBitmap,
+                    scale = scale,
+                    offset = offset,
+                    onScaleAndOffsetChange = { nextScale, nextOffset ->
+                        scale = nextScale
+                        offset = nextOffset
+                    },
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                )
+
+                ExpandedQrZoomControls(
+                    scale = scale,
+                    onZoomOut = {
+                        val next = (scale - 0.5f).coerceIn(1f, 3.5f)
+                        scale = next
+                        if (next <= 1.01f) offset = Offset.Zero
+                    },
+                    onReset = {
+                        scale = 1f
+                        offset = Offset.Zero
+                    },
+                    onZoomIn = {
+                        scale = (scale + 0.5f).coerceIn(1f, 3.5f)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpandedQrHeader(
+    deviceName: String,
+    remainingSec: Long,
+    onDismiss: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column {
+            Text(
+                text = deviceName.ifBlank { "ZopHop P2P QR" },
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = if (remainingSec > 0) "Expires in ${remainingSec}s" else "Renewing...",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.75f),
+            )
+        }
+        IconButton(onClick = onDismiss) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Close expanded QR",
+                tint = Color.White,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExpandedQrZoomableSurface(
+    qrBitmap: ImageBitmap,
+    scale: Float,
+    offset: Offset,
+    onScaleAndOffsetChange: (Float, Offset) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        val maxPanX = (constraints.maxWidth * (scale - 1f) / 2f).coerceAtLeast(0f)
+        val maxPanY = (constraints.maxHeight * (scale - 1f) / 2f).coerceAtLeast(0f)
+        Surface(
+            color = Color.White,
+            shape = RoundedCornerShape(20.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .pointerInput(scale, offset) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 3.5f)
+                            val nextMaxX = (size.width * (nextScale - 1f) / 2f).coerceAtLeast(0f)
+                            val nextMaxY = (size.height * (nextScale - 1f) / 2f).coerceAtLeast(0f)
+                            val nextOffset =
+                                if (nextScale <= 1.01f) {
+                                    Offset.Zero
+                                } else {
+                                    Offset(
+                                        x = (offset.x + pan.x).coerceIn(-nextMaxX, nextMaxX),
+                                        y = (offset.y + pan.y).coerceIn(-nextMaxY, nextMaxY),
+                                    )
+                                }
+                            onScaleAndOffsetChange(nextScale, nextOffset)
+                        }
+                    }.pointerInput(scale) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (scale > 1.15f) {
+                                    onScaleAndOffsetChange(1f, Offset.Zero)
+                                } else {
+                                    onScaleAndOffsetChange(2f, Offset.Zero)
+                                }
+                            },
+                        )
+                    }.clip(RoundedCornerShape(20.dp)),
+        ) {
+            Image(
+                bitmap = qrBitmap,
+                contentDescription = "Expanded ZopHop P2P Pairing QR Code",
+                contentScale = ContentScale.Fit,
+                filterQuality = FilterQuality.None,
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .padding(18.dp)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x.coerceIn(-maxPanX, maxPanX)
+                            translationY = offset.y.coerceIn(-maxPanY, maxPanY)
+                        },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExpandedQrZoomControls(
+    scale: Float,
+    onZoomOut: () -> Unit,
+    onReset: () -> Unit,
+    onZoomIn: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Surface(
+            color = Color.White.copy(alpha = 0.14f),
+            shape = RoundedCornerShape(999.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                IconButton(onClick = onZoomOut, enabled = scale > 1.01f) {
+                    Icon(
+                        imageVector = Icons.Default.ZoomOut,
+                        contentDescription = "Zoom out QR",
+                        tint = Color.White,
+                    )
+                }
+                TextButton(onClick = onReset) {
+                    Text(
+                        text = "${(scale * 100).roundToInt()}%",
+                        color = Color.White,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                IconButton(onClick = onZoomIn, enabled = scale < 3.49f) {
+                    Icon(
+                        imageVector = Icons.Default.ZoomIn,
+                        contentDescription = "Zoom in QR",
+                        tint = Color.White,
+                    )
+                }
+            }
+        }
+        Text(
+            text = "Pinch or double-tap to zoom • Drag to pan",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.75f),
+        )
     }
 }

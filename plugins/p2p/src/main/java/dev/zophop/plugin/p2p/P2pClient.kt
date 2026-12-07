@@ -10,8 +10,6 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
-import java.net.InetAddress
-import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -96,13 +94,7 @@ class P2pClient(
         }
     }
 
-    fun isVpnEndpointUrl(endpoint: String): Boolean {
-        val uri = runCatching { URI.create(endpoint) }.getOrNull() ?: return false
-        val host = uri.host?.lowercase()?.removePrefix("[")?.removeSuffix("]") ?: return false
-        if (host.endsWith(".ts.net") || host.endsWith(".tailscale.net")) return true
-        val parsed = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
-        return P2pNetworkUtils.isVpnAddress(parsed)
-    }
+    fun isVpnEndpointUrl(endpoint: String): Boolean = P2pNetworkUtils.isVpnEndpointUrl(endpoint)
 
     fun sendMessage(request: P2pMessageSendRequest): P2pDeliveryOutcome {
         val (endpoints, validationError) = validateAndResolveEndpoints(request)
@@ -416,6 +408,7 @@ class P2pClient(
                 senderPinSha256 = localIdentity.pinSha256,
                 senderVpnEndpoint = localVpnEndpoint,
                 senderLanEndpoint = localLanEndpoint,
+                senderListenPort = localIdentity.listenPort,
                 pairingToken = pairingToken,
                 proposedSharedSecret = proposedSharedSecret,
                 timestamp = timestamp,
@@ -483,6 +476,7 @@ class P2pClient(
                         senderDeviceName = localIdentity.deviceName,
                         senderVpnEndpoint = localVpnEndpoint,
                         senderLanEndpoint = localLanEndpoint,
+                        senderListenPort = localIdentity.listenPort,
                         senderPinSha256 = localIdentity.pinSha256,
                         timestamp = timestamp,
                         nonce = nonce,
