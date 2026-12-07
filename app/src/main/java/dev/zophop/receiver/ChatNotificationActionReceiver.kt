@@ -123,7 +123,7 @@ class ChatNotificationActionReceiver : BroadcastReceiver() {
                                 .getOrDefault(listOf(replyMessage))
                         ChatNotificationHelper.postChatNotification(
                             context = appContext,
-                            mode = ChatNotifyMode.SILENT,
+                            mode = ChatNotifyMode.HIGH,
                             chatId = chatId,
                             displayTitle = chatTitle.ifBlank { replyMessage.chatTitle },
                             latestMessage = replyMessage,

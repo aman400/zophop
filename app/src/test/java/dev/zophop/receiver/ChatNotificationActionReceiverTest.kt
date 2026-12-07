@@ -435,4 +435,110 @@ class ChatNotificationActionReceiverTest {
         )
         assertTrue(shadowNm.allNotifications.isEmpty())
     }
+
+    @Test
+    fun onReceive_replyAction_withActiveBubble_refreshesSilentlyOnHighChannel() =
+        runBlocking {
+            Shadows.shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+
+            val externalReplyPendingIntent =
+                PendingIntent.getBroadcast(
+                    context,
+                    888,
+                    Intent("dev.zophop.TEST_BUBBLE_EXTERNAL_REPLY").setPackage(context.packageName),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                )
+            val extRemoteInput = android.app.RemoteInput.Builder("wa_bubble_key").setLabel("Reply").build()
+            val extAction =
+                Notification.Action
+                    .Builder(null, "Reply", externalReplyPendingIntent)
+                    .addRemoteInput(extRemoteInput)
+                    .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+                    .build()
+            val extNotification =
+                Notification
+                    .Builder(context, ChatNotificationHelper.CHANNEL_ID_HIGH)
+                    .setSmallIcon(dev.zophop.core.engine.R.drawable.ic_notification)
+                    .setContentTitle("Bob")
+                    .setContentText("Quick check")
+                    .addAction(extAction)
+                    .build()
+
+            @Suppress("DEPRECATION")
+            val sbn =
+                StatusBarNotification(
+                    "com.whatsapp",
+                    "com.whatsapp",
+                    77,
+                    null,
+                    1002,
+                    0,
+                    0,
+                    extNotification,
+                    UserHandle.getUserHandleForUid(1002),
+                    2000L,
+                )
+            val registeredTarget = ExternalNotificationReplyRegistry.registerFromNotification(sbn)
+            assertTrue(registeredTarget != null)
+
+            val incoming =
+                ChatMessageEntity(
+                    id = "bubble_reply_in_1",
+                    chatId = "bob",
+                    chatTitle = "Bob",
+                    sender = "Bob",
+                    body = "Quick check",
+                    topic = "com.whatsapp",
+                    sourceType = "NOTIFICATION",
+                    direction = ChatDirection.INCOMING,
+                    isRead = false,
+                    timestamp = 60_000L,
+                )
+            chatRepository.saveMessage(incoming)
+            ChatNotificationHelper.postChatNotification(
+                context = context,
+                mode = ChatNotifyMode.HIGH,
+                chatId = "bob",
+                displayTitle = "Bob",
+                latestMessage = incoming,
+                unreadMessages = listOf(incoming),
+            )
+
+            val notifId = ChatNotificationHelper.notificationIdForChat("bob")
+            val shadowNm = Shadows.shadowOf(notificationManager)
+            val posted = shadowNm.getNotification(notifId)
+            posted.flags = posted.flags or Notification.FLAG_BUBBLE
+            notificationManager.notify(notifId, posted)
+
+            val replyIntent =
+                Intent(ChatNotificationHelper.ACTION_REPLY_CHAT).apply {
+                    putExtra(ChatNotificationHelper.EXTRA_CHAT_ID, "bob")
+                    putExtra(ChatNotificationHelper.EXTRA_CHAT_TITLE, "Bob")
+                    putExtra(ChatNotificationHelper.EXTRA_EXTERNAL_REPLY_KEY, registeredTarget?.key.orEmpty())
+                    putExtra(ChatNotificationHelper.EXTRA_CHAT_NOTIFICATION_ID, notifId)
+                }
+            val remoteInput = RemoteInput.Builder(ChatNotificationHelper.EXTRA_REPLY_TEXT_KEY).build()
+            val resultsBundle =
+                Bundle().apply {
+                    putCharSequence(ChatNotificationHelper.EXTRA_REPLY_TEXT_KEY, "Got it")
+                }
+            RemoteInput.addResultsToIntent(arrayOf(remoteInput), replyIntent, resultsBundle)
+
+            receiver.onReceive(context, replyIntent)
+
+            var messages = chatRepository.getMessagesForChatFlow("bob").first()
+            var attempts = 0
+            while (messages.none { it.direction == ChatDirection.OUTGOING } && attempts < 40) {
+                delay(50.milliseconds)
+                messages = chatRepository.getMessagesForChatFlow("bob").first()
+                attempts++
+            }
+            assertTrue(messages.any { it.direction == ChatDirection.OUTGOING && it.body == "Got it" })
+
+            val refreshed = shadowNm.getNotification(notifId)
+            assertTrue(refreshed != null)
+            assertEquals(ChatNotificationHelper.CHANNEL_ID_HIGH, refreshed.channelId)
+            assertTrue(refreshed.bubbleMetadata?.isNotificationSuppressed == true)
+            assertTrue((refreshed.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0)
+        }
 }

@@ -576,17 +576,17 @@ fun BiometricSecuritySuggestionBanner(
 @Composable
 fun CredentialCardItem(
     credential: Credential,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
     linkedWorkflowCount: Int = 0,
     linkedPreconditionCount: Int = 0,
     isMissingPlugin: Boolean = false,
     isP2pActionBusy: Boolean = false,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
     onP2pPing: () -> Unit = {},
     onP2pHello: () -> Unit = {},
     onP2pRotateSecret: () -> Unit = {},
     onP2pRepair: () -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     val dismissState = rememberSwipeToDismissBoxState()
     val currentOnEdit by rememberUpdatedState(onEdit)

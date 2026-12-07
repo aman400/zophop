@@ -1,5 +1,6 @@
 package dev.zophop.worker
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.database.SQLException
 import android.util.Log
@@ -536,6 +537,7 @@ class ForwardingManager(
         private const val TAG = "ForwardingManager"
         const val WORK_NAME = "zophop_retry_worker"
 
+        @SuppressLint("StaticFieldLeak")
         @Volatile
         private var INSTANCE: ForwardingManager? = null
 
