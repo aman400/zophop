@@ -32,7 +32,7 @@ It is engineered for personal automation, home-lab owners, and self-hosters oper
 ## Key Features (v3.4.0)
 
 ### 1. Visual Workflow Engine & 24+ Built-In Nodes
-- **5 Trigger Types**: SMS Message (`*sender*`, keyword regex), App Notification (package name + title/body match), Incoming Call, **Encrypted P2P Message**, Manual Trigger, and Cron Schedule (6 presets + custom 5-field cron).
+- **6 Trigger Types**: SMS Message (`*sender*`, keyword regex), App Notification (package name + title/body match), Incoming Call, **Encrypted P2P Message**, Manual Trigger, and Cron Schedule (6 presets + custom 5-field cron).
 - **Parsers & Logic**:
   - **Regex Parser**: Named/numbered capture groups (`${code}`, `${otp}`, `${group1}`) with fallback defaults.
   - **JSON Parser**: Extracts values using dot paths (`data.user.id`), array/negative indexing (`items[-1].code`), wildcards (`items[*].id`), recursive descent (`..code`), and 8 typed targets (`STRING`, `INTEGER`, `DECIMAL`, `BOOLEAN`, `JSON_OBJECT`, `JSON_ARRAY`, `ARRAY_LENGTH`, `EXISTS`).
@@ -40,15 +40,15 @@ It is engineered for personal automation, home-lab owners, and self-hosters oper
 - **Hardware & Context Checks**: VPN active check, GPS enabled check, Internet connectivity, Bluetooth status, Cellular/SIM readiness, Battery level threshold.
 - **Action & Delivery Nodes**: **Send P2P Message** (SPKI-pinned TLS + E2EE), **Message Sink (Save to Chat)**, **ntfy Push**, **Gotify Push**, **HTTP Webhook** (with one-tap **cURL Command Import**), **System Notification**, **Send SMS**, **Get GPS Location**, **Answer / Disconnect Phone Call**, plus **External AIDL Plugins** (`Telegram Bot`, `SMTP Email`, or custom 3rd-party plugins).
 
-### 2. Encrypted P2P Mesh & Unified Chats
-- **SPKI-Pinned P2P Mesh**: Pair Android devices via **QR code** or **mDNS LAN discovery** from the collapsible **P2P Mesh Devices** card in the Vault tab. Exchanges use ECDSA P-256 certificate pinning, HMAC authentication, and optional **AES-256-GCM body E2EE** over Tailscale/WireGuard VPN or LAN (`HTTPS` / `WSS`), plus live peer health pings.
-- **Unified Chats Tab**: Direct P2P conversations and workflow-generated threads (from `Message Sink` nodes) live together with source-coded workflow cards, unread badges, confirmation-guarded Clear All, and a FAB device picker (`New chat`) for paired peers.
-- **Rich Chat Window**: Nested workflow inner bubbles with `#executionId` badges, delivery ticks (`Pending` / `Sent` / `Delivered` / `Read`) with background `ChatSyncWorker` retries, clickable URLs/phone numbers/emails, cached SSRF-safe OpenGraph **link previews**, multi-select & free text selection/copy, Share, Message Info, and iconified global + in-chat search with highlighted jump-to-message.
-- **Heads-Up Chat Notifications**: Conversation alerts support inline **Reply** and **Mark as read** actions from the notification shade and are automatically suppressed while viewing the active chat.
+### 2. Encrypted P2P Mesh, Conversation Bubbles & Unified Chats
+- **SPKI-Pinned P2P Mesh**: Pair Android devices via **QR code** or **mDNS LAN discovery** from the collapsible **P2P Mesh Devices** card in the Vault tab. Exchanges use ECDSA P-256 certificate pinning, HMAC authentication, and optional **AES-256-GCM body E2EE** over Tailscale/WireGuard VPN or LAN (`HTTPS` / `WSS`), plus live peer health pings, thread reconciliation on re-pairing, and optional chat history deletion when removing a paired peer.
+- **Unified Chats & Zero-Config P2P Delivery**: Direct P2P conversations and workflow-generated threads (from `Message Sink` nodes or remote workflow P2P messages—even when the receiving device has no local P2P workflow configured) live together with source-coded workflow cards, unread badges, confirmation-guarded Clear All, and a FAB device picker (`New chat`) for paired peers.
+- **Rich Chat Window & Smart Chat Actions**: Nested workflow inner bubbles with `#executionId` badges, delivery ticks (`Pending` / `Sent` / `Delivered` / `Read`) with `ChatSyncWorker` retries, clickable URLs/phones/emails, SSRF-safe OpenGraph **link previews**, multi-select & free text selection/copy, Share, Message Info, iconified search, and **100% offline Smart Chat Actions** (`Copy OTP` with Android 13+ sensitive clipboard marking, `Open Maps`, `Save Contact`, `Add Calendar Event`, `Open Link`).
+- **Conversation Bubbles & External App Reply Bridge**: Supports **Android Conversation Bubbles** (`ChatBubbleActivity` with adaptive conversation shortcuts and preserved active bubbles on Android 11+), heads-up notifications with inline **Reply**, **Copy OTP**, and **Mark as read** actions, plus **External App Notification Reply Bridging** via `NotificationListenerService` so you can reply to captured messaging app notifications right from ZopHop's Chat Window, Bubble, or notification shade. An inline **Enable App Notifications** banner in Chats guides notification permission setup and rationale dialogs when disabled.
 
 ### 3. Preconditions, Chained Pipelines & Backoff Retries
 - **7 Reusable Precondition Types**: Internet Connected, VPN Active, Bluetooth Enabled, Battery Level, HTTP Healthcheck Probe, Carrier SIM Status, and **Chained Pipelines** (`PRECONDITION_CHAIN` with circular dependency detection).
-- **Failure Policies & Retries**: Configure `FAIL_IMMEDIATELY`, `RETRY`, or `QUEUE`, with 4 backoff strategies (`FIXED`, `LINEAR`, `EXPONENTIAL`, `EXPONENTIAL_JITTER`) and up to 20 retry attempts.
+- **Failure Policies & Retries**: Configure `FAIL_IMMEDIATELY`, `RETRY`, or `QUEUE`, with 4 backoff strategies (`FIXED`, `LINEAR`, `EXPONENTIAL`, `RANDOMIZED`) and up to 20 retry attempts.
 
 ### 4. Real-Time Execution Stepper & Queue Control
 - **Live Step-by-Step Progress**: Inspect every running, queued, and historical workflow node execution in real time, plus view full JSON/payload details in the **Complete Execution Log** modal.
@@ -58,6 +58,7 @@ It is engineered for personal automation, home-lab owners, and self-hosters oper
 ### 5. Privacy, Vault & Customization
 - **Hardware-Backed Encrypted Vault**: Store `BEARER_TOKEN`, `BASIC_AUTH`, `HEADER_SET`, `NTFY_AUTH`, `GOTIFY_AUTH`, `P2P_PEER` / `P2P_IDENTITY`, and plugin credentials using `EncryptedSharedPreferences` (AES-256-GCM + Android KeyStore), guarded by **BiometricPrompt** / device lock and `FLAG_SECURE`.
 - **Zero Plaintext Secret Leakage**: Vault secrets are resolved only at execution time and masked from logs.
+- **Smart Chat Actions & Alert Controls**: Toggle **On-Device Contextual Chips** (`Copy OTP`, `Open Maps`, `Save Contact`, `Calendar`) and **Workflow Execution Alerts** (with runtime permission & rationale gating) in Settings.
 - **7 Color Palettes & Material You**: **Emerald & Amber**, **Ocean & Teal**, **Indigo & Violet**, **Crimson & Coral**, **Forest & Citrus**, **Slate & Steel**, plus Android 12+ **Material You** dynamic color with tuned Light/Dark/System surface & container tokens across every screen including Chats.
 - **Selective & Password-Encrypted Backups**: Export/import workflows, preconditions, and vault credentials using PBKDF2-HMAC-SHA256 + AES-256-GCM `.zophop` archives.
 

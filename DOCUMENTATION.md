@@ -60,11 +60,11 @@ ZopHop is an open-source, on-device Android automation, encrypted P2P messaging,
 ### Multi-Module Gradle Architecture
 | Module | Role |
 | :--- | :--- |
-| `:app` | Main Android application, navigation shell (Workflows, Chats, Preconditions, Vault, Settings), `P2pServiceManager`, `ChatSyncWorker`, `ChatNotificationActionReceiver`, Quick Settings Tile, and `AppBackupBridge`. |
+| `:app` | Main Android application, navigation shell (Workflows, Chats, Preconditions, Vault, Settings), `ChatBubbleActivity`, `ZopHopNotificationListenerService` (notifications & external reply capture), `P2pServiceManager`, `ChatSyncWorker`, `ChatNotificationActionReceiver`, Quick Settings Tile, and `AppBackupBridge`. |
 | `:core:model` | Domain models (`Workflow`, `Precondition`, `Credential`, `NodeType`, `Serialization.kt`) — published via JitPack as `com.github.aman400.zophop:core-model`. |
 | `:core:plugin-api` | AIDL contracts (`INodePluginService`), `NodePluginManifest`, `NodePluginModule`, `ExecutionContext`, `HttpCredentialAdapter`, `ExecutionLogFormatter` — published via JitPack as `com.github.aman400.zophop:plugin-api`. |
-| `:core:data` | Encrypted vault storage (`CredentialRepository`), Room `AppDatabase` (v8 with `chat_messages`, `ChatDao`, `ChatRepository`), workflow & log persistence, `SettingsRepository`. |
-| `:core:engine` | `WorkflowEngine`, `PreconditionEvaluator`, `UnifiedPluginRegistry`, `ExternalPluginExecutor`, `CurlCommandParser`, `MessageSinkExecutor`, `ChatNotificationHelper`, and core node executors. |
+| `:core:data` | Encrypted vault storage (`CredentialRepository`), Room `AppDatabase` (v8 with `chat_messages`, `ChatDao`, `ChatRepository`), `DefaultWorkflowInitializer`, workflow & log persistence, `SettingsRepository`. |
+| `:core:engine` | `WorkflowEngine`, `PreconditionEvaluator`, `UnifiedPluginRegistry`, `ExternalPluginExecutor`, `CurlCommandParser`, `MessageSinkExecutor`, `ChatNotificationHelper`, `ChatContextualActionEngine`, `ExternalNotificationReplyRegistry`, and core node executors. |
 | `:core:ui` | Material 3 theme engine (7 curated/dynamic palettes with complete Light & Dark `surfaceContainer*`/`outlineVariant` tokens), `LocalAppIsDark`, `BiometricAuthHelper`, shared UI components. |
 | `:feature:workflows` | Workflows list, Pipeline Builder editor, live Node Execution Stepper, and Complete Execution Log modal. |
 | `:feature:preconditions` | Reusable Vault Preconditions list, Chained Pipeline editor, inline testing & cancellation. |
@@ -185,28 +185,32 @@ The **HTTP Webhook Action** editor includes dynamic `${variable}` quick-insert c
 
 ---
 
-## 5. Encrypted P2P Mesh & Unified Chats
+## 5. Encrypted P2P Mesh, Conversation Bubbles & Unified Chats
 
-ZopHop includes a peer-to-peer encrypted mesh transport (`:plugins:p2p`) and a WhatsApp-style **Chats** tab (`ChatsScreen`, `ChatDetailScreen`, `NewChatDevicesScreen`) stored locally in Room (`AppDatabase` v8 `chat_messages`).
+ZopHop includes a peer-to-peer encrypted mesh transport (`:plugins:p2p`) and a WhatsApp-style **Chats** tab (`ChatsScreen`, `ChatDetailScreen`, `ChatBubbleActivity`, `NewChatDevicesScreen`) stored locally in Room (`AppDatabase` v8 `chat_messages`).
 
 ### Pairing & Mesh Management (`P2P Mesh Devices`)
 - Open the **Vault (Credentials)** tab and expand the collapsible **P2P Mesh Devices** card (collapsed by default) to view your local Peer ID, SPKI TLS pin, active mDNS LAN announcements, and paired peer count.
-- **Pair Devices**: Share your device QR payload (`QrCodeCodec`) or scan a peer's QR code / select a nearby mDNS peer. ZopHop pins the peer's ECDSA P-256 SPKI SHA-256 fingerprint (`P2P_PEER` credential) and derives a shared secret for HMAC authentication and optional AES-256-GCM body encryption.
-- **Endpoints & Health Probe**: Configure primary VPN (Tailscale `100.64.0.0/10` / `*.ts.net` or WireGuard) and fallback LAN endpoints, rotate local TLS keys (`Rotate`), and run live **Ping / Health Probes** against paired peers.
+- **Pair Devices**: Share your device QR payload (`QrCodeCodec`) or scan a peer's QR code / select a nearby mDNS peer. ZopHop pins the peer's ECDSA P-256 SPKI SHA-256 fingerprint (`P2P_PEER` credential) and derives a shared secret for HMAC authentication and optional AES-256-GCM body encryption. Re-pairing an existing peer reconciles its chat thread cleanly by Peer ID without creating duplicate threads.
+- **Endpoints, Health Probe & Optional History Cleanup**: Configure primary VPN (Tailscale `100.64.0.0/10` / `*.ts.net` or WireGuard) and fallback LAN endpoints, rotate local TLS keys (`Rotate`), and run live **Ping / Health Probes** against paired peers. Deleting a `P2P_PEER` credential offers an optional **"Also delete chat history for this peer"** checkbox to remove stored messages alongside unpairing.
 
-### Chat Listing & New Chat Picker
-- **Unified Threads**: Direct P2P conversations and `Message Sink` workflow alerts for the same peer are automatically reconciled into a single thread (`MainViewModel`), while standalone workflow sinks (SMS, Notification, Call, HTTP, Workflow) render with source-coded cards, workflow names, and `#topic` pills.
+### Chat Listing, Zero-Config P2P Delivery & Notification Banner
+- **Unified Threads & Zero-Config P2P Reception**: Direct P2P conversations and `Message Sink` workflow alerts for the same peer are automatically reconciled into a single thread (`MainViewModel`), while standalone workflow sinks (SMS, Notification, Call, HTTP, Workflow) render with source-coded cards, workflow names, and `#topic` pills. Remote workflow P2P messages delivered to a paired device also land directly in **Chats** even if the receiver has no local `P2P_MESSAGE_TRIGGER` + `MESSAGE_SINK_ACTION` workflow configured.
 - **Iconified Global Search**: Tap the top-bar Search icon in **Chats** to filter both threads and individual stored messages (`RoomChatRepository.searchMessages`), displaying highlighted snippets, `#executionId` tags on workflow messages, and tapping any match auto-scrolls directly to that message in the thread.
+- **Enable App Notifications Banner**: When system notifications are disabled or `POST_NOTIFICATIONS` is not granted, `ChatsScreen` surfaces an inline **Enable App Notifications** banner that triggers either the native Android runtime permission prompt or `NotificationPermissionRationaleDialog` (*Notification Permission Required* → *Open Settings*).
 - **Clear All & Thread Deletion**: Overflow **Clear all chats** and long-press thread delete both prompt confirmation dialogs.
 - **New Chat FAB**: Tap the **New chat** button to open `NewChatDevicesScreen`, showing paired devices with live `Online` / `Paired` + VPN/LAN endpoint badges.
 
-### Chat Window & Rich Messaging Features
+### Chat Window, Conversation Bubbles, Smart Actions & External Reply Bridging
 - **Nested Workflow Inner Bubbles**: Workflow-generated messages inside a conversation render an inner card showing the source icon, workflow title, `#executionId` badge in the top-right corner, and body text, keeping direct chats visually distinct from automation triggers.
+- **Android Conversation Bubbles (`ChatBubbleActivity`)**: On Android 11+ (API 30+), ZopHop publishes long-lived dynamic `Conversation` shortcuts (`ShortcutInfoCompat` + `LocusIdCompat` + adaptive avatars) and attaches `BubbleMetadata` targeting the embedded, resizable `ChatBubbleActivity`. Opening a thread or sending an inline notification reply preserves active floating bubbles and suppresses duplicate alert badges (`preserveActiveBubbles = true`, `suppressBubbleNotification = true`).
+- **External App Notification Reply Bridging (`ExternalNotificationReplyRegistry`)**: `ZopHopNotificationListenerService` captures inline-reply `PendingIntent` + `RemoteInput` actions from incoming external messaging app notifications (e.g. WhatsApp, Telegram) and cleans up entries when notifications are dismissed. Users can send replies directly back through the external messaging app from ZopHop's Chat Window, Conversation Bubble, or ZopHop's own notification inline **Reply** action (`ChatNotificationActionReceiver`), recording the reply locally with `SENT`/`FAILED` status.
+- **Smart Chat Actions (`ChatContextualActionEngine`, 100% Offline)**: Combines deterministic domain detectors and AOSP `TextClassifier` (with zero Play Services dependencies) to render contextual action chips inside chat bubbles (`Copy OTP` using Android 13+ `ClipDescription.EXTRA_IS_SENSITIVE`, `Open Maps`, `Save Contact`, `Add Calendar Event`, `Open Link`), plus a one-tap `Copy OTP <code>` action on high-priority chat notifications. Controlled via **Settings → Smart Chat Actions**.
 - **Delivery Ticks & Offline Retry**: Outgoing P2P messages show `Pending`, `Sent`, `Delivered`, or `Read` checkmarks; failed deliveries retry automatically when connectivity returns via `ChatSyncWorker` or on tap.
 - **Interactive Links, Phones & Emails**: Automatically detects public/private URLs, phone numbers, and email addresses (without false positives on 6-digit OTPs or dates). Tap a URL to open it, or tap a phone/email for **Call**, **Send SMS**, **Send email**, and **Copy** actions.
 - **WhatsApp-Style Link Previews**: Fetches and caches OpenGraph/HTML metadata (`title`, `description`, `siteName`, thumbnail) for public HTTP/HTTPS links (`ChatLinkPreviewRepository`) with strict SSRF protection that skips `localhost`, `.local`, loopback, and private/CGNAT LAN/Tailscale IPs.
 - **Multi-Select, Free Text Selection, Share & Search**: Long-press messages to copy, share, delete, inspect **Message info** (timestamps, workflow metadata, detected entities), or enter free `SelectionContainer` text-selection mode. Use top-bar **Search in chat** (`Previous` / `Next`) to step through matches inside a thread.
-- **Heads-Up Notifications**: Incoming `Message Sink` (`HIGH`) and P2P chat notifications include inline **Reply** and **Mark as read** actions (`ChatNotificationActionReceiver`) and are suppressed automatically via ordered broadcasts while that thread is open.
+- **Heads-Up Notifications**: Incoming `Message Sink` (`HIGH`) and P2P chat notifications include inline **Reply**, contextual **Copy OTP** (when enabled), and **Mark as read** actions (`ChatNotificationActionReceiver`), and are suppressed automatically via ordered broadcasts while that thread is open.
 
 ---
 
@@ -325,6 +329,10 @@ Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated
 - **Max Queue Size**: `5–100` background queued runs (Default: `20`).
 - **Queue Expiry Timeout**: `1–60` minutes before waiting executions expire (Default: `10m`).
 
+### Smart Chat Actions & Notification Alert Gating
+- **Smart Chat Actions (`On-Device Contextual Chips`)**: Enable or disable offline contextual action chips (`Copy OTP`, `Open Maps`, `Save Contact`, `Add Calendar Event`) inside chat bubbles and chat notifications.
+- **Workflow Execution Alerts**: Guarded by runtime `POST_NOTIFICATIONS` / notification settings checks and `NotificationPermissionRationaleDialog` so enabling alerts never fails silently on Android 8–16+.
+
 ### Backup & Data Management + Installed Node Plugins
 <p align="center">
   <img src="docs/assets/screenshots/crop-backup-plugins.png" width="480" alt="Backup & Plugins Card Cropping" />
@@ -339,10 +347,11 @@ Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated
 
 ## 10. First-Time Setup & Self-Hosted Server Guides
 
-### Step 1: Install Signed APKs
+### Step 1: Install Signed APKs & Starter Workflow
 1. Download `ZopHop-v3.4.0.apk` (and optionally `ZopHop-Telegram-Plugin-v3.4.0.apk` / `ZopHop-SMTP-Plugin-v3.4.0.apk`) from [GitHub Releases](https://github.com/aman400/zophop/releases).
 2. Install on Android 8.0 (API 26) or higher.
    - If Google Play Protect prompts on sideloaded builds, tap **More details** → **Install anyway**.
+3. On first launch, `DefaultWorkflowInitializer` seeds a one-time **Initial Starter Workflow** (`Manual Action Trigger` → `Message Payload Formatter` → `Send System Notification`) and persists initialization in `zophop_workflow_init_prefs` so deleting it keeps it deleted permanently.
 
 ### Step 2: Grant Permissions & Battery Exemption
 Open **Settings & Permissions**:
