@@ -83,6 +83,8 @@ object DataModule {
 
     @Provides
     @Singleton
-    fun provideDefaultWorkflowInitializer(workflowRepository: WorkflowRepository): DefaultWorkflowInitializer =
-        DefaultWorkflowInitializer(workflowRepository)
+    fun provideDefaultWorkflowInitializer(
+        @ApplicationContext context: Context,
+        workflowRepository: WorkflowRepository,
+    ): DefaultWorkflowInitializer = DefaultWorkflowInitializer(workflowRepository, context)
 }

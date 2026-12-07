@@ -406,6 +406,16 @@ fun MainAppScreen(
                     remember(effectiveChatId) {
                         viewModel.getChatMessages(effectiveChatId)
                     }.collectAsState(initial = emptyList())
+                val externalReplyVersion by viewModel.externalReplyTargetsVersion.collectAsState()
+                val canReplyExternal =
+                    remember(effectiveChatId, effectiveChatTitle, chatMessages, externalReplyVersion, connectedDevice) {
+                        connectedDevice == null &&
+                            viewModel.hasExternalReplyTarget(
+                                chatId = effectiveChatId,
+                                chatTitle = effectiveChatTitle,
+                                messages = chatMessages,
+                            )
+                    }
                 val rawAliases =
                     remember(destination.chatId, destination.chatTitle) {
                         setOf(destination.chatId, destination.chatTitle)
@@ -421,17 +431,27 @@ fun MainAppScreen(
                     targetMessageId = destination.targetMessageId,
                     searchHighlightQuery = destination.highlightQuery,
                     isRefreshingDevice = isRefreshingConnectedDevices,
+                    enableContextualActions = uiState.enableSmartChatActions,
                     onRefreshDeviceStatus = { viewModel.refreshConnectedDevicesStatus() },
                     onSendMessage =
-                        connectedDevice?.let { device ->
-                            { text ->
+                        when {
+                            connectedDevice != null -> { text ->
                                 viewModel.sendDirectChatMessageToPeer(
-                                    peer = device.peer,
+                                    peer = connectedDevice.peer,
                                     chatId = effectiveChatId,
                                     chatTitle = effectiveChatTitle,
                                     body = text,
                                 )
                             }
+                            canReplyExternal -> { text ->
+                                viewModel.sendExternalNotificationReply(
+                                    chatId = effectiveChatId,
+                                    chatTitle = effectiveChatTitle,
+                                    messages = chatMessages,
+                                    body = text,
+                                )
+                            }
+                            else -> null
                         },
                     onRetryMessage = { msgId -> viewModel.retryChatMessage(msgId) },
                     onBack = { activeChatThread = null },
@@ -1284,6 +1304,8 @@ private fun MainTabContent(
                 connectedDevices = connectedChatDevices,
                 searchQuery = chatSearchQuery,
                 matchingMessages = searchedChatMessages,
+                hasNotificationPermission = hasNotificationPermission,
+                onRequestNotificationPermission = onRequestNotificationPermission,
                 onOpenChat = onOpenChat,
                 onOpenSearchedMessage = onOpenSearchedMessage,
                 onDeleteChat = { chatId -> viewModel.deleteChatThread(chatId) },

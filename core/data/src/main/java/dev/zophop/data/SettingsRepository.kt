@@ -34,6 +34,7 @@ data class AppSettings(
     val p2pServerEnabled: Boolean = false,
     val p2pListenPort: Int = 8443,
     val p2pNetworkMode: String = "VPN_AND_LAN",
+    val enableSmartChatActions: Boolean = true,
 ) {
     val allowlistItems: List<String>
         get() = allowlist.split(",", "\n").map { it.trim() }.filter { it.isNotEmpty() }
@@ -86,6 +87,7 @@ class EncryptedSettingsRepository(
             p2pServerEnabled = prefs.getBoolean(KEY_P2P_SERVER_ENABLED, false),
             p2pListenPort = prefs.getInt(KEY_P2P_LISTEN_PORT, 8443).coerceIn(1024, 65535),
             p2pNetworkMode = getNonBlankString(KEY_P2P_NETWORK_MODE, "VPN_AND_LAN"),
+            enableSmartChatActions = prefs.getBoolean(KEY_ENABLE_SMART_CHAT_ACTIONS, true),
         )
     }
 
@@ -173,6 +175,7 @@ class EncryptedSettingsRepository(
             putBoolean(KEY_P2P_SERVER_ENABLED, settings.p2pServerEnabled)
             putInt(KEY_P2P_LISTEN_PORT, settings.p2pListenPort.coerceIn(1024, 65535))
             putString(KEY_P2P_NETWORK_MODE, settings.p2pNetworkMode)
+            putBoolean(KEY_ENABLE_SMART_CHAT_ACTIONS, settings.enableSmartChatActions)
         }
     }
 
@@ -215,6 +218,7 @@ class EncryptedSettingsRepository(
         private const val KEY_P2P_SERVER_ENABLED = "p2p_server_enabled"
         private const val KEY_P2P_LISTEN_PORT = "p2p_listen_port"
         private const val KEY_P2P_NETWORK_MODE = "p2p_network_mode"
+        private const val KEY_ENABLE_SMART_CHAT_ACTIONS = "enable_smart_chat_actions"
 
         fun serializeNodes(nodes: List<DeliveryNode>): String =
             nodes.joinToString("|||") { node ->

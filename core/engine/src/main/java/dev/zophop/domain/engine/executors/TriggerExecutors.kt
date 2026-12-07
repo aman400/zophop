@@ -1,5 +1,6 @@
 package dev.zophop.domain.engine.executors
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -469,16 +470,17 @@ class SendNotificationExecutor : NodeExecutor {
     }
 
     private fun hasPostNotificationPermission(ctx: Context): Boolean =
-        ContextCompat.checkSelfPermission(
-            ctx,
-            android.Manifest.permission.POST_NOTIFICATIONS,
-        ) == PackageManager.PERMISSION_GRANTED
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
 
     private fun postSystemNotification(ctx: Context, title: String, text: String) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channelId = "zophop_workflow_channel_v2"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
+        val channel =
+            NotificationChannel(
                 channelId,
                 "Workflow Alerts",
                 NotificationManager.IMPORTANCE_HIGH,
@@ -486,8 +488,7 @@ class SendNotificationExecutor : NodeExecutor {
                 description = "Notifications posted by ZopHop Workflows"
                 enableVibration(true)
             }
-            nm.createNotificationChannel(channel)
-        }
+        nm.createNotificationChannel(channel)
 
         val openAppIntent = Intent().apply {
             setClassName(ctx, "dev.zophop.ui.MainActivity")

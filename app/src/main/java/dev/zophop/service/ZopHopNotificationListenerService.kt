@@ -5,7 +5,6 @@ import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import dagger.hilt.android.AndroidEntryPoint
-import dev.zophop.data.DefaultWorkflowInitializer
 import dev.zophop.data.SettingsRepository
 import dev.zophop.data.WorkflowExecutionLogEntity
 import dev.zophop.data.WorkflowRepository
@@ -14,6 +13,7 @@ import dev.zophop.domain.engine.ExecutionJobRegistry
 import dev.zophop.domain.engine.NodeExecutionStep
 import dev.zophop.domain.engine.WorkflowEngine
 import dev.zophop.domain.engine.WorkflowExecutionResult
+import dev.zophop.domain.engine.executors.ExternalNotificationReplyRegistry
 import dev.zophop.domain.engine.toJsonString
 import dev.zophop.domain.engine.toNodeExecutionSteps
 import dev.zophop.domain.model.generateShortWorkflowId
@@ -40,9 +40,6 @@ class ZopHopNotificationListenerService : NotificationListenerService() {
     lateinit var workflowRepository: WorkflowRepository
 
     @Inject
-    lateinit var workflowInitializer: DefaultWorkflowInitializer
-
-    @Inject
     lateinit var workflowEngine: WorkflowEngine
 
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -52,6 +49,8 @@ class ZopHopNotificationListenerService : NotificationListenerService() {
         val title: String,
         val text: String,
         val sender: String,
+        val conversationTitle: String = "",
+        val replyTargetKey: String = "",
     )
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -64,6 +63,11 @@ class ZopHopNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        ExternalNotificationReplyRegistry.unregisterByNotificationKey(sbn?.key)
+        super.onNotificationRemoved(sbn)
+    }
+
     override fun onDestroy() {
         serviceScope.cancel()
         super.onDestroy()
@@ -72,23 +76,33 @@ class ZopHopNotificationListenerService : NotificationListenerService() {
     private fun extractNotificationData(sbn: StatusBarNotification?): NotificationData? {
         if (sbn == null || (sbn.packageName == packageName)) return null
         val extras = sbn.notification?.extras ?: return null
+        val conversationTitle =
+            extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString().orEmpty().trim()
         val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
         val text =
             extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
                 ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
                 ?: extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString("\n")
+        val replyTarget = ExternalNotificationReplyRegistry.registerFromNotification(sbn)
 
         return if (text.isNullOrBlank()) {
             null
         } else {
-            val sender = if (!rawTitle.isNullOrBlank()) rawTitle else sbn.packageName
-            NotificationData(sbn.packageName, rawTitle ?: sbn.packageName, text, sender)
+            val resolvedTitle = conversationTitle.ifBlank { rawTitle.orEmpty() }.ifBlank { sbn.packageName }
+            val sender = rawTitle?.takeIf { it.isNotBlank() } ?: conversationTitle.ifBlank { sbn.packageName }
+            NotificationData(
+                packageName = sbn.packageName,
+                title = resolvedTitle,
+                text = text,
+                sender = sender,
+                conversationTitle = conversationTitle,
+                replyTargetKey = replyTarget?.key.orEmpty(),
+            )
         }
     }
 
     private suspend fun processNotificationWorkflows(data: NotificationData) {
-        workflowInitializer.checkAndInitialize()
         dev.zophop.domain.engine.plugin.BuiltInPluginRegistry.discoverBundledModules()
 
         val activeWorkflows = workflowRepository.getActiveWorkflows()
@@ -104,16 +118,23 @@ class ZopHopNotificationListenerService : NotificationListenerService() {
         val showWorkflowNotifications = settings.showWorkflowNotifications
         val maxParallel = settings.maxParallelExecutions.coerceIn(1, 10)
         val maxQueueSize = settings.maxExecutionQueueSize.coerceIn(5, 100)
-        val baseContextMap = mapOf(
-            "package_name" to data.packageName,
-            "title" to data.title,
-            "text" to data.text,
-            "sender" to data.sender,
-            "body" to data.text,
-            "received_at" to System.currentTimeMillis(),
-            "show_workflow_notifications" to showWorkflowNotifications,
-            "_defer_failure_notification" to true,
-        )
+        val baseContextMap =
+            buildMap<String, Any> {
+                put("package_name", data.packageName)
+                put("title", data.title)
+                put("text", data.text)
+                put("sender", data.sender)
+                put("body", data.text)
+                put("received_at", System.currentTimeMillis())
+                put("show_workflow_notifications", showWorkflowNotifications)
+                put("_defer_failure_notification", true)
+                if (data.conversationTitle.isNotBlank()) {
+                    put("conversation_title", data.conversationTitle)
+                }
+                if (data.replyTargetKey.isNotBlank()) {
+                    put("reply_target_key", data.replyTargetKey)
+                }
+            }
 
         val jobs = mutableListOf<Job>()
         for (workflow in notifWorkflows) {

@@ -2,9 +2,15 @@ package dev.zophop.ui.chats
 
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
+import android.provider.CalendarContract
+import android.provider.ContactsContract
 import android.text.SpannableString
 import android.text.style.URLSpan
 import android.text.util.Linkify
@@ -18,10 +24,13 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.core.net.toUri
+import dev.zophop.domain.engine.executors.ChatContextualAction
+import dev.zophop.domain.engine.executors.ChatContextualActionType
 
 private const val MIN_PHONE_DIGITS = 7
 private const val MAX_PHONE_DIGITS = 15
 private const val MIN_PLAIN_MOBILE_DIGITS = 10
+private const val DEFAULT_CALENDAR_EVENT_DURATION_MS = 3_600_000L
 
 private val ISO_DATE_REGEX = Regex("^\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}$")
 private val TIME_ONLY_REGEX = Regex("^\\d{1,2}:\\d{2}(?::\\d{2})?$")
@@ -316,13 +325,147 @@ internal fun shareChatText(
     )
 }
 
+internal fun copyOtpToClipboard(
+    context: Context,
+    otp: String,
+) {
+    copyTextToClipboard(
+        context = context,
+        text = otp,
+        toastMessage = "OTP copied",
+        isSensitive = true,
+    )
+}
+
+internal fun openMapsLocation(
+    context: Context,
+    query: String,
+    geoUri: String,
+): Boolean {
+    val targetUri = geoUri.ifBlank { "geo:0,0?q=${Uri.encode(query)}" }
+    val geoIntent =
+        Intent(Intent.ACTION_VIEW, targetUri.toUri()).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    return try {
+        context.startActivity(geoIntent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        val webMapsUrl = "https://maps.google.com/?q=${Uri.encode(query.ifBlank { targetUri })}"
+        openExternalUrl(context, webMapsUrl)
+    } catch (_: SecurityException) {
+        copyTextToClipboard(context, query.ifBlank { targetUri }, "Copied location")
+        false
+    }
+}
+
+internal fun saveContactFromAction(
+    context: Context,
+    name: String,
+    phone: String,
+    email: String,
+    company: String,
+): Boolean {
+    val intent =
+        Intent(ContactsContract.Intents.Insert.ACTION).apply {
+            type = ContactsContract.RawContacts.CONTENT_TYPE
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (name.isNotBlank()) putExtra(ContactsContract.Intents.Insert.NAME, name)
+            if (phone.isNotBlank()) putExtra(ContactsContract.Intents.Insert.PHONE, phone)
+            if (email.isNotBlank()) putExtra(ContactsContract.Intents.Insert.EMAIL, email)
+            if (company.isNotBlank()) putExtra(ContactsContract.Intents.Insert.COMPANY, company)
+        }
+    val fallbackCopy = listOf(name, phone, email).filter { it.isNotBlank() }.joinToString(" • ")
+    return launchIntentSafely(
+        context = context,
+        intent = intent,
+        fallbackCopyText = fallbackCopy,
+        failureLabel = "No Contacts app found; copied contact info",
+    )
+}
+
+internal fun addCalendarEventFromAction(
+    context: Context,
+    title: String,
+    description: String,
+    beginMillis: Long?,
+): Boolean {
+    val intent =
+        Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(CalendarContract.Events.TITLE, title.ifBlank { "Event" })
+            if (description.isNotBlank()) {
+                putExtra(CalendarContract.Events.DESCRIPTION, description)
+            }
+            if (beginMillis != null && beginMillis > 0L) {
+                putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, beginMillis)
+                putExtra(CalendarContract.EXTRA_EVENT_END_TIME, beginMillis + DEFAULT_CALENDAR_EVENT_DURATION_MS)
+            }
+        }
+    return launchIntentSafely(
+        context = context,
+        intent = intent,
+        fallbackCopyText = title,
+        failureLabel = "No Calendar app found; copied event details",
+    )
+}
+
+internal fun executeChatContextualAction(
+    context: Context,
+    action: ChatContextualAction,
+) {
+    when (action.type) {
+        ChatContextualActionType.COPY_OTP ->
+            copyOtpToClipboard(
+                context = context,
+                otp = action.payload["otp"].orEmpty().ifBlank { action.primaryValue },
+            )
+        ChatContextualActionType.OPEN_MAPS ->
+            openMapsLocation(
+                context = context,
+                query = action.payload["query"].orEmpty().ifBlank { action.primaryValue },
+                geoUri = action.payload["geoUri"].orEmpty(),
+            )
+        ChatContextualActionType.SAVE_CONTACT ->
+            saveContactFromAction(
+                context = context,
+                name = action.payload["name"].orEmpty(),
+                phone = action.payload["phone"].orEmpty(),
+                email = action.payload["email"].orEmpty(),
+                company = action.payload["company"].orEmpty(),
+            )
+        ChatContextualActionType.ADD_CALENDAR_EVENT ->
+            addCalendarEventFromAction(
+                context = context,
+                title = action.payload["title"].orEmpty().ifBlank { "Event" },
+                description = action.payload["description"].orEmpty(),
+                beginMillis = action.payload["beginMillis"]?.toLongOrNull(),
+            )
+        ChatContextualActionType.OPEN_LINK ->
+            openExternalUrl(
+                context = context,
+                url = action.payload["url"].orEmpty().ifBlank { action.primaryValue },
+            )
+    }
+}
+
 internal fun copyTextToClipboard(
     context: Context,
     text: String,
     toastMessage: String,
+    isSensitive: Boolean = false,
 ) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    cm?.setPrimaryClip(ClipData.newPlainText("ZopHop Chat", text))
+    val clip =
+        ClipData.newPlainText("ZopHop Chat", text).apply {
+            if (isSensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                description.extras =
+                    PersistableBundle().apply {
+                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                    }
+            }
+        }
+    cm?.setPrimaryClip(clip)
     Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
 }
 

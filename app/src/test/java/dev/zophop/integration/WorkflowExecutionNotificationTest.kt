@@ -15,12 +15,14 @@ import dev.zophop.domain.engine.NodeStepState
 import dev.zophop.domain.engine.PreconditionEvaluator
 import dev.zophop.domain.engine.WorkflowEngine
 import dev.zophop.domain.engine.WorkflowExecutionResult
+import dev.zophop.domain.engine.executors.SendNotificationExecutor
 import dev.zophop.domain.model.NodeType
 import dev.zophop.domain.model.Precondition
 import dev.zophop.domain.model.Workflow
 import dev.zophop.domain.model.WorkflowConnection
 import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.plugin.api.ExecutionContext
+import dev.zophop.plugin.api.NodeExecutionResult
 import dev.zophop.receiver.SmsReceiver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -375,5 +377,47 @@ class WorkflowExecutionNotificationTest {
                 "Cancelled workflow must no longer appear in queued logs",
                 workflowRepo.getQueuedWorkflowLogs().none { it.workflowId == "wf_notif_cancel_q" },
             )
+        }
+
+    @Test
+    @Config(sdk = [31])
+    fun sendNotificationExecutor_onApi31WithoutPostNotificationsPermission_postsNotification() =
+        runBlocking {
+            Shadows.shadowOf(context as Application).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+            val executor = SendNotificationExecutor()
+            val node =
+                WorkflowNode(
+                    id = "send_notif_api31",
+                    name = "Notify",
+                    type = NodeType.SEND_NOTIFICATION_ACTION,
+                    configJson = """{"title":"Alert","body":"Pre-Tiramisu alert"}""",
+                )
+
+            val result = executor.execute(node, ExecutionContext(mapOf("body" to "Pre-Tiramisu alert")), appContext = context)
+
+            assertTrue("Expected Success on API 31 without POST_NOTIFICATIONS, got $result", result is NodeExecutionResult.Success)
+            val shadowNm = Shadows.shadowOf(notificationManager)
+            assertEquals(1, shadowNm.allNotifications.size)
+        }
+
+    @Test
+    @Config(sdk = [33])
+    fun sendNotificationExecutor_onApi33WithoutPostNotificationsPermission_fails() =
+        runBlocking {
+            Shadows.shadowOf(context as Application).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+            val executor = SendNotificationExecutor()
+            val node =
+                WorkflowNode(
+                    id = "send_notif_api33",
+                    name = "Notify",
+                    type = NodeType.SEND_NOTIFICATION_ACTION,
+                    configJson = """{"title":"Alert","body":"Tiramisu alert"}""",
+                )
+
+            val result = executor.execute(node, ExecutionContext(mapOf("body" to "Tiramisu alert")), appContext = context)
+
+            assertTrue("Expected Failed on API 33 without POST_NOTIFICATIONS, got $result", result is NodeExecutionResult.Failed)
+            val shadowNm = Shadows.shadowOf(notificationManager)
+            assertEquals(0, shadowNm.allNotifications.size)
         }
 }

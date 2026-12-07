@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
@@ -27,13 +26,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Upload
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -45,7 +44,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -100,11 +98,11 @@ fun SettingsScreen(
     var showP2pPairingSheet by remember { mutableStateOf(false) }
     val p2pServerStatus by viewModel.p2pServerStatus.collectAsState()
     val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
-    val uiPrefs = remember(context) { context.getSharedPreferences("zophop_ui_prefs", Context.MODE_PRIVATE) }
+    val uiPrefs = remember(context) { context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE) }
 
     LaunchedEffect(hasNotificationPermission) {
         if (hasNotificationPermission) {
-            uiPrefs.edit { putBoolean("notif_permission_requested", false) }
+            uiPrefs.edit { putBoolean(KEY_NOTIF_PERMISSION_REQUESTED, false) }
             if (pendingEnableWorkflowNotifications) {
                 pendingEnableWorkflowNotifications = false
                 viewModel.toggleShowWorkflowNotifications(true)
@@ -173,14 +171,10 @@ fun SettingsScreen(
                     },
                     onRequestEnableWithoutPermission = {
                         pendingEnableWorkflowNotifications = true
-                        val shouldShowRationale = activity?.shouldShowRequestPermissionRationale(
-                            Manifest.permission.POST_NOTIFICATIONS,
-                        ) == true
-                        val hasRequestedBefore = uiPrefs.getBoolean("notif_permission_requested", false)
-                        if (shouldShowRationale || hasRequestedBefore) {
+                        if (shouldShowNotificationPermissionRationale(context, activity, uiPrefs)) {
                             showNotificationPermissionRationaleDialog = true
                         } else {
-                            uiPrefs.edit { putBoolean("notif_permission_requested", true) }
+                            uiPrefs.edit { putBoolean(KEY_NOTIF_PERMISSION_REQUESTED, true) }
                             onRequestNotificationPermission()
                         }
                     },
@@ -193,6 +187,13 @@ fun SettingsScreen(
                     onSelectMode = { mode -> viewModel.updateThemeMode(mode.id) },
                     selectedPalette = AppThemePalette.fromId(uiState.themePalette),
                     onSelectPalette = { palette -> viewModel.updateThemePalette(palette.id) },
+                )
+            }
+
+            item {
+                SmartChatActionsCard(
+                    checked = uiState.enableSmartChatActions,
+                    onCheckedChange = { viewModel.toggleSmartChatActions(it) },
                 )
             }
 
@@ -337,22 +338,7 @@ fun SettingsScreen(
             },
             onOpenSettings = {
                 showNotificationPermissionRationaleDialog = false
-                try {
-                    val intent =
-                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                        }
-                    context.startActivity(intent)
-                } catch (_: Exception) {
-                    try {
-                        val intent =
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                data = Uri.fromParts("package", context.packageName, null)
-                            }
-                        context.startActivity(intent)
-                    } catch (_: Exception) {
-                    }
-                }
+                openAppNotificationSettings(context)
             },
         )
     }
@@ -532,6 +518,62 @@ private fun WorkflowExecutionAlertsCard(
                             onCheckedChange(enable)
                         }
                     },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartChatActionsCard(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "Smart Chat Actions",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "On-Device Contextual Chips",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Show offline Copy OTP, Open Maps, Save Contact, and Calendar chips in chats",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    modifier = Modifier.testTag("smart_chat_actions_switch"),
+                    checked = checked,
+                    onCheckedChange = onCheckedChange,
                 )
             }
         }
@@ -970,32 +1012,6 @@ private fun AboutAppCard(
             }
         }
     }
-}
-
-@Composable
-private fun NotificationPermissionRationaleDialog(
-    onDismiss: () -> Unit,
-    onOpenSettings: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Notification Permission Required") },
-        text = {
-            Text(
-                "To display live execution alerts when background workflows run, please enable notifications and notification listener access in the app's settings.",
-            )
-        },
-        confirmButton = {
-            Button(onClick = onOpenSettings) {
-                Text("Open Settings")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-    )
 }
 
 private class SettingsPermissionsState(

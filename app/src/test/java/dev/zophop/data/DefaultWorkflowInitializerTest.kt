@@ -89,4 +89,32 @@ class DefaultWorkflowInitializerTest {
             assertEquals(1, repo.getWorkflowCount())
             assertEquals("existing_1", repo.workflows.first().id)
         }
+
+    @Test
+    fun testInitializerDoesNotRecreateStarterWorkflowAfterDeletion() =
+        runTest {
+            val repo = FakeWorkflowRepository()
+            val initializer = DefaultWorkflowInitializer(repo)
+
+            initializer.checkAndInitialize()
+            assertEquals(1, repo.getWorkflowCount())
+
+            repo.deleteWorkflow(DefaultWorkflowInitializer.DEFAULT_WORKFLOW_ID)
+            assertEquals(0, repo.getWorkflowCount())
+
+            initializer.checkAndInitialize()
+            assertEquals(0, repo.getWorkflowCount())
+        }
+
+    @Test
+    fun testInitializerDoesNotCreateStarterWorkflowAfterMarkInitialized() =
+        runTest {
+            val repo = FakeWorkflowRepository()
+            val initializer = DefaultWorkflowInitializer(repo)
+
+            initializer.markInitialized()
+            initializer.checkAndInitialize()
+
+            assertEquals(0, repo.getWorkflowCount())
+        }
 }

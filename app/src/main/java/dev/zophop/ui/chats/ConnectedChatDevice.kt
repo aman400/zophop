@@ -88,14 +88,18 @@ fun findConnectedDeviceForChat(
     chatId: String,
     chatTitle: String,
     devices: List<ConnectedChatDevice>,
+    claimedChatIds: Set<String> = emptySet(),
 ): ConnectedChatDevice? {
     val normalizedId = normalizeChatThreadKey(chatId)
     val normalizedTitle = normalizeChatThreadKey(chatTitle)
-    return devices.firstOrNull { device ->
-        device.chatId == normalizedId ||
-            normalizeChatThreadKey(device.displayName) == normalizedId ||
-            normalizeChatThreadKey(device.peer.deviceName) == normalizedId ||
-            normalizeChatThreadKey(device.peer.peerId) == normalizedId ||
-            (normalizedTitle.isNotBlank() && normalizeChatThreadKey(device.displayName) == normalizedTitle)
-    }
+    return devices.firstOrNull { device -> device.chatId == normalizedId }
+        ?: devices.firstOrNull { device ->
+            (claimedChatIds.isEmpty() || device.chatId !in claimedChatIds) &&
+                (
+                    normalizeChatThreadKey(device.displayName) == normalizedId ||
+                        normalizeChatThreadKey(device.peer.deviceName) == normalizedId ||
+                        normalizeChatThreadKey(device.peer.peerId) == normalizedId ||
+                        (normalizedTitle.isNotBlank() && normalizeChatThreadKey(device.displayName) == normalizedTitle)
+                )
+        }
 }

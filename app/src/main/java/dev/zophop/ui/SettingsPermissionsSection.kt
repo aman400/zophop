@@ -296,9 +296,9 @@ fun PermissionStatusRow(
     title: String,
     subtitle: String,
     isGranted: Boolean,
-    grantButtonLabel: String = "Grant",
     onGrantClick: () -> Unit,
     modifier: Modifier = Modifier,
+    grantButtonLabel: String = "Grant",
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),

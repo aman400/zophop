@@ -6,7 +6,6 @@ import android.content.Intent
 import android.provider.Telephony
 import android.util.Log
 import dagger.hilt.android.AndroidEntryPoint
-import dev.zophop.data.DefaultWorkflowInitializer
 import dev.zophop.data.SettingsRepository
 import dev.zophop.data.WorkflowExecutionLogEntity
 import dev.zophop.data.WorkflowRepository
@@ -40,9 +39,6 @@ class SmsReceiver : BroadcastReceiver() {
 
     @Inject
     lateinit var workflowRepository: WorkflowRepository
-
-    @Inject
-    lateinit var workflowInitializer: DefaultWorkflowInitializer
 
     @Inject
     lateinit var workflowEngine: WorkflowEngine
@@ -96,8 +92,6 @@ class SmsReceiver : BroadcastReceiver() {
 
     private suspend fun processSmsWorkflows(context: Context, sender: String, fullBody: String) {
         dev.zophop.domain.engine.plugin.BuiltInPluginRegistry.discoverBundledModules()
-
-        workflowInitializer.checkAndInitialize()
 
         val activeWorkflows = workflowRepository.getActiveWorkflows()
         val smsWorkflows = activeWorkflows.filter { workflow ->

@@ -9,6 +9,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -28,9 +30,12 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sms
@@ -56,11 +61,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
+import dev.zophop.domain.engine.executors.ChatContextualAction
+import dev.zophop.domain.engine.executors.ChatContextualActionType
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -623,6 +631,107 @@ internal fun ChatLinkPreviewCard(
                             .size(62.dp)
                             .clip(RoundedCornerShape(6.dp)),
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun ChatContextualActionsRow(
+    actions: List<ChatContextualAction>,
+    isOutgoing: Boolean,
+    isDark: Boolean,
+    hasActiveSelection: Boolean,
+    isTextSelectionActive: Boolean,
+    onActionClick: (ChatContextualAction) -> Unit,
+    onBubbleClick: () -> Unit,
+    onBubbleLongClick: () -> Unit,
+) {
+    if (actions.isEmpty()) return
+
+    val chipBackground =
+        if (isOutgoing) {
+            lerp(
+                MaterialTheme.colorScheme.primaryContainer,
+                MaterialTheme.colorScheme.surface,
+                if (isDark) 0.22f else 0.62f,
+            )
+        } else if (isDark) {
+            lerp(
+                MaterialTheme.colorScheme.surfaceVariant,
+                MaterialTheme.colorScheme.surface,
+                0.30f,
+            )
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        }
+    val borderColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.38f else 0.28f)
+
+    FlowRow(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp, bottom = 1.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        actions.forEach { action ->
+            val icon =
+                when (action.type) {
+                    ChatContextualActionType.COPY_OTP -> Icons.Default.ContentCopy
+                    ChatContextualActionType.OPEN_MAPS -> Icons.Default.Place
+                    ChatContextualActionType.SAVE_CONTACT -> Icons.Default.PersonAdd
+                    ChatContextualActionType.ADD_CALENDAR_EVENT -> Icons.Default.Event
+                    ChatContextualActionType.OPEN_LINK -> Icons.AutoMirrored.Filled.OpenInNew
+                }
+            val shape = RoundedCornerShape(999.dp)
+            val baseModifier =
+                Modifier
+                    .testTag("contextual_action_${action.type.name}")
+                    .clip(shape)
+            val chipModifier =
+                if (isTextSelectionActive) {
+                    baseModifier
+                } else {
+                    baseModifier.combinedClickable(
+                        onClick = {
+                            if (hasActiveSelection) {
+                                onBubbleClick()
+                            } else {
+                                onActionClick(action)
+                            }
+                        },
+                        onLongClick = onBubbleLongClick,
+                    )
+                }
+
+            Surface(
+                shape = shape,
+                color = chipBackground,
+                border = BorderStroke(0.75.dp, borderColor),
+                modifier = chipModifier,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = action.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

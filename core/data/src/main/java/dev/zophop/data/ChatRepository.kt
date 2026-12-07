@@ -54,12 +54,17 @@ interface ChatRepository {
 
     suspend fun getPeerIdForChat(chatId: String): String? = null
 
+    suspend fun getDistinctPeerIdsInChats(chatIds: List<String>): List<String> = emptyList()
+
     suspend fun renamePeerChatThread(
         peerId: String,
         oldChatIds: List<String>,
         newChatId: String,
         newChatTitle: String,
+        activePeerIds: Collection<String> = emptyList(),
     ) {}
+
+    suspend fun deleteMessagesForPeer(peerId: String) {}
 
     suspend fun deleteMessage(messageId: String)
 
@@ -149,18 +154,29 @@ class RoomChatRepository(
     override suspend fun getPeerIdForChat(chatId: String): String? =
         chatDao.getPeerIdForChat(chatId)
 
+    override suspend fun getDistinctPeerIdsInChats(chatIds: List<String>): List<String> =
+        if (chatIds.isEmpty()) emptyList() else chatDao.getDistinctPeerIdsInChats(chatIds)
+
     override suspend fun renamePeerChatThread(
         peerId: String,
         oldChatIds: List<String>,
         newChatId: String,
         newChatTitle: String,
+        activePeerIds: Collection<String>,
     ) {
         chatDao.renamePeerChatThread(
             peerId = peerId,
             oldChatIds = oldChatIds,
             newChatId = newChatId,
             newChatTitle = newChatTitle,
+            activePeerIds = activePeerIds,
         )
+    }
+
+    override suspend fun deleteMessagesForPeer(peerId: String) {
+        if (peerId.isNotBlank()) {
+            chatDao.deleteMessagesForPeer(peerId)
+        }
     }
 
     override suspend fun deleteMessage(messageId: String) {

@@ -9,7 +9,6 @@ import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.CredentialRepository
-import dev.zophop.data.DefaultWorkflowInitializer
 import dev.zophop.data.SettingsRepository
 import dev.zophop.data.WorkflowExecutionLogEntity
 import dev.zophop.data.WorkflowRepository
@@ -46,6 +45,7 @@ import dev.zophop.plugin.p2p.P2pPairingPayload
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.plugin.p2p.P2pPingPacketResult
 import dev.zophop.plugin.p2p.P2pTlsServer
+import dev.zophop.plugin.p2p.P2pTriggerExecutor
 import dev.zophop.service.SmsForwarderService
 import dev.zophop.worker.ChatSyncWorker
 import dev.zophop.worker.ExecutionStepLogSync
@@ -101,7 +101,6 @@ class P2pServiceManager
         private val settingsRepository: SettingsRepository,
         private val credentialRepository: CredentialRepository,
         private val workflowRepository: WorkflowRepository,
-        private val workflowInitializer: DefaultWorkflowInitializer,
         private val workflowEngine: WorkflowEngine,
         private val chatRepository: ChatRepository? = null,
     ) {
@@ -804,48 +803,66 @@ class P2pServiceManager
             chatTitle: String,
             peerId: String,
             body: String,
-        ) {
+        ): ChatMessageEntity? {
             val trimmed = body.trim()
-            if (trimmed.isBlank()) return
+            if (trimmed.isBlank()) return null
             sendReadReceiptsForChat(chatId)
-            val resolvedPeer =
-                peerId
-                    .takeIf { it.isNotBlank() }
-                    ?.let { P2pIdentityStore.findPeerByPeerId(credentialRepository, it) }
-                    ?: run {
-                        val normalizedChat = ChatNotificationHelper.normalizeChatKey(chatId)
-                        val normalizedTitle = ChatNotificationHelper.normalizeChatKey(chatTitle)
-                        P2pIdentityStore.getAllPeers(credentialRepository).firstOrNull { peer ->
-                            val keys =
-                                listOf(peer.name, peer.deviceName, peer.peerId)
-                                    .filter { it.isNotBlank() }
-                                    .map(ChatNotificationHelper::normalizeChatKey)
-                            normalizedChat in keys || (normalizedTitle.isNotBlank() && normalizedTitle in keys)
+            val resolvedPeer = resolvePeerForNotificationReply(chatId, chatTitle, peerId)
+            val resolvedPeerId = resolvedPeer?.peerId ?: peerId
+            val message =
+                if (resolvedPeerId.isBlank()) {
+                    null
+                } else {
+                    val resolvedTitle =
+                        chatTitle.ifBlank {
+                            resolvedPeer?.name?.ifBlank { resolvedPeer.deviceName } ?: chatId
+                        }
+                    ChatMessageEntity(
+                        id = java.util.UUID.randomUUID().toString(),
+                        chatId = chatId,
+                        chatTitle = resolvedTitle,
+                        sender = "You",
+                        body = trimmed,
+                        topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                        sourceType = "P2P",
+                        direction = ChatDirection.OUTGOING,
+                        isRead = true,
+                        timestamp = System.currentTimeMillis(),
+                        targetPeerId = resolvedPeerId,
+                        deliveryStatus = ChatDeliveryStatus.PENDING,
+                    ).also { entity ->
+                        val repo = chatRepository
+                        if (repo != null && repo.saveMessageIfAbsent(entity)) {
+                            ChatNotificationHelper.publishConversationShortcut(appContext, chatId, resolvedTitle)
+                            val delivered = syncOutgoingMessageById(entity.id)
+                            if (!delivered) {
+                                ChatSyncWorker.schedule(appContext)
+                            }
                         }
                     }
-            val resolvedPeerId = resolvedPeer?.peerId ?: peerId
-            if (resolvedPeerId.isBlank()) return
-            val resolvedTitle =
-                chatTitle.ifBlank {
-                    resolvedPeer?.name?.ifBlank { resolvedPeer.deviceName } ?: chatId
                 }
-            val message =
-                ChatMessageEntity(
-                    id = java.util.UUID.randomUUID().toString(),
-                    chatId = chatId,
-                    chatTitle = resolvedTitle,
-                    sender = "You",
-                    body = trimmed,
-                    topic = P2pConstants.DIRECT_CHAT_TOPIC,
-                    sourceType = "P2P",
-                    direction = ChatDirection.OUTGOING,
-                    isRead = true,
-                    timestamp = System.currentTimeMillis(),
-                    targetPeerId = resolvedPeerId,
-                    deliveryStatus = ChatDeliveryStatus.PENDING,
-                )
-            enqueueAndSyncOutgoingMessage(message)
+            return message
         }
+
+        private suspend fun resolvePeerForNotificationReply(
+            chatId: String,
+            chatTitle: String,
+            peerId: String,
+        ): P2pPeerConfig? =
+            peerId
+                .takeIf { it.isNotBlank() }
+                ?.let { P2pIdentityStore.findPeerByPeerId(credentialRepository, it) }
+                ?: run {
+                    val normalizedChat = ChatNotificationHelper.normalizeChatKey(chatId)
+                    val normalizedTitle = ChatNotificationHelper.normalizeChatKey(chatTitle)
+                    P2pIdentityStore.getAllPeers(credentialRepository).firstOrNull { peer ->
+                        val keys =
+                            listOf(peer.name, peer.deviceName, peer.peerId)
+                                .filter { it.isNotBlank() }
+                                .map(ChatNotificationHelper::normalizeChatKey)
+                        normalizedChat in keys || (normalizedTitle.isNotBlank() && normalizedTitle in keys)
+                    }
+                }
 
         fun createPingClient(peer: P2pPeerConfig): okhttp3.OkHttpClient = p2pClient.createPingClient(peer)
 
@@ -982,7 +999,8 @@ class P2pServiceManager
             }
         }
 
-        private suspend fun handleInboundMessage(inbound: P2pInboundMessage): Int {
+        @androidx.annotation.VisibleForTesting
+        internal suspend fun handleInboundMessage(inbound: P2pInboundMessage): Int {
             val settings = settingsRepository.getSettings()
             val isDirectChatTopic = inbound.topic.equals(P2pConstants.DIRECT_CHAT_TOPIC, ignoreCase = true)
             val isDirectUserMessage = isDirectChatTopic && !inbound.messageId.startsWith("p2p_")
@@ -993,7 +1011,6 @@ class P2pServiceManager
             var launched = 0
             var handledByMessageSinkWorkflow = false
             if (settings.globalWorkflowsEnabled) {
-                workflowInitializer.checkAndInitialize()
                 BuiltInPluginRegistry.discoverBundledModules()
 
                 val p2pWorkflows =
@@ -1005,18 +1022,56 @@ class P2pServiceManager
                         }
                     }
                 if (p2pWorkflows.isNotEmpty()) {
-                    launched = dispatchInboundWorkflows(p2pWorkflows, inbound, settings)
+                    val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, inbound.peerId)
+                    val resolvedPeerName =
+                        peer?.name?.ifBlank { peer.deviceName }
+                            ?: inbound.peerName.ifBlank { "Peer ${inbound.peerId.take(6)}" }
+                    val launchedWorkflows = dispatchInboundWorkflows(p2pWorkflows, inbound, settings, resolvedPeerName)
+                    launched = launchedWorkflows.size
                     handledByMessageSinkWorkflow =
-                        launched > 0 &&
-                        p2pWorkflows.any { wf ->
-                            wf.nodes.any { it.isEnabled && it.type.contains("MESSAGE_SINK_ACTION", ignoreCase = true) }
+                        launchedWorkflows.any { wf ->
+                            hasMatchingP2pTriggerWithReachableSink(
+                                workflow = wf,
+                                inbound = inbound,
+                                resolvedPeerName = resolvedPeerName,
+                            )
                         }
                 }
             }
-            if (isDirectChatTopic && !isDirectUserMessage && !handledByMessageSinkWorkflow) {
+            if (!isDirectUserMessage && !handledByMessageSinkWorkflow) {
                 storeDirectInboundChatMessage(inbound)
             }
             return launched
+        }
+
+        private suspend fun hasMatchingP2pTriggerWithReachableSink(
+            workflow: Workflow,
+            inbound: P2pInboundMessage,
+            resolvedPeerName: String,
+        ): Boolean {
+            val triggerExecutor = P2pTriggerExecutor(credentialRepository)
+            val enabledTriggers =
+                workflow.nodes.filter { node ->
+                    node.isEnabled && node.type.contains("P2P_MESSAGE_TRIGGER", ignoreCase = true)
+                }
+            return enabledTriggers.any { triggerNode ->
+                val matches =
+                    triggerExecutor.matchesInbound(
+                        node = triggerNode,
+                        peerId = inbound.peerId,
+                        peerName = resolvedPeerName,
+                        topic = inbound.topic,
+                        body = inbound.body,
+                    )
+                matches &&
+                    WorkflowEngine.computeReachableNodeIds(workflow, triggerNode.id).let { reachableIds ->
+                        workflow.nodes.any { candidate ->
+                            candidate.id in reachableIds &&
+                                candidate.isEnabled &&
+                                candidate.type.contains("MESSAGE_SINK_ACTION", ignoreCase = true)
+                        }
+                    }
+            }
         }
 
         private fun hasExplicitChatTopicFilter(configJson: String): Boolean {
@@ -1032,7 +1087,10 @@ class P2pServiceManager
 
         private suspend fun storeDirectInboundChatMessage(inbound: P2pInboundMessage) {
             val repo = chatRepository ?: return
-            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, inbound.peerId)
+            val allPeers = P2pIdentityStore.getAllPeers(credentialRepository)
+            val peer = allPeers.firstOrNull { it.peerId.equals(inbound.peerId, ignoreCase = true) }
+            val activePeerIds = allPeers.map { it.peerId }
+            val activePeerSet = activePeerIds.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
             val displayName =
                 peer?.name?.ifBlank { peer.deviceName }
                     ?: inbound.peerName.ifBlank { "Peer ${inbound.peerId.take(6)}" }
@@ -1051,12 +1109,21 @@ class P2pServiceManager
                 (repo.getDistinctChatIdsForPeer(inbound.peerId) + repo.findExistingChatIds(candidateAliasKeys))
                     .filter { it.isNotBlank() && it != chatId }
                     .distinct()
-            if (staleChatIds.isNotEmpty()) {
+            val hasOrphanedPeersInCanonical =
+                chatId.isNotBlank() &&
+                    repo.getDistinctPeerIdsInChats(listOf(chatId)).any { candidatePeerId ->
+                        val normalized = candidatePeerId.trim().lowercase()
+                        normalized.isNotBlank() &&
+                            !normalized.equals(inbound.peerId.trim(), ignoreCase = true) &&
+                            normalized !in activePeerSet
+                    }
+            if (staleChatIds.isNotEmpty() || hasOrphanedPeersInCanonical) {
                 repo.renamePeerChatThread(
                     peerId = inbound.peerId,
                     oldChatIds = staleChatIds,
                     newChatId = chatId,
                     newChatTitle = displayName,
+                    activePeerIds = activePeerIds,
                 )
             }
             val entity =
@@ -1093,19 +1160,16 @@ class P2pServiceManager
             )
         }
 
-        private suspend fun dispatchInboundWorkflows(
+        private fun dispatchInboundWorkflows(
             p2pWorkflows: List<Workflow>,
             inbound: P2pInboundMessage,
             settings: dev.zophop.data.AppSettings,
-        ): Int {
+            resolvedPeerName: String,
+        ): List<Workflow> {
             val contextStore = PendingExecutionContextStore(appContext)
             val showNotif = settings.showWorkflowNotifications
             val maxParallel = settings.maxParallelExecutions.coerceIn(1, 10)
             val maxQueueSize = settings.maxExecutionQueueSize.coerceIn(5, 100)
-            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, inbound.peerId)
-            val resolvedPeerName =
-                peer?.name?.ifBlank { peer.deviceName }
-                    ?: inbound.peerName.ifBlank { "Peer ${inbound.peerId.take(6)}" }
             val resolvedPeerChatId = ChatNotificationHelper.normalizeChatKey(resolvedPeerName)
             val baseContext =
                 buildInboundBaseContext(
@@ -1115,15 +1179,15 @@ class P2pServiceManager
                     showNotif = showNotif,
                 )
 
-            var launched = 0
+            val launchedWorkflows = mutableListOf<Workflow>()
             for (workflow in p2pWorkflows) {
                 if (ExecutionJobRegistry.activeExecutionCount() >= maxParallel + maxQueueSize) {
                     continue
                 }
                 launchInboundWorkflow(workflow, baseContext, contextStore, showNotif, maxQueueSize)
-                launched++
+                launchedWorkflows += workflow
             }
-            return launched
+            return launchedWorkflows
         }
 
         private fun buildInboundBaseContext(
