@@ -26,6 +26,7 @@ class P2pMdnsManager(
     val discoveredPeers: StateFlow<List<DiscoveredMdnsPeer>> = _discoveredPeers.asStateFlow()
 
     private var registrationListener: NsdManager.RegistrationListener? = null
+    private var lastRegisteredSpec: RegisteredServiceSpec? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private val registeredServiceName = MutableStateFlow<String?>(null)
     private val serviceInfoCallbacks = ConcurrentHashMap<String, Any>()
@@ -38,10 +39,24 @@ class P2pMdnsManager(
         vpnEndpoint: String,
         lanEndpoint: String,
     ) {
-        unregister()
         val manager = nsdManager ?: return
         val port = identity.listenPort.coerceIn(P2pConstants.MIN_PORT, P2pConstants.MAX_PORT)
         val serviceName = "ZopHop-${identity.peerId.take(8)}"
+        val spec =
+            RegisteredServiceSpec(
+                serviceName = serviceName,
+                peerId = identity.peerId,
+                deviceName = identity.deviceName.take(36),
+                pinSha256 = identity.pinSha256,
+                port = port,
+                keyVersion = identity.keyVersion,
+                vpnEndpoint = vpnEndpoint,
+                lanEndpoint = lanEndpoint,
+            )
+        if (registrationListener != null && lastRegisteredSpec == spec) {
+            return
+        }
+        unregister()
 
         val info =
             NsdServiceInfo().apply {
@@ -50,7 +65,7 @@ class P2pMdnsManager(
                 this.port = port
                 setAttribute("v", P2pConstants.PROTOCOL_VERSION.toString())
                 setAttribute("peerId", identity.peerId)
-                setAttribute("name", identity.deviceName.take(36))
+                setAttribute("name", spec.deviceName)
                 setAttribute("pin", identity.pinSha256)
                 setAttribute("port", port.toString())
                 setAttribute("kv", identity.keyVersion.toString())
@@ -61,7 +76,11 @@ class P2pMdnsManager(
         val listener =
             object : NsdManager.RegistrationListener {
                 override fun onServiceRegistered(nsdServiceInfo: NsdServiceInfo) {
-                    registeredServiceName.value = nsdServiceInfo.serviceName
+                    synchronized(this@P2pMdnsManager) {
+                        if (registrationListener === this) {
+                            registeredServiceName.value = nsdServiceInfo.serviceName
+                        }
+                    }
                 }
 
                 override fun onRegistrationFailed(
@@ -69,10 +88,20 @@ class P2pMdnsManager(
                     errorCode: Int,
                 ) {
                     Log.w(TAG, "mDNS registration failed: code=$errorCode")
+                    synchronized(this@P2pMdnsManager) {
+                        if (registrationListener === this) {
+                            registrationListener = null
+                            lastRegisteredSpec = null
+                        }
+                    }
                 }
 
                 override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
-                    registeredServiceName.value = null
+                    synchronized(this@P2pMdnsManager) {
+                        if (registrationListener === this) {
+                            registeredServiceName.value = null
+                        }
+                    }
                 }
 
                 override fun onUnregistrationFailed(
@@ -83,16 +112,19 @@ class P2pMdnsManager(
                 }
             }
         registrationListener = listener
+        lastRegisteredSpec = spec
         runCatching {
             manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
         }.onFailure { e ->
             Log.w(TAG, "Failed to register mDNS service: ${e.message}")
             registrationListener = null
+            lastRegisteredSpec = null
         }
     }
 
     @Synchronized
     fun unregister() {
+        lastRegisteredSpec = null
         val manager = nsdManager ?: return
         val listener = registrationListener ?: return
         registrationListener = null
@@ -105,15 +137,20 @@ class P2pMdnsManager(
     @Synchronized
     fun ensureDiscoveryStarted(localPeerId: String) {
         if (discoveryListener == null) {
-            startDiscovery(localPeerId)
+            startDiscovery(localPeerId, clearExistingPeers = true)
         }
     }
 
     @Synchronized
-    fun startDiscovery(localPeerId: String) {
+    fun startDiscovery(
+        localPeerId: String,
+        clearExistingPeers: Boolean = true,
+    ) {
         stopDiscovery()
         val manager = nsdManager ?: return
-        _discoveredPeers.value = emptyList()
+        if (clearExistingPeers) {
+            _discoveredPeers.value = emptyList()
+        }
 
         val listener =
             object : NsdManager.DiscoveryListener {
@@ -132,13 +169,24 @@ class P2pMdnsManager(
                     }
                 }
 
-                override fun onDiscoveryStopped(serviceType: String) = Unit
+                override fun onDiscoveryStopped(serviceType: String) {
+                    synchronized(this@P2pMdnsManager) {
+                        if (discoveryListener === this) {
+                            discoveryListener = null
+                        }
+                    }
+                }
 
                 override fun onStartDiscoveryFailed(
                     serviceType: String,
                     errorCode: Int,
                 ) {
                     Log.w(TAG, "mDNS startDiscovery failed: code=$errorCode")
+                    synchronized(this@P2pMdnsManager) {
+                        if (discoveryListener === this) {
+                            discoveryListener = null
+                        }
+                    }
                     runCatching { manager.stopServiceDiscovery(this) }
                 }
 
@@ -146,6 +194,11 @@ class P2pMdnsManager(
                     serviceType: String,
                     errorCode: Int,
                 ) {
+                    synchronized(this@P2pMdnsManager) {
+                        if (discoveryListener === this) {
+                            discoveryListener = null
+                        }
+                    }
                     runCatching { manager.stopServiceDiscovery(this) }
                 }
             }
@@ -186,9 +239,15 @@ class P2pMdnsManager(
         localPeerId: String,
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val serviceName = serviceInfo.serviceName
+            if (serviceInfoCallbacks.containsKey(serviceName)) {
+                return
+            }
             val callback =
                 object : NsdManager.ServiceInfoCallback {
-                    override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = Unit
+                    override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                        serviceInfoCallbacks.remove(serviceName, this)
+                    }
 
                     override fun onServiceUpdated(updatedInfo: NsdServiceInfo) {
                         val addresses = updatedInfo.hostAddresses
@@ -202,16 +261,17 @@ class P2pMdnsManager(
 
                     override fun onServiceLost() {
                         _discoveredPeers.update { list ->
-                            list.filterNot { it.serviceName == serviceInfo.serviceName }
+                            list.filterNot { it.serviceName == serviceName }
                         }
                     }
 
                     override fun onServiceInfoCallbackUnregistered() = Unit
                 }
-            unregisterServiceInfoCallback(serviceInfo.serviceName)
-            serviceInfoCallbacks[serviceInfo.serviceName] = callback
+            serviceInfoCallbacks[serviceName] = callback
             runCatching {
                 manager.registerServiceInfoCallback(serviceInfo, callbackExecutor, callback)
+            }.onFailure {
+                serviceInfoCallbacks.remove(serviceName, callback)
             }
         } else {
             enqueueLegacyResolve(manager, serviceInfo, localPeerId)
@@ -341,3 +401,14 @@ class P2pMdnsManager(
         }
     }
 }
+
+private data class RegisteredServiceSpec(
+    val serviceName: String,
+    val peerId: String,
+    val deviceName: String,
+    val pinSha256: String,
+    val port: Int,
+    val keyVersion: Int,
+    val vpnEndpoint: String,
+    val lanEndpoint: String,
+)

@@ -634,14 +634,58 @@ object ChatNotificationHelper {
             builder.setSilent(true)
         }
 
-        return try {
-            nm.notify(notificationId, builder.build())
+        return dispatchBuiltNotification(
+            context = context,
+            nm = nm,
+            channelId = channelId,
+            notificationId = notificationId,
+            builder = builder,
+            hasBubble = bubbleMetadata != null,
+        )
+    }
+
+    @Suppress("LongParameterList")
+    private fun dispatchBuiltNotification(
+        context: Context,
+        nm: NotificationManager,
+        channelId: String,
+        notificationId: Int,
+        builder: NotificationCompat.Builder,
+        hasBubble: Boolean,
+    ): ChatNotificationDispatchOutcome =
+        try {
+            notifyWithBubbleFallback(
+                notificationId = notificationId,
+                builder = builder,
+                hasBubble = hasBubble,
+                notifyFn = { id, notification -> nm.notify(id, notification) },
+            )
             reconcileGroupSummary(context, nm, channelId, postIfMultiple = true)
             ChatNotificationDispatchOutcome.Posted(notificationId, channelId)
         } catch (e: SecurityException) {
             ChatNotificationDispatchOutcome.Failed(e.message ?: "SecurityException")
         } catch (e: IllegalStateException) {
             ChatNotificationDispatchOutcome.Failed(e.message ?: "IllegalStateException")
+        } catch (e: IllegalArgumentException) {
+            ChatNotificationDispatchOutcome.Failed(e.message ?: "IllegalArgumentException")
+        }
+
+    @androidx.annotation.VisibleForTesting
+    fun notifyWithBubbleFallback(
+        notificationId: Int,
+        builder: NotificationCompat.Builder,
+        hasBubble: Boolean,
+        notifyFn: (Int, Notification) -> Unit,
+    ) {
+        try {
+            notifyFn(notificationId, builder.build())
+        } catch (e: IllegalArgumentException) {
+            if (hasBubble) {
+                builder.setBubbleMetadata(null)
+                notifyFn(notificationId, builder.build())
+            } else {
+                throw e
+            }
         }
     }
 
@@ -765,6 +809,7 @@ object ChatNotificationHelper {
         val safeTitle = displayTitle.ifBlank { chatId }.ifBlank { "Chat" }
         val bubbleIntent =
             Intent(Intent.ACTION_VIEW).apply {
+                setPackage(context.packageName)
                 setClassName(context, "dev.zophop.ui.chats.ChatBubbleActivity")
                 data = "zophop://chat/${Uri.encode(normalizeChatKey(chatId.ifBlank { safeTitle }))}".toUri()
                 putExtra(EXTRA_OPEN_CHAT_ID, chatId)
@@ -777,12 +822,19 @@ object ChatNotificationHelper {
                 }
                 putExtra(EXTRA_CHAT_NOTIFICATION_ID, notificationId)
             }
+        val bubblePendingIntentFlags =
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    PendingIntent.FLAG_MUTABLE
+                } else {
+                    PendingIntent.FLAG_IMMUTABLE
+                }
         val bubblePendingIntent =
             PendingIntent.getActivity(
                 context,
                 notificationId + ACTION_REQUEST_CODE_BUBBLE_OFFSET,
                 bubbleIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                bubblePendingIntentFlags,
             )
         return NotificationCompat.BubbleMetadata
             .Builder(bubblePendingIntent, adaptiveIcon)

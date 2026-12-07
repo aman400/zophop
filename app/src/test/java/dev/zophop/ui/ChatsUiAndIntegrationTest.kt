@@ -3490,6 +3490,14 @@ class ChatsUiAndIntegrationTest {
         assertNotNull(bubbleMetadata)
         assertEquals(600, bubbleMetadata?.desiredHeight)
         assertFalse(bubbleMetadata?.isNotificationSuppressed ?: true)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            val shadowBubblePi = Shadows.shadowOf(bubbleMetadata?.intent)
+            assertTrue(
+                "PendingIntents attached to bubbles must be mutable on API 31+",
+                (shadowBubblePi.flags and android.app.PendingIntent.FLAG_MUTABLE) != 0 &&
+                    (shadowBubblePi.flags and android.app.PendingIntent.FLAG_IMMUTABLE) == 0,
+            )
+        }
 
         val bubbleTargetIntent = Shadows.shadowOf(bubbleMetadata!!.intent!!).savedIntent
         assertEquals(

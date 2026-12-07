@@ -433,10 +433,16 @@ class WorkflowLogsQueueUiTest {
         }
 
         composeTestRule.onNodeWithContentDescription("Add Workflow").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 3_000L) {
+            composeTestRule
+                .onAllNodesWithText("SMS Trigger", substring = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
         composeTestRule.waitForIdle()
 
         composeTestRule.onAllNodesWithText("SMS Trigger", substring = true)[0].performClick()
-        composeTestRule.waitForIdle()
+        composeTestRule.waitUntil(timeoutMillis = 3_000L) { createdWorkflow != null }
 
         val id = createdWorkflow?.id
         assertTrue(
