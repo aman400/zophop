@@ -55,13 +55,56 @@ object UrlSecurityValidator {
         }
 
     /**
+     * Resolves [host] via system DNS and validates every returned [InetAddress] against
+     * SSRF restrictions (link-local/metadata, unspecified, multicast, and loopback DNS rebinding).
+     */
+    @Throws(IOException::class)
+    fun resolveAndValidateAddresses(
+        host: String,
+        allowLoopbackRebinding: Boolean = false,
+    ): List<InetAddress> {
+        val rawHost = host.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+        val unwrappedHost = unwrapIpv4MappedIpv6(rawHost) ?: rawHost
+        val hostInvalid =
+            rawHost.isBlank() ||
+                isMetadataOrLinkLocalOrRestricted(unwrappedHost) ||
+                isObfuscatedNumericHost(rawHost)
+        if (hostInvalid) {
+            throw IOException("Blocked restricted or malformed host: $host")
+        }
+        val addresses = InetAddress.getAllByName(rawHost).toList()
+        val invalidAddress =
+            addresses.firstOrNull { addr ->
+                val unwrapped = unwrapInetAddress(addr)
+                val isLoopbackRebind =
+                    !isExplicitLocalhostName(rawHost) &&
+                        !isLoopbackIpLiteral(rawHost) &&
+                        unwrapped.isLoopbackAddress
+                isAlwaysBlockedAddress(addr) || (!allowLoopbackRebinding && isLoopbackRebind)
+            }
+        if (addresses.isEmpty() || invalidAddress != null) {
+            throw IOException("Blocked SSRF target address for host: $host")
+        }
+        return addresses
+    }
+
+    /**
      * OkHttp network [Interceptor] enforcing URL validation (including redirects) and
      * verifying the resolved remote socket [InetAddress] against SSRF/DNS-rebinding rules.
      */
     fun createSsrfNetworkInterceptor(allowInsecurePrivateHttp: () -> Boolean = { false }): Interceptor =
+        createSsrfNetworkInterceptorWithPolicy { allowInsecurePrivateHttp() }
+
+    /**
+     * OkHttp network [Interceptor] enforcing per-request [allowInsecurePrivateHttpForRequest]
+     * policy on URLs (including redirects) and resolved socket addresses.
+     */
+    fun createSsrfNetworkInterceptorWithPolicy(
+        allowInsecurePrivateHttpForRequest: (okhttp3.Request) -> Boolean,
+    ): Interceptor =
         Interceptor { chain ->
             val request = chain.request()
-            val allowPrivate = allowInsecurePrivateHttp()
+            val allowPrivate = allowInsecurePrivateHttpForRequest(request)
             val urlString = request.url.toString()
             if (!isValidUrl(urlString, allowPrivate)) {
                 throw IOException("Blocked disallowed or insecure URL: ${request.url.scheme}://${request.url.host}")
@@ -151,7 +194,7 @@ object UrlSecurityValidator {
         return isRestrictedFlag || isRestrictedBytes
     }
 
-    private fun isPrivateAddress(address: InetAddress): Boolean {
+    fun isPrivateAddress(address: InetAddress): Boolean {
         val bytes = address.address
         return address.isSiteLocalAddress ||
             when (bytes.size) {

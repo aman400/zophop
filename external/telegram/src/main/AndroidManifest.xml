@@ -3,11 +3,17 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <permission
+        android:name="dev.zophop.permission.PLUGIN_IPC"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="dev.zophop.permission.PLUGIN_IPC" />
+
     <application
         android:label="ZopHop Telegram Plugin"
         android:icon="@android:drawable/ic_menu_send">
         <service
             android:name=".TelegramNodePluginService"
+            android:permission="dev.zophop.permission.PLUGIN_IPC"
             android:exported="true">
             <intent-filter>
                 <action android:name="dev.zophop.plugin.ACTION_NODE_SERVICE" />

@@ -116,11 +116,16 @@ object NtfyPluginModule : NodePluginModule {
 }
 
 class NtfyNodePluginService : Service() {
+    private fun isInsecureHttpAllowed(): Boolean =
+        runCatching {
+            dev.zophop.data.EncryptedSettingsRepository(this).getSettings().allowInsecureHttp
+        }.getOrDefault(false)
+
     private val okHttpClient =
         OkHttpClient
             .Builder()
-            .dns(UrlSecurityValidator.createSsrfDns { true })
-            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor { true })
+            .dns(UrlSecurityValidator.createSsrfDns { isInsecureHttpAllowed() })
+            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor { isInsecureHttpAllowed() })
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .build()
@@ -159,7 +164,7 @@ class NtfyNodePluginService : Service() {
                     } else {
                         params.serverUrl
                     }
-                if (!UrlSecurityValidator.isValidUrl(targetUrl, allowInsecurePrivateHttp = true)) {
+                if (!UrlSecurityValidator.isValidUrl(targetUrl, allowInsecurePrivateHttp = isInsecureHttpAllowed())) {
                     return fail("Invalid or insecure ntfy URL")
                 }
                 val cleanToken = sanitizeControlChars(params.token)

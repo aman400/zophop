@@ -100,6 +100,7 @@ data class P2pPairResponse(
     val vpnEndpoint: String = "",
     val lanEndpoint: String = "",
     val keyVersion: Int = 1,
+    val sharedSecretRotated: Boolean = false,
 )
 
 @Serializable

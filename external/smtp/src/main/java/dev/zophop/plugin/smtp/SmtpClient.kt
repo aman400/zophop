@@ -1,5 +1,6 @@
 package dev.zophop.plugin.smtp
 
+import dev.zophop.plugin.api.UrlSecurityValidator
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.IOException
@@ -54,6 +55,7 @@ data class SmtpMessageRequest(
     val body: String,
     val contentType: String = CONTENT_TYPE_PLAIN,
     val timeoutMs: Int = DEFAULT_TIMEOUT_MS,
+    val allowInsecurePlainAuth: Boolean = false,
 ) {
     companion object {
         const val CONTENT_TYPE_PLAIN = "text/plain"
@@ -123,6 +125,8 @@ class SmtpClient(
     private fun validateRequest(request: SmtpMessageRequest) {
         val hasUser = request.username.isNotBlank()
         val hasPass = request.password.isNotBlank()
+        val cleanHost = request.host.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+        val isExplicitLoopback = cleanHost == "localhost" || cleanHost == "127.0.0.1" || cleanHost == "::1"
         val error =
             when {
                 request.host.isBlank() || request.host.contains('\r') || request.host.contains('\n') ->
@@ -135,6 +139,11 @@ class SmtpClient(
                     "Recipient email address is empty"
                 hasUser != hasPass ->
                     "Both SMTP username and password are required when authentication is configured"
+                request.security == SmtpSecurityMode.PLAIN &&
+                    hasUser &&
+                    !request.allowInsecurePlainAuth &&
+                    !isExplicitLoopback ->
+                    "Refusing to send SMTP credentials in cleartext over PLAIN connection. Use STARTTLS or SMTPS."
                 else -> null
             }
         if (error != null) {
@@ -143,10 +152,28 @@ class SmtpClient(
     }
 
     private fun connectTcpSocket(request: SmtpMessageRequest): Socket {
-        val socket = socketFactory.createSocket()
-        socket.soTimeout = request.timeoutMs
-        socket.connect(InetSocketAddress(request.host.trim(), request.port), request.timeoutMs)
-        return socket
+        val validatedAddresses =
+            try {
+                UrlSecurityValidator.resolveAndValidateAddresses(request.host)
+            } catch (e: IOException) {
+                throw SmtpException(e.message ?: "Blocked or invalid SMTP host", e)
+            }
+        var lastError: IOException? = null
+        for (address in validatedAddresses) {
+            val socket = socketFactory.createSocket()
+            try {
+                socket.soTimeout = request.timeoutMs
+                socket.connect(InetSocketAddress(address, request.port), request.timeoutMs)
+                return socket
+            } catch (e: IOException) {
+                lastError = e
+                try {
+                    socket.close()
+                } catch (_: IOException) {
+                }
+            }
+        }
+        throw lastError ?: SmtpException("Failed to connect to SMTP host")
     }
 
     private fun upgradeToTls(

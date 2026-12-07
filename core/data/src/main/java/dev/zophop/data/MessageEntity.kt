@@ -20,4 +20,18 @@ data class MessageEntity(
     val retryCount: Int = 0,
     val errorMessage: String? = null,
     val deliveredNodeIds: String = "",
-)
+) {
+    fun withEncryptedBody(): MessageEntity =
+        if (body.isNullOrBlank() || DatabaseEncryption.isEncrypted(body)) {
+            this
+        } else {
+            copy(body = DatabaseEncryption.encrypt(body))
+        }
+
+    fun withDecryptedBody(): MessageEntity =
+        if (body != null && DatabaseEncryption.isEncrypted(body)) {
+            copy(body = DatabaseEncryption.decrypt(body))
+        } else {
+            this
+        }
+}

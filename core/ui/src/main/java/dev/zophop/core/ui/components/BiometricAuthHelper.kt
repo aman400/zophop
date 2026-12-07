@@ -42,18 +42,23 @@ object BiometricAuthHelper {
         subtitle: String,
         onSuccess: () -> Unit,
         onError: (String) -> Unit = {},
+        allowBypassWhenNoLockEnrolled: Boolean = true,
     ) {
         val authenticators = allowedAuthenticators()
         val keyguardManager = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val biometricManager = BiometricManager.from(context)
         val canAuthenticate = biometricManager.canAuthenticate(authenticators)
         val activity = findFragmentActivity(context)
+        val isDeviceSecure = keyguardManager?.isDeviceSecure
 
         when {
-            canBypassWhenNoLockEnrolled(
-                isDeviceSecure = keyguardManager?.isDeviceSecure,
-                canAuthenticateResult = canAuthenticate,
-            ) -> onSuccess()
+            allowBypassWhenNoLockEnrolled &&
+                canBypassWhenNoLockEnrolled(
+                    isDeviceSecure = isDeviceSecure,
+                    canAuthenticateResult = canAuthenticate,
+                ) -> onSuccess()
+            !allowBypassWhenNoLockEnrolled && isDeviceSecure != true ->
+                onError("Set up a device PIN, pattern, password, or biometric lock in Android Settings first.")
             activity == null ->
                 onError("Device authentication required: FragmentActivity unavailable")
             canAuthenticate != BiometricManager.BIOMETRIC_SUCCESS ->

@@ -249,23 +249,36 @@ class WorkflowExecutionNotificationTest {
                         ),
                     connections = listOf(WorkflowConnection("sms_trigger_strict", "format_action_strict")),
                 )
-            workflowRepo.saveWorkflow(workflow)
+            try {
+                workflowRepo.saveWorkflow(workflow)
 
-            val receiver = SmsReceiver()
-            val intent =
-                Intent("android.provider.Telephony.SMS_RECEIVED").apply {
-                    putExtra("sender", "PROMO_OFFER")
-                    putExtra("body", "Win a prize today")
+                val receiver = SmsReceiver()
+                val intent =
+                    Intent("android.provider.Telephony.SMS_RECEIVED").apply {
+                        putExtra("sender", "PROMO_OFFER")
+                        putExtra("body", "Win a prize today")
+                    }
+
+                receiver.onReceive(context, intent)
+                delay(500.milliseconds)
+
+                val shadowNm = Shadows.shadowOf(notificationManager)
+                val deadline = System.currentTimeMillis() + 10_000L
+                var logs = db.workflowDao().getLogsForWorkflowFlow("wf_sms_filtered_out").first()
+                while (System.currentTimeMillis() < deadline) {
+                    val stillRunning =
+                        ExecutionJobRegistry.isJobRunning("wf_sms_filtered_out") ||
+                            logs.any { it.status == "RUNNING" }
+                    if (!stillRunning && shadowNm.allNotifications.isEmpty()) break
+                    delay(50.milliseconds)
+                    logs = db.workflowDao().getLogsForWorkflowFlow("wf_sms_filtered_out").first()
                 }
 
-            receiver.onReceive(context, intent)
-            delay(1000.milliseconds)
-
-            val logs = db.workflowDao().getLogsForWorkflowFlow("wf_sms_filtered_out").first()
-            assertTrue("No execution history should be stored when trigger filter discards workflow", logs.isEmpty())
-
-            val shadowNm = Shadows.shadowOf(notificationManager)
-            assertEquals("Notification must be dismissed when execution is skipped", 0, shadowNm.allNotifications.size)
+                assertTrue("No execution history should be stored when trigger filter discards workflow", logs.isEmpty())
+                assertEquals("Notification must be dismissed when execution is skipped", 0, shadowNm.allNotifications.size)
+            } finally {
+                workflowRepo.deleteWorkflow("wf_sms_filtered_out")
+            }
         }
 
     @Test
@@ -369,9 +382,13 @@ class WorkflowExecutionNotificationTest {
                 }
 
             receiver.onReceive(context, cancelIntent)
-            delay(400.milliseconds)
+            val deadline = System.currentTimeMillis() + 5_000L
+            var updatedLog = workflowRepo.getExecutionLogById("log_notif_cancel_q")
+            while (System.currentTimeMillis() < deadline && updatedLog?.status != "CANCELLED") {
+                delay(50.milliseconds)
+                updatedLog = workflowRepo.getExecutionLogById("log_notif_cancel_q")
+            }
 
-            val updatedLog = workflowRepo.getExecutionLogById("log_notif_cancel_q")
             assertEquals("CANCELLED", updatedLog?.status)
             assertTrue(
                 "Cancelled workflow must no longer appear in queued logs",

@@ -78,7 +78,7 @@ class ForwardingManager(
                     status = MessageStatus.QUEUED,
                     retryCount = 0,
                 )
-            messageDao.insertMessage(entity)
+            messageDao.insertMessage(entity.withEncryptedBody())
             messageDao.purgeOldEvents(50)
 
             // Trigger queue processing immediately
@@ -172,7 +172,7 @@ class ForwardingManager(
         fromWorker: Boolean,
     ): Boolean {
         val current = isMessageValidForDelivery(
-            messageDao.getMessageById(msg.id),
+            messageDao.getMessageById(msg.id)?.withDecryptedBody(),
             now,
             expiryMillis,
             settings.expiryMinutes,
@@ -299,7 +299,7 @@ class ForwardingManager(
             if (nodeDelivered) {
                 deliveredNodes.add(node.id)
                 latestEntity = latestEntity.copy(deliveredNodeIds = deliveredNodes.joinToString(","))
-                messageDao.updateMessage(latestEntity)
+                messageDao.updateMessage(latestEntity.withEncryptedBody())
             } else {
                 allNodesDelivered = false
             }
@@ -385,7 +385,7 @@ class ForwardingManager(
             retryCount = newRetryCount,
             errorMessage = noteText,
         )
-        messageDao.updateMessage(updatedEntity)
+        messageDao.updateMessage(updatedEntity.withEncryptedBody())
 
         notifyDeliveryFailureStatus(current.sender, isThrottled, updatedStatus, newRetryCount, maxRetries, result)
     }
@@ -471,7 +471,7 @@ class ForwardingManager(
     suspend fun retryMessage(messageId: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             val current =
-                messageDao.getMessageById(messageId)
+                messageDao.getMessageById(messageId)?.withDecryptedBody()
                     ?: return@withContext Result.failure(IllegalArgumentException("Message log not found"))
 
             val rawBody =
@@ -491,7 +491,7 @@ class ForwardingManager(
                     errorMessage = "Retrying message delivery...",
                     deliveredNodeIds = "",
                 )
-            messageDao.updateMessage(resetEntity)
+            messageDao.updateMessage(resetEntity.withEncryptedBody())
 
             // Process queue immediately
             processPendingQueue()

@@ -69,6 +69,9 @@ interface ChatDao {
         limit: Int = 100,
     ): Flow<List<ChatMessageEntity>>
 
+    @Query("SELECT * FROM chat_messages ORDER BY timestamp DESC, rowid DESC LIMIT :scanLimit")
+    fun getRecentMessagesForSearchFlow(scanLimit: Int = 500): Flow<List<ChatMessageEntity>>
+
     @Query("SELECT * FROM chat_messages WHERE id = :messageId LIMIT 1")
     suspend fun getMessageById(messageId: String): ChatMessageEntity?
 

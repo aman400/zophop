@@ -597,6 +597,7 @@ class P2pServiceManager
                 }
 
                 val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
+                val proposedSecret = P2pCrypto.generateSharedSecret()
                 val candidates =
                     listOf(payload.vpnEndpoint, payload.lanEndpoint)
                         .map { it.trim().trimEnd('/') }
@@ -612,6 +613,7 @@ class P2pServiceManager
                             targetPinSha256 = payload.pinSha256,
                             hmacSecret = payload.sharedSecret,
                             pairingToken = payload.pairingToken,
+                            proposedSharedSecret = proposedSecret,
                             localIdentity = localIdentity,
                             localVpnEndpoint = localEndpoints.vpnEndpoint,
                             localLanEndpoint = localEndpoints.lanEndpoint,
@@ -646,6 +648,12 @@ class P2pServiceManager
                     )
                 val normalizedPin = P2pCrypto.normalizePin(handshakeResponse?.pinSha256 ?: payload.pinSha256)
 
+                val activeSharedSecret =
+                    if (handshakeResponse?.sharedSecretRotated == true) {
+                        proposedSecret
+                    } else {
+                        payload.sharedSecret
+                    }
                 val peerConfig =
                     P2pPeerConfig(
                         credentialId = existing?.credentialId.orEmpty(),
@@ -659,8 +667,8 @@ class P2pServiceManager
                         fallbackEndpoint = fallbackEp,
                         pinSha256 = normalizedPin,
                         previousPinSha256 = existing?.pinSha256?.takeIf { it != normalizedPin }.orEmpty(),
-                        sharedSecret = payload.sharedSecret,
-                        previousSharedSecret = existing?.sharedSecret?.takeIf { it != payload.sharedSecret }.orEmpty(),
+                        sharedSecret = activeSharedSecret,
+                        previousSharedSecret = existing?.sharedSecret?.takeIf { it != activeSharedSecret }.orEmpty(),
                         keyVersion = maxOf(existing?.keyVersion ?: 1, handshakeResponse?.keyVersion ?: payload.keyVersion),
                         lastSeenAt = if (handshakeResponse != null) System.currentTimeMillis() else 0L,
                         requireVpnOverride = existing?.requireVpnOverride,

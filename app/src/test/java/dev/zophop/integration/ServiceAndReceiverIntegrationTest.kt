@@ -196,4 +196,21 @@ class ServiceAndReceiverIntegrationTest {
         val intent = Intent(Intent.ACTION_BOOT_COMPLETED)
         receiver.onReceive(context, intent)
     }
+
+    @Test
+    fun testSecurityManifestDeclarations_setupActivityNotExportedAndPluginIpcSignatureProtected() {
+        val pm = context.packageManager
+        val setupActivity =
+            pm.getActivityInfo(
+                android.content.ComponentName(context, "dev.zophop.plugin.call.SetupActivity"),
+                0,
+            )
+        assertFalse("SetupActivity must not be exported", setupActivity.exported)
+
+        val permInfo = pm.getPermissionInfo("dev.zophop.permission.PLUGIN_IPC", 0)
+        org.junit.Assert.assertEquals(
+            android.content.pm.PermissionInfo.PROTECTION_SIGNATURE,
+            permInfo.protection,
+        )
+    }
 }

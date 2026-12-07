@@ -355,7 +355,9 @@ class P2pTlsServer(
             return
         }
 
-        val finalSharedSecret = req.proposedSharedSecret.trim().ifBlank { verified.sharedSecret }
+        val proposedSecret = req.proposedSharedSecret.trim()
+        val rotatedSecret = proposedSecret.isNotBlank() && proposedSecret != verified.sharedSecret
+        val finalSharedSecret = if (rotatedSecret) proposedSecret else verified.sharedSecret
         val existingPeer = P2pIdentityStore.findPeerByPeerId(credentialRepository, req.senderPeerId)
         val validLan = sanitizePeerEndpoint(req.senderLanEndpoint)
         val validVpn =
@@ -404,6 +406,7 @@ class P2pTlsServer(
                 vpnEndpoint = localEndpoints.vpnEndpoint,
                 lanEndpoint = localEndpoints.lanEndpoint,
                 keyVersion = identity.keyVersion,
+                sharedSecretRotated = rotatedSecret,
             )
         call.respondText(AppJson.encodeToString(response), ContentType.Application.Json, HttpStatusCode.OK)
     }

@@ -253,7 +253,8 @@ class WorkflowQueueManagerTest {
         WorkflowQueueManager.reconcileStaleRunningLogs(repo, nowMs = System.currentTimeMillis(), staleThresholdMs = 2_000L)
 
         assertEquals("FAILED", dao.getExecutionLogById("orphan_run")?.status)
-        assertEquals("Execution interrupted before completion", dao.getExecutionLogById("orphan_run")?.errorReason)
+        assertTrue(dev.zophop.data.DatabaseEncryption.isEncrypted(dao.getExecutionLogById("orphan_run")?.errorReason.orEmpty()))
+        assertEquals("Execution interrupted before completion", repo.getExecutionLogById("orphan_run")?.errorReason)
         assertEquals("QUEUED", dao.getExecutionLogById("orphan_q")?.status)
     }
 
@@ -340,8 +341,9 @@ class WorkflowQueueManagerTest {
             reason = "Execution cancelled by user",
         )
 
-        val cancelledLog = dao.getExecutionLogById("log_pending_steps")
+        val cancelledLog = repo.getExecutionLogById("log_pending_steps")
         assertEquals("CANCELLED", cancelledLog?.status)
+        assertTrue(dev.zophop.data.DatabaseEncryption.isEncrypted(dao.getExecutionLogById("log_pending_steps")?.logs.orEmpty()))
         val updatedSteps = cancelledLog?.logs?.toNodeExecutionSteps().orEmpty()
         assertEquals(3, updatedSteps.size)
         assertEquals(NodeStepState.SUCCESS, updatedSteps[0].state)
@@ -493,8 +495,9 @@ class WorkflowQueueManagerTest {
 
         WorkflowQueueManager.reconcileStaleRunningLogs(repo, nowMs = nowMs)
 
-        val expiredLog = dao.getExecutionLogById("TE6DUYHK")
+        val expiredLog = repo.getExecutionLogById("TE6DUYHK")
         assertEquals("PRECONDITION_FAILED", expiredLog?.status)
+        assertTrue(dev.zophop.data.DatabaseEncryption.isEncrypted(dao.getExecutionLogById("TE6DUYHK")?.errorReason.orEmpty()))
         assertTrue(expiredLog?.errorReason?.contains("10m queue timeout") == true)
         val updatedExpiredSteps = expiredLog?.logs?.toNodeExecutionSteps().orEmpty()
         assertEquals(NodeStepState.FAILED, updatedExpiredSteps[1].state)
