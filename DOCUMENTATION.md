@@ -63,7 +63,7 @@ ZopHop is an open-source, on-device Android automation, encrypted P2P messaging,
 | `:app` | Main Android application, navigation shell (Workflows, Chats, Preconditions, Vault, Settings), `ChatBubbleActivity`, `ZopHopNotificationListenerService` (notifications & external reply capture), `P2pServiceManager`, `ChatSyncWorker`, `ChatNotificationActionReceiver`, Quick Settings Tile, and `AppBackupBridge`. |
 | `:core:model` | Domain models (`Workflow`, `Precondition`, `Credential`, `NodeType`, `Serialization.kt`) — published via JitPack as `com.github.aman400.zophop:core-model`. |
 | `:core:plugin-api` | AIDL contracts (`INodePluginService`), `NodePluginManifest`, `NodePluginModule`, `ExecutionContext`, `HttpCredentialAdapter`, `ExecutionLogFormatter` — published via JitPack as `com.github.aman400.zophop:plugin-api`. |
-| `:core:data` | Encrypted vault storage (`CredentialRepository`), Room `AppDatabase` (v8 with `chat_messages`, `ChatDao`, `ChatRepository`), `DefaultWorkflowInitializer`, workflow & log persistence, `SettingsRepository`. |
+| `:core:data` | Encrypted vault storage (`CredentialRepository`), Room `AppDatabase` (v9 with `chat_messages` queue/retry fields, `ChatDao`, `ChatRepository`), `DefaultWorkflowInitializer`, workflow & log persistence, `SettingsRepository`. |
 | `:core:engine` | `WorkflowEngine`, `PreconditionEvaluator`, `UnifiedPluginRegistry`, `ExternalPluginExecutor`, `CurlCommandParser`, `MessageSinkExecutor`, `ChatNotificationHelper`, `ChatContextualActionEngine`, `ExternalNotificationReplyRegistry`, and core node executors. |
 | `:core:ui` | Material 3 theme engine (7 curated/dynamic palettes with complete Light & Dark `surfaceContainer*`/`outlineVariant` tokens), `LocalAppIsDark`, `BiometricAuthHelper`, shared UI components. |
 | `:feature:workflows` | Workflows list, Pipeline Builder editor, live Node Execution Stepper, and Complete Execution Log modal. |
@@ -100,6 +100,7 @@ Each workflow card displays:
   <img src="docs/assets/screenshots/crop-pipeline-nodes.png" width="520" alt="Pipeline Builder Nodes Cropping" />
 </p>
 
+- **Instant Node & Precondition Search**: Search nodes in real time by name or description inside both the Pipeline Step Picker (`AddNodeScreen`) and the Precondition / Chained Pipeline node picker (`AddChainNodeDialog`).
 - **Conditional Branching**: Connections carry `outputPort` (`main`, `true`, `false`), allowing `Condition Evaluator` nodes to route true/false branches independently.
 - **Per-Node Preconditions**: Attach any reusable Vault Precondition (e.g. `VPN`) or inline check directly onto individual steps.
 - **Per-Node Failure Policies**:
@@ -187,7 +188,7 @@ The **HTTP Webhook Action** editor includes dynamic `${variable}` quick-insert c
 
 ## 5. Encrypted P2P Mesh, Conversation Bubbles & Unified Chats
 
-ZopHop includes a peer-to-peer encrypted mesh transport (`:plugins:p2p`) and a WhatsApp-style **Chats** tab (`ChatsScreen`, `ChatDetailScreen`, `ChatBubbleActivity`, `NewChatDevicesScreen`) stored locally in Room (`AppDatabase` v8 `chat_messages`).
+ZopHop includes a peer-to-peer encrypted mesh transport (`:plugins:p2p`) and a WhatsApp-style **Chats** tab (`ChatsScreen`, `ChatDetailScreen`, `ChatBubbleActivity`, `NewChatDevicesScreen`) stored locally in Room (`AppDatabase` v9 `chat_messages`).
 
 ### Pairing & Mesh Management (`P2P Mesh Devices`)
 - Open the **Vault (Credentials)** tab and expand the collapsible **P2P Mesh Devices** card (collapsed by default) to view your local Peer ID, SPKI TLS pin, active mDNS LAN announcements, and paired peer count.
@@ -206,7 +207,8 @@ ZopHop includes a peer-to-peer encrypted mesh transport (`:plugins:p2p`) and a W
 - **Android Conversation Bubbles (`ChatBubbleActivity`)**: On Android 11+ (API 30+), ZopHop publishes long-lived dynamic `Conversation` shortcuts (`ShortcutInfoCompat` + `LocusIdCompat` + adaptive avatars) and attaches `BubbleMetadata` targeting the embedded, resizable `ChatBubbleActivity`. Opening a thread or sending an inline notification reply preserves active floating bubbles and suppresses duplicate alert badges (`preserveActiveBubbles = true`, `suppressBubbleNotification = true`).
 - **External App Notification Reply Bridging (`ExternalNotificationReplyRegistry`)**: `ZopHopNotificationListenerService` captures inline-reply `PendingIntent` + `RemoteInput` actions from incoming external messaging app notifications (e.g. WhatsApp, Telegram) and cleans up entries when notifications are dismissed. Users can send replies directly back through the external messaging app from ZopHop's Chat Window, Conversation Bubble, or ZopHop's own notification inline **Reply** action (`ChatNotificationActionReceiver`), recording the reply locally with `SENT`/`FAILED` status.
 - **Smart Chat Actions (`ChatContextualActionEngine`, 100% Offline)**: Combines deterministic domain detectors and AOSP `TextClassifier` (with zero Play Services dependencies) to render contextual action chips inside chat bubbles (`Copy OTP` using Android 13+ `ClipDescription.EXTRA_IS_SENSITIVE`, `Open Maps`, `Save Contact`, `Add Calendar Event`, `Open Link`), plus a one-tap `Copy OTP <code>` action on high-priority chat notifications. Controlled via **Settings → Smart Chat Actions**.
-- **Delivery Ticks & Offline Retry**: Outgoing P2P messages show `Pending`, `Sent`, `Delivered`, or `Read` checkmarks; failed deliveries retry automatically when connectivity returns via `ChatSyncWorker` or on tap.
+- **Delivery Ticks, Precondition-Gated Queue & Battery-Efficient Auto-Retry**: Outgoing P2P messages track `Pending`, `Queued`, `Sent`, `Delivered`, `Read`, and `Failed` states. Before sending, `P2pServiceManager` checks effective delivery rules (global Settings defaults or per-peer **Queue & Precondition Rules** via `P2pPeerDeliveryPolicyDialog` in the Chat top bar or Vault peer card): **Require VPN**, **Peer Healthcheck (`/p2p/v1/health`)**, and **Attached Vault Preconditions**. When preconditions fail or a peer is unreachable, messages stay `QUEUED` and flush on OS connectivity/VPN recovery (`ConnectivityMonitor` via `NetworkCapabilities.TRANSPORT_VPN`) or bounded exponential backoff (`ChatSyncWorker`) without battery-draining polling loops. Once `maxAutoRetries` or `queueTimeoutMinutes` is exhausted (or cancelled), items transition cleanly to `FAILED` with an in-chat **Queued for auto-retry** banner (**Retry all**) and one-tap manual retry.
+- **Pull-on-Ping & Opportunistic Peer Sync**: Authenticated `/p2p/v1/health` and `/p2p/v1/hello` responses advertise a peer-scoped `pendingMessageCount` (including only queued messages whose `requireVpn` transport and attached Vault preconditions currently pass). When a peer observes pending items (or makes an authenticated request), `P2pServiceManager` runs paginated `/p2p/v1/pull` + `/p2p/v1/pull-ack` sync and triggers a debounced outbound flush so messages queued while one device was offline sync immediately on reconnection.
 - **Interactive Links, Phones & Emails**: Automatically detects public/private URLs, phone numbers, and email addresses (without false positives on 6-digit OTPs or dates). Tap a URL to open it, or tap a phone/email for **Call**, **Send SMS**, **Send email**, and **Copy** actions.
 - **WhatsApp-Style Link Previews**: Fetches and caches OpenGraph/HTML metadata (`title`, `description`, `siteName`, thumbnail) for public HTTP/HTTPS links (`ChatLinkPreviewRepository`) with strict SSRF protection that skips `localhost`, `.local`, loopback, and private/CGNAT LAN/Tailscale IPs.
 - **Multi-Select, Free Text Selection, Share & Search**: Long-press messages to copy, share, delete, inspect **Message info** (timestamps, workflow metadata, detected entities), or enter free `SelectionContainer` text-selection mode. Use top-bar **Search in chat** (`Previous` / `Next`) to step through matches inside a thread.
@@ -293,7 +295,7 @@ Every precondition defines what happens when a check does not pass:
 | Plugin Specs (e.g. `TELEGRAM_AUTH`, `SMTP_AUTH`) | Defined dynamically by plugins | Discovered automatically via `CredentialSpecRegistry` |
 
 - **Hardware Encryption**: Stored via AES-256 GCM `EncryptedSharedPreferences` backed by Android KeyStore `MasterKey`.
-- **Biometric / Device Lock Protection**: Enabling **Lock Credentials with Device Lock** requires Fingerprint, Face Unlock, or Device PIN/Pattern (`BiometricAuthHelper`) before revealing secret values or toggling security settings.
+- **Biometric / Device Lock Protection**: Enabling **Lock Credentials with Device Lock** requires Fingerprint, Face Unlock, or Device PIN/Pattern (`BiometricAuthHelper`) before revealing secret values, toggling security settings, or opening per-peer **Queue & Precondition Rules** from Vault peer cards or Chat headers.
 - **Usage Tracking**: Every Vault card displays usage badges (e.g. `1 Workflow`) so you know which pipelines depend on a credential before editing or deleting it.
 
 ---
@@ -332,6 +334,14 @@ Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated
 ### Smart Chat Actions & Notification Alert Gating
 - **Smart Chat Actions (`On-Device Contextual Chips`)**: Enable or disable offline contextual action chips (`Copy OTP`, `Open Maps`, `Save Contact`, `Add Calendar Event`) inside chat bubbles and chat notifications.
 - **Workflow Execution Alerts**: Guarded by runtime `POST_NOTIFICATIONS` / notification settings checks and `NotificationPermissionRationaleDialog` so enabling alerts never fails silently on Android 8–16+.
+
+### P2P Mesh Listener & Chat Queue Policy (`P2pListenerSettingsCard`)
+- **Listener & Network Mode**: Toggle the P2P TLS listener, customize the listening port (`1024–65535`, default `8443`), choose **Mesh VPN + LAN** vs **Strict VPN-Only**, refresh detected endpoints, pair devices, or rotate device certificates.
+- **Chat Queue, Preconditions & Auto-Retry Defaults**:
+  - **Require VPN for P2P Chat** (Default: `Off`): Queues outgoing P2P chat messages whenever VPN is inactive and enforces VPN endpoints/transports.
+  - **Peer Healthcheck Before Flush** (Default: `Off`): Probes `/p2p/v1/health` once per peer batch before sending and triggers Pull-on-Ping if the peer reports queued messages.
+  - **Attached Vault Preconditions**: Select reusable Vault Preconditions (e.g. VPN, Battery, HTTP Health) applied globally unless overridden per peer via **Queue Rules**.
+  - **Retry & Timeout Bounds**: Configure **Max Retries** (`0–25`, default `5`), **Base Interval** (`5–3600` seconds, default `15s` with exponential backoff), and **Queue Timeout** (`1–10080` minutes, default `60m`).
 
 ### Backup & Data Management + Installed Node Plugins
 <p align="center">
@@ -447,6 +457,7 @@ To prevent aggressive OEM task killers from delaying background receivers:
 3. **Log Redaction**: `ExecutionLogFormatter` automatically redacts `Authorization`, `X-Gotify-Key`, `X-API-Key`, `Cookie`, and token/secret headers in execution logs.
 4. **Zero Telemetry & Cloud Backup Opt-Out**: `android:allowBackup="false"` disables Google Drive auto-backup; no third-party analytics or ad SDKs are included.
 5. **URL Credential Guard**: `HttpActionExecutor` rejects URLs containing embedded `user:pass@` credentials and redacts sensitive query parameters in logs.
+6. **P2P Mesh & Queue Security**: `P2pTlsServer` and `P2pClient` enforce SPKI-pinned TLS 1.2/1.3, HMAC-SHA256 signatures, timestamp + nonce replay caches, mandatory AES-256-GCM E2EE + HMAC verification on `/p2p/v1/pull` envelopes, VPN-transport socket enforcement (`VPN_ONLY` / `requireVpn`), non-loopback production checks, endpoint URL sanitization, bounded HTTP payloads (`256 KB` control / `2 MB` message bodies with HTTP `413`), and far-future timestamp clamping.
 
 ---
 
