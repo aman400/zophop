@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -20,7 +19,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
@@ -33,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,13 +39,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.zophop.data.PreconditionEntity
-import dev.zophop.data.getStepCount
-import dev.zophop.data.hasNodeType
 import dev.zophop.data.toDomain
 import dev.zophop.domain.engine.NodeExecutionStep
 import dev.zophop.domain.engine.PreconditionResult
@@ -61,24 +57,22 @@ import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.ui.workflows.WorkflowUiHelper
 import java.util.UUID
 
-private enum class PreconditionCategoryFilter {
-    ALL,
-    ACTIVE,
-    NETWORK_VPN,
-    HEALTHCHECK,
-    HARDWARE_GPS,
-    CHAINED,
-}
-
 /**
  * Modernized Preconditions Screen.
  */
+@Suppress("LongParameterList")
 @Composable
 fun PreconditionsScreen(
     preconditions: List<PreconditionEntity> = emptyList(),
     credentials: List<Credential> = emptyList(),
     workflows: List<Workflow> = emptyList(),
     isLockEnabled: Boolean = false,
+    searchQuery: String = "",
+    categoryFilter: PreconditionCategoryFilter? = null,
+    onCategoryFilterChange: ((PreconditionCategoryFilter) -> Unit)? = null,
+    sortOption: PreconditionSortOption? = null,
+    onSortOptionChange: ((PreconditionSortOption) -> Unit)? = null,
+    onResetFilters: (() -> Unit)? = null,
     onSavePrecondition: ((PreconditionEntity) -> Unit)? = null,
     onDeletePrecondition: ((String) -> Unit)? = null,
     onTestPreconditionWithProgress: ((PreconditionEntity, (List<NodeExecutionStep>) -> Unit, (PreconditionResult) -> Unit) -> Unit)? = null,
@@ -90,7 +84,24 @@ fun PreconditionsScreen(
     var pendingDeletePrecondition by remember { mutableStateOf<PreconditionEntity?>(null) }
     var pendingTogglePrecondition by remember { mutableStateOf<Pair<PreconditionEntity, Boolean>?>(null) }
     var showCreateTypeSheet by remember { mutableStateOf(false) }
-    var selectedCategoryFilter by remember { mutableStateOf(PreconditionCategoryFilter.ALL) }
+
+    var localCategoryFilter by rememberSaveable { mutableStateOf(PreconditionCategoryFilter.ALL) }
+    var localSortOption by rememberSaveable { mutableStateOf(PreconditionSortOption.UPDATED_DESC) }
+
+    val activeCategoryFilter = categoryFilter ?: localCategoryFilter
+    val activeSortOption = sortOption ?: localSortOption
+
+    val applyCategoryFilter: (PreconditionCategoryFilter) -> Unit = { next ->
+        if (onCategoryFilterChange != null) onCategoryFilterChange(next) else localCategoryFilter = next
+    }
+    val applySortOption: (PreconditionSortOption) -> Unit = { next ->
+        if (onSortOptionChange != null) onSortOptionChange(next) else localSortOption = next
+    }
+    val resetAllControls: () -> Unit = {
+        localCategoryFilter = PreconditionCategoryFilter.ALL
+        localSortOption = PreconditionSortOption.UPDATED_DESC
+        onResetFilters?.invoke()
+    }
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -114,171 +125,132 @@ fun PreconditionsScreen(
     }
 
     val activeCount = preconditions.count { it.isEnabled }
-
     val filteredPreconditions =
-        remember(preconditions, selectedCategoryFilter) {
-            when (selectedCategoryFilter) {
-                PreconditionCategoryFilter.ALL -> preconditions
-                PreconditionCategoryFilter.ACTIVE -> preconditions.filter { it.isEnabled }
-                PreconditionCategoryFilter.NETWORK_VPN ->
-                    preconditions.filter {
-                        it.hasNodeType("INTERNET_CHECK", "VPN_CHECK")
-                    }
-                PreconditionCategoryFilter.HEALTHCHECK ->
-                    preconditions.filter {
-                        it.hasNodeType("HTTP_ACTION", "HEALTH_CHECK")
-                    }
-                PreconditionCategoryFilter.HARDWARE_GPS ->
-                    preconditions.filter {
-                        it.hasNodeType("SIM_CHECK", "GPS_CHECK", "BATTERY_CHECK", "BLUETOOTH_CHECK")
-                    }
-                PreconditionCategoryFilter.CHAINED ->
-                    preconditions.filter {
-                        it.getStepCount() > 1 || it.type == PreconditionType.CHAINED_CHECK.name
-                    }
-            }
+        remember(preconditions, searchQuery, activeCategoryFilter, activeSortOption) {
+            filterAndSortPreconditions(
+                preconditions = preconditions,
+                searchQuery = searchQuery,
+                categoryFilter = activeCategoryFilter,
+                sortOption = activeSortOption,
+            )
         }
+    val hasActiveControls =
+        activeCategoryFilter != PreconditionCategoryFilter.ALL ||
+            searchQuery.isNotBlank() ||
+            activeSortOption != PreconditionSortOption.UPDATED_DESC
 
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // Category Filter Chips
-            item {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    item {
-                        FilterChip(
-                            selected = selectedCategoryFilter == PreconditionCategoryFilter.ALL,
-                            onClick = { selectedCategoryFilter = PreconditionCategoryFilter.ALL },
-                            label = { Text("All (${preconditions.size})", fontSize = 12.sp) },
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = selectedCategoryFilter == PreconditionCategoryFilter.ACTIVE,
-                            onClick = { selectedCategoryFilter = PreconditionCategoryFilter.ACTIVE },
-                            label = { Text("Active ($activeCount)", fontSize = 12.sp) },
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = selectedCategoryFilter == PreconditionCategoryFilter.NETWORK_VPN,
-                            onClick = { selectedCategoryFilter = PreconditionCategoryFilter.NETWORK_VPN },
-                            label = { Text("Network & VPN", fontSize = 12.sp) },
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = selectedCategoryFilter == PreconditionCategoryFilter.HEALTHCHECK,
-                            onClick = { selectedCategoryFilter = PreconditionCategoryFilter.HEALTHCHECK },
-                            label = { Text("Healthchecks", fontSize = 12.sp) },
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = selectedCategoryFilter == PreconditionCategoryFilter.HARDWARE_GPS,
-                            onClick = { selectedCategoryFilter = PreconditionCategoryFilter.HARDWARE_GPS },
-                            label = { Text("Hardware & Battery", fontSize = 12.sp) },
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = selectedCategoryFilter == PreconditionCategoryFilter.CHAINED,
-                            onClick = { selectedCategoryFilter = PreconditionCategoryFilter.CHAINED },
-                            label = { Text("Chained", fontSize = 12.sp) },
-                        )
-                    }
-                }
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (preconditions.isNotEmpty()) {
+                PreconditionFilterStrip(
+                    totalCount = preconditions.size,
+                    activeCount = activeCount,
+                    categoryFilter = activeCategoryFilter,
+                    onCategoryFilterChange = applyCategoryFilter,
+                    sortOption = activeSortOption,
+                    onSortOptionChange = applySortOption,
+                    hasActiveControls = hasActiveControls,
+                    onResetFilters = resetAllControls,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
             }
 
-            // List of Precondition Cards
-            if (filteredPreconditions.isEmpty()) {
-                item {
-                    OutlinedCard(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        colors =
-                            CardDefaults.outlinedCardColors(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                            ),
-                    ) {
-                        Column(
+            LazyColumn(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                contentPadding =
+                    PaddingValues(
+                        top = if (preconditions.isNotEmpty()) 6.dp else 12.dp,
+                        bottom = 96.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (preconditions.isEmpty()) {
+                    item {
+                        OutlinedCard(
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    .padding(horizontal = 16.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors =
+                                CardDefaults.outlinedCardColors(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                ),
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Shield,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.size(40.dp),
-                            )
-                            Text(
-                                text = if (preconditions.isEmpty()) "No preconditions configured yet" else "No matching rules for filter",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                text =
-                                    if (preconditions.isEmpty()) {
-                                        "Tap '+ Add Precondition' below to add a network, VPN, or healthcheck rule."
-                                    } else {
-                                        "Try selecting another category filter above."
-                                    },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
+                            Column(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier.size(40.dp),
+                                )
+                                Text(
+                                    text = "No preconditions configured yet",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Text(
+                                    text = "Tap '+ Add Precondition' below to add a network, VPN, or healthcheck rule.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
                     }
-                }
-            } else {
-                items(filteredPreconditions, key = { it.id }) { prec ->
-                    val linkedWorkflows =
-                        remember(workflows, prec) {
-                            workflows.filter { wf ->
-                                wf.nodes.any { node -> node.preconditions.any { p -> p.id == prec.id } }
+                } else if (filteredPreconditions.isEmpty()) {
+                    item {
+                        PreconditionFilteredEmptyCard(
+                            onResetFilters = resetAllControls,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                } else {
+                    items(filteredPreconditions, key = { it.id }) { prec ->
+                        val linkedWorkflows =
+                            remember(workflows, prec) {
+                                workflows.filter { wf ->
+                                    wf.nodes.any { node -> node.preconditions.any { p -> p.id == prec.id } }
+                                }
                             }
-                        }
 
-                    val missingPluginCount =
-                        remember(prec, availableExternalTypeIds) {
-                            countMissingExternalPlugins(prec, availableExternalTypeIds)
-                        }
-
-                    PreconditionCardItem(
-                        precondition = prec,
-                        linkedWorkflowCount = linkedWorkflows.size,
-                        missingPluginCount = missingPluginCount,
-                        onTestPreconditionWithProgress = onTestPreconditionWithProgress,
-                        onCancelTestPrecondition = onCancelTestPrecondition,
-                        onToggle = { enabled ->
-                            if (!enabled && linkedWorkflows.isNotEmpty()) {
-                                pendingTogglePrecondition = Pair(prec, false)
-                            } else {
-                                onSavePrecondition?.invoke(prec.copy(isEnabled = enabled))
+                        val missingPluginCount =
+                            remember(prec, availableExternalTypeIds) {
+                                countMissingExternalPlugins(prec, availableExternalTypeIds)
                             }
-                        },
-                        onEdit = {
-                            if (onEditPrecondition != null) onEditPrecondition(prec) else editingPrecondition = prec
-                        },
-                        onDelete = { pendingDeletePrecondition = prec },
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
+
+                        PreconditionCardItem(
+                            precondition = prec,
+                            linkedWorkflowCount = linkedWorkflows.size,
+                            missingPluginCount = missingPluginCount,
+                            onTestPreconditionWithProgress = onTestPreconditionWithProgress,
+                            onCancelTestPrecondition = onCancelTestPrecondition,
+                            onToggle = { enabled ->
+                                if (!enabled && linkedWorkflows.isNotEmpty()) {
+                                    pendingTogglePrecondition = Pair(prec, false)
+                                } else {
+                                    onSavePrecondition?.invoke(prec.copy(isEnabled = enabled))
+                                }
+                            },
+                            onEdit = {
+                                if (onEditPrecondition != null) onEditPrecondition(prec) else editingPrecondition = prec
+                            },
+                            onDelete = { pendingDeletePrecondition = prec },
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
                 }
             }
         }

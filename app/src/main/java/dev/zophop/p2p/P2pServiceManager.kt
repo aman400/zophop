@@ -160,6 +160,9 @@ class P2pServiceManager
 
         @Volatile
         private var activePairingSession: ActivePairingSession? = null
+
+        @Volatile
+        private var lastExpiredPairingToken: String? = null
         private val failedPinAttempts = AtomicInteger(0)
         private val inFlightOutgoingMessageIds = ConcurrentHashMap.newKeySet<String>()
         private val inFlightPullPeers = ConcurrentHashMap.newKeySet<String>()
@@ -533,6 +536,7 @@ class P2pServiceManager
                     .trimEnd('/')
                     .ifBlank { endpoints.vpnEndpoint }
 
+            val nowMs = currentTimeMsProvider()
             val payload =
                 P2pPairingPayload(
                     version = P2pConstants.PROTOCOL_VERSION,
@@ -545,30 +549,39 @@ class P2pServiceManager
                     sharedSecret = P2pCrypto.generateSharedSecret(),
                     pairingToken = P2pCrypto.generateNonce(),
                     keyVersion = identity.keyVersion,
-                    generatedAtMs = System.currentTimeMillis(),
+                    generatedAtMs = nowMs,
                 )
             val session =
                 ActivePairingSession(
                     payload = payload,
                     shortPinCode = P2pCrypto.generateShortPairingCode(),
-                    expiresAtMs = System.currentTimeMillis() + ttlMs,
+                    expiresAtMs = nowMs + ttlMs,
                 )
             activePairingSession = session
+            lastExpiredPairingToken = null
             failedPinAttempts.set(0)
             syncListenerState()
             return session
         }
 
-        fun closePairingSession() {
+        fun closePairingSession(expectedToken: String? = null) {
+            val current = activePairingSession
+            if (expectedToken != null && current != null && current.payload.pairingToken != expectedToken) {
+                return
+            }
             activePairingSession = null
             failedPinAttempts.set(0)
             serviceScope.launch { syncListenerState() }
         }
 
-        fun startMdnsDiscovery() {
+        fun startMdnsDiscovery(forceRestart: Boolean = false) {
             serviceScope.launch {
                 val local = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-                mdnsManager.ensureDiscoveryStarted(local.peerId)
+                if (forceRestart) {
+                    mdnsManager.startDiscovery(local.peerId, clearExistingPeers = false)
+                } else {
+                    mdnsManager.ensureDiscoveryStarted(local.peerId)
+                }
             }
         }
 
@@ -1833,26 +1846,41 @@ class P2pServiceManager
                 rotatedIdentity to notified
             }
 
-        private fun validatePairingToken(token: String): ActivePairingValidationResult {
+        @androidx.annotation.VisibleForTesting
+        internal fun validatePairingToken(token: String): ActivePairingValidationResult {
             val session = activePairingSession
-            val nowMs = System.currentTimeMillis()
+            val nowMs = currentTimeMsProvider()
             val expired = session != null && nowMs > session.expiresAtMs
             if (expired) {
+                lastExpiredPairingToken = session.payload.pairingToken
                 activePairingSession = null
             }
 
-            return when {
-                session == null ->
-                    ActivePairingValidationResult(false, errorReason = "No active pairing session")
-                expired ->
-                    ActivePairingValidationResult(false, errorReason = "Pairing session expired")
-                token.startsWith(PIN_TOKEN_PREFIX) ->
-                    validateShortPinToken(token, session)
-                token.isNotBlank() && P2pCrypto.constantTimeEquals(token, session.payload.pairingToken) ->
-                    ActivePairingValidationResult(isValid = true, sharedSecret = session.payload.sharedSecret)
-                else ->
-                    ActivePairingValidationResult(false, errorReason = "Invalid pairing token")
+            val result =
+                when {
+                    session == null &&
+                        token.isNotBlank() &&
+                        lastExpiredPairingToken?.let { P2pCrypto.constantTimeEquals(token, it) } == true ->
+                        ActivePairingValidationResult(false, errorReason = "Pairing session expired")
+                    session == null ->
+                        ActivePairingValidationResult(false, errorReason = "No active pairing session")
+                    expired ->
+                        ActivePairingValidationResult(false, errorReason = "Pairing session expired")
+                    token.startsWith(PIN_TOKEN_PREFIX) ->
+                        validateShortPinToken(token, session)
+                    token.isNotBlank() && P2pCrypto.constantTimeEquals(token, session.payload.pairingToken) ->
+                        ActivePairingValidationResult(isValid = true, sharedSecret = session.payload.sharedSecret)
+                    else ->
+                        ActivePairingValidationResult(false, errorReason = "Invalid pairing token")
+                }
+            if (!result.isValid) {
+                Log.w(
+                    TAG,
+                    "Pairing validation failed (${result.errorReason}); hasSession=${session != null}, " +
+                        "pinMode=${token.startsWith(PIN_TOKEN_PREFIX)}",
+                )
             }
+            return result
         }
 
         private fun validateShortPinToken(

@@ -184,12 +184,18 @@ fun ChatDeliveryStatusIcon(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 fun ChatsScreen(
     threads: List<ChatThreadSummary>,
     connectedDevices: List<ConnectedChatDevice> = emptyList(),
     searchQuery: String = "",
     matchingMessages: List<ChatMessageEntity> = emptyList(),
+    threadFilter: ChatThreadFilter? = null,
+    onThreadFilterChange: ((ChatThreadFilter) -> Unit)? = null,
+    sortOption: ChatSortOption? = null,
+    onSortOptionChange: ((ChatSortOption) -> Unit)? = null,
+    onResetFilters: (() -> Unit)? = null,
     hasNotificationPermission: Boolean = true,
     onRequestNotificationPermission: () -> Unit = {},
     onOpenChat: (ChatThreadSummary) -> Unit,
@@ -219,6 +225,24 @@ fun ChatsScreen(
     var dismissedNotificationBanner by rememberSaveable { mutableStateOf(false) }
     var showNotificationPermissionRationaleDialog by remember { mutableStateOf(false) }
 
+    var localThreadFilter by rememberSaveable { mutableStateOf(ChatThreadFilter.ALL) }
+    var localSortOption by rememberSaveable { mutableStateOf(ChatSortOption.RECENT_DESC) }
+
+    val activeThreadFilter = threadFilter ?: localThreadFilter
+    val activeSortOption = sortOption ?: localSortOption
+
+    val applyThreadFilter: (ChatThreadFilter) -> Unit = { next ->
+        if (onThreadFilterChange != null) onThreadFilterChange(next) else localThreadFilter = next
+    }
+    val applySortOption: (ChatSortOption) -> Unit = { next ->
+        if (onSortOptionChange != null) onSortOptionChange(next) else localSortOption = next
+    }
+    val resetAllControls: () -> Unit = {
+        localThreadFilter = ChatThreadFilter.ALL
+        localSortOption = ChatSortOption.RECENT_DESC
+        onResetFilters?.invoke()
+    }
+
     LaunchedEffect(hasNotificationPermission) {
         if (hasNotificationPermission) {
             uiPrefs.edit { putBoolean(KEY_NOTIF_PERMISSION_REQUESTED, false) }
@@ -244,6 +268,51 @@ fun ChatsScreen(
         remember(threads) {
             threads.map { normalizeChatThreadKey(it.chatId) }.toSet()
         }
+
+    val unreadThreadCount = remember(threads) { threads.count { it.unreadCount > 0 } }
+    val hasPeerThreads =
+        remember(threads, connectedDevices, allThreadIds) {
+            threads.any { thread ->
+                val linkedDevice =
+                    findConnectedDeviceForChat(
+                        thread.chatId,
+                        thread.chatTitle,
+                        connectedDevices,
+                        allThreadIds,
+                    )
+                !isWorkflowThread(thread, linkedDevice)
+            }
+        }
+    val hasWorkflowThreads =
+        remember(threads, connectedDevices, allThreadIds) {
+            threads.any { thread ->
+                val linkedDevice =
+                    findConnectedDeviceForChat(
+                        thread.chatId,
+                        thread.chatTitle,
+                        connectedDevices,
+                        allThreadIds,
+                    )
+                isWorkflowThread(thread, linkedDevice)
+            }
+        }
+    val hasQueuedThreads =
+        remember(threads) {
+            threads.any { it.lastDeliveryStatus == ChatDeliveryStatus.QUEUED }
+        }
+    val filteredThreads =
+        remember(threads, connectedDevices, allThreadIds, activeThreadFilter, activeSortOption) {
+            filterAndSortChatThreads(
+                threads = threads,
+                connectedDevices = connectedDevices,
+                allThreadIds = allThreadIds,
+                threadFilter = activeThreadFilter,
+                sortOption = activeSortOption,
+            )
+        }
+    val hasActiveControls =
+        activeThreadFilter != ChatThreadFilter.ALL ||
+            activeSortOption != ChatSortOption.RECENT_DESC
 
     val matchingThreads =
         remember(threads, connectedDevices, normalizedQuery, allThreadIds) {
@@ -295,16 +364,46 @@ fun ChatsScreen(
                 )
             }
         else ->
-            ChatsThreadListContent(
-                threads = threads,
-                connectedDevices = connectedDevices,
-                allThreadIds = allThreadIds,
-                showNotificationBanner = showNotificationBanner,
-                onEnableNotifications = requestEnableNotifications,
-                onDismissNotificationBanner = { dismissedNotificationBanner = true },
-                onOpenChat = onOpenChat,
-                onLongClickThread = { pendingDeleteThread = it },
-            )
+            Column(modifier = Modifier.fillMaxSize()) {
+                ChatFilterStrip(
+                    unreadThreadCount = unreadThreadCount,
+                    hasPeerThreads = hasPeerThreads,
+                    hasWorkflowThreads = hasWorkflowThreads,
+                    hasQueuedThreads = hasQueuedThreads,
+                    threadFilter = activeThreadFilter,
+                    onThreadFilterChange = applyThreadFilter,
+                    sortOption = activeSortOption,
+                    onSortOptionChange = applySortOption,
+                    hasActiveControls = hasActiveControls,
+                    onResetFilters = resetAllControls,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                if (filteredThreads.isEmpty()) {
+                    if (showNotificationBanner) {
+                        ChatsNotificationPermissionBanner(
+                            onEnableClick = requestEnableNotifications,
+                            onDismissClick = { dismissedNotificationBanner = true },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                    ChatFilteredEmptyCard(
+                        onResetFilters = resetAllControls,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                } else {
+                    ChatsThreadListContent(
+                        threads = filteredThreads,
+                        connectedDevices = connectedDevices,
+                        allThreadIds = allThreadIds,
+                        showNotificationBanner = showNotificationBanner,
+                        onEnableNotifications = requestEnableNotifications,
+                        onDismissNotificationBanner = { dismissedNotificationBanner = true },
+                        onOpenChat = onOpenChat,
+                        onLongClickThread = { pendingDeleteThread = it },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
     }
 
     if (showNotificationPermissionRationaleDialog) {
@@ -447,9 +546,10 @@ private fun ChatsThreadListContent(
     onDismissNotificationBanner: () -> Unit,
     onOpenChat: (ChatThreadSummary) -> Unit,
     onLongClickThread: (ChatThreadSummary) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 6.dp, bottom = 88.dp),
     ) {
         if (showNotificationBanner) {

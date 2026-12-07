@@ -60,6 +60,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,14 +88,23 @@ import dev.zophop.ui.MainViewModel
 import dev.zophop.ui.p2p.P2pMeshDevicesCard
 import dev.zophop.ui.p2p.P2pMeshDevicesSummary
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
-import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyDialog
+import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyBottomSheet
 import dev.zophop.ui.p2p.P2pPingTerminalDialog
 import kotlinx.coroutines.launch
 
+@Suppress("LongParameterList", "CyclomaticComplexMethod", "LongMethod")
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CredentialsScreen(
     viewModel: MainViewModel,
+    searchQuery: String = "",
+    inUseOnly: Boolean? = null,
+    onInUseOnlyChange: ((Boolean) -> Unit)? = null,
+    typeFilter: String? = null,
+    onTypeFilterChange: ((String?) -> Unit)? = null,
+    sortOption: CredentialSortOption? = null,
+    onSortOptionChange: ((CredentialSortOption) -> Unit)? = null,
+    onResetFilters: (() -> Unit)? = null,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val credentials by viewModel.credentials.collectAsState()
@@ -133,10 +143,72 @@ fun CredentialsScreen(
     var busyP2pCredId by remember { mutableStateOf<String?>(null) }
     var isRotatingLocalCert by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
+
+    var localInUseOnly by rememberSaveable { mutableStateOf(false) }
+    var localTypeFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var localSortOption by rememberSaveable { mutableStateOf(CredentialSortOption.NAME_ASC) }
+
+    val activeInUseOnly = inUseOnly ?: localInUseOnly
+    val activeTypeFilter = if (onTypeFilterChange != null) typeFilter else localTypeFilter
+    val activeSortOption = sortOption ?: localSortOption
+
+    val applyInUseOnly: (Boolean) -> Unit = { next ->
+        if (onInUseOnlyChange != null) onInUseOnlyChange(next) else localInUseOnly = next
+    }
+    val applyTypeFilter: (String?) -> Unit = { next ->
+        if (onTypeFilterChange != null) onTypeFilterChange(next) else localTypeFilter = next
+    }
+    val applySortOption: (CredentialSortOption) -> Unit = { next ->
+        if (onSortOptionChange != null) onSortOptionChange(next) else localSortOption = next
+    }
+    val resetAllControls: () -> Unit = {
+        localInUseOnly = false
+        localTypeFilter = null
+        localSortOption = CredentialSortOption.NAME_ASC
+        onResetFilters?.invoke()
+    }
+
     val visibleCredentials =
         remember(credentials) {
             credentials.filterNot { it.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true) }
         }
+    val linkedCredentialIds =
+        remember(visibleCredentials, workflows, preconditions) {
+            visibleCredentials
+                .filter { cred ->
+                    findLinkedWorkflows(workflows, cred.id).isNotEmpty() ||
+                        preconditions.any { it.credentialId == cred.id }
+                }.map { it.id }
+                .toSet()
+        }
+    val availableTypes =
+        remember(visibleCredentials) {
+            extractAvailableCredentialTypes(visibleCredentials)
+        }
+    val filteredCredentials =
+        remember(
+            visibleCredentials,
+            linkedCredentialIds,
+            searchQuery,
+            activeInUseOnly,
+            activeTypeFilter,
+            activeSortOption,
+        ) {
+            filterAndSortCredentials(
+                credentials = visibleCredentials,
+                linkedCredentialIds = linkedCredentialIds,
+                searchQuery = searchQuery,
+                inUseOnly = activeInUseOnly,
+                typeFilter = activeTypeFilter,
+                sortOption = activeSortOption,
+            )
+        }
+    val hasActiveControls =
+        activeInUseOnly ||
+            activeTypeFilter != null ||
+            searchQuery.isNotBlank() ||
+            activeSortOption != CredentialSortOption.NAME_ASC
+
     val meshSummary =
         remember(p2pServerStatus, credentials, isRotatingLocalCert) {
             buildP2pMeshDevicesSummary(
@@ -160,161 +232,187 @@ fun CredentialsScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            item { Spacer(modifier = Modifier.height(12.dp)) }
-
-            // Biometric Security Lock Suggestion Banner
-            if (!uiState.lockCredentialsWithBiometric && !uiState.dismissedBiometricBanner) {
-                item {
-                    BiometricSecuritySuggestionBanner(
-                        onEnableClick = { requestEnableSecurity() },
-                        onDismissClick = { viewModel.dismissBiometricBanner() },
-                    )
-                }
-            }
-
-            item {
-                P2pMeshDevicesCard(
-                    summary = meshSummary,
-                    onPairDevice = {
-                        p2pRepairCredentialId = null
-                        p2pPairingInitialTab = 0
-                        showP2pPairingSheet = true
-                    },
-                    onShowMyQr = {
-                        p2pRepairCredentialId = null
-                        p2pPairingInitialTab = 0
-                        showP2pPairingSheet = true
-                    },
-                    onRotateLocalCert = {
-                        coroutineScope.launch {
-                            isRotatingLocalCert = true
-                            val (rotated, notified) = viewModel.rotateLocalP2pIdentity()
-                            isRotatingLocalCert = false
-                            Toast.makeText(
-                                context,
-                                "Rotated device TLS cert (v${rotated.keyVersion}); notified $notified peer(s).",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    },
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (visibleCredentials.isNotEmpty()) {
+                CredentialFilterStrip(
+                    totalCount = visibleCredentials.size,
+                    inUseCount = linkedCredentialIds.size,
+                    inUseOnly = activeInUseOnly,
+                    onInUseOnlyChange = applyInUseOnly,
+                    typeFilter = activeTypeFilter,
+                    availableTypes = availableTypes,
+                    onTypeFilterChange = applyTypeFilter,
+                    sortOption = activeSortOption,
+                    hasActiveControls = hasActiveControls,
+                    onResetFilters = resetAllControls,
+                    modifier = Modifier.padding(top = 6.dp),
+                    onSortOptionChange = applySortOption,
                 )
             }
 
-            if (visibleCredentials.isEmpty()) {
-                item {
-                    OutlinedCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors =
-                            CardDefaults.outlinedCardColors(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                            ),
-                    ) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(32.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "No saved credentials found. Tap '+ Add Credential' below to add one.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+            LazyColumn(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                item { Spacer(modifier = Modifier.height(if (visibleCredentials.isNotEmpty()) 4.dp else 12.dp)) }
+
+                // Biometric Security Lock Suggestion Banner
+                if (!hasActiveControls && !uiState.lockCredentialsWithBiometric && !uiState.dismissedBiometricBanner) {
+                    item {
+                        BiometricSecuritySuggestionBanner(
+                            onEnableClick = { requestEnableSecurity() },
+                            onDismissClick = { viewModel.dismissBiometricBanner() },
+                        )
                     }
                 }
-            } else {
-                items(visibleCredentials, key = { it.id }) { cred ->
-                    val linkedWorkflows =
-                        remember(workflows, cred.id) {
-                            findLinkedWorkflows(workflows, cred.id)
-                        }
-                    val linkedPreconditions =
-                        remember(preconditions, cred.id) {
-                            preconditions.filter { it.credentialId == cred.id }
-                        }
 
-                    val isMissingPlugin =
-                        remember(cred.type, availableCredentialTypeIds) {
-                            CredentialSpecRegistry.isCredentialTypeMissingPlugin(
-                                credentialType = cred.type,
-                                availableCredentialTypeIds = availableCredentialTypeIds,
-                            )
-                        }
-
-                    CredentialCardItem(
-                        credential = cred,
-                        linkedWorkflowCount = linkedWorkflows.size,
-                        linkedPreconditionCount = linkedPreconditions.size,
-                        isMissingPlugin = isMissingPlugin,
-                        isP2pActionBusy = busyP2pCredId == cred.id,
-                        onEdit = { editingCredential = cred },
-                        onDelete = { pendingDeleteCredential = cred },
-                        onP2pPing = {
-                            pingTargetPeer = P2pIdentityStore.credentialToPeer(cred)
-                        },
-                        onP2pHello = {
-                            val peer = P2pIdentityStore.credentialToPeer(cred)
-                            coroutineScope.launch {
-                                busyP2pCredId = cred.id
-                                viewModel
-                                    .sendP2pHello(peer)
-                                    .onSuccess {
-                                        Toast.makeText(context, "Synced IP endpoints with ${peer.name}", Toast.LENGTH_SHORT).show()
-                                    }.onFailure { err ->
-                                        Toast.makeText(context, "Hello failed: ${err.message}", Toast.LENGTH_SHORT).show()
-                                    }
-                                busyP2pCredId = null
-                            }
-                        },
-                        onP2pRotateSecret = {
-                            val peer = P2pIdentityStore.credentialToPeer(cred)
-                            coroutineScope.launch {
-                                busyP2pCredId = cred.id
-                                viewModel
-                                    .rotateP2pPeerSecret(peer)
-                                    .onSuccess { rotated ->
-                                        Toast.makeText(context, "Rotated shared secret to v${rotated.keyVersion}", Toast.LENGTH_SHORT).show()
-                                    }.onFailure { err ->
-                                        Toast.makeText(context, "Rotate failed: ${err.message}", Toast.LENGTH_SHORT).show()
-                                    }
-                                busyP2pCredId = null
-                            }
-                        },
-                        onP2pRepair = {
-                            p2pRepairCredentialId = cred.id
-                            p2pPairingInitialTab = 1
-                            showP2pPairingSheet = true
-                        },
-                        onP2pDeliveryPolicy = {
-                            val targetPeer = P2pIdentityStore.credentialToPeer(cred)
-                            if (uiState.lockCredentialsWithBiometric) {
-                                BiometricAuthHelper.requestBiometricUnlock(
-                                    context = context,
-                                    title = "Unlock Queue & Precondition Rules",
-                                    subtitle = "Authenticate to view or modify queue & precondition rules for ${targetPeer.name}.",
-                                    onSuccess = { deliveryPolicyTargetPeer = targetPeer },
-                                    onError = { message ->
-                                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                                    },
-                                )
-                            } else {
-                                deliveryPolicyTargetPeer = targetPeer
-                            }
-                        },
-                    )
+                if (!hasActiveControls) {
+                    item {
+                        P2pMeshDevicesCard(
+                            summary = meshSummary,
+                            onPairDevice = {
+                                p2pRepairCredentialId = null
+                                p2pPairingInitialTab = 0
+                                showP2pPairingSheet = true
+                            },
+                            onShowMyQr = {
+                                p2pRepairCredentialId = null
+                                p2pPairingInitialTab = 0
+                                showP2pPairingSheet = true
+                            },
+                            onRotateLocalCert = {
+                                coroutineScope.launch {
+                                    isRotatingLocalCert = true
+                                    val (rotated, notified) = viewModel.rotateLocalP2pIdentity()
+                                    isRotatingLocalCert = false
+                                    Toast.makeText(
+                                        context,
+                                        "Rotated device TLS cert (v${rotated.keyVersion}); notified $notified peer(s).",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                        )
+                    }
                 }
-            }
 
-            item { Spacer(modifier = Modifier.height(80.dp)) }
+                if (visibleCredentials.isEmpty()) {
+                    item {
+                        OutlinedCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors =
+                                CardDefaults.outlinedCardColors(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                ),
+                        ) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(32.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "No saved credentials found. Tap '+ Add Credential' below to add one.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                } else if (filteredCredentials.isEmpty()) {
+                    item {
+                        CredentialFilteredEmptyCard(onResetFilters = resetAllControls)
+                    }
+                } else {
+                    items(filteredCredentials, key = { it.id }) { cred ->
+                        val linkedWorkflows =
+                            remember(workflows, cred.id) {
+                                findLinkedWorkflows(workflows, cred.id)
+                            }
+                        val linkedPreconditions =
+                            remember(preconditions, cred.id) {
+                                preconditions.filter { it.credentialId == cred.id }
+                            }
+
+                        val isMissingPlugin =
+                            remember(cred.type, availableCredentialTypeIds) {
+                                CredentialSpecRegistry.isCredentialTypeMissingPlugin(
+                                    credentialType = cred.type,
+                                    availableCredentialTypeIds = availableCredentialTypeIds,
+                                )
+                            }
+
+                        CredentialCardItem(
+                            credential = cred,
+                            linkedWorkflowCount = linkedWorkflows.size,
+                            linkedPreconditionCount = linkedPreconditions.size,
+                            isMissingPlugin = isMissingPlugin,
+                            isP2pActionBusy = busyP2pCredId == cred.id,
+                            onEdit = { editingCredential = cred },
+                            onDelete = { pendingDeleteCredential = cred },
+                            onP2pPing = {
+                                pingTargetPeer = P2pIdentityStore.credentialToPeer(cred)
+                            },
+                            onP2pHello = {
+                                val peer = P2pIdentityStore.credentialToPeer(cred)
+                                coroutineScope.launch {
+                                    busyP2pCredId = cred.id
+                                    viewModel
+                                        .sendP2pHello(peer)
+                                        .onSuccess {
+                                            Toast.makeText(context, "Synced IP endpoints with ${peer.name}", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, "Hello failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    busyP2pCredId = null
+                                }
+                            },
+                            onP2pRotateSecret = {
+                                val peer = P2pIdentityStore.credentialToPeer(cred)
+                                coroutineScope.launch {
+                                    busyP2pCredId = cred.id
+                                    viewModel
+                                        .rotateP2pPeerSecret(peer)
+                                        .onSuccess { rotated ->
+                                            Toast.makeText(context, "Rotated shared secret to v${rotated.keyVersion}", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, "Rotate failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    busyP2pCredId = null
+                                }
+                            },
+                            onP2pRepair = {
+                                p2pRepairCredentialId = cred.id
+                                p2pPairingInitialTab = 1
+                                showP2pPairingSheet = true
+                            },
+                            onP2pDeliveryPolicy = {
+                                val targetPeer = P2pIdentityStore.credentialToPeer(cred)
+                                if (uiState.lockCredentialsWithBiometric) {
+                                    BiometricAuthHelper.requestBiometricUnlock(
+                                        context = context,
+                                        title = "Unlock Queue & Precondition Rules",
+                                        subtitle = "Authenticate to view or modify queue & precondition rules for ${targetPeer.name}.",
+                                        onSuccess = { deliveryPolicyTargetPeer = targetPeer },
+                                        onError = { message ->
+                                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                        },
+                                    )
+                                } else {
+                                    deliveryPolicyTargetPeer = targetPeer
+                                }
+                            },
+                        )
+                    }
+                }
+
+                item { Spacer(modifier = Modifier.height(80.dp)) }
+            }
         }
 
         ExtendedFloatingActionButton(
@@ -366,7 +464,7 @@ fun CredentialsScreen(
     }
 
     deliveryPolicyTargetPeer?.let { targetPeer ->
-        P2pPeerDeliveryPolicyDialog(
+        P2pPeerDeliveryPolicyBottomSheet(
             peer = targetPeer,
             globalRequireVpn = uiState.p2pChatRequireVpn,
             globalRequireHealthCheck = uiState.p2pChatRequireHealthCheck,

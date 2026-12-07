@@ -69,6 +69,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +90,7 @@ import dev.zophop.data.MessageEntity
 import dev.zophop.data.WorkflowExecutionLogEntity
 import dev.zophop.domain.engine.NodeExecutionStep
 import dev.zophop.domain.engine.WorkflowExecutionResult
+import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.engine.plugin.ExternalPluginRegistry
 import dev.zophop.domain.engine.toNodeExecutionSteps
 import dev.zophop.domain.model.NodeType
@@ -102,11 +104,20 @@ import java.util.UUID
 /**
  * Modernized Workflows List Screen.
  */
+@Suppress("LongParameterList")
 @Composable
 fun WorkflowsListScreen(
     workflows: List<Workflow> = emptyList(),
     queuedMessages: List<MessageEntity> = emptyList(),
     queuedWorkflowIds: Set<String> = emptySet(),
+    searchQuery: String = "",
+    statusFilter: WorkflowStatusFilter? = null,
+    onStatusFilterChange: ((WorkflowStatusFilter) -> Unit)? = null,
+    triggerFilter: String? = null,
+    onTriggerFilterChange: ((String?) -> Unit)? = null,
+    sortOption: WorkflowSortOption? = null,
+    onSortOptionChange: ((WorkflowSortOption) -> Unit)? = null,
+    onResetFilters: (() -> Unit)? = null,
     onToggleWorkflow: ((String, Boolean) -> Unit)? = null,
     onRunManualWorkflow: ((Workflow) -> Unit)? = null,
     onDeleteWorkflow: ((String) -> Unit)? = null,
@@ -136,6 +147,58 @@ fun WorkflowsListScreen(
     var showCreateTriggerSheet by remember { mutableStateOf(false) }
     var pendingDeleteWorkflow by remember { mutableStateOf<Workflow?>(null) }
 
+    var localStatusFilter by rememberSaveable { mutableStateOf(WorkflowStatusFilter.ALL) }
+    var localTriggerFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var localSortOption by rememberSaveable { mutableStateOf(WorkflowSortOption.CREATED_DESC) }
+
+    val activeStatusFilter = statusFilter ?: localStatusFilter
+    val activeTriggerFilter = if (onTriggerFilterChange != null) triggerFilter else localTriggerFilter
+    val activeSortOption = sortOption ?: localSortOption
+
+    val applyStatusFilter: (WorkflowStatusFilter) -> Unit = { next ->
+        if (onStatusFilterChange != null) onStatusFilterChange(next) else localStatusFilter = next
+    }
+    val applyTriggerFilter: (String?) -> Unit = { next ->
+        if (onTriggerFilterChange != null) onTriggerFilterChange(next) else localTriggerFilter = next
+    }
+    val applySortOption: (WorkflowSortOption) -> Unit = { next ->
+        if (onSortOptionChange != null) onSortOptionChange(next) else localSortOption = next
+    }
+    val resetAllControls: () -> Unit = {
+        localStatusFilter = WorkflowStatusFilter.ALL
+        localTriggerFilter = null
+        localSortOption = WorkflowSortOption.CREATED_DESC
+        onResetFilters?.invoke()
+    }
+
+    val availableTriggerTypes =
+        remember(workflows) {
+            extractAvailableTriggerTypes(workflows)
+        }
+    val filteredWorkflows =
+        remember(
+            workflows,
+            searchQuery,
+            activeStatusFilter,
+            activeTriggerFilter,
+            activeSortOption,
+            queuedWorkflowIds,
+        ) {
+            filterAndSortWorkflows(
+                workflows = workflows,
+                searchQuery = searchQuery,
+                statusFilter = activeStatusFilter,
+                triggerFilter = activeTriggerFilter,
+                sortOption = activeSortOption,
+                queuedWorkflowIds = queuedWorkflowIds,
+            )
+        }
+    val hasActiveControls =
+        activeStatusFilter != WorkflowStatusFilter.ALL ||
+            activeTriggerFilter != null ||
+            searchQuery.isNotBlank() ||
+            activeSortOption != WorkflowSortOption.CREATED_DESC
+
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var pluginRefreshTick by remember { mutableIntStateOf(0) }
@@ -158,88 +221,119 @@ fun WorkflowsListScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (workflows.isEmpty()) {
-                item {
-                    OutlinedCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors =
-                            CardDefaults.outlinedCardColors(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                            ),
-                    ) {
-                        Column(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (workflows.isNotEmpty()) {
+                WorkflowFilterStrip(
+                    statusFilter = activeStatusFilter,
+                    onStatusFilterChange = applyStatusFilter,
+                    triggerFilter = activeTriggerFilter,
+                    availableTriggerTypes = availableTriggerTypes,
+                    onTriggerFilterChange = applyTriggerFilter,
+                    sortOption = activeSortOption,
+                    onSortOptionChange = applySortOption,
+                    showQueuedChip = queuedWorkflowIds.isNotEmpty(),
+                    hasActiveControls = hasActiveControls,
+                    onResetFilters = resetAllControls,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+
+            LazyColumn(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                contentPadding =
+                    PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = if (workflows.isNotEmpty()) 6.dp else 12.dp,
+                        bottom = 96.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (workflows.isEmpty()) {
+                    item {
+                        OutlinedCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            colors =
+                                CardDefaults.outlinedCardColors(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                ),
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.AccountTree,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.size(40.dp),
-                            )
-                            Text(
-                                text = "No workflows created yet",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                text = "Tap '+ Add Workflow' below to choose a trigger and build an automation.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
+                            Column(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AccountTree,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier.size(40.dp),
+                                )
+                                Text(
+                                    text = "No workflows created yet",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Text(
+                                    text = "Tap '+ Add Workflow' below to choose a trigger and build an automation.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
                     }
-                }
-            } else {
-                items(workflows, key = { it.id }) { workflow ->
-                    val missingPluginCount =
-                        remember(workflow, availableExternalTypeIds) {
-                            countMissingExternalPlugins(workflow, availableExternalTypeIds)
-                        }
-                    WorkflowCardItem(
-                        workflow = workflow,
-                        isQueued = workflow.id in queuedWorkflowIds,
-                        missingPluginCount = missingPluginCount,
-                        onToggle = { enabled ->
-                            onToggleWorkflow?.invoke(workflow.id, enabled)
-                        },
-                        onRunManual = {
-                            onRunManualWorkflow?.invoke(workflow)
-                        },
-                        onEdit = { onEditWorkflow(workflow) },
-                        onViewLogs = {
-                            if (onViewLogs != null) {
-                                onViewLogs(workflow)
-                            } else {
-                                selectedWorkflowLogsInitialTab = 0
-                                selectedWorkflowForLogs = workflow
+                } else if (filteredWorkflows.isEmpty()) {
+                    item {
+                        WorkflowFilteredEmptyCard(onResetFilters = resetAllControls)
+                    }
+                } else {
+                    items(filteredWorkflows, key = { it.id }) { workflow ->
+                        val missingPluginCount =
+                            remember(workflow, availableExternalTypeIds) {
+                                countMissingExternalPlugins(workflow, availableExternalTypeIds)
                             }
-                        },
-                        onViewQueue = {
-                            if (onViewQueue != null) {
-                                onViewQueue(workflow)
-                            } else if (onViewLogs != null) {
-                                onViewLogs(workflow)
-                            } else {
-                                selectedWorkflowLogsInitialTab = 1
-                                selectedWorkflowForLogs = workflow
-                            }
-                        },
-                        onDelete = { pendingDeleteWorkflow = workflow },
-                    )
+                        WorkflowCardItem(
+                            workflow = workflow,
+                            isQueued = workflow.id in queuedWorkflowIds,
+                            missingPluginCount = missingPluginCount,
+                            onToggle = { enabled ->
+                                onToggleWorkflow?.invoke(workflow.id, enabled)
+                            },
+                            onRunManual = {
+                                onRunManualWorkflow?.invoke(workflow)
+                            },
+                            onEdit = { onEditWorkflow(workflow) },
+                            onViewLogs = {
+                                if (onViewLogs != null) {
+                                    onViewLogs(workflow)
+                                } else {
+                                    selectedWorkflowLogsInitialTab = 0
+                                    selectedWorkflowForLogs = workflow
+                                }
+                            },
+                            onViewQueue = {
+                                if (onViewQueue != null) {
+                                    onViewQueue(workflow)
+                                } else if (onViewLogs != null) {
+                                    onViewLogs(workflow)
+                                } else {
+                                    selectedWorkflowLogsInitialTab = 1
+                                    selectedWorkflowForLogs = workflow
+                                }
+                            },
+                            onDelete = { pendingDeleteWorkflow = workflow },
+                        )
+                    }
                 }
             }
         }
@@ -773,7 +867,13 @@ fun CreateTriggerSelectionBottomSheet(
             dev.zophop.domain.engine.plugin
                 .UnifiedPluginRegistry(context)
         }
-    var triggerManifests by remember { mutableStateOf<List<dev.zophop.plugin.api.NodePluginManifest>>(emptyList()) }
+    var triggerManifests by remember {
+        mutableStateOf(
+            BuiltInPluginRegistry
+                .getBuiltInManifests()
+                .filter { it.category == dev.zophop.plugin.api.NodeCategory.TRIGGER },
+        )
+    }
 
     LaunchedEffect(Unit) {
         val allManifests = unifiedRegistry.getAllManifests()

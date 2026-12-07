@@ -1145,12 +1145,12 @@ class MainViewModel @Inject constructor(
     suspend fun createP2pPairingSession(customVpnEndpointOverride: String = ""): ActivePairingSession =
         p2pServiceManager.createPairingSession(customVpnEndpointOverride = customVpnEndpointOverride)
 
-    fun closeP2pPairingSession() {
-        p2pServiceManager.closePairingSession()
+    fun closeP2pPairingSession(expectedToken: String? = null) {
+        p2pServiceManager.closePairingSession(expectedToken)
     }
 
-    fun startP2pMdnsDiscovery() {
-        p2pServiceManager.startMdnsDiscovery()
+    fun startP2pMdnsDiscovery(forceRestart: Boolean = false) {
+        p2pServiceManager.startMdnsDiscovery(forceRestart = forceRestart)
     }
 
     fun stopP2pMdnsDiscovery() {

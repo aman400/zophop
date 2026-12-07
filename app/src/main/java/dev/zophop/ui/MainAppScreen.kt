@@ -9,19 +9,24 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -50,8 +55,6 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SuggestionChip
-import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -93,18 +96,29 @@ import dev.zophop.domain.model.Workflow
 import dev.zophop.feature.backup.ExportBackupDialog
 import dev.zophop.feature.backup.ImportBackupDialog
 import dev.zophop.ui.chats.ChatDetailScreen
+import dev.zophop.ui.chats.ChatSortDropdownMenu
+import dev.zophop.ui.chats.ChatSortOption
+import dev.zophop.ui.chats.ChatThreadFilter
 import dev.zophop.ui.chats.ChatsScreen
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.NewChatDevicesScreen
 import dev.zophop.ui.chats.buildConnectedChatDevices
 import dev.zophop.ui.chats.findConnectedDeviceForChat
+import dev.zophop.ui.credentials.CredentialSortDropdownMenu
+import dev.zophop.ui.credentials.CredentialSortOption
 import dev.zophop.ui.credentials.CredentialsScreen
-import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyDialog
+import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyBottomSheet
+import dev.zophop.ui.preconditions.PreconditionCategoryFilter
 import dev.zophop.ui.preconditions.PreconditionEditorScreen
+import dev.zophop.ui.preconditions.PreconditionSortDropdownMenu
+import dev.zophop.ui.preconditions.PreconditionSortOption
 import dev.zophop.ui.preconditions.PreconditionsScreen
 import dev.zophop.ui.workflows.TestRunLogBottomSheet
 import dev.zophop.ui.workflows.WorkflowEditorScreen
 import dev.zophop.ui.workflows.WorkflowLogsBottomSheet
+import dev.zophop.ui.workflows.WorkflowSortDropdownMenu
+import dev.zophop.ui.workflows.WorkflowSortOption
+import dev.zophop.ui.workflows.WorkflowStatusFilter
 import dev.zophop.ui.workflows.WorkflowsListScreen
 import dev.zophop.ui.workflows.formatCountdownDuration
 import dev.zophop.ui.workflows.rememberCountdownSeconds
@@ -117,6 +131,70 @@ enum class AppTab {
     CREDENTIALS,
     SETTINGS,
 }
+
+private data class WorkflowControlsState(
+    val isSearchActive: Boolean,
+    val searchQuery: String,
+    val statusFilter: WorkflowStatusFilter,
+    val triggerFilter: String?,
+    val sortOption: WorkflowSortOption,
+    val onOpenSearch: () -> Unit,
+    val onCloseSearch: () -> Unit,
+    val onSearchQueryChange: (String) -> Unit,
+    val onStatusFilterChange: (WorkflowStatusFilter) -> Unit,
+    val onTriggerFilterChange: (String?) -> Unit,
+    val onSortOptionChange: (WorkflowSortOption) -> Unit,
+    val onResetFilters: () -> Unit,
+)
+
+private data class PreconditionControlsState(
+    val isSearchActive: Boolean,
+    val searchQuery: String,
+    val categoryFilter: PreconditionCategoryFilter,
+    val sortOption: PreconditionSortOption,
+    val onOpenSearch: () -> Unit,
+    val onCloseSearch: () -> Unit,
+    val onSearchQueryChange: (String) -> Unit,
+    val onCategoryFilterChange: (PreconditionCategoryFilter) -> Unit,
+    val onSortOptionChange: (PreconditionSortOption) -> Unit,
+    val onResetFilters: () -> Unit,
+)
+
+private data class CredentialControlsState(
+    val isSearchActive: Boolean,
+    val searchQuery: String,
+    val inUseOnly: Boolean,
+    val typeFilter: String?,
+    val sortOption: CredentialSortOption,
+    val onOpenSearch: () -> Unit,
+    val onCloseSearch: () -> Unit,
+    val onSearchQueryChange: (String) -> Unit,
+    val onInUseOnlyChange: (Boolean) -> Unit,
+    val onTypeFilterChange: (String?) -> Unit,
+    val onSortOptionChange: (CredentialSortOption) -> Unit,
+    val onResetFilters: () -> Unit,
+)
+
+private data class ChatControlsState(
+    val isSearchActive: Boolean,
+    val searchQuery: String,
+    val threadFilter: ChatThreadFilter,
+    val sortOption: ChatSortOption,
+    val onOpenSearch: () -> Unit,
+    val onCloseSearch: () -> Unit,
+    val onSearchQueryChange: (String) -> Unit,
+    val onThreadFilterChange: (ChatThreadFilter) -> Unit,
+    val onSortOptionChange: (ChatSortOption) -> Unit,
+    val onResetFilters: () -> Unit,
+)
+
+private data class SettingsControlsState(
+    val isSearchActive: Boolean,
+    val searchQuery: String,
+    val onOpenSearch: () -> Unit,
+    val onCloseSearch: () -> Unit,
+    val onSearchQueryChange: (String) -> Unit,
+)
 
 data class ChatOpenTarget(
     val chatId: String,
@@ -151,7 +229,7 @@ sealed class MainScreenDestination {
     ) : MainScreenDestination()
 }
 
-@Suppress("CyclomaticComplexMethod")
+@Suppress("CyclomaticComplexMethod", "LongMethod")
 @Composable
 fun MainAppScreen(
     viewModel: MainViewModel,
@@ -171,7 +249,129 @@ fun MainAppScreen(
     var activeChatThread by remember { mutableStateOf<ChatOpenTarget?>(null) }
     var isChatSearchActive by rememberSaveable { mutableStateOf(false) }
     var chatSearchQuery by rememberSaveable { mutableStateOf("") }
+    var chatThreadFilter by rememberSaveable { mutableStateOf(ChatThreadFilter.ALL) }
+    var chatSortOption by rememberSaveable { mutableStateOf(ChatSortOption.RECENT_DESC) }
     var showClearAllChatsDialog by remember { mutableStateOf(false) }
+    var isWorkflowSearchActive by rememberSaveable { mutableStateOf(false) }
+    var workflowSearchQuery by rememberSaveable { mutableStateOf("") }
+    var workflowStatusFilter by rememberSaveable { mutableStateOf(WorkflowStatusFilter.ALL) }
+    var workflowTriggerFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var workflowSortOption by rememberSaveable { mutableStateOf(WorkflowSortOption.CREATED_DESC) }
+    var isPreconditionSearchActive by rememberSaveable { mutableStateOf(false) }
+    var preconditionSearchQuery by rememberSaveable { mutableStateOf("") }
+    var preconditionCategoryFilter by rememberSaveable { mutableStateOf(PreconditionCategoryFilter.ALL) }
+    var preconditionSortOption by rememberSaveable { mutableStateOf(PreconditionSortOption.UPDATED_DESC) }
+    var isCredentialSearchActive by rememberSaveable { mutableStateOf(false) }
+    var credentialSearchQuery by rememberSaveable { mutableStateOf("") }
+    var credentialInUseOnly by rememberSaveable { mutableStateOf(false) }
+    var credentialTypeFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var credentialSortOption by rememberSaveable { mutableStateOf(CredentialSortOption.NAME_ASC) }
+    var isSettingsSearchActive by rememberSaveable { mutableStateOf(false) }
+    var settingsSearchQuery by rememberSaveable { mutableStateOf("") }
+
+    val workflowControls =
+        WorkflowControlsState(
+            isSearchActive = isWorkflowSearchActive,
+            searchQuery = workflowSearchQuery,
+            statusFilter = workflowStatusFilter,
+            triggerFilter = workflowTriggerFilter,
+            sortOption = workflowSortOption,
+            onOpenSearch = { isWorkflowSearchActive = true },
+            onCloseSearch = {
+                isWorkflowSearchActive = false
+                workflowSearchQuery = ""
+            },
+            onSearchQueryChange = { workflowSearchQuery = it },
+            onStatusFilterChange = { workflowStatusFilter = it },
+            onTriggerFilterChange = { workflowTriggerFilter = it },
+            onSortOptionChange = { workflowSortOption = it },
+            onResetFilters = {
+                isWorkflowSearchActive = false
+                workflowSearchQuery = ""
+                workflowStatusFilter = WorkflowStatusFilter.ALL
+                workflowTriggerFilter = null
+                workflowSortOption = WorkflowSortOption.CREATED_DESC
+            },
+        )
+
+    val preconditionControls =
+        PreconditionControlsState(
+            isSearchActive = isPreconditionSearchActive,
+            searchQuery = preconditionSearchQuery,
+            categoryFilter = preconditionCategoryFilter,
+            sortOption = preconditionSortOption,
+            onOpenSearch = { isPreconditionSearchActive = true },
+            onCloseSearch = {
+                isPreconditionSearchActive = false
+                preconditionSearchQuery = ""
+            },
+            onSearchQueryChange = { preconditionSearchQuery = it },
+            onCategoryFilterChange = { preconditionCategoryFilter = it },
+            onSortOptionChange = { preconditionSortOption = it },
+            onResetFilters = {
+                isPreconditionSearchActive = false
+                preconditionSearchQuery = ""
+                preconditionCategoryFilter = PreconditionCategoryFilter.ALL
+                preconditionSortOption = PreconditionSortOption.UPDATED_DESC
+            },
+        )
+
+    val credentialControls =
+        CredentialControlsState(
+            isSearchActive = isCredentialSearchActive,
+            searchQuery = credentialSearchQuery,
+            inUseOnly = credentialInUseOnly,
+            typeFilter = credentialTypeFilter,
+            sortOption = credentialSortOption,
+            onOpenSearch = { isCredentialSearchActive = true },
+            onCloseSearch = {
+                isCredentialSearchActive = false
+                credentialSearchQuery = ""
+            },
+            onSearchQueryChange = { credentialSearchQuery = it },
+            onInUseOnlyChange = { credentialInUseOnly = it },
+            onTypeFilterChange = { credentialTypeFilter = it },
+            onSortOptionChange = { credentialSortOption = it },
+            onResetFilters = {
+                isCredentialSearchActive = false
+                credentialSearchQuery = ""
+                credentialInUseOnly = false
+                credentialTypeFilter = null
+                credentialSortOption = CredentialSortOption.NAME_ASC
+            },
+        )
+
+    val chatControls =
+        ChatControlsState(
+            isSearchActive = isChatSearchActive,
+            searchQuery = chatSearchQuery,
+            threadFilter = chatThreadFilter,
+            sortOption = chatSortOption,
+            onOpenSearch = { isChatSearchActive = true },
+            onCloseSearch = {
+                isChatSearchActive = false
+                chatSearchQuery = ""
+            },
+            onSearchQueryChange = { chatSearchQuery = it },
+            onThreadFilterChange = { chatThreadFilter = it },
+            onSortOptionChange = { chatSortOption = it },
+            onResetFilters = {
+                chatThreadFilter = ChatThreadFilter.ALL
+                chatSortOption = ChatSortOption.RECENT_DESC
+            },
+        )
+
+    val settingsControls =
+        SettingsControlsState(
+            isSearchActive = isSettingsSearchActive,
+            searchQuery = settingsSearchQuery,
+            onOpenSearch = { isSettingsSearchActive = true },
+            onCloseSearch = {
+                isSettingsSearchActive = false
+                settingsSearchQuery = ""
+            },
+            onSearchQueryChange = { settingsSearchQuery = it },
+        )
 
     val uiState by viewModel.uiState.collectAsState()
     val workflows by viewModel.workflows.collectAsState()
@@ -286,6 +486,12 @@ fun MainAppScreen(
     BackHandler(enabled = currentDestination is MainScreenDestination.MainTabs && selectedTab != AppTab.WORKFLOWS) {
         isChatSearchActive = false
         chatSearchQuery = ""
+        isPreconditionSearchActive = false
+        preconditionSearchQuery = ""
+        isCredentialSearchActive = false
+        credentialSearchQuery = ""
+        isSettingsSearchActive = false
+        settingsSearchQuery = ""
         selectedTab = AppTab.WORKFLOWS
     }
     BackHandler(
@@ -296,6 +502,42 @@ fun MainAppScreen(
     ) {
         isChatSearchActive = false
         chatSearchQuery = ""
+    }
+    BackHandler(
+        enabled =
+            currentDestination is MainScreenDestination.MainTabs &&
+                selectedTab == AppTab.WORKFLOWS &&
+                isWorkflowSearchActive,
+    ) {
+        isWorkflowSearchActive = false
+        workflowSearchQuery = ""
+    }
+    BackHandler(
+        enabled =
+            currentDestination is MainScreenDestination.MainTabs &&
+                selectedTab == AppTab.PRECONDITIONS &&
+                isPreconditionSearchActive,
+    ) {
+        isPreconditionSearchActive = false
+        preconditionSearchQuery = ""
+    }
+    BackHandler(
+        enabled =
+            currentDestination is MainScreenDestination.MainTabs &&
+                selectedTab == AppTab.CREDENTIALS &&
+                isCredentialSearchActive,
+    ) {
+        isCredentialSearchActive = false
+        credentialSearchQuery = ""
+    }
+    BackHandler(
+        enabled =
+            currentDestination is MainScreenDestination.MainTabs &&
+                selectedTab == AppTab.SETTINGS &&
+                isSettingsSearchActive,
+    ) {
+        isSettingsSearchActive = false
+        settingsSearchQuery = ""
     }
 
     AnimatedContent(
@@ -489,7 +731,7 @@ fun MainAppScreen(
                     onDeleteChat = { viewModel.deleteChatThread(effectiveChatId) },
                 )
                 if (showPeerPolicyDialog && connectedDevice != null) {
-                    P2pPeerDeliveryPolicyDialog(
+                    P2pPeerDeliveryPolicyBottomSheet(
                         peer = connectedDevice.peer,
                         globalRequireVpn = uiState.p2pChatRequireVpn,
                         globalRequireHealthCheck = uiState.p2pChatRequireHealthCheck,
@@ -518,16 +760,13 @@ fun MainAppScreen(
                             MainTopAppBar(
                                 selectedTab = selectedTab,
                                 workflows = workflows,
+                                workflowControls = workflowControls,
+                                chatControls = chatControls,
+                                preconditionControls = preconditionControls,
+                                credentialControls = credentialControls,
+                                settingsControls = settingsControls,
                                 unreadChatCount = unreadChatCount,
                                 hasAnyChats = chatThreads.isNotEmpty(),
-                                isChatSearchActive = isChatSearchActive,
-                                chatSearchQuery = chatSearchQuery,
-                                onOpenChatSearch = { isChatSearchActive = true },
-                                onCloseChatSearch = {
-                                    isChatSearchActive = false
-                                    chatSearchQuery = ""
-                                },
-                                onChatSearchQueryChange = { chatSearchQuery = it },
                                 onMarkAllChatsRead = { viewModel.markAllChatsAsRead() },
                                 onRequestClearAllChats = { showClearAllChatsDialog = true },
                                 preconditions = preconditions,
@@ -546,6 +785,22 @@ fun MainAppScreen(
                                     if (newTab != AppTab.CHATS) {
                                         isChatSearchActive = false
                                         chatSearchQuery = ""
+                                    }
+                                    if (newTab != AppTab.WORKFLOWS) {
+                                        isWorkflowSearchActive = false
+                                        workflowSearchQuery = ""
+                                    }
+                                    if (newTab != AppTab.PRECONDITIONS) {
+                                        isPreconditionSearchActive = false
+                                        preconditionSearchQuery = ""
+                                    }
+                                    if (newTab != AppTab.CREDENTIALS) {
+                                        isCredentialSearchActive = false
+                                        credentialSearchQuery = ""
+                                    }
+                                    if (newTab != AppTab.SETTINGS) {
+                                        isSettingsSearchActive = false
+                                        settingsSearchQuery = ""
                                     }
                                     selectedTab = newTab
                                 },
@@ -591,9 +846,13 @@ fun MainAppScreen(
                                     selectedTab = selectedTab,
                                     viewModel = viewModel,
                                     workflows = workflows,
+                                    workflowControls = workflowControls,
+                                    chatControls = chatControls,
+                                    preconditionControls = preconditionControls,
+                                    credentialControls = credentialControls,
+                                    settingsControls = settingsControls,
                                     chatThreads = chatThreads,
                                     connectedChatDevices = connectedChatDevices,
-                                    chatSearchQuery = if (isChatSearchActive) chatSearchQuery else "",
                                     searchedChatMessages = searchedChatMessages,
                                     preconditions = preconditions,
                                     credentials = credentials,
@@ -729,17 +988,18 @@ fun MainAppScreen(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun MainTopAppBar(
     selectedTab: AppTab,
     workflows: List<Workflow>,
+    workflowControls: WorkflowControlsState,
+    chatControls: ChatControlsState,
+    preconditionControls: PreconditionControlsState,
+    credentialControls: CredentialControlsState,
+    settingsControls: SettingsControlsState,
     unreadChatCount: Int,
     hasAnyChats: Boolean,
-    isChatSearchActive: Boolean,
-    chatSearchQuery: String,
-    onOpenChatSearch: () -> Unit,
-    onCloseChatSearch: () -> Unit,
-    onChatSearchQueryChange: (String) -> Unit,
     onMarkAllChatsRead: () -> Unit,
     onRequestClearAllChats: () -> Unit,
     preconditions: List<PreconditionEntity>,
@@ -749,37 +1009,109 @@ private fun MainTopAppBar(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
 ) {
-    if (selectedTab == AppTab.CHATS && isChatSearchActive) {
-        ChatSearchTopAppBar(
-            chatSearchQuery = chatSearchQuery,
-            onCloseChatSearch = onCloseChatSearch,
-            onChatSearchQueryChange = onChatSearchQueryChange,
-        )
-    } else {
-        MainDefaultTopAppBar(
-            selectedTab = selectedTab,
-            workflows = workflows,
-            unreadChatCount = unreadChatCount,
-            hasAnyChats = hasAnyChats,
-            onOpenChatSearch = onOpenChatSearch,
-            onMarkAllChatsRead = onMarkAllChatsRead,
-            onRequestClearAllChats = onRequestClearAllChats,
-            preconditions = preconditions,
-            credentials = credentials,
-            isEngineEnabled = isEngineEnabled,
-            queuedCount = queuedCount,
-            onExportBackup = onExportBackup,
-            onImportBackup = onImportBackup,
-        )
+    when {
+        selectedTab == AppTab.WORKFLOWS && workflowControls.isSearchActive -> {
+            NavbarSearchTopAppBar(
+                query = workflowControls.searchQuery,
+                placeholder = "Search workflows, triggers, or nodes",
+                closeContentDescription = "Close workflow search",
+                onClose = workflowControls.onCloseSearch,
+                onQueryChange = workflowControls.onSearchQueryChange,
+                extraActions = {
+                    WorkflowNavbarSortButton(
+                        sortOption = workflowControls.sortOption,
+                        onSelectSort = workflowControls.onSortOptionChange,
+                    )
+                },
+            )
+        }
+        selectedTab == AppTab.CHATS && chatControls.isSearchActive -> {
+            NavbarSearchTopAppBar(
+                query = chatControls.searchQuery,
+                placeholder = "Search chats or messages",
+                closeContentDescription = "Close chat search",
+                onClose = chatControls.onCloseSearch,
+                onQueryChange = chatControls.onSearchQueryChange,
+                extraActions = {
+                    ChatNavbarSortButton(
+                        sortOption = chatControls.sortOption,
+                        onSelectSort = chatControls.onSortOptionChange,
+                    )
+                },
+            )
+        }
+        selectedTab == AppTab.PRECONDITIONS && preconditionControls.isSearchActive -> {
+            NavbarSearchTopAppBar(
+                query = preconditionControls.searchQuery,
+                placeholder = "Search preconditions or checks",
+                closeContentDescription = "Close precondition search",
+                onClose = preconditionControls.onCloseSearch,
+                onQueryChange = preconditionControls.onSearchQueryChange,
+                extraActions = {
+                    PreconditionNavbarSortButton(
+                        sortOption = preconditionControls.sortOption,
+                        onSelectSort = preconditionControls.onSortOptionChange,
+                    )
+                },
+            )
+        }
+        selectedTab == AppTab.CREDENTIALS && credentialControls.isSearchActive -> {
+            NavbarSearchTopAppBar(
+                query = credentialControls.searchQuery,
+                placeholder = "Search credentials or types",
+                closeContentDescription = "Close credential search",
+                onClose = credentialControls.onCloseSearch,
+                onQueryChange = credentialControls.onSearchQueryChange,
+                extraActions = {
+                    CredentialNavbarSortButton(
+                        sortOption = credentialControls.sortOption,
+                        onSelectSort = credentialControls.onSortOptionChange,
+                    )
+                },
+            )
+        }
+        selectedTab == AppTab.SETTINGS && settingsControls.isSearchActive -> {
+            NavbarSearchTopAppBar(
+                query = settingsControls.searchQuery,
+                placeholder = "Search settings or permissions",
+                closeContentDescription = "Close settings search",
+                onClose = settingsControls.onCloseSearch,
+                onQueryChange = settingsControls.onSearchQueryChange,
+            )
+        }
+        else -> {
+            MainDefaultTopAppBar(
+                selectedTab = selectedTab,
+                workflows = workflows,
+                workflowControls = workflowControls,
+                chatControls = chatControls,
+                preconditionControls = preconditionControls,
+                credentialControls = credentialControls,
+                settingsControls = settingsControls,
+                unreadChatCount = unreadChatCount,
+                hasAnyChats = hasAnyChats,
+                onMarkAllChatsRead = onMarkAllChatsRead,
+                onRequestClearAllChats = onRequestClearAllChats,
+                preconditions = preconditions,
+                credentials = credentials,
+                isEngineEnabled = isEngineEnabled,
+                queuedCount = queuedCount,
+                onExportBackup = onExportBackup,
+                onImportBackup = onImportBackup,
+            )
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatSearchTopAppBar(
-    chatSearchQuery: String,
-    onCloseChatSearch: () -> Unit,
-    onChatSearchQueryChange: (String) -> Unit,
+private fun NavbarSearchTopAppBar(
+    query: String,
+    placeholder: String,
+    closeContentDescription: String,
+    onClose: () -> Unit,
+    onQueryChange: (String) -> Unit,
+    extraActions: @Composable RowScope.() -> Unit = {},
 ) {
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -788,9 +1120,9 @@ private fun ChatSearchTopAppBar(
     TopAppBar(
         title = {
             TextField(
-                value = chatSearchQuery,
-                onValueChange = onChatSearchQueryChange,
-                placeholder = { Text("Search chats or messages") },
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = { Text(placeholder) },
                 singleLine = true,
                 colors =
                     TextFieldDefaults.colors(
@@ -806,22 +1138,23 @@ private fun ChatSearchTopAppBar(
             )
         },
         navigationIcon = {
-            IconButton(onClick = onCloseChatSearch) {
+            IconButton(onClick = onClose) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Close chat search",
+                    contentDescription = closeContentDescription,
                 )
             }
         },
         actions = {
-            if (chatSearchQuery.isNotEmpty()) {
-                IconButton(onClick = { onChatSearchQueryChange("") }) {
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { onQueryChange("") }) {
                     Icon(
                         imageVector = Icons.Default.Clear,
                         contentDescription = "Clear search",
                     )
                 }
             }
+            extraActions()
         },
         colors =
             TopAppBarDefaults.topAppBarColors(
@@ -830,14 +1163,147 @@ private fun ChatSearchTopAppBar(
     )
 }
 
+@Composable
+private fun NavbarSortIconButton(
+    isCustomSort: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    IconButton(onClick = onClick) {
+        Box {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Sort,
+                contentDescription = contentDescription,
+                tint =
+                    if (isCustomSort) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+            )
+            if (isCustomSort) {
+                Box(
+                    modifier =
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 2.dp, y = (-2).dp)
+                            .size(7.dp)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkflowNavbarSortButton(
+    sortOption: WorkflowSortOption,
+    onSelectSort: (WorkflowSortOption) -> Unit,
+) {
+    var showSortMenu by remember { mutableStateOf(false) }
+    Box {
+        NavbarSortIconButton(
+            isCustomSort = sortOption != WorkflowSortOption.CREATED_DESC,
+            contentDescription = "Sort workflows",
+            onClick = { showSortMenu = true },
+        )
+        WorkflowSortDropdownMenu(
+            expanded = showSortMenu,
+            selectedOption = sortOption,
+            onSelect = { option ->
+                showSortMenu = false
+                onSelectSort(option)
+            },
+            onDismiss = { showSortMenu = false },
+        )
+    }
+}
+
+@Composable
+private fun ChatNavbarSortButton(
+    sortOption: ChatSortOption,
+    onSelectSort: (ChatSortOption) -> Unit,
+) {
+    var showSortMenu by remember { mutableStateOf(false) }
+    Box {
+        NavbarSortIconButton(
+            isCustomSort = sortOption != ChatSortOption.RECENT_DESC,
+            contentDescription = "Sort chats",
+            onClick = { showSortMenu = true },
+        )
+        ChatSortDropdownMenu(
+            expanded = showSortMenu,
+            selectedOption = sortOption,
+            onSelect = { option ->
+                showSortMenu = false
+                onSelectSort(option)
+            },
+            onDismiss = { showSortMenu = false },
+        )
+    }
+}
+
+@Composable
+private fun PreconditionNavbarSortButton(
+    sortOption: PreconditionSortOption,
+    onSelectSort: (PreconditionSortOption) -> Unit,
+) {
+    var showSortMenu by remember { mutableStateOf(false) }
+    Box {
+        NavbarSortIconButton(
+            isCustomSort = sortOption != PreconditionSortOption.UPDATED_DESC,
+            contentDescription = "Sort preconditions",
+            onClick = { showSortMenu = true },
+        )
+        PreconditionSortDropdownMenu(
+            expanded = showSortMenu,
+            selectedOption = sortOption,
+            onSelect = { option ->
+                showSortMenu = false
+                onSelectSort(option)
+            },
+            onDismiss = { showSortMenu = false },
+        )
+    }
+}
+
+@Composable
+private fun CredentialNavbarSortButton(
+    sortOption: CredentialSortOption,
+    onSelectSort: (CredentialSortOption) -> Unit,
+) {
+    var showSortMenu by remember { mutableStateOf(false) }
+    Box {
+        NavbarSortIconButton(
+            isCustomSort = sortOption != CredentialSortOption.NAME_ASC,
+            contentDescription = "Sort credentials",
+            onClick = { showSortMenu = true },
+        )
+        CredentialSortDropdownMenu(
+            expanded = showSortMenu,
+            selectedOption = sortOption,
+            onSelect = { option ->
+                showSortMenu = false
+                onSelectSort(option)
+            },
+            onDismiss = { showSortMenu = false },
+        )
+    }
+}
+
+@Suppress("LongParameterList")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MainDefaultTopAppBar(
     selectedTab: AppTab,
     workflows: List<Workflow>,
+    workflowControls: WorkflowControlsState,
+    chatControls: ChatControlsState,
+    preconditionControls: PreconditionControlsState,
+    credentialControls: CredentialControlsState,
+    settingsControls: SettingsControlsState,
     unreadChatCount: Int,
     hasAnyChats: Boolean,
-    onOpenChatSearch: () -> Unit,
     onMarkAllChatsRead: () -> Unit,
     onRequestClearAllChats: () -> Unit,
     preconditions: List<PreconditionEntity>,
@@ -864,38 +1330,62 @@ private fun MainDefaultTopAppBar(
             )
         },
         actions = {
-            val chipText =
-                when (selectedTab) {
-                    AppTab.WORKFLOWS -> "${workflows.size} Workflows"
-                    AppTab.PRECONDITIONS -> "${preconditions.size} Rules"
-                    AppTab.CREDENTIALS -> "$visibleCredentialCount Keys"
-                    else -> null
-                }
-            if (chipText != null) {
-                SuggestionChip(
-                    onClick = {},
-                    label = {
-                        Text(
-                            text = chipText,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
+            when (selectedTab) {
+                AppTab.WORKFLOWS -> {
+                    IconButton(onClick = workflowControls.onOpenSearch) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search workflows",
                         )
-                    },
-                    colors =
-                        SuggestionChipDefaults.suggestionChipColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            labelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ),
-                    modifier = Modifier.padding(end = 4.dp),
-                )
-            }
-
-            if (selectedTab == AppTab.CHATS) {
-                IconButton(onClick = onOpenChatSearch) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "Search chats",
+                    }
+                    WorkflowNavbarSortButton(
+                        sortOption = workflowControls.sortOption,
+                        onSelectSort = workflowControls.onSortOptionChange,
                     )
+                }
+                AppTab.CHATS -> {
+                    IconButton(onClick = chatControls.onOpenSearch) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search chats",
+                        )
+                    }
+                    ChatNavbarSortButton(
+                        sortOption = chatControls.sortOption,
+                        onSelectSort = chatControls.onSortOptionChange,
+                    )
+                }
+                AppTab.PRECONDITIONS -> {
+                    IconButton(onClick = preconditionControls.onOpenSearch) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search preconditions",
+                        )
+                    }
+                    PreconditionNavbarSortButton(
+                        sortOption = preconditionControls.sortOption,
+                        onSelectSort = preconditionControls.onSortOptionChange,
+                    )
+                }
+                AppTab.CREDENTIALS -> {
+                    IconButton(onClick = credentialControls.onOpenSearch) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search credentials",
+                        )
+                    }
+                    CredentialNavbarSortButton(
+                        sortOption = credentialControls.sortOption,
+                        onSelectSort = credentialControls.onSortOptionChange,
+                    )
+                }
+                AppTab.SETTINGS -> {
+                    IconButton(onClick = settingsControls.onOpenSearch) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search settings",
+                        )
+                    }
                 }
             }
 
@@ -947,24 +1437,31 @@ private fun MainTopBarTitle(
                 val manualCount = workflows.count { it.nodes.firstOrNull()?.type == NodeType.MANUAL_TRIGGER }
                 val queuedSuffix = if (queuedCount > 0) " • ⏳ $queuedCount Queued" else ""
                 Text(
-                    text = "$autoActiveCount Auto Active • $manualCount Manual$queuedSuffix",
+                    text = "${workflows.size} Total • $autoActiveCount Auto • $manualCount Manual$queuedSuffix",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             AppTab.PRECONDITIONS -> {
                 val activeCount = preconditions.count { it.isEnabled }
+                val engineSuffix = if (isEngineEnabled) "Engine on" else "Engine off"
                 Text(
-                    text = "$activeCount Active • ${if (isEngineEnabled) "Engine enabled" else "Engine disabled"}",
+                    text = "${preconditions.size} Total • $activeCount Active • $engineSuffix",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             AppTab.CREDENTIALS -> {
                 Text(
-                    text = "$visibleCredentialCount Credentials Stored",
+                    text = "$visibleCredentialCount Stored",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             else -> {}
@@ -1294,14 +1791,19 @@ internal fun ActiveExecutionBanner(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun MainTabContent(
     selectedTab: AppTab,
     viewModel: MainViewModel,
     workflows: List<Workflow>,
+    workflowControls: WorkflowControlsState,
+    chatControls: ChatControlsState,
+    preconditionControls: PreconditionControlsState,
+    credentialControls: CredentialControlsState,
+    settingsControls: SettingsControlsState,
     chatThreads: List<ChatThreadSummary>,
     connectedChatDevices: List<ConnectedChatDevice>,
-    chatSearchQuery: String,
     searchedChatMessages: List<ChatMessageEntity>,
     preconditions: List<PreconditionEntity>,
     credentials: List<Credential>,
@@ -1326,6 +1828,14 @@ private fun MainTabContent(
                 workflows = workflows,
                 queuedMessages = queuedMessages,
                 queuedWorkflowIds = queuedWorkflowIds,
+                searchQuery = if (workflowControls.isSearchActive) workflowControls.searchQuery else "",
+                statusFilter = workflowControls.statusFilter,
+                onStatusFilterChange = workflowControls.onStatusFilterChange,
+                triggerFilter = workflowControls.triggerFilter,
+                onTriggerFilterChange = workflowControls.onTriggerFilterChange,
+                sortOption = workflowControls.sortOption,
+                onSortOptionChange = workflowControls.onSortOptionChange,
+                onResetFilters = workflowControls.onResetFilters,
                 onToggleWorkflow = { id, enabled ->
                     viewModel.setWorkflowEnabled(id, enabled)
                 },
@@ -1352,8 +1862,13 @@ private fun MainTabContent(
             ChatsScreen(
                 threads = chatThreads,
                 connectedDevices = connectedChatDevices,
-                searchQuery = chatSearchQuery,
+                searchQuery = if (chatControls.isSearchActive) chatControls.searchQuery else "",
                 matchingMessages = searchedChatMessages,
+                threadFilter = chatControls.threadFilter,
+                onThreadFilterChange = chatControls.onThreadFilterChange,
+                sortOption = chatControls.sortOption,
+                onSortOptionChange = chatControls.onSortOptionChange,
+                onResetFilters = chatControls.onResetFilters,
                 hasNotificationPermission = hasNotificationPermission,
                 onRequestNotificationPermission = onRequestNotificationPermission,
                 onOpenChat = onOpenChat,
@@ -1367,6 +1882,12 @@ private fun MainTabContent(
                 credentials = credentials,
                 workflows = workflows,
                 isLockEnabled = isLockEnabled,
+                searchQuery = if (preconditionControls.isSearchActive) preconditionControls.searchQuery else "",
+                categoryFilter = preconditionControls.categoryFilter,
+                onCategoryFilterChange = preconditionControls.onCategoryFilterChange,
+                sortOption = preconditionControls.sortOption,
+                onSortOptionChange = preconditionControls.onSortOptionChange,
+                onResetFilters = preconditionControls.onResetFilters,
                 onSavePrecondition = { prec -> viewModel.savePrecondition(prec) },
                 onDeletePrecondition = { id -> viewModel.deletePrecondition(id) },
                 onTestPreconditionWithProgress = { entity, onProgress, onResult ->
@@ -1381,6 +1902,14 @@ private fun MainTabContent(
         AppTab.CREDENTIALS -> {
             CredentialsScreen(
                 viewModel = viewModel,
+                searchQuery = if (credentialControls.isSearchActive) credentialControls.searchQuery else "",
+                inUseOnly = credentialControls.inUseOnly,
+                onInUseOnlyChange = credentialControls.onInUseOnlyChange,
+                typeFilter = credentialControls.typeFilter,
+                onTypeFilterChange = credentialControls.onTypeFilterChange,
+                sortOption = credentialControls.sortOption,
+                onSortOptionChange = credentialControls.onSortOptionChange,
+                onResetFilters = credentialControls.onResetFilters,
             )
         }
         AppTab.SETTINGS -> {
@@ -1390,6 +1919,8 @@ private fun MainTabContent(
                 onRequestSmsPermission = onRequestSmsPermission,
                 hasNotificationPermission = hasNotificationPermission,
                 onRequestNotificationPermission = onRequestNotificationPermission,
+                searchQuery = if (settingsControls.isSearchActive) settingsControls.searchQuery else "",
+                onClearSearch = settingsControls.onCloseSearch,
             )
         }
     }

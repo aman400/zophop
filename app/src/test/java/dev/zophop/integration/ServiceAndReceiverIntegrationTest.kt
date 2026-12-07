@@ -207,7 +207,7 @@ class ServiceAndReceiverIntegrationTest {
             )
         assertFalse("SetupActivity must not be exported", setupActivity.exported)
 
-        val permInfo = pm.getPermissionInfo("dev.zophop.permission.PLUGIN_IPC", 0)
+        val permInfo = pm.getPermissionInfo("${context.packageName}.permission.PLUGIN_IPC", 0)
         org.junit.Assert.assertEquals(
             android.content.pm.PermissionInfo.PROTECTION_SIGNATURE,
             permInfo.protection,

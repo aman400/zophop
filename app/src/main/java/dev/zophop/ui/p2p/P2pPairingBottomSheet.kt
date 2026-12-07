@@ -87,6 +87,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.zophop.core.ui.components.NoSwipeBottomSheet
 import dev.zophop.p2p.ActivePairingSession
+import dev.zophop.p2p.P2pServerStatus
 import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.MainViewModel
@@ -116,6 +117,7 @@ fun P2pPairingBottomSheet(
     val clipboard = LocalClipboardManager.current
     val credentials by viewModel.credentials.collectAsState()
     val discoveredPeers by viewModel.discoveredMdnsPeers.collectAsState()
+    val serverStatus by viewModel.p2pServerStatus.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(initialTab.coerceIn(TAB_MY_QR, TAB_NEARBY)) }
     var pairingSession by remember { mutableStateOf<ActivePairingSession?>(null) }
@@ -131,11 +133,12 @@ fun P2pPairingBottomSheet(
     var isWorking by remember { mutableStateOf(false) }
 
     val latestCustomVpnEndpoint by rememberUpdatedState(customVpnEndpoint)
+    val latestPairingToken by rememberUpdatedState(pairingSession?.payload?.pairingToken)
 
     DisposableEffect(Unit) {
         onDispose {
             viewModel.stopP2pMdnsDiscovery()
-            viewModel.closeP2pPairingSession()
+            viewModel.closeP2pPairingSession(latestPairingToken)
         }
     }
 
@@ -146,7 +149,7 @@ fun P2pPairingBottomSheet(
             pairingSession = viewModel.createP2pPairingSession(latestCustomVpnEndpoint)
         }
         if (selectedTab == TAB_NEARBY) {
-            viewModel.startP2pMdnsDiscovery()
+            viewModel.startP2pMdnsDiscovery(forceRestart = true)
         } else {
             viewModel.stopP2pMdnsDiscovery()
         }
@@ -262,6 +265,7 @@ fun P2pPairingBottomSheet(
                     TAB_MY_QR ->
                         MyQrPairingTab(
                             session = pairingSession,
+                            serverStatus = serverStatus,
                             customVpnEndpoint = customVpnEndpoint,
                             onCustomVpnEndpointChange = { customVpnEndpoint = it },
                         )
@@ -344,7 +348,7 @@ fun P2pPairingBottomSheet(
                     }
                 },
                 onSubmitQr = { submitQrUri(manualUri, customAlias, allowOfflineSave) },
-                onRescanMdns = { viewModel.startP2pMdnsDiscovery() },
+                onRescanMdns = { viewModel.startP2pMdnsDiscovery(forceRestart = true) },
                 onCancelPin = { selectedPeerForPin = null },
                 onConfirmPin = {
                     selectedPeerForPin?.let { peer ->
@@ -594,6 +598,7 @@ internal fun AutoRenewPairingSessionEffect(
 @Composable
 private fun MyQrPairingTab(
     session: ActivePairingSession?,
+    serverStatus: P2pServerStatus,
     customVpnEndpoint: String,
     onCustomVpnEndpointChange: (String) -> Unit,
 ) {
@@ -648,6 +653,20 @@ private fun MyQrPairingTab(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (!serverStatus.isRunning && serverStatus.lastError.isNotBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "P2P listener inactive (${serverStatus.lastError}). Another app/build may hold port ${serverStatus.port}.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(10.dp),
+                )
+            }
+        }
         if (qrBitmap != null) {
             PairingQrPreviewCard(
                 qrBitmap = qrBitmap,

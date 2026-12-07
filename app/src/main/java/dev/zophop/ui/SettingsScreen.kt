@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
@@ -59,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -79,6 +81,7 @@ import dev.zophop.ui.p2p.P2pPairingBottomSheet
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+@Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
 @Composable
 fun SettingsScreen(
     viewModel: MainViewModel,
@@ -86,6 +89,8 @@ fun SettingsScreen(
     onRequestSmsPermission: () -> Unit,
     hasNotificationPermission: Boolean,
     onRequestNotificationPermission: () -> Unit,
+    searchQuery: String = "",
+    onClearSearch: (() -> Unit)? = null,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val discoveredPlugins by viewModel.discoveredPlugins.collectAsState()
@@ -144,6 +149,92 @@ fun SettingsScreen(
         )
     }
 
+    val trimmedQuery = searchQuery.trim()
+    val pluginKeywords =
+        remember(discoveredPlugins) {
+            discoveredPlugins.joinToString(" ") {
+                "${it.manifest.displayName} ${it.manifest.description} ${it.packageName}"
+            }
+        }
+    val showGlobalSwitch =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "Global Automations Switch",
+            "Global Workflows Engine Enabled master toggle pause resume quick settings tile",
+        )
+    val showExecutionAlerts =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "Workflow Execution Alerts",
+            "Show Live Execution Notifications background alerts notification",
+        )
+    val showTheme =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "Appearance & Theme",
+            "dark light system palette theme color emerald ocean violet sunset rose slate",
+        )
+    val showSmartChatActions =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "Smart Chat Actions",
+            "On-Device Contextual Chips copy otp maps calendar contact chats",
+        )
+    val showVaultLock =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "Vault Security & Lock",
+            "Lock Credentials with Device Lock biometrics fingerprint pin pattern password vault",
+        )
+    val showConcurrency =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "Concurrency & Execution Queue",
+            "Max Parallel Executions Max Queue Size Queue Expiry Timeout retry delay",
+        )
+    val showP2pListener =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "P2P Device Listener",
+            "peer mTLS port network mode endpoint pairing rotate tls key certificate chat vpn healthcheck precondition retry",
+        )
+    val showPermissions =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "App Permissions",
+            "Receive SMS Send SMS Location GPS Phone State SIM Bluetooth Devices Show Notifications Read App Notifications Battery Keep App Running Optimization $pluginKeywords",
+        )
+    val showBackup =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "Backup & Data Management",
+            "Export Import Restore JSON PIN password portable backup",
+        )
+    val showInstalledPlugins =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "Installed Node Plugins",
+            "Node Plugin Ecosystem external modules $pluginKeywords",
+        )
+    val showAbout =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "About ZopHop",
+            "v${BuildConfig.VERSION_NAME} official website docs documentation",
+        )
+    val hasAnySettingsMatch =
+        showGlobalSwitch ||
+            showExecutionAlerts ||
+            showTheme ||
+            showSmartChatActions ||
+            showVaultLock ||
+            showConcurrency ||
+            showP2pListener ||
+            showPermissions ||
+            showBackup ||
+            showInstalledPlugins ||
+            showAbout
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier =
@@ -154,165 +245,196 @@ fun SettingsScreen(
         ) {
             item { Spacer(modifier = Modifier.height(12.dp)) }
 
-            item {
-                GlobalWorkflowsSwitchCard(
-                    checked = uiState.globalWorkflowsEnabled,
-                    onCheckedChange = { viewModel.toggleGlobalWorkflowsEnabled(it) },
-                )
+            if (!hasAnySettingsMatch && trimmedQuery.isNotEmpty()) {
+                item(key = "settings_search_empty") {
+                    SettingsSearchEmptyCard(
+                        query = trimmedQuery,
+                        onClearSearch = onClearSearch,
+                    )
+                }
             }
 
-            item {
-                val activity = LocalActivity.current
-                WorkflowExecutionAlertsCard(
-                    checked = uiState.showWorkflowNotifications,
-                    hasNotificationPermission = hasNotificationPermission,
-                    onCheckedChange = { enable ->
-                        pendingEnableWorkflowNotifications = false
-                        viewModel.toggleShowWorkflowNotifications(enable)
-                    },
-                    onRequestEnableWithoutPermission = {
-                        pendingEnableWorkflowNotifications = true
-                        if (shouldShowNotificationPermissionRationale(context, activity, uiPrefs)) {
-                            showNotificationPermissionRationaleDialog = true
-                        } else {
-                            uiPrefs.edit { putBoolean(KEY_NOTIF_PERMISSION_REQUESTED, true) }
-                            onRequestNotificationPermission()
-                        }
-                    },
-                )
+            if (showGlobalSwitch) {
+                item(key = "settings_global_switch") {
+                    GlobalWorkflowsSwitchCard(
+                        checked = uiState.globalWorkflowsEnabled,
+                        onCheckedChange = { viewModel.toggleGlobalWorkflowsEnabled(it) },
+                    )
+                }
             }
 
-            item {
-                SettingsThemeSection(
-                    selectedMode = AppThemeMode.fromId(uiState.themeMode),
-                    onSelectMode = { mode -> viewModel.updateThemeMode(mode.id) },
-                    selectedPalette = AppThemePalette.fromId(uiState.themePalette),
-                    onSelectPalette = { palette -> viewModel.updateThemePalette(palette.id) },
-                )
+            if (showExecutionAlerts) {
+                item(key = "settings_execution_alerts") {
+                    val activity = LocalActivity.current
+                    WorkflowExecutionAlertsCard(
+                        checked = uiState.showWorkflowNotifications,
+                        hasNotificationPermission = hasNotificationPermission,
+                        onCheckedChange = { enable ->
+                            pendingEnableWorkflowNotifications = false
+                            viewModel.toggleShowWorkflowNotifications(enable)
+                        },
+                        onRequestEnableWithoutPermission = {
+                            pendingEnableWorkflowNotifications = true
+                            if (shouldShowNotificationPermissionRationale(context, activity, uiPrefs)) {
+                                showNotificationPermissionRationaleDialog = true
+                            } else {
+                                uiPrefs.edit { putBoolean(KEY_NOTIF_PERMISSION_REQUESTED, true) }
+                                onRequestNotificationPermission()
+                            }
+                        },
+                    )
+                }
             }
 
-            item {
-                SmartChatActionsCard(
-                    checked = uiState.enableSmartChatActions,
-                    onCheckedChange = { viewModel.toggleSmartChatActions(it) },
-                )
+            if (showTheme) {
+                item(key = "settings_theme") {
+                    SettingsThemeSection(
+                        selectedMode = AppThemeMode.fromId(uiState.themeMode),
+                        onSelectMode = { mode -> viewModel.updateThemeMode(mode.id) },
+                        selectedPalette = AppThemePalette.fromId(uiState.themePalette),
+                        onSelectPalette = { palette -> viewModel.updateThemePalette(palette.id) },
+                    )
+                }
             }
 
-            item {
-                VaultSecurityLockCard(
-                    checked = uiState.lockCredentialsWithBiometric,
-                    onCheckedChange = { authenticateSecurityToggle(it) },
-                )
+            if (showSmartChatActions) {
+                item(key = "settings_smart_chat") {
+                    SmartChatActionsCard(
+                        checked = uiState.enableSmartChatActions,
+                        onCheckedChange = { viewModel.toggleSmartChatActions(it) },
+                    )
+                }
             }
 
-            item {
-                ConcurrencyAndQueueCard(
-                    maxParallel = uiState.maxParallelExecutions,
-                    onMaxParallelChange = { viewModel.updateMaxParallelExecutions(it) },
-                    maxQueue = uiState.maxExecutionQueueSize,
-                    onMaxQueueChange = { viewModel.updateMaxExecutionQueueSize(it) },
-                    queueTimeoutMinutes = uiState.expiryMinutes.toIntOrNull() ?: 10,
-                    onQueueTimeoutMinutesChange = { viewModel.updateExpiryMinutes(it.toString()) },
-                )
+            if (showVaultLock) {
+                item(key = "settings_vault_lock") {
+                    VaultSecurityLockCard(
+                        checked = uiState.lockCredentialsWithBiometric,
+                        onCheckedChange = { authenticateSecurityToggle(it) },
+                    )
+                }
             }
 
-            item {
-                P2pListenerSettingsCard(
-                    p2pEnabled = uiState.p2pServerEnabled,
-                    listenPort = uiState.p2pListenPort,
-                    networkMode = uiState.p2pNetworkMode,
-                    serverStatus = p2pServerStatus,
-                    onToggleEnabled = { viewModel.toggleP2pServerEnabled(it) },
-                    onApplyPort = { viewModel.updateP2pListenPort(it) },
-                    onSelectNetworkMode = { viewModel.updateP2pNetworkMode(it) },
-                    onRefreshEndpoints = { viewModel.refreshLocalP2pEndpoints() },
-                    onOpenPairing = { showP2pPairingSheet = true },
-                    onRotateDeviceCert = {
-                        coroutineScope.launch {
-                            val (rotated, notified) = viewModel.rotateLocalP2pIdentity()
-                            Toast.makeText(
-                                context,
-                                "Rotated TLS key (v${rotated.keyVersion}). Notified $notified peer(s).",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    },
-                    p2pChatRequireVpn = uiState.p2pChatRequireVpn,
-                    p2pChatRequireHealthCheck = uiState.p2pChatRequireHealthCheck,
-                    p2pChatPreconditionIds = uiState.p2pChatPreconditionIds,
-                    p2pChatMaxAutoRetries = uiState.p2pChatMaxAutoRetries,
-                    p2pChatRetryIntervalSeconds = uiState.p2pChatRetryIntervalSeconds,
-                    p2pChatQueueTimeoutMinutes = uiState.p2pChatQueueTimeoutMinutes,
-                    availablePreconditions = preconditions,
-                    onToggleChatRequireVpn = { viewModel.updateP2pChatRequireVpn(it) },
-                    onToggleChatRequireHealthCheck = { viewModel.updateP2pChatRequireHealthCheck(it) },
-                    onUpdateChatPreconditionIds = { viewModel.updateP2pChatPreconditionIds(it) },
-                    onUpdateChatRetryConfig = { retries, interval, timeout ->
-                        viewModel.updateP2pChatRetryConfig(retries, interval, timeout)
-                        Toast.makeText(context, "Updated P2P chat retry policy", Toast.LENGTH_SHORT).show()
-                    },
-                )
+            if (showConcurrency) {
+                item(key = "settings_concurrency") {
+                    ConcurrencyAndQueueCard(
+                        maxParallel = uiState.maxParallelExecutions,
+                        onMaxParallelChange = { viewModel.updateMaxParallelExecutions(it) },
+                        maxQueue = uiState.maxExecutionQueueSize,
+                        onMaxQueueChange = { viewModel.updateMaxExecutionQueueSize(it) },
+                        queueTimeoutMinutes = uiState.expiryMinutes.toIntOrNull() ?: 10,
+                        onQueueTimeoutMinutesChange = { viewModel.updateExpiryMinutes(it.toString()) },
+                    )
+                }
+            }
+
+            if (showP2pListener) {
+                item(key = "settings_p2p_listener") {
+                    P2pListenerSettingsCard(
+                        p2pEnabled = uiState.p2pServerEnabled,
+                        listenPort = uiState.p2pListenPort,
+                        networkMode = uiState.p2pNetworkMode,
+                        serverStatus = p2pServerStatus,
+                        onToggleEnabled = { viewModel.toggleP2pServerEnabled(it) },
+                        onApplyPort = { viewModel.updateP2pListenPort(it) },
+                        onSelectNetworkMode = { viewModel.updateP2pNetworkMode(it) },
+                        onRefreshEndpoints = { viewModel.refreshLocalP2pEndpoints() },
+                        onOpenPairing = { showP2pPairingSheet = true },
+                        onRotateDeviceCert = {
+                            coroutineScope.launch {
+                                val (rotated, notified) = viewModel.rotateLocalP2pIdentity()
+                                Toast.makeText(
+                                    context,
+                                    "Rotated TLS key (v${rotated.keyVersion}). Notified $notified peer(s).",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                        p2pChatRequireVpn = uiState.p2pChatRequireVpn,
+                        p2pChatRequireHealthCheck = uiState.p2pChatRequireHealthCheck,
+                        p2pChatPreconditionIds = uiState.p2pChatPreconditionIds,
+                        p2pChatMaxAutoRetries = uiState.p2pChatMaxAutoRetries,
+                        p2pChatRetryIntervalSeconds = uiState.p2pChatRetryIntervalSeconds,
+                        p2pChatQueueTimeoutMinutes = uiState.p2pChatQueueTimeoutMinutes,
+                        availablePreconditions = preconditions,
+                        onToggleChatRequireVpn = { viewModel.updateP2pChatRequireVpn(it) },
+                        onToggleChatRequireHealthCheck = { viewModel.updateP2pChatRequireHealthCheck(it) },
+                        onUpdateChatPreconditionIds = { viewModel.updateP2pChatPreconditionIds(it) },
+                        onUpdateChatRetryConfig = { retries, interval, timeout ->
+                            viewModel.updateP2pChatRetryConfig(retries, interval, timeout)
+                            Toast.makeText(context, "Updated P2P chat retry policy", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                }
             }
 
             // System Permissions & Optimization Section
-            item {
-                SettingsPermissionsSection(
-                    hasSmsPermission = hasSmsPermission,
-                    onRequestSmsPermission = onRequestSmsPermission,
-                    hasSendSmsPermission = permissionsState.hasSendSmsPermission,
-                    onRequestSendSmsPermission = permissionsState.onRequestSendSmsPermission,
-                    hasLocationPermission = permissionsState.hasLocationPermission,
-                    onRequestLocationPermission = permissionsState.onRequestLocationPermission,
-                    hasPhoneStatePermission = permissionsState.hasPhoneStatePermission,
-                    onRequestPhoneStatePermission = permissionsState.onRequestPhoneStatePermission,
-                    hasBluetoothPermission = permissionsState.hasBluetoothPermission,
-                    onRequestBluetoothPermission = permissionsState.onRequestBluetoothPermission,
-                    hasNotificationPermission = hasNotificationPermission,
-                    onRequestNotificationPermission = onRequestNotificationPermission,
-                    hasNotificationListenerPermission = uiState.hasNotificationListenerPermission,
-                    onRequestNotificationListenerPermission = {
-                        try {
-                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                        } catch (_: Exception) {
-                        }
-                    },
-                    isBatteryOptimized = uiState.isBatteryOptimized,
-                    onRequestIgnoreBatteryOptimizations = {
-                        try {
-                            val intent =
-                                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                    data = "package:${context.packageName}".toUri()
-                                }
-                            context.startActivity(intent)
-                        } catch (_: Exception) {
-                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                        }
-                    },
-                    discoveredPlugins = discoveredPlugins,
-                )
+            if (showPermissions) {
+                item(key = "settings_permissions") {
+                    SettingsPermissionsSection(
+                        hasSmsPermission = hasSmsPermission,
+                        onRequestSmsPermission = onRequestSmsPermission,
+                        hasSendSmsPermission = permissionsState.hasSendSmsPermission,
+                        onRequestSendSmsPermission = permissionsState.onRequestSendSmsPermission,
+                        hasLocationPermission = permissionsState.hasLocationPermission,
+                        onRequestLocationPermission = permissionsState.onRequestLocationPermission,
+                        hasPhoneStatePermission = permissionsState.hasPhoneStatePermission,
+                        onRequestPhoneStatePermission = permissionsState.onRequestPhoneStatePermission,
+                        hasBluetoothPermission = permissionsState.hasBluetoothPermission,
+                        onRequestBluetoothPermission = permissionsState.onRequestBluetoothPermission,
+                        hasNotificationPermission = hasNotificationPermission,
+                        onRequestNotificationPermission = onRequestNotificationPermission,
+                        hasNotificationListenerPermission = uiState.hasNotificationListenerPermission,
+                        onRequestNotificationListenerPermission = {
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                            } catch (_: Exception) {
+                            }
+                        },
+                        isBatteryOptimized = uiState.isBatteryOptimized,
+                        onRequestIgnoreBatteryOptimizations = {
+                            try {
+                                val intent =
+                                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                        data = "package:${context.packageName}".toUri()
+                                    }
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            }
+                        },
+                        discoveredPlugins = discoveredPlugins,
+                    )
+                }
             }
 
-            item {
-                BackupAndRestoreCard(
-                    onExport = { showExportBackupDialog = true },
-                    onImport = { showImportBackupDialog = true },
-                )
+            if (showBackup) {
+                item(key = "settings_backup") {
+                    BackupAndRestoreCard(
+                        onExport = { showExportBackupDialog = true },
+                        onImport = { showImportBackupDialog = true },
+                    )
+                }
             }
 
-            item {
-                InstalledNodePluginsCard(discoveredPlugins = discoveredPlugins)
+            if (showInstalledPlugins) {
+                item(key = "settings_plugins") {
+                    InstalledNodePluginsCard(discoveredPlugins = discoveredPlugins)
+                }
             }
 
-            item {
-                AboutAppCard(
-                    onVisitWebsite = {
-                        try {
-                            val intent = Intent(Intent.ACTION_VIEW, "https://aman400.github.io/zophop".toUri())
-                            context.startActivity(intent)
-                        } catch (_: Exception) {
-                        }
-                    },
-                )
+            if (showAbout) {
+                item(key = "settings_about") {
+                    AboutAppCard(
+                        onVisitWebsite = {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, "https://aman400.github.io/zophop".toUri())
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                            }
+                        },
+                    )
+                }
             }
 
             item { Spacer(modifier = Modifier.height(32.dp)) }
@@ -1147,5 +1269,65 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
             },
             refresh = ::refreshLocalPermissions,
         )
+    }
+}
+
+internal fun matchesSettingsQuery(
+    query: String,
+    title: String,
+    keywords: String,
+): Boolean {
+    if (query.isBlank()) return true
+    val tokens = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val haystack = "$title $keywords"
+    return tokens.all { token -> haystack.contains(token, ignoreCase = true) }
+}
+
+@Composable
+private fun SettingsSearchEmptyCard(
+    query: String,
+    onClearSearch: (() -> Unit)?,
+) {
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors =
+            CardDefaults.outlinedCardColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+            ),
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.SearchOff,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.size(36.dp),
+            )
+            Text(
+                text = "No matching settings",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = "No settings or permissions match \"$query\".",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            if (onClearSearch != null) {
+                OutlinedButton(onClick = onClearSearch) {
+                    Text("Clear Search")
+                }
+            }
+        }
     }
 }
