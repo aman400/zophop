@@ -8,10 +8,10 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface WorkflowDao {
-    @Query("SELECT * FROM workflows ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM workflows ORDER BY createdAt DESC, id ASC")
     fun getAllWorkflowsFlow(): Flow<List<WorkflowEntity>>
 
-    @Query("SELECT * FROM workflows WHERE isEnabled = 1 ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM workflows WHERE isEnabled = 1 ORDER BY createdAt DESC, id ASC")
     suspend fun getActiveWorkflows(): List<WorkflowEntity>
 
     @Query("SELECT * FROM workflows WHERE id = :id")

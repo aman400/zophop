@@ -541,4 +541,59 @@ class ChatNotificationActionReceiverTest {
             assertTrue(refreshed.bubbleMetadata?.isNotificationSuppressed == true)
             assertTrue((refreshed.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0)
         }
+
+    @Test
+    fun bubbleMetadata_usesMutablePendingIntentOnApi31Plus_andFallbackClearsBubbleOnReject() {
+        Shadows.shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val msg =
+            ChatMessageEntity(
+                id = "bubble_mutable_1",
+                chatId = "pixel 9",
+                chatTitle = "Pixel 9",
+                sender = "Pixel 9",
+                body = "Testing mutable bubble PendingIntent",
+                isRead = false,
+                timestamp = 70_000L,
+                targetPeerId = "peer-p9",
+            )
+        ChatNotificationHelper.postChatNotification(
+            context = context,
+            mode = ChatNotifyMode.HIGH,
+            chatId = "pixel 9",
+            displayTitle = "Pixel 9",
+            latestMessage = msg,
+            unreadMessages = listOf(msg),
+        )
+        val notifId = ChatNotificationHelper.notificationIdForChat("pixel 9")
+        val posted = Shadows.shadowOf(notificationManager).getNotification(notifId)
+        val bubbleIntent = posted?.bubbleMetadata?.intent
+        assertTrue("Bubble PendingIntent should exist", bubbleIntent != null)
+        val shadowBubblePi = Shadows.shadowOf(bubbleIntent)
+        assertTrue(
+            "PendingIntents attached to bubbles must be mutable on API 31+",
+            (shadowBubblePi.flags and PendingIntent.FLAG_MUTABLE) != 0 &&
+                (shadowBubblePi.flags and PendingIntent.FLAG_IMMUTABLE) == 0,
+        )
+
+        val builder =
+            NotificationCompat
+                .Builder(context, ChatNotificationHelper.CHANNEL_ID_HIGH)
+                .setSmallIcon(dev.zophop.core.engine.R.drawable.ic_notification)
+                .setContentTitle("Pixel 9")
+                .setContentText("Fallback")
+                .setBubbleMetadata(NotificationCompat.BubbleMetadata.fromPlatform(posted.bubbleMetadata))
+        var attempts = 0
+        var deliveredWithoutBubble = false
+        ChatNotificationHelper.notifyWithBubbleFallback(
+            notificationId = notifId,
+            builder = builder,
+            hasBubble = true,
+        ) { _, built ->
+            attempts++
+            require(built.bubbleMetadata == null) { "Bubble rejected in test" }
+            deliveredWithoutBubble = true
+        }
+        assertEquals(2, attempts)
+        assertTrue(deliveredWithoutBubble)
+    }
 }

@@ -10,6 +10,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.zophop.data.PreconditionEntity
+import dev.zophop.domain.model.PreconditionFailurePolicy
+import dev.zophop.domain.model.PreconditionType
 import dev.zophop.plugin.p2p.P2pConstants
 import dev.zophop.plugin.p2p.P2pHealthResponse
 import dev.zophop.plugin.p2p.P2pPairingPayload
@@ -23,6 +26,7 @@ import dev.zophop.ui.p2p.ExpandedQrCodeDialog
 import dev.zophop.ui.p2p.P2pListenerSettingsCard
 import dev.zophop.ui.p2p.P2pMeshDevicesCard
 import dev.zophop.ui.p2p.P2pMeshDevicesSummary
+import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyBottomSheet
 import dev.zophop.ui.p2p.P2pPingTerminalDialog
 import dev.zophop.ui.p2p.PairingBottomBarState
 import dev.zophop.ui.p2p.PairingQrPreviewCard
@@ -32,6 +36,7 @@ import okhttp3.OkHttpClient
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -420,5 +425,88 @@ class P2pUiAndBitmapTest {
 
         composeTestRule.onNodeWithContentDescription("Close expanded QR").performClick()
         composeTestRule.onNodeWithTag("expanded_qr_dialog").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun testP2pPeerDeliveryPolicyBottomSheetCustomizesResetsAndSavesRules() {
+        val peer =
+            P2pPeerConfig(
+                credentialId = "cred-1",
+                name = "Work Pixel",
+                peerId = "peer-work-1",
+                deviceName = "Pixel 9 Pro",
+            )
+        val preconditions =
+            listOf(
+                PreconditionEntity(
+                    id = "prec-vpn",
+                    name = "Tailscale Tunnel",
+                    type = PreconditionType.VPN_CHECK.name,
+                    onFailureAction = PreconditionFailurePolicy.QUEUE,
+                ),
+            )
+        var savedVpn: Boolean? = null
+        var savedHealth: Boolean? = null
+        var savedPreconditions: List<String> = emptyList()
+        var savedRetries: Int? = null
+        var saveCount = 0
+
+        composeTestRule.setContent {
+            P2pPeerDeliveryPolicyBottomSheet(
+                peer = peer,
+                globalRequireVpn = false,
+                globalRequireHealthCheck = true,
+                globalPreconditionIds = emptyList(),
+                globalMaxAutoRetries = 5,
+                availablePreconditions = preconditions,
+                onDismiss = {},
+                onSave = { vpn, health, precIds, retries ->
+                    savedVpn = vpn
+                    savedHealth = health
+                    savedPreconditions = precIds
+                    savedRetries = retries
+                    saveCount++
+                },
+            )
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Queue & Precondition Rules").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Work Pixel").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Network Path").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Reachability Check").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Auto-Retry Attempts").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Reset").assertDoesNotExist()
+
+        listOf("VPN Only", "Send Directly", "3x", "Tailscale Tunnel").forEach { label ->
+            val node = composeTestRule.onNodeWithText(label)
+            runCatching { node.performScrollTo() }
+            node.assertIsDisplayed()
+            node.performClick()
+            composeTestRule.waitForIdle()
+        }
+
+        composeTestRule.onNodeWithText("Reset").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1 custom").let { node ->
+            runCatching { node.performScrollTo() }
+            node.assertIsDisplayed()
+        }
+
+        composeTestRule.onNodeWithText("Save Rules").performClick()
+        assertEquals(1, saveCount)
+        assertEquals(true, savedVpn)
+        assertEquals(false, savedHealth)
+        assertEquals(listOf("prec-vpn"), savedPreconditions)
+        assertEquals(3, savedRetries)
+
+        composeTestRule.onNodeWithText("Reset").performClick()
+        composeTestRule.onNodeWithText("Reset").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Save Rules").performClick()
+        assertEquals(2, saveCount)
+        assertNull(savedVpn)
+        assertNull(savedHealth)
+        assertEquals(emptyList<String>(), savedPreconditions)
+        assertNull(savedRetries)
     }
 }

@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -844,5 +845,54 @@ class P2pChatQueueAndPullIntegrationTest {
             val aOnB = P2pIdentityStore.findPeerByPeerId(credRepoB, idA.peerId)
             assertEquals("https://100.64.10.1:8443", aOnB?.primaryEndpoint)
             assertEquals("https://192.168.1.50:8443", aOnB?.fallbackEndpoint)
+        }
+
+    @Test
+    fun testPairingSessionCloseRespectsExpectedTokenAndExpiryIsConsistent() =
+        runBlocking {
+            val credRepo = RoomCredentialRepository(dbA.credentialDao())
+            val wfRepo = RoomWorkflowRepository(dbA.workflowDao(), dbA.preconditionDao())
+            val settingsRepo = FakeSettingsRepository(AppSettings(globalWorkflowsEnabled = false, p2pServerEnabled = false))
+            var now = 1_700_000_000_000L
+            val manager =
+                P2pServiceManager(
+                    context = application,
+                    settingsRepository = settingsRepo,
+                    credentialRepository = credRepo,
+                    workflowRepository = wfRepo,
+                    workflowEngine = WorkflowEngine(PreconditionEvaluator(application), credRepo),
+                    chatRepository = null,
+                ).apply {
+                    currentTimeMsProvider = { now }
+                }
+
+            try {
+                val session1 = manager.createPairingSession(ttlMs = 60_000L)
+                val session2 = manager.createPairingSession(ttlMs = 60_000L)
+
+                // Closing an older sheet with session1's token must NOT clear session2
+                manager.closePairingSession(expectedToken = session1.payload.pairingToken)
+                assertTrue(manager.validatePairingToken(session2.payload.pairingToken).isValid)
+
+                // Advancing past expiry reports expired consistently even across multiple endpoint retries
+                now += 61_000L
+                val firstCheck = manager.validatePairingToken(session2.payload.pairingToken)
+                assertFalse(firstCheck.isValid)
+                assertEquals("Pairing session expired", firstCheck.errorReason)
+
+                val secondCheck = manager.validatePairingToken(session2.payload.pairingToken)
+                assertFalse(secondCheck.isValid)
+                assertEquals("Pairing session expired", secondCheck.errorReason)
+
+                // Closing with matching token clears when a fresh session is active
+                val session3 = manager.createPairingSession(ttlMs = 60_000L)
+                assertTrue(manager.validatePairingToken(session3.payload.pairingToken).isValid)
+                manager.closePairingSession(expectedToken = session3.payload.pairingToken)
+                val afterClose = manager.validatePairingToken(session3.payload.pairingToken)
+                assertFalse(afterClose.isValid)
+                assertEquals("No active pairing session", afterClose.errorReason)
+            } finally {
+                manager.stopServer()
+            }
         }
 }

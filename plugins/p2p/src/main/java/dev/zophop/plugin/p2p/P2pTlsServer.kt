@@ -348,9 +348,11 @@ class P2pTlsServer(
         val headerSig = call.request.headers[P2pConstants.HEADER_SIGNATURE].orEmpty()
         val verified = verifyPairRequest(req, headerSig)
         if (verified.errorStatus != null || req == null) {
+            val reason = verified.errorReason.ifBlank { "Invalid pairing request payload" }
+            Log.w(TAG, "Rejected P2P pair request from ${req?.senderPeerId ?: "unknown"}: $reason")
             call.respondJsonError(
                 verified.errorStatus ?: HttpStatusCode.BadRequest,
-                verified.errorReason.ifBlank { "Invalid pairing request payload" },
+                reason,
             )
             return
         }
