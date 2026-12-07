@@ -160,7 +160,7 @@ class P2pExecutorsTest {
                 ),
             )
 
-            val executor = P2pActionExecutor(senderRepo)
+            val executor = P2pActionExecutor(senderRepo, p2pClient = P2pClient(allowLoopbackEndpoints = true))
             val node =
                 WorkflowNode(
                     id = "act-1",

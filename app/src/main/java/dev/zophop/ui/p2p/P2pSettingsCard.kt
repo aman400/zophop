@@ -16,9 +16,11 @@ import androidx.compose.material.icons.filled.DeviceHub
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,9 +41,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.zophop.data.PreconditionEntity
 import dev.zophop.p2p.P2pServerStatus
 import dev.zophop.plugin.p2p.P2pConstants
 
+@Suppress("LongParameterList")
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun P2pListenerSettingsCard(
@@ -55,10 +59,25 @@ fun P2pListenerSettingsCard(
     onRefreshEndpoints: () -> Unit,
     onOpenPairing: () -> Unit,
     onRotateDeviceCert: () -> Unit,
+    p2pChatRequireVpn: Boolean = false,
+    p2pChatRequireHealthCheck: Boolean = false,
+    p2pChatPreconditionIds: List<String> = emptyList(),
+    p2pChatMaxAutoRetries: Int = 5,
+    p2pChatRetryIntervalSeconds: Int = 15,
+    p2pChatQueueTimeoutMinutes: Int = 60,
+    availablePreconditions: List<PreconditionEntity> = emptyList(),
+    onToggleChatRequireVpn: (Boolean) -> Unit = {},
+    onToggleChatRequireHealthCheck: (Boolean) -> Unit = {},
+    onUpdateChatPreconditionIds: (List<String>) -> Unit = {},
+    onUpdateChatRetryConfig: (maxRetries: Int, intervalSec: Int, timeoutMin: Int) -> Unit = { _, _, _ -> },
 ) {
     var portInput by remember(listenPort) { mutableStateOf(listenPort.toString()) }
     val parsedPort = portInput.toIntOrNull()
     val isPortValid = parsedPort != null && parsedPort in P2pConstants.MIN_PORT..P2pConstants.MAX_PORT
+
+    var maxRetriesInput by remember(p2pChatMaxAutoRetries) { mutableStateOf(p2pChatMaxAutoRetries.toString()) }
+    var intervalInput by remember(p2pChatRetryIntervalSeconds) { mutableStateOf(p2pChatRetryIntervalSeconds.toString()) }
+    var timeoutInput by remember(p2pChatQueueTimeoutMinutes) { mutableStateOf(p2pChatQueueTimeoutMinutes.toString()) }
 
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
@@ -221,6 +240,168 @@ fun P2pListenerSettingsCard(
                     Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Rotate Key")
+                }
+            }
+
+            HorizontalDivider()
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Schedule,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column {
+                    Text(
+                        text = "Chat Queue, Preconditions & Auto-Retry",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Queue offline P2P messages and flush on VPN/network connect + exponential backoff",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Require VPN for P2P Chat",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "Queue messages when VPN tunnel is down and route only via VPN endpoints",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = p2pChatRequireVpn,
+                    onCheckedChange = onToggleChatRequireVpn,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Peer Healthcheck Before Flush",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "Probe /p2p/v1/health once per peer batch (and pull queued peer messages)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = p2pChatRequireHealthCheck,
+                    onCheckedChange = onToggleChatRequireHealthCheck,
+                )
+            }
+
+            if (availablePreconditions.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Attached Vault Preconditions (Global Default)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        availablePreconditions.forEach { prec ->
+                            val selected = prec.id in p2pChatPreconditionIds
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    val next =
+                                        if (selected) {
+                                            p2pChatPreconditionIds - prec.id
+                                        } else {
+                                            p2pChatPreconditionIds + prec.id
+                                        }
+                                    onUpdateChatPreconditionIds(next)
+                                },
+                                label = { Text(prec.name.ifBlank { prec.type }) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = maxRetriesInput,
+                    onValueChange = { maxRetriesInput = it.filter(Char::isDigit).take(2) },
+                    label = { Text("Max Retries") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = intervalInput,
+                    onValueChange = { intervalInput = it.filter(Char::isDigit).take(4) },
+                    label = { Text("Base (s)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = timeoutInput,
+                    onValueChange = { timeoutInput = it.filter(Char::isDigit).take(4) },
+                    label = { Text("Timeout (m)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            val parsedRetries = maxRetriesInput.toIntOrNull()?.coerceIn(0, 25)
+            val parsedInterval = intervalInput.toIntOrNull()?.coerceIn(5, 3600)
+            val parsedTimeout = timeoutInput.toIntOrNull()?.coerceIn(1, 10080)
+            val retryConfigChanged =
+                parsedRetries != null &&
+                    parsedInterval != null &&
+                    parsedTimeout != null &&
+                    (
+                        parsedRetries != p2pChatMaxAutoRetries ||
+                            parsedInterval != p2pChatRetryIntervalSeconds ||
+                            parsedTimeout != p2pChatQueueTimeoutMinutes
+                    )
+            if (retryConfigChanged) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            onUpdateChatRetryConfig(
+                                parsedRetries,
+                                parsedInterval,
+                                parsedTimeout,
+                            )
+                        },
+                    ) {
+                        Text("Apply Retry Policy")
+                    }
                 }
             }
         }

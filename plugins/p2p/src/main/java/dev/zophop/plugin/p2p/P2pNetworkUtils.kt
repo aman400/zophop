@@ -1,10 +1,18 @@
 package dev.zophop.plugin.p2p
 
+import dev.zophop.plugin.api.UrlSecurityValidator
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.SocketException
+import java.net.URI
+
+data class InboundSocketClassification(
+    val allowed: Boolean,
+    val isVpn: Boolean,
+    val interfaceName: String,
+)
 
 data class LocalNetworkEndpoints(
     val vpnIp: String = "",
@@ -158,17 +166,21 @@ object P2pNetworkUtils {
         }
     }
 
-    fun isAllowedInboundSocket(
+    fun classifyInboundSocket(
         localAddress: InetAddress?,
         remoteAddress: InetAddress?,
         networkMode: String,
         allowLoopback: Boolean = false,
-    ): Pair<Boolean, String> {
-        if (remoteAddress == null) return false to ""
+    ): InboundSocketClassification {
+        if (remoteAddress == null) return InboundSocketClassification(allowed = false, isVpn = false, interfaceName = "")
         val unwrappedRemote = unwrapIpv4Mapped(remoteAddress)
         val unwrappedLocal = localAddress?.let(::unwrapIpv4Mapped)
         if (unwrappedRemote.isLoopbackAddress) {
-            return if (allowLoopback) true to "loopback" else false to "loopback"
+            return InboundSocketClassification(
+                allowed = allowLoopback,
+                isVpn = false,
+                interfaceName = "loopback",
+            )
         }
 
         val localInterfaceName = resolveInterfaceName(unwrappedLocal)
@@ -176,12 +188,109 @@ object P2pNetworkUtils {
             isVpnAddress(unwrappedRemote) ||
                 (unwrappedLocal != null && isVpnAddress(unwrappedLocal)) ||
                 isVpnInterfaceName(localInterfaceName)
+        val vpnOnly = networkMode.equals(P2pConstants.MODE_VPN_ONLY, ignoreCase = true)
+        val allowed = if (vpnOnly) isVpn else (isVpn || isPrivateLanAddress(unwrappedRemote))
+        val fallbackLabel =
+            when {
+                isVpn -> "vpn"
+                vpnOnly -> "non-vpn"
+                else -> "lan"
+            }
+        return InboundSocketClassification(
+            allowed = allowed,
+            isVpn = isVpn,
+            interfaceName = localInterfaceName.ifBlank { fallbackLabel },
+        )
+    }
 
-        return if (networkMode.equals(P2pConstants.MODE_VPN_ONLY, ignoreCase = true)) {
-            isVpn to localInterfaceName.ifBlank { if (isVpn) "vpn" else "non-vpn" }
+    fun isAllowedInboundSocket(
+        localAddress: InetAddress?,
+        remoteAddress: InetAddress?,
+        networkMode: String,
+        allowLoopback: Boolean = false,
+    ): Pair<Boolean, String> {
+        val classification = classifyInboundSocket(localAddress, remoteAddress, networkMode, allowLoopback)
+        return classification.allowed to classification.interfaceName
+    }
+
+    fun isLoopbackUrl(endpoint: String): Boolean {
+        val trimmed = endpoint.trim()
+        val uri = if (trimmed.isNotBlank()) runCatching { URI.create(trimmed) }.getOrNull() else null
+        val rawHost = uri?.host?.lowercase()?.removePrefix("[")?.removeSuffix("]")?.trimEnd('.') ?: ""
+        val normalized = unwrapMappedIpv4Text(rawHost) ?: rawHost
+        return normalized == "localhost" ||
+            normalized == "::1" ||
+            normalized == "0:0:0:0:0:0:0:1" ||
+            isLoopbackIpv4Literal(normalized)
+    }
+
+    fun isValidPeerEndpointUrl(
+        endpoint: String,
+        allowLoopback: Boolean = false,
+    ): Boolean {
+        val trimmed = endpoint.trim().trimEnd('/')
+        val uri =
+            if (trimmed.isNotBlank() && UrlSecurityValidator.isValidUrl(trimmed, allowInsecurePrivateHttp = false)) {
+                runCatching { URI.create(trimmed) }.getOrNull()
+            } else {
+                null
+            } ?: return false
+
+        val hasCleanStructure =
+            uri.scheme.equals("https", ignoreCase = true) &&
+                (uri.port == -1 || uri.port in 1..P2pConstants.MAX_PORT) &&
+                (uri.rawPath.isNullOrEmpty() || uri.rawPath == "/") &&
+                uri.rawQuery == null &&
+                uri.rawFragment == null
+        val host = uri.host?.lowercase()?.removePrefix("[")?.removeSuffix("]")?.trimEnd('.') ?: ""
+        return if (!hasCleanStructure || host.isBlank()) {
+            false
+        } else if (isLoopbackUrl(trimmed)) {
+            allowLoopback
+        } else if (isLocalOrMeshDomain(host)) {
+            true
         } else {
-            val isPrivateOrVpn = isVpn || isPrivateLanAddress(unwrappedRemote)
-            isPrivateOrVpn to localInterfaceName.ifBlank { if (isVpn) "vpn" else "lan" }
+            isAllowedPrivateOrVpnIpLiteral(host)
+        }
+    }
+
+    private fun isLocalOrMeshDomain(host: String): Boolean =
+        host.endsWith(".ts.net") ||
+            host.endsWith(".tailscale.net") ||
+            host.endsWith(".local") ||
+            host.endsWith(".lan")
+
+    private fun isAllowedPrivateOrVpnIpLiteral(host: String): Boolean {
+        val looksLikeIpLiteral =
+            host.all { it in '0'..'9' || it == '.' } ||
+                (host.contains(':') && host.all { it in '0'..'9' || it in 'a'..'f' || it == ':' || it == '.' })
+        val parsed = if (looksLikeIpLiteral) runCatching { InetAddress.getByName(host) }.getOrNull() else null
+        val unwrapped = parsed?.let(::unwrapIpv4Mapped)
+        return unwrapped != null &&
+            !unwrapped.isLoopbackAddress &&
+            !unwrapped.isLinkLocalAddress &&
+            !unwrapped.isAnyLocalAddress &&
+            !unwrapped.isMulticastAddress &&
+            (isVpnAddress(unwrapped) || isPrivateLanAddress(unwrapped))
+    }
+
+    private fun isLoopbackIpv4Literal(host: String): Boolean {
+        val parts = host.split(".")
+        val octets = if (parts.size == 4) parts.mapNotNull { it.toIntOrNull() } else emptyList()
+        return octets.size == 4 && octets.all { it in 0..255 } && octets[0] == 127
+    }
+
+    private fun unwrapMappedIpv4Text(host: String): String? {
+        if (!host.startsWith("::ffff:")) return null
+        val suffix = host.removePrefix("::ffff:")
+        val hexParts = suffix.split(":")
+        val high = hexParts.getOrNull(0)?.toIntOrNull(16)
+        val low = hexParts.getOrNull(1)?.toIntOrNull(16)
+        return when {
+            suffix.contains('.') -> suffix
+            hexParts.size == 2 && high != null && low != null && high in 0..0xFFFF && low in 0..0xFFFF ->
+                "${(high ushr 8) and 0xFF}.${high and 0xFF}.${(low ushr 8) and 0xFF}.${low and 0xFF}"
+            else -> null
         }
     }
 

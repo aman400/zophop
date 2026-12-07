@@ -316,6 +316,14 @@ internal fun ChatMessageInfoDialog(
         } else {
             "Incoming"
         }
+    val nextRetryFormatted =
+        remember(message.nextRetryAtMs) {
+            if (message.nextRetryAtMs > 0L) {
+                SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()).format(Date(message.nextRetryAtMs))
+            } else {
+                ""
+            }
+        }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -333,6 +341,12 @@ internal fun ChatMessageInfoDialog(
                 MessageInfoDetailRow(label = "Time", value = formattedTimestamp)
                 MessageInfoDetailRow(label = "Status", value = directionLabel)
                 MessageInfoDetailRow(label = "Source", value = message.sourceType)
+                if (message.retryAttemptCount > 0) {
+                    MessageInfoDetailRow(label = "Auto retries", value = message.retryAttemptCount.toString())
+                }
+                if (nextRetryFormatted.isNotBlank()) {
+                    MessageInfoDetailRow(label = "Next retry", value = nextRetryFormatted)
+                }
                 if (message.workflowName.isNotBlank()) {
                     MessageInfoDetailRow(label = "Workflow", value = message.workflowName)
                 }
@@ -341,7 +355,10 @@ internal fun ChatMessageInfoDialog(
                     MessageInfoDetailRow(label = "Workflow ID", value = "#$wfTag")
                 }
                 if (message.errorMessage.isNotBlank()) {
-                    MessageInfoDetailRow(label = "Error", value = message.errorMessage)
+                    MessageInfoDetailRow(
+                        label = if (message.deliveryStatus == "QUEUED") "Queue status" else "Error",
+                        value = message.errorMessage,
+                    )
                 }
 
                 if (entities.isNotEmpty()) {

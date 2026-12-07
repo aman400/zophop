@@ -35,6 +35,12 @@ data class AppSettings(
     val p2pListenPort: Int = 8443,
     val p2pNetworkMode: String = "VPN_AND_LAN",
     val enableSmartChatActions: Boolean = true,
+    val p2pChatRequireVpn: Boolean = false,
+    val p2pChatRequireHealthCheck: Boolean = false,
+    val p2pChatPreconditionIds: List<String> = emptyList(),
+    val p2pChatMaxAutoRetries: Int = 5,
+    val p2pChatRetryIntervalSeconds: Int = 15,
+    val p2pChatQueueTimeoutMinutes: Int = 60,
 ) {
     val allowlistItems: List<String>
         get() = allowlist.split(",", "\n").map { it.trim() }.filter { it.isNotEmpty() }
@@ -88,6 +94,12 @@ class EncryptedSettingsRepository(
             p2pListenPort = prefs.getInt(KEY_P2P_LISTEN_PORT, 8443).coerceIn(1024, 65535),
             p2pNetworkMode = getNonBlankString(KEY_P2P_NETWORK_MODE, "VPN_AND_LAN"),
             enableSmartChatActions = prefs.getBoolean(KEY_ENABLE_SMART_CHAT_ACTIONS, true),
+            p2pChatRequireVpn = prefs.getBoolean(KEY_P2P_CHAT_REQUIRE_VPN, false),
+            p2pChatRequireHealthCheck = prefs.getBoolean(KEY_P2P_CHAT_REQUIRE_HEALTH_CHECK, false),
+            p2pChatPreconditionIds = deserializeIdList(prefs.getString(KEY_P2P_CHAT_PRECONDITION_IDS, "")),
+            p2pChatMaxAutoRetries = prefs.getInt(KEY_P2P_CHAT_MAX_AUTO_RETRIES, 5).coerceIn(0, 25),
+            p2pChatRetryIntervalSeconds = prefs.getInt(KEY_P2P_CHAT_RETRY_INTERVAL_SECONDS, 15).coerceIn(5, 3600),
+            p2pChatQueueTimeoutMinutes = prefs.getInt(KEY_P2P_CHAT_QUEUE_TIMEOUT_MINUTES, 60).coerceIn(1, 10080),
         )
     }
 
@@ -176,6 +188,12 @@ class EncryptedSettingsRepository(
             putInt(KEY_P2P_LISTEN_PORT, settings.p2pListenPort.coerceIn(1024, 65535))
             putString(KEY_P2P_NETWORK_MODE, settings.p2pNetworkMode)
             putBoolean(KEY_ENABLE_SMART_CHAT_ACTIONS, settings.enableSmartChatActions)
+            putBoolean(KEY_P2P_CHAT_REQUIRE_VPN, settings.p2pChatRequireVpn)
+            putBoolean(KEY_P2P_CHAT_REQUIRE_HEALTH_CHECK, settings.p2pChatRequireHealthCheck)
+            putString(KEY_P2P_CHAT_PRECONDITION_IDS, serializeIdList(settings.p2pChatPreconditionIds))
+            putInt(KEY_P2P_CHAT_MAX_AUTO_RETRIES, settings.p2pChatMaxAutoRetries.coerceIn(0, 25))
+            putInt(KEY_P2P_CHAT_RETRY_INTERVAL_SECONDS, settings.p2pChatRetryIntervalSeconds.coerceIn(5, 3600))
+            putInt(KEY_P2P_CHAT_QUEUE_TIMEOUT_MINUTES, settings.p2pChatQueueTimeoutMinutes.coerceIn(1, 10080))
         }
     }
 
@@ -219,6 +237,18 @@ class EncryptedSettingsRepository(
         private const val KEY_P2P_LISTEN_PORT = "p2p_listen_port"
         private const val KEY_P2P_NETWORK_MODE = "p2p_network_mode"
         private const val KEY_ENABLE_SMART_CHAT_ACTIONS = "enable_smart_chat_actions"
+        private const val KEY_P2P_CHAT_REQUIRE_VPN = "p2p_chat_require_vpn"
+        private const val KEY_P2P_CHAT_REQUIRE_HEALTH_CHECK = "p2p_chat_require_health_check"
+        private const val KEY_P2P_CHAT_PRECONDITION_IDS = "p2p_chat_precondition_ids"
+        private const val KEY_P2P_CHAT_MAX_AUTO_RETRIES = "p2p_chat_max_auto_retries"
+        private const val KEY_P2P_CHAT_RETRY_INTERVAL_SECONDS = "p2p_chat_retry_interval_seconds"
+        private const val KEY_P2P_CHAT_QUEUE_TIMEOUT_MINUTES = "p2p_chat_queue_timeout_minutes"
+
+        private fun serializeIdList(ids: List<String>): String =
+            ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")
+
+        private fun deserializeIdList(raw: String?): List<String> =
+            raw.orEmpty().split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
         fun serializeNodes(nodes: List<DeliveryNode>): String =
             nodes.joinToString("|||") { node ->

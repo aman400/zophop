@@ -227,7 +227,26 @@ val MIGRATION_7_8 =
         }
     }
 
-val ALL_MIGRATIONS = arrayOf(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+val MIGRATION_8_9 =
+    object : Migration(8, 9) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            val cols = queryTableColumns(db, "chat_messages")
+            if ("retryAttemptCount" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `retryAttemptCount` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("nextRetryAtMs" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `nextRetryAtMs` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("queueDeadlineMs" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `queueDeadlineMs` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("preconditionIdsJson" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `preconditionIdsJson` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+    }
+
+val ALL_MIGRATIONS = arrayOf(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
 
 @Database(
     entities = [
@@ -238,7 +257,7 @@ val ALL_MIGRATIONS = arrayOf(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRAT
         PreconditionEntity::class,
         ChatMessageEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {

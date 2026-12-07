@@ -144,7 +144,7 @@
                 <tr><td><code>:app</code></td><td>Main Android app, navigation shell (Workflows, Chats, Preconditions, Vault, Settings), <code>ChatBubbleActivity</code>, <code>ZopHopNotificationListenerService</code> (triggers &amp; external reply capture), <code>P2pServiceManager</code>, <code>ChatSyncWorker</code>, <code>ChatNotificationActionReceiver</code>, Quick Settings Tile, and <code>AppBackupBridge</code>.</td></tr>
                 <tr><td><code>:core:model</code></td><td>Domain models (<code>Workflow</code>, <code>Precondition</code>, <code>Credential</code>, <code>Serialization.kt</code>) — published via JitPack as <code>com.github.aman400.zophop:core-model</code>.</td></tr>
                 <tr><td><code>:core:plugin-api</code></td><td>AIDL contract (<code>INodePluginService</code>), <code>NodePluginManifest</code>, <code>NodePluginModule</code>, <code>ExecutionContext</code>, <code>HttpCredentialAdapter</code>, <code>ExecutionLogFormatter</code> — published via JitPack as <code>com.github.aman400.zophop:plugin-api</code>.</td></tr>
-                <tr><td><code>:core:data</code></td><td>Encrypted Vault storage (<code>CredentialRepository</code>), Room <code>AppDatabase</code> (v8 with <code>chat_messages</code>, <code>ChatDao</code>, <code>ChatRepository</code>), <code>DefaultWorkflowInitializer</code>, workflow &amp; log persistence, <code>SettingsRepository</code>.</td></tr>
+                <tr><td><code>:core:data</code></td><td>Encrypted Vault storage (<code>CredentialRepository</code>), Room <code>AppDatabase</code> (v9 with <code>chat_messages</code> queue/retry fields, <code>ChatDao</code>, <code>ChatRepository</code>), <code>DefaultWorkflowInitializer</code>, workflow &amp; log persistence, <code>SettingsRepository</code>.</td></tr>
                 <tr><td><code>:core:engine</code></td><td><code>WorkflowEngine</code>, <code>PreconditionEvaluator</code>, <code>UnifiedPluginRegistry</code>, <code>ExternalPluginExecutor</code>, <code>CurlCommandParser</code>, <code>MessageSinkExecutor</code>, <code>ChatNotificationHelper</code>, <code>ChatContextualActionEngine</code>, <code>ExternalNotificationReplyRegistry</code>, core node executors.</td></tr>
                 <tr><td><code>:core:ui</code></td><td>Material 3 theme engine (7 palettes with complete Light &amp; Dark <code>surfaceContainer*</code>/<code>outlineVariant</code> tokens), <code>LocalAppIsDark</code>, <code>BiometricAuthHelper</code>, shared Compose components.</td></tr>
                 <tr><td><code>:feature:workflows</code></td><td>Workflows list, Pipeline Builder editor, live <code>NodeExecutionStepper</code>, and Complete Execution Log modal.</td></tr>
@@ -190,6 +190,7 @@
           </div>
 
           <ul>
+            <li><strong>Instant Node &amp; Precondition Search</strong>: Filter steps by name or description inside both the Pipeline Step Picker (<code>AddNodeScreen</code>) and Chained Precondition node picker (<code>AddChainNodeDialog</code>).</li>
             <li><strong>Conditional Branching</strong>: Edges carry <code>outputPort</code> (<code>main</code>, <code>true</code>, <code>false</code>) so Condition Evaluators route branches independently.</li>
             <li><strong>Per-Node Preconditions</strong>: Attach reusable Vault preconditions (like <code>VPN</code>) directly to individual delivery steps.</li>
             <li><strong>Per-Node Failure Policies</strong>: Choose <code>STOP_WORKFLOW</code>, <code>RETRY_WITH_BACKOFF</code>, or <code>CONTINUE_ON_FAILURE</code>.</li>
@@ -314,7 +315,7 @@
         <!-- Section 5: Encrypted P2P Mesh & Unified Chats -->
         <section class="doc-section" id="p2p-chats">
           <h2>5. Encrypted P2P Mesh, Conversation Bubbles &amp; Unified Chats</h2>
-          <p>ZopHop pairs peer Android devices over Tailscale/WireGuard VPN or local LAN with SPKI-pinned TLS (<code>:plugins:p2p</code>) and unifies direct device conversations, workflow-generated alerts, Android Conversation Bubbles, external app reply bridging, and offline Smart Chat Actions inside the <strong>Chats</strong> tab.</p>
+          <p>ZopHop pairs peer Android devices over Tailscale/WireGuard VPN or local LAN with SPKI-pinned TLS (<code>:plugins:p2p</code>) and unifies direct device conversations, workflow-generated alerts, Android Conversation Bubbles, external app reply bridging, precondition-gated offline queues, and offline Smart Chat Actions inside the <strong>Chats</strong> tab (Room <code>AppDatabase</code> v9).</p>
 
           <div class="grid-2">
             <div class="subcard">
@@ -336,6 +337,8 @@
           </div>
 
           <ul>
+            <li><strong>Precondition-Gated Queue, Exponential Backoff &amp; Manual Retry</strong>: Outgoing P2P messages support <code>Pending</code>, <code>Queued</code>, <code>Sent</code>, <code>Delivered</code>, <code>Read</code>, and <code>Failed</code> states. Configure global defaults in <strong>Settings</strong> or per-peer <strong>Queue &amp; Precondition Rules</strong> (gated by Biometric Lock when enabled) from the Chat top bar or Vault peer card: <strong>Require VPN</strong>, <strong>Peer Healthcheck (<code>/p2p/v1/health</code>)</strong>, and <strong>Attached Vault Preconditions</strong>. <code>ConnectivityMonitor</code> (OS network &amp; <code>TRANSPORT_VPN</code> callbacks) and <code>ChatSyncWorker</code> drain queued batches using bounded exponential backoff without battery-draining polling; exhausted runs move cleanly to <code>Failed</code> for one-tap retry or <strong>Retry all</strong>.</li>
+            <li><strong>Pull-on-Ping &amp; Opportunistic Peer Sync</strong>: Authenticated <code>/p2p/v1/health</code> and <code>/p2p/v1/hello</code> responses advertise peer-scoped <code>pendingMessageCount</code> (only for messages whose VPN transport &amp; Vault preconditions currently pass), prompting paginated <code>/p2p/v1/pull</code> + <code>/p2p/v1/pull-ack</code> downloads and debounced outbound flushes when peers reconnect.</li>
             <li><strong>Android Conversation Bubbles (<code>ChatBubbleActivity</code>)</strong>: Publishes dynamic <code>Conversation</code> shortcuts (<code>ShortcutInfoCompat</code> + <code>LocusIdCompat</code>) on Android 11+ and hosts conversations in an embedded, resizable bubble activity while preserving active bubbles on thread open or inline reply.</li>
             <li><strong>External App Notification Reply Bridging (<code>ExternalNotificationReplyRegistry</code>)</strong>: <code>ZopHopNotificationListenerService</code> captures inline-reply <code>PendingIntent</code> + <code>RemoteInput</code> actions from incoming messaging app notifications and cleans stale keys on dismissal. Reply directly from ZopHop's Chat Window, Bubble, or notification inline <strong>Reply</strong> action.</li>
             <li><strong>Offline Smart Chat Actions (<code>ChatContextualActionEngine</code>)</strong>: Zero Play Services detector combining deterministic rules and AOSP <code>TextClassifier</code> for in-bubble chips (<code>Copy OTP</code> with Android 13+ <code>EXTRA_IS_SENSITIVE</code>, <code>Open Maps</code>, <code>Save Contact</code>, <code>Add Calendar Event</code>, <code>Open Link</code>) plus one-tap <code>Copy OTP</code> notification actions.</li>
@@ -416,7 +419,7 @@
         <!-- Section 8: Encrypted Vault -->
         <section class="doc-section" id="vault">
           <h2>8. Encrypted Credential Vault &amp; Biometric Lock</h2>
-          <p>Store tokens and API keys in AES-256-GCM <code>EncryptedSharedPreferences</code> backed by Android KeyStore <code>MasterKey</code> and optional Fingerprint / Device PIN gating via <code>BiometricAuthHelper</code>.</p>
+          <p>Store tokens and API keys in AES-256-GCM <code>EncryptedSharedPreferences</code> backed by Android KeyStore <code>MasterKey</code> and optional Fingerprint / Device PIN gating via <code>BiometricAuthHelper</code>. When enabled, Biometric Lock also protects opening per-peer <strong>Queue &amp; Precondition Rules</strong> from Vault peer cards and Chat headers.</p>
 
           <div class="shot-row">
             <div class="shot-card" data-title="Encrypted Credential Vault">
@@ -480,6 +483,7 @@
           </div>
 
           <ul>
+            <li><strong>P2P Mesh Listener &amp; Chat Queue Policy</strong>: Toggle the TLS listener (port <code>1024–65535</code>, default <code>8443</code>, <code>Mesh VPN + LAN</code> vs <code>Strict VPN-Only</code>) and configure global P2P chat queue defaults: <strong>Require VPN</strong> (default <code>Off</code>), <strong>Peer Healthcheck Before Flush</strong> (default <code>Off</code>), <strong>Attached Vault Preconditions</strong>, <strong>Max Retries</strong> (<code>0–25</code>, default <code>5</code>), <strong>Base Interval</strong> (<code>5–3600s</code>, default <code>15s</code> exponential backoff), and <strong>Queue Timeout</strong> (<code>1–10080m</code>, default <code>60m</code>).</li>
             <li><strong>Smart Chat Actions</strong>: Toggle <strong>On-Device Contextual Chips</strong> (offline <code>Copy OTP</code>, <code>Open Maps</code>, <code>Save Contact</code>, and <code>Calendar</code> chips in chats and notifications) and <strong>Workflow Execution Alerts</strong> (guarded by runtime permission &amp; rationale dialogs).</li>
             <li><strong>Selective Export &amp; Dependency Resolution</strong>: Pick specific workflows and ZopHop automatically bundles referenced Vault credentials and Preconditions (<code>Auto-Include Dependencies</code>).</li>
             <li><strong>Password-Encrypted Archives</strong>: Encrypt exported credentials with PBKDF2-HMAC-SHA256 + AES-256-GCM before sharing or saving to file.</li>
@@ -601,6 +605,7 @@ adb logcat -s ExternalPluginRegistry:W ExternalPluginExecutor:W</div>
             <li><strong>Log Redaction</strong>: <code>ExecutionLogFormatter</code> masks <code>Authorization</code>, <code>X-Gotify-Key</code>, <code>X-API-Key</code>, <code>Cookie</code>, and token headers.</li>
             <li><strong>Zero Telemetry &amp; Cloud Backup Opt-Out</strong>: <code>android:allowBackup="false"</code> disables cloud auto-backups; zero analytics SDKs exist.</li>
             <li><strong>URL Credential Guard</strong>: <code>HttpActionExecutor</code> rejects URLs containing embedded <code>user:pass@</code> credentials.</li>
+            <li><strong>P2P Mesh &amp; Queue Security</strong>: SPKI-pinned TLS 1.2/1.3, HMAC-SHA256 request verification, timestamp + nonce replay caches, mandatory AES-256-GCM E2EE + HMAC checks on pulled envelopes, VPN-transport socket enforcement (<code>VPN_ONLY</code> / <code>requireVpn</code>), non-loopback production checks, endpoint URL sanitization, bounded HTTP payloads (<code>256 KB</code> control / <code>2 MB</code> message bodies, HTTP <code>413</code>), and far-future timestamp clamping.</li>
           </ol>
           <div class="alert alert-note" style="margin-top:18px;">
             <span>🧩</span>

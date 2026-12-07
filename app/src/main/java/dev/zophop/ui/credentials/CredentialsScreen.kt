@@ -87,6 +87,7 @@ import dev.zophop.ui.MainViewModel
 import dev.zophop.ui.p2p.P2pMeshDevicesCard
 import dev.zophop.ui.p2p.P2pMeshDevicesSummary
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
+import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyDialog
 import dev.zophop.ui.p2p.P2pPingTerminalDialog
 import kotlinx.coroutines.launch
 
@@ -128,6 +129,7 @@ fun CredentialsScreen(
     var p2pRepairCredentialId by remember { mutableStateOf<String?>(null) }
     var p2pPairingInitialTab by remember { mutableIntStateOf(0) }
     var pingTargetPeer by remember { mutableStateOf<P2pPeerConfig?>(null) }
+    var deliveryPolicyTargetPeer by remember { mutableStateOf<P2pPeerConfig?>(null) }
     var busyP2pCredId by remember { mutableStateOf<String?>(null) }
     var isRotatingLocalCert by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
@@ -291,6 +293,22 @@ fun CredentialsScreen(
                             p2pPairingInitialTab = 1
                             showP2pPairingSheet = true
                         },
+                        onP2pDeliveryPolicy = {
+                            val targetPeer = P2pIdentityStore.credentialToPeer(cred)
+                            if (uiState.lockCredentialsWithBiometric) {
+                                BiometricAuthHelper.requestBiometricUnlock(
+                                    context = context,
+                                    title = "Unlock Queue & Precondition Rules",
+                                    subtitle = "Authenticate to view or modify queue & precondition rules for ${targetPeer.name}.",
+                                    onSuccess = { deliveryPolicyTargetPeer = targetPeer },
+                                    onError = { message ->
+                                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                    },
+                                )
+                            } else {
+                                deliveryPolicyTargetPeer = targetPeer
+                            }
+                        },
                     )
                 }
             }
@@ -343,6 +361,29 @@ fun CredentialsScreen(
                 viewModel.pingP2pPeerPacket(peerArg, seq, client)
             },
             onDismiss = { pingTargetPeer = null },
+        )
+    }
+
+    deliveryPolicyTargetPeer?.let { targetPeer ->
+        P2pPeerDeliveryPolicyDialog(
+            peer = targetPeer,
+            globalRequireVpn = uiState.p2pChatRequireVpn,
+            globalRequireHealthCheck = uiState.p2pChatRequireHealthCheck,
+            globalPreconditionIds = uiState.p2pChatPreconditionIds,
+            globalMaxAutoRetries = uiState.p2pChatMaxAutoRetries,
+            availablePreconditions = preconditions,
+            onDismiss = { deliveryPolicyTargetPeer = null },
+            onSave = { reqVpn, reqHealth, precIds, maxRetries ->
+                viewModel.updatePeerDeliveryPolicy(
+                    peerId = targetPeer.peerId,
+                    requireVpnOverride = reqVpn,
+                    requireHealthCheckOverride = reqHealth,
+                    preconditionIds = precIds,
+                    maxAutoRetriesOverride = maxRetries,
+                )
+                deliveryPolicyTargetPeer = null
+                Toast.makeText(context, "Updated queue rules for ${targetPeer.name}", Toast.LENGTH_SHORT).show()
+            },
         )
     }
 
@@ -587,6 +628,7 @@ fun CredentialCardItem(
     onP2pHello: () -> Unit = {},
     onP2pRotateSecret: () -> Unit = {},
     onP2pRepair: () -> Unit = {},
+    onP2pDeliveryPolicy: () -> Unit = {},
 ) {
     val dismissState = rememberSwipeToDismissBoxState()
     val currentOnEdit by rememberUpdatedState(onEdit)
@@ -892,6 +934,9 @@ fun CredentialCardItem(
                         }
                         OutlinedButton(onClick = onP2pRepair, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
                             Text("Re-pair QR", fontSize = 11.sp)
+                        }
+                        OutlinedButton(onClick = onP2pDeliveryPolicy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
+                            Text("Queue Rules", fontSize = 11.sp)
                         }
                     }
                 }

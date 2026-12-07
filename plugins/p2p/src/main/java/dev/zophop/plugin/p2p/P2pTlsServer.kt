@@ -4,19 +4,21 @@ import android.util.Log
 import dev.zophop.data.CredentialRepository
 import dev.zophop.domain.model.AppJson
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
 import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
-import io.ktor.server.request.receiveText
+import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.webSocket
+import io.ktor.utils.io.readAvailable
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
 import io.ktor.websocket.send
@@ -28,6 +30,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -35,6 +38,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketException
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLServerSocket
@@ -55,11 +59,17 @@ class P2pTlsServer(
     private val onPeerPaired: suspend (P2pPeerConfig) -> Unit = {},
     private val allowLoopback: Boolean = false,
     private val onReceiptReceived: suspend (senderPeerId: String, messageIds: List<String>, status: String) -> Int = { _, _, _ -> 0 },
+    private val onCountPendingForPeer: suspend (peerId: String, isVpnTransport: Boolean) -> Int = { _, _ -> 0 },
+    private val onPullPendingForPeer: suspend (peerId: String, limit: Int, isVpnTransport: Boolean) -> List<P2pEnvelope> =
+        { _, _, _ -> emptyList() },
+    private val onPullAckFromPeer: suspend (peerId: String, messageIds: List<String>) -> Int = { _, _ -> 0 },
+    private val onPeerAuthenticatedRequest: (peerId: String) -> Unit = {},
 ) {
     private val nonceCache = NonceReplayCache()
     private val messageIdCache = NonceReplayCache(ttlMs = MESSAGE_DEDUP_TTL_MS, maxEntries = MAX_DEDUP_MESSAGE_IDS)
     private val isRunning = AtomicBoolean(false)
     private val connectionSemaphore = Semaphore(MAX_CONCURRENT_CONNECTIONS)
+    private val backendPortToIsVpn = ConcurrentHashMap<Int, Boolean>()
 
     private var serverScope: CoroutineScope? = null
     private var sslServerSocket: SSLServerSocket? = null
@@ -85,7 +95,9 @@ class P2pTlsServer(
 
         val ktor =
             embeddedServer(CIO, port = 0, host = "127.0.0.1") {
-                install(WebSockets)
+                install(WebSockets) {
+                    maxFrameSize = MAX_MESSAGE_BODY_BYTES.toLong()
+                }
                 routing {
                     get(P2pConstants.PATH_HEALTH) {
                         handleHealthRoute(call)
@@ -104,6 +116,12 @@ class P2pTlsServer(
                     }
                     post(P2pConstants.PATH_RECEIPT) {
                         handleReceiptRoute(call)
+                    }
+                    post(P2pConstants.PATH_PULL) {
+                        handlePullRoute(call)
+                    }
+                    post(P2pConstants.PATH_PULL_ACK) {
+                        handlePullAckRoute(call)
                     }
                     webSocket(P2pConstants.PATH_WS) {
                         handleWebSocketSession(this)
@@ -141,6 +159,7 @@ class P2pTlsServer(
         isRunning.set(false)
         activePort = 0
         loopbackBackendPort = 0
+        backendPortToIsVpn.clear()
         runCatching { sslServerSocket?.close() }
         sslServerSocket = null
         runCatching { ktorEngine?.stop(150L, 400L) }
@@ -179,15 +198,18 @@ class P2pTlsServer(
 
     private suspend fun handleTlsConnection(tlsSocket: SSLSocket) {
         val networkMode = currentIdentity?.networkMode ?: P2pConstants.MODE_VPN_AND_LAN
-        val (allowed, ifaceName) =
-            P2pNetworkUtils.isAllowedInboundSocket(
+        val classification =
+            P2pNetworkUtils.classifyInboundSocket(
                 localAddress = tlsSocket.localAddress,
                 remoteAddress = tlsSocket.inetAddress,
                 networkMode = networkMode,
                 allowLoopback = allowLoopback,
             )
-        if (!allowed) {
-            Log.w(TAG, "Rejected P2P socket from ${tlsSocket.inetAddress?.hostAddress} under mode $networkMode ($ifaceName)")
+        if (!classification.allowed) {
+            Log.w(
+                TAG,
+                "Rejected P2P socket from ${tlsSocket.inetAddress?.hostAddress} under mode $networkMode (${classification.interfaceName})",
+            )
             runCatching { tlsSocket.close() }
             return
         }
@@ -200,6 +222,7 @@ class P2pTlsServer(
 
             val backend = Socket("127.0.0.1", loopbackBackendPort)
             backendSocket = backend
+            backendPortToIsVpn[backend.localPort] = classification.isVpn
             backend.soTimeout = SOCKET_SO_TIMEOUT_MS
             backend.tcpNoDelay = true
 
@@ -225,13 +248,14 @@ class P2pTlsServer(
                 downstreamJob.join()
             }
             if (remoteIp.isNotBlank()) {
-                Log.d(TAG, "Completed P2P TLS session with $remoteIp via $ifaceName")
+                Log.d(TAG, "Completed P2P TLS session with $remoteIp via ${classification.interfaceName}")
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: IOException) {
             // Expected on normal socket close / abrupt peer disconnect
         } finally {
+            backendSocket?.let { backendPortToIsVpn.remove(it.localPort) }
             runCatching { backendSocket?.close() }
             runCatching { tlsSocket.close() }
         }
@@ -259,23 +283,32 @@ class P2pTlsServer(
     private suspend fun handleHealthRoute(call: io.ktor.server.routing.RoutingCall) {
         val identity = currentIdentity ?: P2pIdentityStore.ensureLocalIdentity(credentialRepository)
         val auth = verifyAuthenticatedRequest(call, P2pConstants.PATH_HEALTH, "GET", ByteArray(0))
-        if (auth.peer == null) {
+        val peer = auth.peer
+        if (peer == null) {
             call.respondJsonError(HttpStatusCode.Unauthorized, auth.errorReason)
             return
         }
+        onPeerAuthenticatedRequest(peer.peerId)
+        val isVpn = isCallOverVpn(call)
+        val pendingCount = runCatching { onCountPendingForPeer(peer.peerId, isVpn) }.getOrDefault(0).coerceAtLeast(0)
         val resp =
             P2pHealthResponse(
                 peerId = identity.peerId,
                 deviceName = identity.deviceName,
                 keyVersion = identity.keyVersion,
                 networkMode = identity.networkMode,
+                pendingMessageCount = pendingCount,
             )
         call.respondText(AppJson.encodeToString(resp), ContentType.Application.Json, HttpStatusCode.OK)
     }
 
     private suspend fun handleMessagePostRoute(call: io.ktor.server.routing.RoutingCall) {
         val identity = currentIdentity ?: P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-        val rawBody = call.receiveText()
+        val rawBody = receiveBoundedText(call, MAX_MESSAGE_BODY_BYTES)
+        if (rawBody == null) {
+            call.respondJsonError(HttpStatusCode.PayloadTooLarge, "Request body exceeds maximum allowed size")
+            return
+        }
         val bodyBytes = rawBody.toByteArray(StandardCharsets.UTF_8)
         val auth = verifyAuthenticatedRequest(call, P2pConstants.PATH_MESSAGE, "POST", bodyBytes)
         val peer = auth.peer
@@ -287,6 +320,7 @@ class P2pTlsServer(
             !envelope.senderPeerId.equals(peer.peerId, ignoreCase = true) ->
                 call.respondJsonError(HttpStatusCode.Forbidden, "Sender peerId mismatch")
             else -> {
+                onPeerAuthenticatedRequest(peer.peerId)
                 val processResult = processVerifiedEnvelope(envelope, peer, identity, viaWebSocket = false)
                 if (processResult.error != null) {
                     call.respondJsonError(HttpStatusCode.BadRequest, processResult.error)
@@ -306,7 +340,11 @@ class P2pTlsServer(
 
     private suspend fun handlePairRoute(call: io.ktor.server.routing.RoutingCall) {
         val identity = currentIdentity ?: P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-        val rawBody = call.receiveText()
+        val rawBody = receiveBoundedText(call, MAX_CONTROL_BODY_BYTES)
+        if (rawBody == null) {
+            call.respondJsonError(HttpStatusCode.PayloadTooLarge, "Request body exceeds maximum allowed size")
+            return
+        }
         val req = runCatching { AppJson.decodeFromString<P2pPairRequest>(rawBody) }.getOrNull()
         val headerSig = call.request.headers[P2pConstants.HEADER_SIGNATURE].orEmpty()
         val verified = verifyPairRequest(req, headerSig)
@@ -320,10 +358,12 @@ class P2pTlsServer(
 
         val finalSharedSecret = req.proposedSharedSecret.trim().ifBlank { verified.sharedSecret }
         val existingPeer = P2pIdentityStore.findPeerByPeerId(credentialRepository, req.senderPeerId)
-        val primaryEndpoint = req.senderVpnEndpoint.ifBlank { req.senderLanEndpoint }
+        val validVpn = sanitizePeerEndpoint(req.senderVpnEndpoint)
+        val validLan = sanitizePeerEndpoint(req.senderLanEndpoint)
+        val primaryEndpoint = validVpn.ifBlank { validLan }
         val fallbackEndpoint =
-            if (req.senderVpnEndpoint.isNotBlank() && req.senderLanEndpoint.isNotBlank()) {
-                req.senderLanEndpoint
+            if (validVpn.isNotBlank() && validLan.isNotBlank()) {
+                validLan
             } else {
                 ""
             }
@@ -341,6 +381,10 @@ class P2pTlsServer(
                 previousSharedSecret = existingPeer?.sharedSecret?.takeIf { it != finalSharedSecret }.orEmpty(),
                 keyVersion = maxOf(existingPeer?.keyVersion ?: 1, req.keyVersion),
                 lastSeenAt = System.currentTimeMillis(),
+                requireVpnOverride = existingPeer?.requireVpnOverride,
+                requireHealthCheckOverride = existingPeer?.requireHealthCheckOverride,
+                preconditionIds = existingPeer?.preconditionIds.orEmpty(),
+                maxAutoRetriesOverride = existingPeer?.maxAutoRetriesOverride,
             )
         val saved = P2pIdentityStore.upsertPeer(credentialRepository, peerConfig, existingPeer?.credentialId)
         onPeerPaired(P2pIdentityStore.credentialToPeer(saved))
@@ -403,47 +447,62 @@ class P2pTlsServer(
 
     private suspend fun handleHelloRoute(call: io.ktor.server.routing.RoutingCall) {
         val identity = currentIdentity ?: P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-        val rawBody = call.receiveText()
-        val bodyBytes = rawBody.toByteArray(StandardCharsets.UTF_8)
-        val auth = verifyAuthenticatedRequest(call, P2pConstants.PATH_HELLO, "POST", bodyBytes)
+        val rawBody = receiveBoundedText(call, MAX_CONTROL_BODY_BYTES)
+        val bodyBytes = rawBody?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
+        val auth = if (rawBody != null) verifyAuthenticatedRequest(call, P2pConstants.PATH_HELLO, "POST", bodyBytes) else AuthCheckResult()
         val peer = auth.peer
-        if (peer == null) {
-            call.respondJsonError(HttpStatusCode.Unauthorized, auth.errorReason)
-            return
-        }
-        val req = runCatching { AppJson.decodeFromString<P2pHelloRequest>(rawBody) }.getOrNull()
-        if (req == null || !req.senderPeerId.equals(peer.peerId, ignoreCase = true)) {
-            call.respondJsonError(HttpStatusCode.BadRequest, "Invalid hello payload")
-            return
-        }
-        val nextPrimary = req.senderVpnEndpoint.ifBlank { req.senderLanEndpoint }
-        val nextFallback =
-            if (req.senderVpnEndpoint.isNotBlank() && req.senderLanEndpoint.isNotBlank()) {
-                req.senderLanEndpoint
-            } else {
-                peer.fallbackEndpoint
+        val req = if (rawBody != null && peer != null) runCatching { AppJson.decodeFromString<P2pHelloRequest>(rawBody) }.getOrNull() else null
+
+        when {
+            rawBody == null ->
+                call.respondJsonError(HttpStatusCode.PayloadTooLarge, "Request body exceeds maximum allowed size")
+            peer == null ->
+                call.respondJsonError(HttpStatusCode.Unauthorized, auth.errorReason)
+            req == null || !req.senderPeerId.equals(peer.peerId, ignoreCase = true) ->
+                call.respondJsonError(HttpStatusCode.BadRequest, "Invalid hello payload")
+            else -> {
+                val validVpn = sanitizePeerEndpoint(req.senderVpnEndpoint)
+                val validLan = sanitizePeerEndpoint(req.senderLanEndpoint)
+                if (validVpn.isNotBlank() || validLan.isNotBlank() || req.senderDeviceName.isNotBlank()) {
+                    val nextPrimary = validVpn.ifBlank { validLan }.ifBlank { peer.primaryEndpoint }
+                    val nextFallback =
+                        if (validVpn.isNotBlank() && validLan.isNotBlank()) {
+                            validLan
+                        } else {
+                            peer.fallbackEndpoint
+                        }
+                    P2pIdentityStore.updatePeerEndpoints(
+                        credentialRepository = credentialRepository,
+                        peerId = peer.peerId,
+                        primaryEndpoint = nextPrimary,
+                        fallbackEndpoint = nextFallback,
+                        deviceName = req.senderDeviceName,
+                    )
+                }
+                onPeerAuthenticatedRequest(peer.peerId)
+                val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
+                val isVpn = isCallOverVpn(call)
+                val pendingCount = runCatching { onCountPendingForPeer(peer.peerId, isVpn) }.getOrDefault(0).coerceAtLeast(0)
+                val resp =
+                    P2pHelloResponse(
+                        receiverPeerId = identity.peerId,
+                        receiverDeviceName = identity.deviceName,
+                        receiverVpnEndpoint = localEndpoints.vpnEndpoint,
+                        receiverLanEndpoint = localEndpoints.lanEndpoint,
+                        keyVersion = identity.keyVersion,
+                        pendingMessageCount = pendingCount,
+                    )
+                call.respondText(AppJson.encodeToString(resp), ContentType.Application.Json, HttpStatusCode.OK)
             }
-        P2pIdentityStore.updatePeerEndpoints(
-            credentialRepository = credentialRepository,
-            peerId = peer.peerId,
-            primaryEndpoint = nextPrimary,
-            fallbackEndpoint = nextFallback,
-            deviceName = req.senderDeviceName,
-        )
-        val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
-        val resp =
-            P2pHelloResponse(
-                receiverPeerId = identity.peerId,
-                receiverDeviceName = identity.deviceName,
-                receiverVpnEndpoint = localEndpoints.vpnEndpoint,
-                receiverLanEndpoint = localEndpoints.lanEndpoint,
-                keyVersion = identity.keyVersion,
-            )
-        call.respondText(AppJson.encodeToString(resp), ContentType.Application.Json, HttpStatusCode.OK)
+        }
     }
 
     private suspend fun handleRotateKeyRoute(call: io.ktor.server.routing.RoutingCall) {
-        val rawBody = call.receiveText()
+        val rawBody = receiveBoundedText(call, MAX_CONTROL_BODY_BYTES)
+        if (rawBody == null) {
+            call.respondJsonError(HttpStatusCode.PayloadTooLarge, "Request body exceeds maximum allowed size")
+            return
+        }
         val bodyBytes = rawBody.toByteArray(StandardCharsets.UTF_8)
         val auth = verifyAuthenticatedRequest(call, P2pConstants.PATH_ROTATE_KEY, "POST", bodyBytes)
         val peer = auth.peer
@@ -477,7 +536,11 @@ class P2pTlsServer(
     }
 
     private suspend fun handleReceiptRoute(call: io.ktor.server.routing.RoutingCall) {
-        val rawBody = call.receiveText()
+        val rawBody = receiveBoundedText(call, MAX_CONTROL_BODY_BYTES)
+        if (rawBody == null) {
+            call.respondJsonError(HttpStatusCode.PayloadTooLarge, "Request body exceeds maximum allowed size")
+            return
+        }
         val bodyBytes = rawBody.toByteArray(StandardCharsets.UTF_8)
         val auth = verifyAuthenticatedRequest(call, P2pConstants.PATH_RECEIPT, "POST", bodyBytes)
         val peer = auth.peer
@@ -488,8 +551,63 @@ class P2pTlsServer(
             req == null || !req.senderPeerId.equals(peer.peerId, ignoreCase = true) ->
                 call.respondJsonError(HttpStatusCode.BadRequest, "Invalid receipt payload")
             else -> {
-                val updated = onReceiptReceived(peer.peerId, req.messageIds, req.status)
+                onPeerAuthenticatedRequest(peer.peerId)
+                val sanitizedIds = sanitizeMessageIds(req.messageIds)
+                val updated = onReceiptReceived(peer.peerId, sanitizedIds, req.status)
                 val resp = P2pReceiptResponse(updatedCount = updated)
+                call.respondText(AppJson.encodeToString(resp), ContentType.Application.Json, HttpStatusCode.OK)
+            }
+        }
+    }
+
+    private suspend fun handlePullRoute(call: io.ktor.server.routing.RoutingCall) {
+        val rawBody = receiveBoundedText(call, MAX_CONTROL_BODY_BYTES)
+        if (rawBody == null) {
+            call.respondJsonError(HttpStatusCode.PayloadTooLarge, "Request body exceeds maximum allowed size")
+            return
+        }
+        val bodyBytes = rawBody.toByteArray(StandardCharsets.UTF_8)
+        val auth = verifyAuthenticatedRequest(call, P2pConstants.PATH_PULL, "POST", bodyBytes)
+        val peer = auth.peer
+        val req = if (peer != null) runCatching { AppJson.decodeFromString<P2pPullRequest>(rawBody) }.getOrNull() else null
+
+        when {
+            peer == null -> call.respondJsonError(HttpStatusCode.Unauthorized, auth.errorReason)
+            req == null || !req.senderPeerId.equals(peer.peerId, ignoreCase = true) ->
+                call.respondJsonError(HttpStatusCode.BadRequest, "Invalid pull payload")
+            else -> {
+                onPeerAuthenticatedRequest(peer.peerId)
+                val safeLimit = req.limit.coerceIn(1, MAX_PULL_PAGE_SIZE)
+                val isVpn = isCallOverVpn(call)
+                val fetched = runCatching { onPullPendingForPeer(peer.peerId, safeLimit + 1, isVpn) }.getOrDefault(emptyList())
+                val hasMore = fetched.size > safeLimit
+                val page = if (hasMore) fetched.take(safeLimit) else fetched
+                val resp = P2pPullResponse(status = "ok", envelopes = page, hasMore = hasMore)
+                call.respondText(AppJson.encodeToString(resp), ContentType.Application.Json, HttpStatusCode.OK)
+            }
+        }
+    }
+
+    private suspend fun handlePullAckRoute(call: io.ktor.server.routing.RoutingCall) {
+        val rawBody = receiveBoundedText(call, MAX_CONTROL_BODY_BYTES)
+        if (rawBody == null) {
+            call.respondJsonError(HttpStatusCode.PayloadTooLarge, "Request body exceeds maximum allowed size")
+            return
+        }
+        val bodyBytes = rawBody.toByteArray(StandardCharsets.UTF_8)
+        val auth = verifyAuthenticatedRequest(call, P2pConstants.PATH_PULL_ACK, "POST", bodyBytes)
+        val peer = auth.peer
+        val req = if (peer != null) runCatching { AppJson.decodeFromString<P2pReceiptRequest>(rawBody) }.getOrNull() else null
+
+        when {
+            peer == null -> call.respondJsonError(HttpStatusCode.Unauthorized, auth.errorReason)
+            req == null || !req.senderPeerId.equals(peer.peerId, ignoreCase = true) ->
+                call.respondJsonError(HttpStatusCode.BadRequest, "Invalid pull-ack payload")
+            else -> {
+                onPeerAuthenticatedRequest(peer.peerId)
+                val sanitizedIds = sanitizeMessageIds(req.messageIds)
+                val updated = runCatching { onPullAckFromPeer(peer.peerId, sanitizedIds) }.getOrDefault(0)
+                val resp = P2pReceiptResponse(status = "ok", updatedCount = updated)
                 call.respondText(AppJson.encodeToString(resp), ContentType.Application.Json, HttpStatusCode.OK)
             }
         }
@@ -592,7 +710,9 @@ class P2pTlsServer(
             }
             else -> {
                 maybeUpdateSenderEndpoints(envelope, peer)
-                val senderPrimary = envelope.senderVpnEndpoint.ifBlank { envelope.senderLanEndpoint }
+                val validVpn = sanitizePeerEndpoint(envelope.senderVpnEndpoint)
+                val validLan = sanitizePeerEndpoint(envelope.senderLanEndpoint)
+                val senderPrimary = validVpn.ifBlank { validLan }
                 val peerIp =
                     senderPrimary
                         .substringAfter("://", "")
@@ -600,8 +720,8 @@ class P2pTlsServer(
                         .ifBlank { peer.primaryEndpoint.substringAfter("://", "").substringBefore(':') }
                 val vpnIface =
                     when {
-                        envelope.senderVpnEndpoint.isNotBlank() -> "vpn"
-                        envelope.senderLanEndpoint.isNotBlank() -> "lan"
+                        validVpn.isNotBlank() -> "vpn"
+                        validLan.isNotBlank() -> "lan"
                         else -> ""
                     }
                 val inbound =
@@ -627,8 +747,8 @@ class P2pTlsServer(
         envelope: P2pEnvelope,
         peer: P2pPeerConfig,
     ) {
-        val incomingVpn = envelope.senderVpnEndpoint.trim().trimEnd('/')
-        val incomingLan = envelope.senderLanEndpoint.trim().trimEnd('/')
+        val incomingVpn = sanitizePeerEndpoint(envelope.senderVpnEndpoint)
+        val incomingLan = sanitizePeerEndpoint(envelope.senderLanEndpoint)
         val incomingList = listOf(incomingVpn, incomingLan).filter { it.isNotBlank() }.distinct()
         if (incomingList.isEmpty()) return
 
@@ -701,6 +821,59 @@ class P2pTlsServer(
         return if (errorReason.isBlank()) AuthCheckResult(peer = peer) else AuthCheckResult(errorReason = errorReason)
     }
 
+    private fun isCallOverVpn(call: io.ktor.server.routing.RoutingCall): Boolean =
+        backendPortToIsVpn[call.request.local.remotePort] == true
+
+    private fun sanitizePeerEndpoint(rawEndpoint: String): String {
+        val cleaned = rawEndpoint.trim().trimEnd('/')
+        return cleaned.takeIf { P2pNetworkUtils.isValidPeerEndpointUrl(it, allowLoopback = allowLoopback) }.orEmpty()
+    }
+
+    private fun sanitizeMessageIds(rawIds: List<String>): List<String> =
+        rawIds
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(MAX_PULL_PAGE_SIZE)
+            .toList()
+
+    private suspend fun receiveBoundedText(
+        call: io.ktor.server.routing.RoutingCall,
+        maxBytes: Int,
+    ): String? {
+        val contentLength = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+        if (contentLength != null && contentLength > maxBytes) {
+            return null
+        }
+        val out = ByteArrayOutputStream(minOf(contentLength?.toInt()?.coerceAtLeast(0) ?: 1024, maxBytes))
+        val withinLimit = readChannelWithinLimit(call.receiveChannel(), out, maxBytes)
+        return if (withinLimit) String(out.toByteArray(), StandardCharsets.UTF_8) else null
+    }
+
+    private suspend fun readChannelWithinLimit(
+        channel: io.ktor.utils.io.ByteReadChannel,
+        out: ByteArrayOutputStream,
+        maxBytes: Int,
+    ): Boolean {
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        var totalBytes = 0
+        var exceeded = false
+        while (!exceeded && !channel.isClosedForRead) {
+            val read = channel.readAvailable(buffer, 0, buffer.size)
+            if (read < 0) {
+                break
+            }
+            totalBytes += read
+            if (totalBytes > maxBytes) {
+                exceeded = true
+            } else if (read > 0) {
+                out.write(buffer, 0, read)
+            }
+        }
+        return !exceeded
+    }
+
     private suspend fun io.ktor.server.routing.RoutingCall.respondJsonError(
         status: HttpStatusCode,
         message: String,
@@ -731,5 +904,8 @@ class P2pTlsServer(
         private const val SOCKET_SO_TIMEOUT_MS = 90_000
         private const val MESSAGE_DEDUP_TTL_MS = 24L * 60L * 60L * 1000L
         private const val MAX_DEDUP_MESSAGE_IDS = 8192
+        private const val MAX_PULL_PAGE_SIZE = 100
+        private const val MAX_CONTROL_BODY_BYTES = 256 * 1024
+        private const val MAX_MESSAGE_BODY_BYTES = 2 * 1024 * 1024
     }
 }
