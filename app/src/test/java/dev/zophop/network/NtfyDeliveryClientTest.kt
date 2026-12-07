@@ -283,4 +283,55 @@ class NtfyDeliveryClientTest {
             assertEquals("https://gotify.example.com/message", capturedUrl)
             assertEquals("tok&admin=1", capturedHeader)
         }
+
+    @Test
+    fun testDefaultClientBlocksPrivateHttpWhenToggleDisabledAndAllowsWhenEnabled() =
+        runTest {
+            val client = OkHttpNtfyClient()
+            val blocked =
+                client.postMessage(
+                    serverUrl = "http://192.168.1.50:8080",
+                    topic = "alerts",
+                    token = "",
+                    sender = "BANK",
+                    body = "Hi",
+                    allowInsecurePrivateHttp = false,
+                )
+            assertTrue(blocked.isFailure)
+
+            // Also verify network interceptor enforces tag policy on HTTP redirect
+            val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+            val acceptThread =
+                Thread {
+                    runCatching {
+                        server.accept().use { sock ->
+                            val reader = sock.getInputStream().bufferedReader()
+                            while (reader.readLine()?.isNotEmpty() == true) {
+                                // drain request headers
+                            }
+                            val resp =
+                                "HTTP/1.1 302 Found\r\nLocation: http://192.168.1.50/hook\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            sock.getOutputStream().write(resp.toByteArray())
+                            sock.getOutputStream().flush()
+                        }
+                    }
+                }.apply { start() }
+            val sawBlockedPolicy =
+                try {
+                    val redirectRes =
+                        client.postMessage(
+                            serverUrl = "http://127.0.0.1:${server.localPort}",
+                            topic = "alerts",
+                            token = "",
+                            sender = "BANK",
+                            body = "Hi",
+                            allowInsecurePrivateHttp = false,
+                        )
+                    redirectRes.isFailure
+                } finally {
+                    server.close()
+                    acceptThread.join(2_000L)
+                }
+            assertTrue(sawBlockedPolicy)
+        }
 }

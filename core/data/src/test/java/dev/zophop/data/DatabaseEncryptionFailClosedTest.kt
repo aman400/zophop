@@ -26,4 +26,26 @@ class DatabaseEncryptionFailClosedTest {
         assertFalse(decrypted.contains("enc:v1:"))
         assertFalse(decrypted.contains("!!!corrupt!!!"))
     }
+
+    @Test(expected = IllegalStateException::class)
+    fun getOrInitSecretKey_failsClosedWhenKeyStoreMissingOutsideTestEnvironment() {
+        DatabaseEncryption.getOrInitSecretKey(hasKeyStore = false, isTestEnv = false)
+    }
+
+    @Test
+    fun messageEntity_encryptsAtRestAndPreservesLegacyPlaintextOnUpgrade() {
+        val plain =
+            MessageEntity(
+                id = "m1",
+                sender = "BANK",
+                body = "Your OTP is 492817",
+                receivedAt = 1000L,
+                status = MessageStatus.QUEUED,
+            )
+        val encrypted = plain.withEncryptedBody()
+        assertFalse(encrypted.body.orEmpty().contains("492817"))
+        assertEquals("Your OTP is 492817", encrypted.withDecryptedBody().body)
+        // Legacy unencrypted row upgrades seamlessly without migration
+        assertEquals("Your OTP is 492817", plain.withDecryptedBody().body)
+    }
 }

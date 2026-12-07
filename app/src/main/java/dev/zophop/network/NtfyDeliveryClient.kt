@@ -23,12 +23,20 @@ interface NtfyClient {
     ): Result<Unit>
 }
 
+private data class InsecurePrivateHttpPolicy(
+    val allowInsecurePrivateHttp: Boolean,
+)
+
 class OkHttpNtfyClient(
     private val client: OkHttpClient =
         OkHttpClient
             .Builder()
-            .dns(UrlSecurityValidator.createSsrfDns { true })
-            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor { true })
+            .dns(UrlSecurityValidator.createSsrfDns { false })
+            .addNetworkInterceptor(
+                UrlSecurityValidator.createSsrfNetworkInterceptorWithPolicy { request ->
+                    request.tag(InsecurePrivateHttpPolicy::class.java)?.allowInsecurePrivateHttp ?: false
+                },
+            )
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
@@ -53,7 +61,11 @@ class OkHttpNtfyClient(
                     return@withContext Result.failure(IllegalArgumentException("Server URL is empty"))
                 }
 
-                val requestBuilder = Request.Builder()
+                val requestBuilder =
+                    Request.Builder().tag(
+                        InsecurePrivateHttpPolicy::class.java,
+                        InsecurePrivateHttpPolicy(allowInsecurePrivateHttp),
+                    )
 
                 val safeToken = token.replace("\r", "").replace("\n", "").replace("\u0000", "").trim()
 

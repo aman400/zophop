@@ -42,8 +42,26 @@ class ZopHopApplication :
         // Warm bundled plugin registry and resume any pending workflow queue off the main thread.
         // Foreground service startup is handled when entering foreground (MainActivity / toggle).
         appScope.launch {
+            cleanupStaleBackupTempFiles()
             BuiltInPluginRegistry.discoverBundledModules()
             workflowQueueManager.processQueuedWorkflows()
         }
+    }
+
+    private fun cleanupStaleBackupTempFiles() {
+        runCatching {
+            val backupsDir = java.io.File(cacheDir, "backups")
+            if (!backupsDir.exists()) return
+            val cutoff = System.currentTimeMillis() - BACKUP_TEMP_MAX_AGE_MS
+            backupsDir.listFiles()?.forEach { file ->
+                if (file.lastModified() < cutoff) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    private companion object {
+        private const val BACKUP_TEMP_MAX_AGE_MS = 10L * 60 * 1000
     }
 }

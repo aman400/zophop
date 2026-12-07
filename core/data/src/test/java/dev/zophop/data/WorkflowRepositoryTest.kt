@@ -192,4 +192,43 @@ class WorkflowRepositoryTest {
             assertNotNull(repo.getExecutionLogById("q_late"))
             assertNotNull(repo.getExecutionLogById("run_1"))
         }
+
+    @Test
+    fun testExecutionLogsEncryptedAtRestAndLegacyPlaintextReadable() =
+        runTest {
+            val fakeDao = FakeWorkflowDao()
+            val repo = RoomWorkflowRepository(fakeDao)
+
+            repo.saveExecutionLog(
+                WorkflowExecutionLogEntity(
+                    id = "log_enc",
+                    workflowId = "wf_1",
+                    status = "FAILED",
+                    logs = "HTTP response secret_body_123",
+                    errorReason = "Auth failed for bearer_999",
+                ),
+            )
+            // Legacy unencrypted row already in SQLite prior to upgrade
+            fakeDao.insertExecutionLog(
+                WorkflowExecutionLogEntity(
+                    id = "log_legacy",
+                    workflowId = "wf_1",
+                    status = "SUCCESS",
+                    logs = "Legacy plaintext log line",
+                    errorReason = null,
+                ),
+            )
+
+            val rawEnc = fakeDao.getExecutionLogById("log_enc")!!
+            assertTrue(DatabaseEncryption.isEncrypted(rawEnc.logs))
+            assertTrue(DatabaseEncryption.isEncrypted(rawEnc.errorReason!!))
+            assertTrue(!rawEnc.logs.contains("secret_body_123"))
+
+            val decrypted = repo.getExecutionLogById("log_enc")!!
+            assertEquals("HTTP response secret_body_123", decrypted.logs)
+            assertEquals("Auth failed for bearer_999", decrypted.errorReason)
+
+            val legacyDecrypted = repo.getExecutionLogById("log_legacy")!!
+            assertEquals("Legacy plaintext log line", legacyDecrypted.logs)
+        }
 }

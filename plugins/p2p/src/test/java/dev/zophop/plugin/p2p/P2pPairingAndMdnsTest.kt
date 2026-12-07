@@ -163,4 +163,50 @@ class P2pPairingAndMdnsTest {
             assertEquals("https://192.168.1.40:8443", samePrimary?.primaryEndpoint)
             assertEquals("https://100.64.1.10:8443", samePrimary?.fallbackEndpoint)
         }
+
+    @Test
+    fun testMergeEndpointsPreservesVpnAcrossLanUpdatesAndAvoidsDuplicates() {
+        val (p1, f1) =
+            P2pIdentityStore.mergeEndpoints(
+                existingPrimary = "https://100.64.1.10:8443",
+                existingFallback = "https://192.168.1.40:8443",
+                incomingVpn = "",
+                incomingLan = "https://192.168.1.99:8443",
+            )
+        assertEquals("https://192.168.1.99:8443", p1)
+        assertEquals("https://100.64.1.10:8443", f1)
+
+        val (p2, f2) =
+            P2pIdentityStore.mergeEndpoints(
+                existingPrimary = "https://100.64.1.10:8443",
+                existingFallback = "https://192.168.1.99:8443",
+                incomingVpn = "https://100.64.2.20:8443",
+                incomingLan = "",
+            )
+        assertEquals("https://100.64.2.20:8443", p2)
+        assertEquals("https://192.168.1.99:8443", f2)
+
+        val (p3, f3) =
+            P2pIdentityStore.mergeEndpoints(
+                existingPrimary = "https://100.64.2.20:8443",
+                existingFallback = "https://100.64.2.20:8443",
+                incomingVpn = "https://100.64.2.20:8443",
+                incomingLan = "https://100.64.2.20:8443",
+            )
+        assertEquals("https://100.64.2.20:8443", p3)
+        assertEquals("", f3)
+    }
+
+    @Test
+    fun testCellularInterfaceDetectionAndCidrSubnetMatching() {
+        assertTrue(P2pNetworkUtils.isCellularInterfaceName("rmnet_data0"))
+        assertTrue(P2pNetworkUtils.isCellularInterfaceName("ccmni1"))
+        assertFalse(P2pNetworkUtils.isCellularInterfaceName("tun0"))
+        assertFalse(P2pNetworkUtils.isCellularInterfaceName("wlan0"))
+
+        val wgNetwork = InetAddress.getByName("10.66.66.1").address
+        assertTrue(P2pNetworkUtils.isAddressInCidr(InetAddress.getByName("10.66.66.42"), wgNetwork, 24))
+        assertFalse(P2pNetworkUtils.isAddressInCidr(InetAddress.getByName("10.66.67.42"), wgNetwork, 24))
+        assertFalse(P2pNetworkUtils.isAddressInCidr(InetAddress.getByName("192.168.1.10"), wgNetwork, 24))
+    }
 }

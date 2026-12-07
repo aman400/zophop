@@ -112,4 +112,20 @@ class SecurityValidatorsTest {
         assertFalse(RegexSafety.safeContainsMatchIn(slowRegex, input, maxOperations = 200))
         assertNull(RegexSafety.safeFind(slowRegex, input, maxOperations = 200))
     }
+
+    @Test
+    fun urlSecurityValidator_resolveAndValidateAddressesBlocksSsrfTargets() {
+        assertThrows(IOException::class.java) {
+            UrlSecurityValidator.resolveAndValidateAddresses("169.254.169.254")
+        }
+        assertThrows(IOException::class.java) {
+            UrlSecurityValidator.resolveAndValidateAddresses("0.0.0.0")
+        }
+        assertThrows(IOException::class.java) {
+            UrlSecurityValidator.resolveAndValidateAddresses("2130706433")
+        }
+        val loopback = UrlSecurityValidator.resolveAndValidateAddresses("127.0.0.1")
+        assertTrue(loopback.isNotEmpty())
+        assertTrue(loopback.first().isLoopbackAddress)
+    }
 }

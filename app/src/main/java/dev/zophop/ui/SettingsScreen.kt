@@ -140,6 +140,7 @@ fun SettingsScreen(
             onError = { message ->
                 Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             },
+            allowBypassWhenNoLockEnrolled = !targetState,
         )
     }
 

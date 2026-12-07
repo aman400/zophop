@@ -155,6 +155,7 @@ fun CredentialsScreen(
             onError = { message ->
                 Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             },
+            allowBypassWhenNoLockEnrolled = false,
         )
     }
 

@@ -63,8 +63,18 @@ object BackupSerializer {
 
         val processedCredentials =
             credentials.map { cred ->
+                val isP2pIdentity = cred.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true)
+                val exportableEntries =
+                    if (!hasPassword && isP2pIdentity) {
+                        cred.dataMap.filterKeys { k ->
+                            !k.equals("privateKey", ignoreCase = true) &&
+                                !k.equals("previousPrivateKey", ignoreCase = true)
+                        }
+                    } else {
+                        cred.dataMap
+                    }
                 val dataMap =
-                    cred.dataMap.mapValues { (k, v) ->
+                    exportableEntries.mapValues { (k, v) ->
                         val cleanVal = decryptLocalStorageValue(v)
                         if (!password.isNullOrBlank() && DatabaseEncryption.isSensitiveKey(k) && cleanVal.isNotBlank()) {
                             PasswordBasedEncryption.encrypt(cleanVal, password)

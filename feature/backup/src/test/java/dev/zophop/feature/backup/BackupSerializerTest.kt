@@ -796,4 +796,37 @@ class BackupSerializerTest {
         assertEquals("123456:ABC-DEF_telegram_secret", decrypted.credentials[1].dataMap["botToken"])
         assertTrue(decrypted.workflows.single().nodes.single().configJson.contains("inline_smtp_password"))
     }
+
+    @Test
+    fun testUnencryptedBackupStripsP2pIdentityPrivateKeysWhileEncryptedPreservesThem() {
+        val p2pIdCred = Credential(
+            id = "p2p-local-identity",
+            name = "This Device P2P Identity",
+            type = CredentialType.P2P_IDENTITY,
+            dataMap = mapOf(
+                "peerId" to "peer-local-1",
+                "pinSha256" to "sha256/abc=",
+                "privateKey" to "ecdsa_priv_key_secret_1",
+                "previousPrivateKey" to "ecdsa_priv_key_secret_0",
+            ),
+        )
+
+        val unencryptedJson = BackupSerializer.createBackupJson(
+            credentials = listOf(p2pIdCred),
+            password = null,
+        )
+        assertFalse(unencryptedJson.contains("ecdsa_priv_key_secret_1"))
+        assertFalse(unencryptedJson.contains("ecdsa_priv_key_secret_0"))
+        assertTrue(unencryptedJson.contains("peer-local-1"))
+
+        val encryptedJson = BackupSerializer.createBackupJson(
+            credentials = listOf(p2pIdCred),
+            password = "StrongBackupPassword!",
+        )
+        assertFalse(encryptedJson.contains("ecdsa_priv_key_secret_1"))
+        val parsed = BackupSerializer.parseImport(encryptedJson)
+        val decrypted = BackupSerializer.decryptBackupData(parsed, "StrongBackupPassword!")
+        assertEquals("ecdsa_priv_key_secret_1", decrypted.credentials.single().dataMap["privateKey"])
+        assertEquals("ecdsa_priv_key_secret_0", decrypted.credentials.single().dataMap["previousPrivateKey"])
+    }
 }

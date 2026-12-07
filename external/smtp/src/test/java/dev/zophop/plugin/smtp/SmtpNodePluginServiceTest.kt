@@ -486,6 +486,47 @@ class SmtpNodePluginServiceTest {
         assertFalse(json.optBoolean("isSuccess"))
         assertTrue(json.optString("errorReason").contains("empty"))
     }
+
+    @Test
+    fun testSmtpClientRejectsCleartextPlainAuthOnNonLoopbackAndBlocksSsrfTarget() {
+        val client = SmtpClient()
+
+        val plainAuthError =
+            runCatching {
+                client.sendEmail(
+                    SmtpMessageRequest(
+                        host = "smtp.example.com",
+                        port = 25,
+                        security = SmtpSecurityMode.PLAIN,
+                        username = "user@example.com",
+                        password = "secret",
+                        fromAddress = "user@example.com",
+                        toAddresses = listOf("dest@example.com"),
+                        subject = "Subj",
+                        body = "Body",
+                    ),
+                )
+            }.exceptionOrNull()
+        assertTrue(plainAuthError is SmtpException)
+        assertTrue(plainAuthError?.message?.contains("cleartext", ignoreCase = true) == true)
+
+        val ssrfError =
+            runCatching {
+                client.sendEmail(
+                    SmtpMessageRequest(
+                        host = "169.254.169.254",
+                        port = 25,
+                        security = SmtpSecurityMode.STARTTLS,
+                        fromAddress = "user@example.com",
+                        toAddresses = listOf("dest@example.com"),
+                        subject = "Subj",
+                        body = "Body",
+                    ),
+                )
+            }.exceptionOrNull()
+        assertTrue(ssrfError is SmtpException)
+        assertTrue(ssrfError?.message?.contains("Blocked", ignoreCase = true) == true)
+    }
 }
 
 private class PassThroughSslSocket(
