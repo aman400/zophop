@@ -4,8 +4,10 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.worker.ForwardingManager
 import dev.zophop.worker.WorkflowQueueManager
 import kotlinx.coroutines.CoroutineScope
@@ -15,6 +17,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -29,6 +32,7 @@ class ConnectivityMonitor @Inject constructor(
     @ApplicationContext private val context: Context,
     private val forwardingManager: ForwardingManager,
     private val workflowQueueManager: WorkflowQueueManager,
+    private val p2pServiceManager: P2pServiceManager,
 ) {
     private var scope: CoroutineScope? = null
     private var debounceJob: Job? = null
@@ -37,6 +41,20 @@ class ConnectivityMonitor @Inject constructor(
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
     private val networkCallback =
+        object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                triggerFlush()
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities,
+            ) {
+                triggerFlush()
+            }
+        }
+
+    private val vpnNetworkCallback =
         object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 triggerFlush()
@@ -59,6 +77,9 @@ class ConnectivityMonitor @Inject constructor(
                 try {
                     forwardingManager.processPendingQueue()
                     workflowQueueManager.processQueuedWorkflows(ignoreBackoff = true)
+                    p2pServiceManager.syncPendingChatMessages(ignoreBackoff = true)
+                } catch (e: IOException) {
+                    Log.w(TAG, "I/O error processing queue on connectivity change: ${e.message}", e)
                 } catch (e: IllegalStateException) {
                     Log.w(TAG, "Error processing queue on connectivity change: ${e.message}", e)
                 } catch (e: SecurityException) {
@@ -73,6 +94,13 @@ class ConnectivityMonitor @Inject constructor(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+            val vpnRequest =
+                NetworkRequest
+                    .Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build()
+            connectivityManager?.registerNetworkCallback(vpnRequest, vpnNetworkCallback)
         } catch (e: SecurityException) {
             isRegistered.set(false)
             Log.w(TAG, "Permission denied registering network callback: ${e.message}", e)

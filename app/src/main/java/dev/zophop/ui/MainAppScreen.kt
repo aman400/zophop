@@ -1,5 +1,6 @@
 package dev.zophop.ui
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -72,10 +73,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.core.ui.components.CancelExecutionConfirmDialog
 import dev.zophop.core.ui.components.ZopHopSpriteBackdrop
 import dev.zophop.data.ChatMessageEntity
@@ -96,6 +99,7 @@ import dev.zophop.ui.chats.NewChatDevicesScreen
 import dev.zophop.ui.chats.buildConnectedChatDevices
 import dev.zophop.ui.chats.findConnectedDeviceForChat
 import dev.zophop.ui.credentials.CredentialsScreen
+import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyDialog
 import dev.zophop.ui.preconditions.PreconditionEditorScreen
 import dev.zophop.ui.preconditions.PreconditionsScreen
 import dev.zophop.ui.workflows.TestRunLogBottomSheet
@@ -200,7 +204,8 @@ fun MainAppScreen(
     val selectedChatToOpen by viewModel.selectedChatToOpen.collectAsState()
     val queuedMessages by viewModel.queuedMessages.collectAsState()
     val queuedWorkflowLogs by viewModel.queuedWorkflowLogs.collectAsState()
-    val totalQueuedCount = queuedMessages.size + queuedWorkflowLogs.size
+    val queuedChatMessageCount by viewModel.queuedChatMessageCount.collectAsState()
+    val totalQueuedCount = queuedMessages.size + queuedWorkflowLogs.size + queuedChatMessageCount
     val queuedWorkflowIds = remember(queuedWorkflowLogs) { queuedWorkflowLogs.map { it.workflowId }.toSet() }
     var showActiveExecutionSheet by remember { mutableStateOf(false) }
     var showExportBackupDialog by remember { mutableStateOf(false) }
@@ -422,6 +427,8 @@ fun MainAppScreen(
                             .filter { it.isNotBlank() }
                             .toSet()
                     }
+                var showPeerPolicyDialog by remember { mutableStateOf(false) }
+                val chatContext = LocalContext.current
                 ChatDetailScreen(
                     chatId = effectiveChatId,
                     chatTitle = effectiveChatTitle,
@@ -454,11 +461,54 @@ fun MainAppScreen(
                             else -> null
                         },
                     onRetryMessage = { msgId -> viewModel.retryChatMessage(msgId) },
+                    onRetryAllQueued = { viewModel.retryQueuedChatMessages(effectiveChatId) },
+                    onCancelQueuedMessage = { msgId -> viewModel.cancelQueuedChatMessage(msgId) },
+                    onOpenDeliveryPolicy =
+                        if (connectedDevice != null) {
+                            {
+                                if (uiState.lockCredentialsWithBiometric) {
+                                    BiometricAuthHelper.requestBiometricUnlock(
+                                        context = chatContext,
+                                        title = "Unlock Queue & Precondition Rules",
+                                        subtitle = "Authenticate to view or modify queue & precondition rules for ${connectedDevice.displayName}.",
+                                        onSuccess = { showPeerPolicyDialog = true },
+                                        onError = { message ->
+                                            Toast.makeText(chatContext, message, Toast.LENGTH_SHORT).show()
+                                        },
+                                    )
+                                } else {
+                                    showPeerPolicyDialog = true
+                                }
+                            }
+                        } else {
+                            null
+                        },
                     onBack = { activeChatThread = null },
                     onMarkAsRead = { viewModel.markChatAsRead(effectiveChatId) },
                     onDeleteMessage = { msgId -> viewModel.deleteChatMessage(msgId) },
                     onDeleteChat = { viewModel.deleteChatThread(effectiveChatId) },
                 )
+                if (showPeerPolicyDialog && connectedDevice != null) {
+                    P2pPeerDeliveryPolicyDialog(
+                        peer = connectedDevice.peer,
+                        globalRequireVpn = uiState.p2pChatRequireVpn,
+                        globalRequireHealthCheck = uiState.p2pChatRequireHealthCheck,
+                        globalPreconditionIds = uiState.p2pChatPreconditionIds,
+                        globalMaxAutoRetries = uiState.p2pChatMaxAutoRetries,
+                        availablePreconditions = preconditions,
+                        onDismiss = { showPeerPolicyDialog = false },
+                        onSave = { reqVpn, reqHealth, precIds, maxRetries ->
+                            viewModel.updatePeerDeliveryPolicy(
+                                peerId = connectedDevice.peer.peerId,
+                                requireVpnOverride = reqVpn,
+                                requireHealthCheckOverride = reqHealth,
+                                preconditionIds = precIds,
+                                maxAutoRetriesOverride = maxRetries,
+                            )
+                            showPeerPolicyDialog = false
+                        },
+                    )
+                }
             }
             is MainScreenDestination.MainTabs -> {
                 ZopHopSpriteBackdrop(seedKey = "tab_${selectedTab.name}") {

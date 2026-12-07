@@ -51,9 +51,11 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -186,6 +188,7 @@ private fun resolveChatWindowPalette(isDark: Boolean): ChatWindowPalette {
     )
 }
 
+@Suppress("LongParameterList")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatDetailScreen(
@@ -201,6 +204,9 @@ fun ChatDetailScreen(
     onRefreshDeviceStatus: (() -> Unit)? = null,
     onSendMessage: ((String) -> Unit)? = null,
     onRetryMessage: (String) -> Unit = {},
+    onRetryAllQueued: (() -> Unit)? = null,
+    onCancelQueuedMessage: ((String) -> Unit)? = null,
+    onOpenDeliveryPolicy: (() -> Unit)? = null,
     linkPreviewFetcher: (suspend (String) -> ChatLinkPreview?)? = null,
     isBubbleMode: Boolean = false,
     onBack: () -> Unit,
@@ -366,6 +372,7 @@ fun ChatDetailScreen(
                     inChatMatchCursor = inChatMatchCursor,
                     matchingCount = matchingIndices.size,
                     onRefreshDeviceStatus = onRefreshDeviceStatus,
+                    onOpenDeliveryPolicy = onOpenDeliveryPolicy,
                     onBack = onBack,
                     onDeleteChatClick = { showDeleteChatDialog = true },
                     onClearTextSelection = { textSelectionMessageId = null },
@@ -382,6 +389,13 @@ fun ChatDetailScreen(
                         onRetryMessage(id)
                         selectedMessageIds = emptySet()
                     },
+                    onCancelQueuedMessage =
+                        onCancelQueuedMessage?.let { cancelFn ->
+                            { id ->
+                                cancelFn(id)
+                                selectedMessageIds = emptySet()
+                            }
+                        },
                     onDeleteMessages = { ids ->
                         ids.forEach(onDeleteMessage)
                         selectedMessageIds = emptySet()
@@ -454,6 +468,7 @@ fun ChatDetailScreen(
                 onEntityClick = handleEntityClick,
                 onOpenPreviewUrl = { url -> openExternalUrl(context, url) },
                 onRetryMessage = onRetryMessage,
+                onRetryAllQueued = onRetryAllQueued,
             )
         }
     }
@@ -580,6 +595,7 @@ private fun computeInChatMatchingIndices(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun ChatDetailScaffoldTopBar(
     context: Context,
@@ -595,6 +611,7 @@ private fun ChatDetailScaffoldTopBar(
     inChatMatchCursor: Int,
     matchingCount: Int,
     onRefreshDeviceStatus: (() -> Unit)?,
+    onOpenDeliveryPolicy: (() -> Unit)?,
     onBack: () -> Unit,
     onDeleteChatClick: () -> Unit,
     onClearTextSelection: () -> Unit,
@@ -602,6 +619,7 @@ private fun ChatDetailScaffoldTopBar(
     onSelectTextMessage: (String) -> Unit,
     onShowMessageInfo: (ChatMessageEntity) -> Unit,
     onRetryMessage: (String) -> Unit,
+    onCancelQueuedMessage: ((String) -> Unit)?,
     onDeleteMessages: (List<String>) -> Unit,
     onOpenSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
@@ -632,6 +650,10 @@ private fun ChatDetailScaffoldTopBar(
                 },
                 onMessageInfo = { selectedMessages.firstOrNull()?.let(onShowMessageInfo) },
                 onRetry = { selectedMessages.firstOrNull()?.let { onRetryMessage(it.id) } },
+                onCancelQueued =
+                    onCancelQueuedMessage?.let { cancelFn ->
+                        { selectedMessages.firstOrNull()?.let { cancelFn(it.id) } }
+                    },
                 onDelete = { onDeleteMessages(selectedMessages.map { it.id }) },
             )
         isSearchInChatActive ->
@@ -663,6 +685,7 @@ private fun ChatDetailScaffoldTopBar(
                 latestWorkflowMessage = latestWorkflowMessage,
                 isRefreshingDevice = isRefreshingDevice,
                 onRefreshDeviceStatus = onRefreshDeviceStatus,
+                onOpenDeliveryPolicy = onOpenDeliveryPolicy,
                 onOpenSearch = onOpenSearch,
                 onBack = onBack,
                 onDeleteClick = onDeleteChatClick,
@@ -791,6 +814,7 @@ private fun ChatNotificationSuppressorEffect(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun ChatDetailBody(
     chatId: String,
@@ -814,38 +838,23 @@ private fun ChatDetailBody(
     onEntityClick: (ChatDetectedEntity) -> Unit,
     onOpenPreviewUrl: (String) -> Unit,
     onRetryMessage: (String) -> Unit,
+    onRetryAllQueued: (() -> Unit)? = null,
 ) {
     if (messages.isEmpty()) {
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .consumeWindowInsets(innerPadding)
-                    .padding(24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = palette.incomingBubbleBg,
-                border = BorderStroke(0.5.dp, palette.incomingBorder),
-                shadowElevation = 1.dp,
-            ) {
-                Text(
-                    text =
-                        if (connectedDevice != null) {
-                            "Messages are end-to-end encrypted over P2P TLS. Send a message to ${connectedDevice.displayName}."
-                        } else {
-                            "No messages in this conversation."
-                        },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.incomingMeta,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                )
-            }
-        }
+        ChatEmptyStateCard(
+            innerPadding = innerPadding,
+            connectedDevice = connectedDevice,
+            palette = palette,
+        )
         return
     }
+
+    val queuedMessages =
+        remember(messages) {
+            messages.filter {
+                it.direction == ChatDirection.OUTGOING && it.deliveryStatus == ChatDeliveryStatus.QUEUED
+            }
+        }
 
     var viewportHeightPx by remember { mutableIntStateOf(0) }
     var previousViewportHeightPx by remember { mutableIntStateOf(0) }
@@ -866,73 +875,126 @@ private fun ChatDetailBody(
         previousViewportHeightPx = viewportHeightPx
     }
 
-    LazyColumn(
-        state = listState,
+    Column(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding),
+    ) {
+        if (queuedMessages.isNotEmpty()) {
+            ChatQueueStatusBanner(
+                queuedMessages = queuedMessages,
+                isDark = isDark,
+                onRetryAll = onRetryAllQueued ?: { queuedMessages.forEach { onRetryMessage(it.id) } },
+            )
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .onSizeChanged { viewportHeightPx = it.height },
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+        ) {
+            itemsIndexed(
+                items = messages,
+                key = { _, msg -> msg.id },
+            ) { index, message ->
+                val prevMessage = messages.getOrNull(index - 1)
+                val showDateHeader =
+                    prevMessage == null || !isSameCalendarDay(prevMessage.timestamp, message.timestamp)
+                val isFirstInGroup =
+                    showDateHeader ||
+                        prevMessage.direction != message.direction ||
+                        !prevMessage.sender.equals(message.sender, ignoreCase = true)
+
+                if (showDateHeader) {
+                    ChatDateSeparator(timestamp = message.timestamp, palette = palette)
+                } else {
+                    Spacer(modifier = Modifier.size(if (isFirstInGroup) 8.dp else 2.dp))
+                }
+
+                val bubbleHighlightQuery =
+                    if (highlightAllMatches || targetMessageId == message.id) {
+                        searchHighlightQuery
+                    } else {
+                        ""
+                    }
+
+                WhatsAppMessageBubble(
+                    message = message,
+                    chatTitle = chatTitle,
+                    isDark = isDark,
+                    palette = palette,
+                    isFirstInGroup = isFirstInGroup,
+                    isSelected = message.id in selectedMessageIds,
+                    hasActiveSelection = selectedMessageIds.isNotEmpty(),
+                    isTextSelectionActive = textSelectionMessageId == message.id,
+                    isSearchHighlighted = highlightedMessageId == message.id,
+                    highlightQuery = bubbleHighlightQuery,
+                    enableContextualActions = enableContextualActions,
+                    linkPreviewFetcher = linkPreviewFetcher,
+                    onClick = {
+                        when {
+                            textSelectionMessageId != null -> onClearTextSelection()
+                            selectedMessageIds.isNotEmpty() -> onToggleSelectMessage(message.id)
+                            message.isRetryableOutgoing() -> onRetryMessage(message.id)
+                        }
+                    },
+                    onLongClick = { onToggleSelectMessage(message.id) },
+                    onEntityClick = { entity ->
+                        if (selectedMessageIds.isNotEmpty()) {
+                            onToggleSelectMessage(message.id)
+                        } else {
+                            onEntityClick(entity)
+                        }
+                    },
+                    onOpenPreviewUrl = onOpenPreviewUrl,
+                    onRetry = { onRetryMessage(message.id) },
+                )
+            }
+        }
+    }
+}
+
+private fun ChatMessageEntity.isRetryableOutgoing(): Boolean =
+    direction == ChatDirection.OUTGOING &&
+        (deliveryStatus == ChatDeliveryStatus.FAILED || deliveryStatus == ChatDeliveryStatus.QUEUED)
+
+@Composable
+private fun ChatEmptyStateCard(
+    innerPadding: PaddingValues,
+    connectedDevice: ConnectedChatDevice?,
+    palette: ChatWindowPalette,
+) {
+    Box(
         modifier =
             Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
-                .onSizeChanged { viewportHeightPx = it.height },
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                .padding(24.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        itemsIndexed(
-            items = messages,
-            key = { _, msg -> msg.id },
-        ) { index, message ->
-            val prevMessage = messages.getOrNull(index - 1)
-            val showDateHeader =
-                prevMessage == null || !isSameCalendarDay(prevMessage.timestamp, message.timestamp)
-            val isFirstInGroup =
-                showDateHeader ||
-                    prevMessage.direction != message.direction ||
-                    !prevMessage.sender.equals(message.sender, ignoreCase = true)
-
-            if (showDateHeader) {
-                ChatDateSeparator(timestamp = message.timestamp, palette = palette)
-            } else {
-                Spacer(modifier = Modifier.size(if (isFirstInGroup) 8.dp else 2.dp))
-            }
-
-            val bubbleHighlightQuery =
-                if (highlightAllMatches || targetMessageId == message.id) {
-                    searchHighlightQuery
-                } else {
-                    ""
-                }
-
-            WhatsAppMessageBubble(
-                message = message,
-                chatTitle = chatTitle,
-                isDark = isDark,
-                palette = palette,
-                isFirstInGroup = isFirstInGroup,
-                isSelected = message.id in selectedMessageIds,
-                hasActiveSelection = selectedMessageIds.isNotEmpty(),
-                isTextSelectionActive = textSelectionMessageId == message.id,
-                isSearchHighlighted = highlightedMessageId == message.id,
-                highlightQuery = bubbleHighlightQuery,
-                enableContextualActions = enableContextualActions,
-                linkPreviewFetcher = linkPreviewFetcher,
-                onClick = {
-                    when {
-                        textSelectionMessageId != null -> onClearTextSelection()
-                        selectedMessageIds.isNotEmpty() -> onToggleSelectMessage(message.id)
-                        message.direction == ChatDirection.OUTGOING &&
-                            message.deliveryStatus == ChatDeliveryStatus.FAILED ->
-                            onRetryMessage(message.id)
-                    }
-                },
-                onLongClick = { onToggleSelectMessage(message.id) },
-                onEntityClick = { entity ->
-                    if (selectedMessageIds.isNotEmpty()) {
-                        onToggleSelectMessage(message.id)
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = palette.incomingBubbleBg,
+            border = BorderStroke(0.5.dp, palette.incomingBorder),
+            shadowElevation = 1.dp,
+        ) {
+            Text(
+                text =
+                    if (connectedDevice != null) {
+                        "Messages are end-to-end encrypted over P2P TLS. Send a message to ${connectedDevice.displayName}."
                     } else {
-                        onEntityClick(entity)
-                    }
-                },
-                onOpenPreviewUrl = onOpenPreviewUrl,
-                onRetry = { onRetryMessage(message.id) },
+                        "No messages in this conversation."
+                    },
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.incomingMeta,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             )
         }
     }
@@ -991,6 +1053,7 @@ private fun ChatTextSelectionTopBar(
     )
 }
 
+@Suppress("LongParameterList")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatSelectionTopBar(
@@ -1001,6 +1064,7 @@ private fun ChatSelectionTopBar(
     onShare: () -> Unit,
     onMessageInfo: () -> Unit,
     onRetry: () -> Unit,
+    onCancelQueued: (() -> Unit)? = null,
     onDelete: () -> Unit,
 ) {
     val singleMessage = selectedMessages.singleOrNull()
@@ -1022,10 +1086,7 @@ private fun ChatSelectionTopBar(
             }
         },
         actions = {
-            if (singleMessage != null &&
-                singleMessage.direction == ChatDirection.OUTGOING &&
-                singleMessage.deliveryStatus == ChatDeliveryStatus.FAILED
-            ) {
+            if (singleMessage?.isRetryableOutgoing() == true) {
                 IconButton(onClick = onRetry) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
@@ -1090,6 +1151,24 @@ private fun ChatSelectionTopBar(
                             onMessageInfo()
                         },
                     )
+                    if (singleMessage.direction == ChatDirection.OUTGOING &&
+                        singleMessage.deliveryStatus == ChatDeliveryStatus.QUEUED &&
+                        onCancelQueued != null
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Stop auto-retry") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = null,
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onCancelQueued()
+                            },
+                        )
+                    }
                 }
             }
         },
@@ -1100,6 +1179,7 @@ private fun ChatSelectionTopBar(
     )
 }
 
+@Suppress("LongParameterList")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatDetailTopBar(
@@ -1109,6 +1189,7 @@ private fun ChatDetailTopBar(
     latestWorkflowMessage: ChatMessageEntity?,
     isRefreshingDevice: Boolean,
     onRefreshDeviceStatus: (() -> Unit)?,
+    onOpenDeliveryPolicy: (() -> Unit)?,
     onOpenSearch: () -> Unit,
     onBack: () -> Unit,
     onDeleteClick: () -> Unit,
@@ -1249,6 +1330,14 @@ private fun ChatDetailTopBar(
                             contentDescription = "Check device connection",
                         )
                     }
+                }
+            }
+            if (connectedDevice != null && onOpenDeliveryPolicy != null) {
+                IconButton(onClick = onOpenDeliveryPolicy) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = "Queue & precondition rules",
+                    )
                 }
             }
             IconButton(onClick = onDeleteClick) {
@@ -1508,6 +1597,7 @@ private fun WhatsAppMessageBubble(
     val context = LocalContext.current
     val isOutgoing = message.direction == ChatDirection.OUTGOING
     val isFailed = isOutgoing && message.deliveryStatus == ChatDeliveryStatus.FAILED
+    val isQueued = isOutgoing && message.deliveryStatus == ChatDeliveryStatus.QUEUED
     val isWorkflow = remember(message) { isWorkflowMessage(message) }
     val sourceVisual =
         remember(message.sourceType, isWorkflow) {
@@ -1654,7 +1744,9 @@ private fun WhatsAppMessageBubble(
         }
 
         if (isFailed) {
-            FailedMessageRetryRow(onRetry = onRetry)
+            FailedMessageRetryRow(errorMessage = message.errorMessage, onRetry = onRetry)
+        } else if (isQueued) {
+            QueuedMessageStatusRow(message = message, isDark = isDark, onRetry = onRetry)
         }
     }
 }
@@ -1923,7 +2015,88 @@ private fun MessageBubbleFooter(
 }
 
 @Composable
-private fun FailedMessageRetryRow(onRetry: () -> Unit) {
+private fun ChatQueueStatusBanner(
+    queuedMessages: List<ChatMessageEntity>,
+    isDark: Boolean,
+    onRetryAll: () -> Unit,
+) {
+    val latest = queuedMessages.lastOrNull()
+    val bannerTint = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val bgColor =
+        if (isDark) {
+            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.70f)
+        }
+    val reasonSummary =
+        latest?.errorMessage
+            ?.substringAfter("•", latest.errorMessage)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: "Waiting for preconditions / connection"
+
+    Surface(
+        color = bgColor,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Schedule,
+                contentDescription = null,
+                tint = bannerTint,
+                modifier = Modifier.size(16.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${queuedMessages.size} queued for auto-retry",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+                Text(
+                    text = reasonSummary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(onClick = onRetryAll) {
+                Text("Retry all", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueuedMessageStatusRow(
+    message: ChatMessageEntity,
+    isDark: Boolean,
+    onRetry: () -> Unit,
+) {
+    val tint = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val nextRetryLabel =
+        remember(message.nextRetryAtMs) {
+            if (message.nextRetryAtMs > System.currentTimeMillis()) {
+                val timeStr = formatMessageTime(message.nextRetryAtMs)
+                " (next $timeStr)"
+            } else {
+                ""
+            }
+        }
+    val statusText =
+        buildString {
+            append(message.errorMessage.ifBlank { "Queued for retry" })
+            append(nextRetryLabel)
+            append(" • Tap to retry")
+        }
     Row(
         modifier =
             Modifier
@@ -1935,18 +2108,67 @@ private fun FailedMessageRetryRow(onRetry: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Icon(
-            imageVector = Icons.Default.ErrorOutline,
+            imageVector = Icons.Default.Schedule,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.error,
+            tint = tint,
             modifier = Modifier.size(13.dp),
         )
         Text(
-            text = "Failed • Tap to retry",
+            text = statusText,
             style = MaterialTheme.typography.labelSmall,
             fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.error,
+            color = tint,
             fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun FailedMessageRetryRow(
+    errorMessage: String = "",
+    onRetry: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.padding(top = 2.dp, end = 4.dp),
+        horizontalAlignment = Alignment.End,
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onRetry)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = "Failed • Tap to retry",
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.error,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        val cleanReason = errorMessage.removeSuffix("• Tap to retry").trim()
+        if (cleanReason.isNotBlank()) {
+            Text(
+                text = cleanReason,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+        }
     }
 }
 

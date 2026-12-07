@@ -231,6 +231,26 @@ object P2pIdentityStore {
         return updated
     }
 
+    suspend fun updatePeerDeliveryPolicy(
+        credentialRepository: CredentialRepository,
+        peerId: String,
+        requireVpnOverride: Boolean?,
+        requireHealthCheckOverride: Boolean?,
+        preconditionIds: List<String>,
+        maxAutoRetriesOverride: Int?,
+    ): P2pPeerConfig? {
+        val existing = findPeerByPeerId(credentialRepository, peerId) ?: return null
+        val updated =
+            existing.copy(
+                requireVpnOverride = requireVpnOverride,
+                requireHealthCheckOverride = requireHealthCheckOverride,
+                preconditionIds = preconditionIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+                maxAutoRetriesOverride = maxAutoRetriesOverride?.coerceIn(0, 25),
+            )
+        upsertPeer(credentialRepository, updated, targetCredentialId = existing.credentialId)
+        return updated
+    }
+
     fun credentialToIdentity(credential: Credential): P2pIdentity {
         val data = credential.dataMap
         return P2pIdentity(
@@ -291,6 +311,17 @@ object P2pIdentityStore {
             previousSharedSecret = data["previousSharedSecret"].orEmpty().trim(),
             keyVersion = data["keyVersion"]?.toIntOrNull() ?: 1,
             lastSeenAt = data["lastSeenAt"]?.toLongOrNull() ?: 0L,
+            requireVpnOverride = data["requireVpnOverride"]?.takeIf { it.isNotBlank() }?.toBooleanStrictOrNull(),
+            requireHealthCheckOverride =
+                data["requireHealthCheckOverride"]?.takeIf { it.isNotBlank() }?.toBooleanStrictOrNull(),
+            preconditionIds =
+                data["preconditionIds"]
+                    .orEmpty()
+                    .split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct(),
+            maxAutoRetriesOverride = data["maxAutoRetriesOverride"]?.takeIf { it.isNotBlank() }?.toIntOrNull(),
         )
     }
 
@@ -310,6 +341,10 @@ object P2pIdentityStore {
                 "previousSharedSecret" to peer.previousSharedSecret,
                 "keyVersion" to peer.keyVersion.toString(),
                 "lastSeenAt" to peer.lastSeenAt.toString(),
+                "requireVpnOverride" to (peer.requireVpnOverride?.toString() ?: ""),
+                "requireHealthCheckOverride" to (peer.requireHealthCheckOverride?.toString() ?: ""),
+                "preconditionIds" to peer.preconditionIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(","),
+                "maxAutoRetriesOverride" to (peer.maxAutoRetriesOverride?.toString() ?: ""),
             )
         return Credential(
             id = peer.credentialId.ifBlank { UUID.randomUUID().toString() },

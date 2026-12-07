@@ -60,8 +60,12 @@ data class P2pMessageSendRequest(
     val onTransportSent: (() -> Unit)? = null,
 )
 
-class P2pClient {
+class P2pClient(
+    private val allowLoopbackEndpoints: Boolean = false,
+) {
     private val lastWorkingEndpointByPeer = ConcurrentHashMap<String, String>()
+
+    fun isLoopbackEndpointsAllowed(): Boolean = allowLoopbackEndpoints
 
     fun resolveCandidateEndpoints(
         peer: P2pPeerConfig,
@@ -87,6 +91,7 @@ class P2pClient {
             }
         return raw.filter { endpoint ->
             UrlSecurityValidator.isValidUrl(endpoint, allowInsecurePrivateHttp = false) &&
+                (allowLoopbackEndpoints || !P2pNetworkUtils.isLoopbackUrl(endpoint)) &&
                 (!requireVpn || isVpnEndpointUrl(endpoint))
         }
     }
@@ -395,7 +400,10 @@ class P2pClient {
         localLanEndpoint: String,
     ): Result<P2pPairResponse> {
         val cleanEndpoint = targetEndpoint.trim().trimEnd('/')
-        if (!UrlSecurityValidator.isValidUrl(cleanEndpoint, allowInsecurePrivateHttp = false)) {
+        val validUrl =
+            UrlSecurityValidator.isValidUrl(cleanEndpoint, allowInsecurePrivateHttp = false) &&
+                (allowLoopbackEndpoints || !P2pNetworkUtils.isLoopbackUrl(cleanEndpoint))
+        if (!validUrl) {
             return Result.failure(IllegalArgumentException("Invalid HTTPS pairing endpoint"))
         }
         val client = P2pOkHttpClientFactory.createPinnedClient(pinSha256 = targetPinSha256)
@@ -452,12 +460,14 @@ class P2pClient {
         }
     }
 
+    @Suppress("LongParameterList")
     fun sendHello(
         peer: P2pPeerConfig,
         localIdentity: P2pIdentity,
         localVpnEndpoint: String,
         localLanEndpoint: String,
         extraEndpoints: List<String> = emptyList(),
+        requireVpn: Boolean = false,
     ): Result<P2pHelloResponse> =
         postSignedJson(
             peer = peer,
@@ -465,6 +475,7 @@ class P2pClient {
             senderPeerId = localIdentity.peerId,
             keyVersion = peer.keyVersion,
             extraEndpoints = extraEndpoints,
+            requireVpn = requireVpn,
             payloadBuilder = { timestamp, nonce ->
                 val helloReq =
                     P2pHelloRequest(
@@ -490,6 +501,7 @@ class P2pClient {
         newPinSha256: String = "",
         newKeyVersion: Int,
         extraEndpoints: List<String> = emptyList(),
+        requireVpn: Boolean = false,
     ): Result<P2pRotateKeyResponse> =
         postSignedJson(
             peer = peer,
@@ -497,6 +509,7 @@ class P2pClient {
             senderPeerId = localIdentity.peerId,
             keyVersion = peer.keyVersion,
             extraEndpoints = extraEndpoints,
+            requireVpn = requireVpn,
             payloadBuilder = { timestamp, nonce ->
                 val rotateReq =
                     P2pRotateKeyRequest(
@@ -512,12 +525,14 @@ class P2pClient {
             parser = { respBody -> AppJson.decodeFromString<P2pRotateKeyResponse>(respBody) },
         )
 
+    @Suppress("LongParameterList")
     fun sendReadReceipt(
         peer: P2pPeerConfig,
         localIdentity: P2pIdentity,
         messageIds: List<String>,
         status: String = "READ",
         extraEndpoints: List<String> = emptyList(),
+        requireVpn: Boolean = false,
     ): Result<P2pReceiptResponse> {
         if (messageIds.isEmpty()) return Result.success(P2pReceiptResponse(updatedCount = 0))
         return postSignedJson(
@@ -526,6 +541,7 @@ class P2pClient {
             senderPeerId = localIdentity.peerId,
             keyVersion = peer.keyVersion,
             extraEndpoints = extraEndpoints,
+            requireVpn = requireVpn,
             payloadBuilder = { timestamp, nonce ->
                 val receiptReq =
                     P2pReceiptRequest(
@@ -542,6 +558,65 @@ class P2pClient {
         )
     }
 
+    fun pullPendingMessages(
+        peer: P2pPeerConfig,
+        localIdentity: P2pIdentity,
+        limit: Int = 50,
+        extraEndpoints: List<String> = emptyList(),
+        requireVpn: Boolean = false,
+    ): Result<P2pPullResponse> =
+        postSignedJson(
+            peer = peer,
+            path = P2pConstants.PATH_PULL,
+            senderPeerId = localIdentity.peerId,
+            keyVersion = peer.keyVersion,
+            extraEndpoints = extraEndpoints,
+            requireVpn = requireVpn,
+            payloadBuilder = { timestamp, nonce ->
+                val pullReq =
+                    P2pPullRequest(
+                        senderPeerId = localIdentity.peerId,
+                        limit = limit.coerceIn(1, 100),
+                        timestamp = timestamp,
+                        nonce = nonce,
+                        keyVersion = peer.keyVersion,
+                    )
+                AppJson.encodeToString(pullReq).toByteArray(StandardCharsets.UTF_8)
+            },
+            parser = { respBody -> AppJson.decodeFromString<P2pPullResponse>(respBody) },
+        )
+
+    fun ackPulledMessages(
+        peer: P2pPeerConfig,
+        localIdentity: P2pIdentity,
+        messageIds: List<String>,
+        extraEndpoints: List<String> = emptyList(),
+        requireVpn: Boolean = false,
+    ): Result<P2pReceiptResponse> {
+        if (messageIds.isEmpty()) return Result.success(P2pReceiptResponse(updatedCount = 0))
+        return postSignedJson(
+            peer = peer,
+            path = P2pConstants.PATH_PULL_ACK,
+            senderPeerId = localIdentity.peerId,
+            keyVersion = peer.keyVersion,
+            extraEndpoints = extraEndpoints,
+            requireVpn = requireVpn,
+            payloadBuilder = { timestamp, nonce ->
+                val ackReq =
+                    P2pReceiptRequest(
+                        senderPeerId = localIdentity.peerId,
+                        messageIds = messageIds,
+                        status = "DELIVERED",
+                        timestamp = timestamp,
+                        nonce = nonce,
+                        keyVersion = peer.keyVersion,
+                    )
+                AppJson.encodeToString(ackReq).toByteArray(StandardCharsets.UTF_8)
+            },
+            parser = { respBody -> AppJson.decodeFromString<P2pReceiptResponse>(respBody) },
+        )
+    }
+
     fun createPingClient(
         peer: P2pPeerConfig,
         timeoutSeconds: Long = 5L,
@@ -551,6 +626,7 @@ class P2pClient {
         peer: P2pPeerConfig,
         localIdentity: P2pIdentity,
         extraEndpoints: List<String> = emptyList(),
+        requireVpn: Boolean = false,
     ): Result<Pair<P2pHealthResponse, Long>> {
         val sample =
             pingSinglePacket(
@@ -558,6 +634,7 @@ class P2pClient {
                 localIdentity = localIdentity,
                 sequence = 1,
                 extraEndpoints = extraEndpoints,
+                requireVpn = requireVpn,
             )
         return if (sample.isSuccess && sample.health != null) {
             Result.success(sample.health to sample.latencyMs)
@@ -566,14 +643,16 @@ class P2pClient {
         }
     }
 
+    @Suppress("LongParameterList")
     fun pingSinglePacket(
         peer: P2pPeerConfig,
         localIdentity: P2pIdentity,
         sequence: Int,
         existingClient: OkHttpClient? = null,
         extraEndpoints: List<String> = emptyList(),
+        requireVpn: Boolean = false,
     ): P2pPingPacketResult {
-        val endpoints = resolveCandidateEndpoints(peer, extraEndpoints = extraEndpoints)
+        val endpoints = resolveCandidateEndpoints(peer, requireVpn = requireVpn, extraEndpoints = extraEndpoints)
         val hasPins = peer.pinSha256.isNotBlank() || peer.previousPinSha256.isNotBlank()
         val hasSecret = peer.sharedSecret.isNotBlank()
 
@@ -585,6 +664,7 @@ class P2pClient {
                     when {
                         !hasPins -> "Peer certificate SPKI pin is missing"
                         !hasSecret -> "Peer shared secret is missing"
+                        requireVpn -> "No valid VPN HTTPS endpoint configured for peer"
                         else -> "No valid HTTPS endpoint configured for peer"
                     },
             )
@@ -717,12 +797,14 @@ class P2pClient {
         senderPeerId: String,
         keyVersion: Int,
         extraEndpoints: List<String> = emptyList(),
+        requireVpn: Boolean = false,
         payloadBuilder: (timestamp: Long, nonce: String) -> ByteArray,
         parser: (String) -> T,
     ): Result<T> {
-        val endpoints = resolveCandidateEndpoints(peer, extraEndpoints = extraEndpoints)
+        val endpoints = resolveCandidateEndpoints(peer, requireVpn = requireVpn, extraEndpoints = extraEndpoints)
         if (endpoints.isEmpty()) {
-            return Result.failure(IllegalArgumentException("No valid endpoint for peer"))
+            val msg = if (requireVpn) "No valid VPN endpoint for peer" else "No valid endpoint for peer"
+            return Result.failure(IllegalArgumentException(msg))
         }
 
         val client = P2pOkHttpClientFactory.createPinnedClient(peer.pinSha256, peer.previousPinSha256)
@@ -941,5 +1023,51 @@ class P2pClient {
                     isDaemon = true
                 }
             }
+
+        @Suppress("LongParameterList")
+        fun createSignedEncryptedEnvelope(
+            peer: P2pPeerConfig,
+            localIdentity: P2pIdentity,
+            messageId: String,
+            topic: String,
+            body: String,
+            messageTimestampMs: Long = System.currentTimeMillis(),
+            localVpnEndpoint: String = "",
+            localLanEndpoint: String = "",
+            canonicalPath: String = P2pConstants.PATH_PULL,
+        ): P2pEnvelope {
+            val nonce = P2pCrypto.generateNonce()
+            val encBody = P2pCrypto.encryptE2eePayload(body, peer.sharedSecret)
+            val unsigned =
+                P2pEnvelope(
+                    messageId = messageId,
+                    senderPeerId = localIdentity.peerId,
+                    targetPeerId = peer.peerId,
+                    topic = topic.ifBlank { P2pConstants.DIRECT_CHAT_TOPIC },
+                    body = "",
+                    encryptedBody = encBody,
+                    isEncrypted = true,
+                    timestamp = messageTimestampMs,
+                    nonce = nonce,
+                    keyVersion = peer.keyVersion,
+                    signature = "",
+                    senderVpnEndpoint = localVpnEndpoint,
+                    senderLanEndpoint = localLanEndpoint,
+                    senderDeviceName = localIdentity.deviceName,
+                )
+            val unsignedBytes = AppJson.encodeToString(unsigned).toByteArray(StandardCharsets.UTF_8)
+            val canonical =
+                P2pCrypto.buildCanonicalSignaturePayload(
+                    method = "POST",
+                    path = canonicalPath,
+                    peerId = localIdentity.peerId,
+                    timestamp = messageTimestampMs,
+                    nonce = nonce,
+                    keyVersion = peer.keyVersion,
+                    bodyBytes = unsignedBytes,
+                )
+            val signature = P2pCrypto.signHmacSha256(peer.sharedSecret, canonical)
+            return unsigned.copy(signature = signature)
+        }
     }
 }

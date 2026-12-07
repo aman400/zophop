@@ -146,6 +146,13 @@ fun ChatDeliveryStatusIcon(
                 tint = tintDefault,
                 modifier = modifier.size(14.dp),
             )
+        ChatDeliveryStatus.QUEUED ->
+            Icon(
+                imageVector = Icons.Default.Schedule,
+                contentDescription = "Queued for retry",
+                tint = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706),
+                modifier = modifier.size(14.dp),
+            )
         ChatDeliveryStatus.SENT ->
             Icon(
                 imageVector = Icons.Default.Done,

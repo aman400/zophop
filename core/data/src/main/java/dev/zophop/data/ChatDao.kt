@@ -78,6 +78,48 @@ interface ChatDao {
     @Query(
         """
         SELECT * FROM chat_messages
+        WHERE direction = 'OUTGOING' AND deliveryStatus IN ('PENDING', 'QUEUED')
+        ORDER BY timestamp ASC, rowid ASC
+        """,
+    )
+    suspend fun getRetryableOutgoingMessages(): List<ChatMessageEntity>
+
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE direction = 'OUTGOING' AND targetPeerId = :peerId AND deliveryStatus IN ('PENDING', 'QUEUED')
+        ORDER BY timestamp ASC, rowid ASC
+        """,
+    )
+    suspend fun getQueuedOutgoingMessagesForPeer(peerId: String): List<ChatMessageEntity>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM chat_messages
+        WHERE direction = 'OUTGOING' AND targetPeerId = :peerId AND deliveryStatus IN ('PENDING', 'QUEUED')
+        """,
+    )
+    suspend fun countQueuedOutgoingMessagesForPeer(peerId: String): Int
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM chat_messages
+        WHERE chatId = :chatId AND direction = 'OUTGOING' AND deliveryStatus = 'QUEUED'
+        """,
+    )
+    fun getQueuedCountForChatFlow(chatId: String): Flow<Int>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM chat_messages
+        WHERE direction = 'OUTGOING' AND deliveryStatus = 'QUEUED'
+        """,
+    )
+    fun getQueuedOutgoingCountFlow(): Flow<Int>
+
+    @Query(
+        """
+        SELECT * FROM chat_messages
         WHERE chatId = :chatId AND isRead = 0 AND direction = 'INCOMING' AND targetPeerId != ''
         ORDER BY timestamp ASC
         """,
@@ -106,6 +148,38 @@ interface ChatDao {
         status: String,
         errorMessage: String = "",
     )
+
+    @Query(
+        """
+        UPDATE chat_messages
+        SET deliveryStatus = :status,
+            errorMessage = :errorMessage,
+            retryAttemptCount = :retryAttemptCount,
+            nextRetryAtMs = :nextRetryAtMs,
+            queueDeadlineMs = :queueDeadlineMs
+        WHERE id = :messageId
+        """,
+    )
+    suspend fun updateQueueState(
+        messageId: String,
+        status: String,
+        errorMessage: String,
+        retryAttemptCount: Int,
+        nextRetryAtMs: Long,
+        queueDeadlineMs: Long,
+    )
+
+    @Query(
+        """
+        UPDATE chat_messages
+        SET deliveryStatus = 'DELIVERED', errorMessage = '', nextRetryAtMs = 0
+        WHERE targetPeerId = :peerId AND id IN (:messageIds) AND direction = 'OUTGOING' AND deliveryStatus != 'READ'
+        """,
+    )
+    suspend fun markPeerMessagesDelivered(
+        peerId: String,
+        messageIds: List<String>,
+    ): Int
 
     @Query("UPDATE chat_messages SET deliveryStatus = 'READ' WHERE id IN (:messageIds) AND direction = 'OUTGOING'")
     suspend fun markMessagesAsReadReceipt(messageIds: List<String>): Int

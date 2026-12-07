@@ -72,7 +72,7 @@ open class PreconditionEvaluator(
         onStepUpdate: ((List<NodeExecutionStep>) -> Unit)? = null,
     ): PreconditionResult = evaluateAllInternal(preconditions, emptySet(), onStepUpdate, queueDeadlineMs = null)
 
-    internal suspend fun evaluateAllWithDeadline(
+    open suspend fun evaluateAllWithDeadline(
         preconditions: List<Precondition>,
         queueDeadlineMs: Long?,
         onStepUpdate: ((List<NodeExecutionStep>) -> Unit)? = null,

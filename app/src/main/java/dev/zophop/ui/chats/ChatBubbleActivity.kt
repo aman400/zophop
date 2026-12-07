@@ -189,6 +189,8 @@ class ChatBubbleActivity : FragmentActivity() {
                                 else -> null
                             },
                         onRetryMessage = { msgId -> viewModel.retryChatMessage(msgId) },
+                        onRetryAllQueued = { viewModel.retryQueuedChatMessages(effectiveChatId) },
+                        onCancelQueuedMessage = { msgId -> viewModel.cancelQueuedChatMessage(msgId) },
                         onBack = { finish() },
                         onMarkAsRead = { viewModel.markChatAsRead(effectiveChatId) },
                         onDeleteMessage = { msgId -> viewModel.deleteChatMessage(msgId) },
