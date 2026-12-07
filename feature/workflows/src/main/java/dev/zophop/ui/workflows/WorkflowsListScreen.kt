@@ -90,6 +90,7 @@ import dev.zophop.data.MessageEntity
 import dev.zophop.data.WorkflowExecutionLogEntity
 import dev.zophop.domain.engine.NodeExecutionStep
 import dev.zophop.domain.engine.WorkflowExecutionResult
+import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.engine.plugin.ExternalPluginRegistry
 import dev.zophop.domain.engine.toNodeExecutionSteps
 import dev.zophop.domain.model.NodeType
@@ -866,7 +867,13 @@ fun CreateTriggerSelectionBottomSheet(
             dev.zophop.domain.engine.plugin
                 .UnifiedPluginRegistry(context)
         }
-    var triggerManifests by remember { mutableStateOf<List<dev.zophop.plugin.api.NodePluginManifest>>(emptyList()) }
+    var triggerManifests by remember {
+        mutableStateOf(
+            BuiltInPluginRegistry
+                .getBuiltInManifests()
+                .filter { it.category == dev.zophop.plugin.api.NodeCategory.TRIGGER },
+        )
+    }
 
     LaunchedEffect(Unit) {
         val allManifests = unifiedRegistry.getAllManifests()
