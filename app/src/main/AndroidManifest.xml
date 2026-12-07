@@ -26,7 +26,7 @@
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
@@ -120,11 +120,11 @@
             </intent-filter>
         </receiver>
 
-        <!-- Android 14 (API 34) Foreground Service with dataSync type for SMS/Network queue synchronization -->
+        <!-- Android 14+ (API 34+) Foreground Service with remoteMessaging type for P2P messaging & listener -->
         <service
             android:name=".service.SmsForwarderService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="remoteMessaging" />
 
         <service
             android:name=".service.ZopHopNotificationListenerService"

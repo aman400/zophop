@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.R
 import dev.zophop.network.ConnectivityMonitor
@@ -50,11 +51,12 @@ class SmsForwarderService : Service() {
         val notification = createNotification(title, text)
 
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceCompat.startForeground(
+                    this,
                     NOTIFICATION_ID,
                     notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING,
                 )
             } else {
                 startForeground(NOTIFICATION_ID, notification)
@@ -72,6 +74,19 @@ class SmsForwarderService : Service() {
             stopSelf(startId)
             START_NOT_STICKY
         }
+    }
+
+    override fun onTimeout(startId: Int) {
+        Log.w(TAG, "SmsForwarderService timed out (startId=$startId); stopping service")
+        stopSelf()
+    }
+
+    override fun onTimeout(
+        startId: Int,
+        fgsType: Int,
+    ) {
+        Log.w(TAG, "SmsForwarderService timed out (startId=$startId, fgsType=$fgsType); stopping service")
+        stopSelf()
     }
 
     override fun onDestroy() {
