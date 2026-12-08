@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -63,6 +64,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.zophop.data.ChatDirection
@@ -101,9 +103,22 @@ internal fun ChatDetailSearchTopBar(
             ) {
                 TextField(
                     value = query,
-                    onValueChange = onQueryChange,
-                    placeholder = { Text("Search in chat") },
+                    onValueChange = { updated ->
+                        onQueryChange(updated.replace('\n', ' ').replace('\r', ' '))
+                    },
+                    placeholder = {
+                        Text(
+                            text = "Search in chat",
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodyLarge,
                     singleLine = true,
+                    maxLines = 1,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     colors =
                         TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,

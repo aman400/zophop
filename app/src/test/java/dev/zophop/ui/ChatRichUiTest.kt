@@ -17,6 +17,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -883,5 +884,49 @@ class ChatRichUiTest {
         composeTestRule.onNodeWithText("Delete Conversation?").assertIsDisplayed()
         composeTestRule.onNodeWithText("Delete").performClick()
         assertTrue(deletedChat)
+    }
+
+    @Test
+    fun composerInput_expandsUpToFourRowsAndCapsHeightBeyondFourRows() {
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = emptyList(),
+                    connectedDevice = testPeer(),
+                    onSendMessage = {},
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        val inputNode = composeTestRule.onNodeWithText("Message")
+        inputNode.assertIsDisplayed()
+        val height1 = inputNode.fetchSemanticsNode().boundsInRoot.height
+
+        val twoLines = "Line 1\nLine 2"
+        inputNode.performTextReplacement(twoLines)
+        composeTestRule.waitForIdle()
+        val height2 = composeTestRule.onNodeWithText(twoLines).fetchSemanticsNode().boundsInRoot.height
+        assertTrue("Expected 2-line composer ($height2) > 1-line ($height1)", height2 > height1)
+
+        val fourLines = "Line 1\nLine 2\nLine 3\nLine 4"
+        composeTestRule.onNodeWithText(twoLines).performTextReplacement(fourLines)
+        composeTestRule.waitForIdle()
+        val height4 = composeTestRule.onNodeWithText(fourLines).fetchSemanticsNode().boundsInRoot.height
+        assertTrue("Expected 4-line composer ($height4) > 2-line ($height2)", height4 > height2)
+
+        val sixLines = "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6"
+        composeTestRule.onNodeWithText(fourLines).performTextReplacement(sixLines)
+        composeTestRule.waitForIdle()
+        val height6 = composeTestRule.onNodeWithText(sixLines).fetchSemanticsNode().boundsInRoot.height
+        assertTrue(
+            "Expected 6-line composer height ($height6) to cap at 4-line height ($height4) and scroll vertically",
+            height6 <= height4 + 1f,
+        )
     }
 }

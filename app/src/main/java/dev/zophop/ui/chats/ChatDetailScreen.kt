@@ -2639,9 +2639,14 @@ private fun WhatsAppReplyComposerBar(
                         Text(
                             text = "Message",
                             color = palette.incomingMeta,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     },
-                    maxLines = 5,
+                    singleLine = false,
+                    minLines = 1,
+                    maxLines = 4,
                     colors =
                         OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,

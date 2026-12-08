@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -78,6 +79,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1162,7 +1164,7 @@ private fun MainTopAppBar(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NavbarSearchTopAppBar(
+internal fun NavbarSearchTopAppBar(
     query: String,
     placeholder: String,
     closeContentDescription: String,
@@ -1178,9 +1180,22 @@ private fun NavbarSearchTopAppBar(
         title = {
             TextField(
                 value = query,
-                onValueChange = onQueryChange,
-                placeholder = { Text(placeholder) },
+                onValueChange = { updated ->
+                    onQueryChange(updated.replace('\n', ' ').replace('\r', ' '))
+                },
+                placeholder = {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodyLarge,
                 singleLine = true,
+                maxLines = 1,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 colors =
                     TextFieldDefaults.colors(
                         focusedContainerColor = Color.Transparent,
