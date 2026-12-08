@@ -34,6 +34,8 @@ import androidx.core.graphics.drawable.IconCompat
 import androidx.core.net.toUri
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatMessageType
+import dev.zophop.data.ChatRichContentFormatter
 
 enum class ChatNotifyMode(
     val configValue: String,
@@ -560,13 +562,14 @@ object ChatNotificationHelper {
                 }
             }
 
+        val previewText = formatNotificationMessageText(latestMessage)
         val builder =
             NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(dev.zophop.core.engine.R.drawable.ic_notification)
                 .setLargeIcon(avatarBitmap)
                 .setColor(WHATSAPP_ACCENT_COLOR)
                 .setContentTitle(displayTitle)
-                .setContentText(latestMessage.body)
+                .setContentText(previewText)
                 .setStyle(style)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setPriority(priority)
@@ -868,8 +871,9 @@ object ChatNotificationHelper {
                 .setGroupConversation(isGroup)
 
         messages.forEach { msg ->
+            val msgText = formatNotificationMessageText(msg)
             if (msg.direction == ChatDirection.OUTGOING) {
-                style.addMessage(msg.body, msg.timestamp, null as Person?)
+                style.addMessage(msgText, msg.timestamp, null as Person?)
             } else {
                 val senderName = msg.sender.ifBlank { "System" }
                 val matchesPartner = senderName.equals(displayTitle, ignoreCase = true)
@@ -885,10 +889,28 @@ object ChatNotificationHelper {
                         .setKey(if (matchesPartner) shortcutId else senderName.lowercase())
                         .setIcon(senderIcon)
                         .build()
-                style.addMessage(msg.body, msg.timestamp, senderPerson)
+                style.addMessage(msgText, msg.timestamp, senderPerson)
             }
         }
         return style
+    }
+
+    private fun formatNotificationMessageText(message: ChatMessageEntity): String {
+        val formatted =
+            if (message.messageType.isNotBlank() && message.messageType != ChatMessageType.TEXT) {
+                ChatRichContentFormatter.formatPreview(
+                    messageType = message.messageType,
+                    body = message.body,
+                    payloadJson = message.payloadJson,
+                )
+            } else {
+                message.body
+            }
+        return if (message.replyToMessageId.isNotBlank() && message.replyToPreview.isNotBlank()) {
+            "↩ ${message.replyToPreview.take(40)}: $formatted"
+        } else {
+            formatted
+        }
     }
 
     private fun createAdaptiveAvatarBitmap(name: String): Bitmap {

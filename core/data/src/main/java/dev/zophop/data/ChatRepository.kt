@@ -96,9 +96,41 @@ interface ChatRepository {
 
     suspend fun deleteMessage(messageId: String)
 
+    suspend fun markMessageDeleted(
+        messageId: String,
+        deletedAt: Long,
+        deletedBy: String,
+        pendingDeleteSync: Boolean,
+    ): Int = 0
+
+    suspend fun getPendingDeleteMessagesForPeer(peerId: String): List<ChatMessageEntity> = emptyList()
+
+    suspend fun getAllPendingDeleteMessages(): List<ChatMessageEntity> = emptyList()
+
+    suspend fun markDeletesSynced(messageIds: List<String>): Int = 0
+
     suspend fun deleteChatThread(chatId: String)
 
     suspend fun clearAllChats()
+
+    fun getReactionsForChatFlow(chatId: String): Flow<List<ChatReactionEntity>> =
+        kotlinx.coroutines.flow.flowOf(emptyList())
+
+    suspend fun getReaction(
+        messageId: String,
+        reactorPeerId: String,
+    ): ChatReactionEntity? = null
+
+    suspend fun upsertReactionIfNewer(reaction: ChatReactionEntity): Boolean = false
+
+    suspend fun getPendingOutgoingReactionsForPeer(peerId: String): List<ChatReactionEntity> = emptyList()
+
+    suspend fun getAllPendingOutgoingReactions(): List<ChatReactionEntity> = emptyList()
+
+    suspend fun markReactionsSyncedByEventIds(
+        peerId: String,
+        eventIds: List<String>,
+    ): Int = 0
 
     companion object {
         fun fromContext(context: Context): ChatRepository =
@@ -134,7 +166,14 @@ class RoomChatRepository(
                 .asSequence()
                 .map { it.decryptedForDomain() }
                 .filter { msg ->
-                    listOf(msg.body, msg.sender, msg.chatTitle, msg.topic)
+                    if (msg.isDeleted) return@filter false
+                    val richPreview =
+                        if (msg.messageType != ChatMessageType.TEXT) {
+                            ChatRichContentFormatter.formatPreview(msg.messageType, msg.body, msg.payloadJson)
+                        } else {
+                            ""
+                        }
+                    listOf(msg.body, msg.sender, msg.chatTitle, msg.topic, msg.payloadJson, richPreview)
                         .any { it.contains(trimmed, ignoreCase = true) }
                 }.take(limit)
                 .toList()
@@ -283,6 +322,37 @@ class RoomChatRepository(
         chatDao.deleteMessage(messageId)
     }
 
+    override suspend fun markMessageDeleted(
+        messageId: String,
+        deletedAt: Long,
+        deletedBy: String,
+        pendingDeleteSync: Boolean,
+    ): Int =
+        chatDao.markMessageDeleted(
+            messageId = messageId,
+            deletedAt = deletedAt,
+            deletedBy = deletedBy,
+            pendingDeleteSync = pendingDeleteSync,
+        )
+
+    override suspend fun getPendingDeleteMessagesForPeer(peerId: String): List<ChatMessageEntity> =
+        if (peerId.isBlank()) {
+            emptyList()
+        } else {
+            chatDao.getPendingDeleteMessagesForPeer(peerId).map { it.decryptedForDomain() }
+        }
+
+    override suspend fun getAllPendingDeleteMessages(): List<ChatMessageEntity> =
+        chatDao.getAllPendingDeleteMessages().map { it.decryptedForDomain() }
+
+    override suspend fun markDeletesSynced(messageIds: List<String>): Int {
+        val cleanIds = messageIds.asSequence().map { it.trim() }.filter { it.isNotBlank() }.distinct().toList()
+        if (cleanIds.isEmpty()) return 0
+        return cleanIds.chunked(SQLITE_IN_CHUNK_SIZE).sumOf { chunk ->
+            chatDao.markDeletesSynced(chunk)
+        }
+    }
+
     override suspend fun deleteChatThread(chatId: String) {
         chatDao.deleteChatThread(chatId)
     }
@@ -291,25 +361,77 @@ class RoomChatRepository(
         chatDao.clearAllChats()
     }
 
-    private fun ChatMessageEntity.encryptedForStorage(): ChatMessageEntity =
-        if (body.isBlank() || DatabaseEncryption.isEncrypted(body)) {
-            this
+    override fun getReactionsForChatFlow(chatId: String): Flow<List<ChatReactionEntity>> =
+        chatDao.getReactionsForChatFlow(chatId).map { list -> list.map { it.decryptedForDomain() } }
+
+    override suspend fun getReaction(
+        messageId: String,
+        reactorPeerId: String,
+    ): ChatReactionEntity? =
+        chatDao.getReaction(messageId, reactorPeerId)?.decryptedForDomain()
+
+    override suspend fun upsertReactionIfNewer(reaction: ChatReactionEntity): Boolean =
+        chatDao.upsertReactionIfNewer(reaction.encryptedForStorage())
+
+    override suspend fun getPendingOutgoingReactionsForPeer(peerId: String): List<ChatReactionEntity> =
+        if (peerId.isBlank()) {
+            emptyList()
         } else {
-            copy(body = DatabaseEncryption.encrypt(body))
+            chatDao.getPendingOutgoingReactionsForPeer(peerId).map { it.decryptedForDomain() }
         }
+
+    override suspend fun getAllPendingOutgoingReactions(): List<ChatReactionEntity> =
+        chatDao.getAllPendingOutgoingReactions().map { it.decryptedForDomain() }
+
+    override suspend fun markReactionsSyncedByEventIds(
+        peerId: String,
+        eventIds: List<String>,
+    ): Int {
+        val cleanIds = eventIds.asSequence().map { it.trim() }.filter { it.isNotBlank() }.distinct().toList()
+        if (peerId.isBlank() || cleanIds.isEmpty()) return 0
+        return cleanIds.chunked(SQLITE_IN_CHUNK_SIZE).sumOf { chunk ->
+            chatDao.markReactionsSyncedByEventIds(peerId, chunk)
+        }
+    }
+
+    private fun ChatMessageEntity.encryptedForStorage(): ChatMessageEntity =
+        copy(
+            body = encryptField(body),
+            payloadJson = encryptField(payloadJson),
+            replyToPreview = encryptField(replyToPreview),
+        )
 
     private fun ChatMessageEntity.decryptedForDomain(): ChatMessageEntity =
-        if (DatabaseEncryption.isEncrypted(body)) {
-            copy(body = DatabaseEncryption.decrypt(body))
-        } else {
-            this
-        }
+        copy(
+            body = decryptField(body),
+            payloadJson = decryptField(payloadJson),
+            replyToPreview = decryptField(replyToPreview),
+        )
 
     private fun ChatThreadSummary.decryptedForDomain(): ChatThreadSummary =
-        if (DatabaseEncryption.isEncrypted(lastBody)) {
-            copy(lastBody = DatabaseEncryption.decrypt(lastBody))
+        copy(
+            lastBody = decryptField(lastBody),
+            lastPayloadJson = decryptField(lastPayloadJson),
+        )
+
+    private fun ChatReactionEntity.encryptedForStorage(): ChatReactionEntity =
+        copy(emoji = encryptField(emoji))
+
+    private fun ChatReactionEntity.decryptedForDomain(): ChatReactionEntity =
+        copy(emoji = decryptField(emoji))
+
+    private fun encryptField(value: String): String =
+        if (value.isBlank() || DatabaseEncryption.isEncrypted(value)) {
+            value
         } else {
-            this
+            DatabaseEncryption.encrypt(value)
+        }
+
+    private fun decryptField(value: String): String =
+        if (DatabaseEncryption.isEncrypted(value)) {
+            DatabaseEncryption.decrypt(value)
+        } else {
+            value
         }
 
     private companion object {

@@ -31,12 +31,13 @@ object DatabaseEncryption {
 
     internal fun isTestRuntime(): Boolean {
         if (runCatching { Class.forName("org.robolectric.Robolectric") }.isSuccess) return true
+        if (runCatching { Class.forName("org.junit.Test") }.isSuccess) return true
         val fingerprint =
             runCatching {
                 val buildClass = Class.forName("android.os.Build")
                 buildClass.getField("FINGERPRINT").get(null) as? String
             }.getOrNull()
-        return fingerprint.isNullOrBlank() || fingerprint.equals("robolectric", ignoreCase = true)
+        return fingerprint?.equals("robolectric", ignoreCase = true) == true
     }
 
     @Synchronized
@@ -151,6 +152,43 @@ object DatabaseEncryption {
             lower.endsWith("privatekeypem") ||
             lower.endsWith("signingkey") ||
             lower.endsWith("signing_key")
+    }
+
+    private const val MEDIA_MAGIC_LENGTH = 8
+    private val MEDIA_MAGIC = byteArrayOf(0x5A, 0x4D, 0x45, 0x44, 0x49, 0x41, 0x31, 0x00) // "ZMEDIA1\0"
+
+    fun encryptBytes(plainBytes: ByteArray): ByteArray {
+        val secretKey = getOrInitSecretKey()
+        val cipher = Cipher.getInstance(ALGORITHM)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        val iv = cipher.iv
+        require(iv != null && iv.size == GCM_IV_LENGTH) {
+            "Expected $GCM_IV_LENGTH-byte GCM IV, got ${iv?.size}"
+        }
+        val cipherText = cipher.doFinal(plainBytes)
+        val out = ByteArray(MEDIA_MAGIC_LENGTH + iv.size + cipherText.size)
+        System.arraycopy(MEDIA_MAGIC, 0, out, 0, MEDIA_MAGIC_LENGTH)
+        System.arraycopy(iv, 0, out, MEDIA_MAGIC_LENGTH, iv.size)
+        System.arraycopy(cipherText, 0, out, MEDIA_MAGIC_LENGTH + iv.size, cipherText.size)
+        return out
+    }
+
+    fun decryptBytes(cipherBytes: ByteArray): ByteArray? {
+        if (cipherBytes.size <= MEDIA_MAGIC_LENGTH + GCM_IV_LENGTH) return null
+        for (i in 0 until MEDIA_MAGIC_LENGTH) {
+            if (cipherBytes[i] != MEDIA_MAGIC[i]) return null
+        }
+        return try {
+            val iv = cipherBytes.copyOfRange(MEDIA_MAGIC_LENGTH, MEDIA_MAGIC_LENGTH + GCM_IV_LENGTH)
+            val encrypted = cipherBytes.copyOfRange(MEDIA_MAGIC_LENGTH + GCM_IV_LENGTH, cipherBytes.size)
+            val cipher = Cipher.getInstance(ALGORITHM)
+            cipher.init(Cipher.DECRYPT_MODE, getOrInitSecretKey(), GCMParameterSpec(GCM_TAG_LENGTH, iv))
+            cipher.doFinal(encrypted)
+        } catch (_: GeneralSecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
     }
 
     fun isEncrypted(value: String): Boolean = value.startsWith(PREFIX)

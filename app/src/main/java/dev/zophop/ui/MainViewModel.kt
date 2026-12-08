@@ -17,8 +17,14 @@ import dev.zophop.data.AppDatabase
 import dev.zophop.data.AppSettings
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
+import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatMessageType
+import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.ChatRepository
+import dev.zophop.data.ChatRichContentCodec
+import dev.zophop.data.ChatRichContentFormatter
+import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatThreadSummary
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.DefaultWorkflowInitializer
@@ -70,6 +76,7 @@ import dev.zophop.plugin.p2p.P2pIdentity
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.service.SmsForwarderService
+import dev.zophop.ui.chats.PreparedMediaAttachment
 import dev.zophop.worker.ForwardingManager
 import dev.zophop.worker.WorkflowQueueManager
 import kotlinx.coroutines.CancellationException
@@ -87,6 +94,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -519,6 +527,9 @@ class MainViewModel @Inject constructor(
     fun getChatMessages(chatId: String): Flow<List<ChatMessageEntity>> =
         chatRepository.getMessagesForChatFlow(chatId)
 
+    fun getChatReactions(chatId: String): Flow<List<ChatReactionEntity>> =
+        chatRepository.getReactionsForChatFlow(chatId)
+
     fun searchChatMessages(query: String): Flow<List<ChatMessageEntity>> =
         if (query.isBlank()) {
             kotlinx.coroutines.flow.flowOf(emptyList())
@@ -610,7 +621,20 @@ class MainViewModel @Inject constructor(
     fun deleteChatMessage(messageId: String) {
         persistentMutationScope.launch {
             withContext(NonCancellable) {
+                val msg = chatRepository.getMessageById(messageId)
+                val mediaId = msg?.payloadJson?.let { ChatRichContentCodec.parsePayload(it)?.mediaId }.orEmpty()
+                if (mediaId.isNotBlank()) {
+                    ChatMediaStore.deleteMedia(getApplication(), mediaId)
+                }
                 chatRepository.deleteMessage(messageId)
+            }
+        }
+    }
+
+    fun deleteChatMessageForEveryone(messageId: String) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                p2pServiceManager.deleteMessageForEveryone(messageId)
             }
         }
     }
@@ -623,6 +647,13 @@ class MainViewModel @Inject constructor(
         ChatNotificationHelper.removeConversationShortcut(getApplication(), chatId)
         persistentMutationScope.launch {
             withContext(NonCancellable) {
+                val msgs = chatRepository.getMessagesForChatFlow(chatId).firstOrNull().orEmpty()
+                msgs.forEach { msg ->
+                    val mediaId = ChatRichContentCodec.parsePayload(msg.payloadJson)?.mediaId.orEmpty()
+                    if (mediaId.isNotBlank()) {
+                        ChatMediaStore.deleteMedia(getApplication(), mediaId)
+                    }
+                }
                 chatRepository.deleteChatThread(chatId)
             }
         }
@@ -632,6 +663,7 @@ class MainViewModel @Inject constructor(
         ChatNotificationHelper.cancelAllChatNotifications(getApplication())
         persistentMutationScope.launch {
             withContext(NonCancellable) {
+                ChatMediaStore.clearAllMedia(getApplication())
                 chatRepository.clearAllChats()
             }
         }
@@ -699,6 +731,7 @@ class MainViewModel @Inject constructor(
         chatId: String,
         chatTitle: String,
         body: String,
+        replyTo: ChatMessageEntity? = null,
     ) {
         val trimmed = body.trim()
         if (trimmed.isBlank()) return
@@ -716,11 +749,137 @@ class MainViewModel @Inject constructor(
                 timestamp = System.currentTimeMillis(),
                 targetPeerId = peer.peerId,
                 deliveryStatus = ChatDeliveryStatus.PENDING,
+                replyToMessageId = replyTo?.id.orEmpty(),
+                replyToSender = replyTo?.sender?.ifBlank { chatTitle }.orEmpty(),
+                replyToPreview = replyTo?.let(ChatRichContentFormatter::formatReplyPreview).orEmpty(),
+                replyToType = replyTo?.messageType.orEmpty(),
             )
         ChatNotificationHelper.publishConversationShortcut(getApplication(), chatId, chatTitle)
         persistentMutationScope.launch {
             withContext(NonCancellable) {
                 p2pServiceManager.enqueueAndSyncOutgoingMessage(message)
+            }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    fun sendRichChatMessageToPeer(
+        peer: P2pPeerConfig,
+        chatId: String,
+        chatTitle: String,
+        messageType: String,
+        body: String,
+        payload: ChatRichPayload,
+        mediaBytes: ByteArray? = null,
+        replyTo: ChatMessageEntity? = null,
+    ) {
+        val appContext = getApplication<Application>()
+        ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                if (mediaBytes != null && payload.mediaId.isNotBlank()) {
+                    val saved = ChatMediaStore.saveEncryptedMedia(appContext, payload.mediaId, mediaBytes)
+                    if (!saved) return@withContext
+                }
+                val message =
+                    ChatMessageEntity(
+                        id = java.util.UUID.randomUUID().toString(),
+                        chatId = chatId,
+                        chatTitle = chatTitle,
+                        sender = "You",
+                        body = body.trim(),
+                        topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                        sourceType = "P2P",
+                        direction = ChatDirection.OUTGOING,
+                        isRead = true,
+                        timestamp = System.currentTimeMillis(),
+                        targetPeerId = peer.peerId,
+                        deliveryStatus = ChatDeliveryStatus.PENDING,
+                        messageType = messageType,
+                        payloadJson = ChatRichContentCodec.encodePayload(payload),
+                        replyToMessageId = replyTo?.id.orEmpty(),
+                        replyToSender = replyTo?.sender?.ifBlank { chatTitle }.orEmpty(),
+                        replyToPreview = replyTo?.let(ChatRichContentFormatter::formatReplyPreview).orEmpty(),
+                        replyToType = replyTo?.messageType.orEmpty(),
+                    )
+                p2pServiceManager.enqueueAndSyncOutgoingMessage(message)
+            }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    fun sendPhotoAlbumToPeer(
+        peer: P2pPeerConfig,
+        chatId: String,
+        chatTitle: String,
+        attachments: List<PreparedMediaAttachment>,
+        caption: String,
+        replyTo: ChatMessageEntity? = null,
+    ) {
+        if (attachments.isEmpty()) return
+        val appContext = getApplication<Application>()
+        val albumId = if (attachments.size > 1) java.util.UUID.randomUUID().toString() else ""
+        val cleanCaption = caption.trim()
+        val baseTimestamp = System.currentTimeMillis()
+        ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                attachments.forEachIndexed { idx, item ->
+                    val payloadWithAlbum =
+                        item.payload.copy(
+                            albumId = albumId,
+                            albumIndex = idx,
+                            albumTotal = attachments.size,
+                        )
+                    if (payloadWithAlbum.mediaId.isNotBlank()) {
+                        val saved =
+                            ChatMediaStore.saveEncryptedMedia(
+                                appContext,
+                                payloadWithAlbum.mediaId,
+                                item.mediaBytes,
+                            )
+                        if (!saved) return@forEachIndexed
+                    }
+                    val activeReply = if (idx == 0) replyTo else null
+                    val message =
+                        ChatMessageEntity(
+                            id = java.util.UUID.randomUUID().toString(),
+                            chatId = chatId,
+                            chatTitle = chatTitle,
+                            sender = "You",
+                            body = if (idx == 0) cleanCaption else "",
+                            topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                            sourceType = "P2P",
+                            direction = ChatDirection.OUTGOING,
+                            isRead = true,
+                            timestamp = baseTimestamp + idx,
+                            targetPeerId = peer.peerId,
+                            deliveryStatus = ChatDeliveryStatus.PENDING,
+                            messageType = ChatMessageType.PHOTO,
+                            payloadJson = ChatRichContentCodec.encodePayload(payloadWithAlbum),
+                            replyToMessageId = activeReply?.id.orEmpty(),
+                            replyToSender = activeReply?.sender?.ifBlank { chatTitle }.orEmpty(),
+                            replyToPreview = activeReply?.let(ChatRichContentFormatter::formatReplyPreview).orEmpty(),
+                            replyToType = activeReply?.messageType.orEmpty(),
+                        )
+                    p2pServiceManager.enqueueAndSyncOutgoingMessage(message)
+                }
+            }
+        }
+    }
+
+    fun toggleChatMessageReaction(
+        message: ChatMessageEntity,
+        emoji: String,
+        targetPeerId: String,
+    ) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                p2pServiceManager.toggleMessageReaction(
+                    message = message,
+                    emoji = emoji,
+                    targetPeerId = targetPeerId,
+                )
             }
         }
     }

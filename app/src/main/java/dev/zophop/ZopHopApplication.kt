@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import dagger.hilt.android.HiltAndroidApp
+import dev.zophop.data.ChatMediaStore
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.network.ConnectivityMonitor
 import dev.zophop.worker.WorkflowQueueManager
@@ -43,6 +44,7 @@ class ZopHopApplication :
         // Foreground service startup is handled when entering foreground (MainActivity / toggle).
         appScope.launch {
             cleanupStaleBackupTempFiles()
+            ChatMediaStore.cleanupStaleShareCache(this@ZopHopApplication)
             BuiltInPluginRegistry.discoverBundledModules()
             workflowQueueManager.processQueuedWorkflows()
         }

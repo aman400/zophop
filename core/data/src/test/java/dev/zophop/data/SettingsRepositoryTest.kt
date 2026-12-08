@@ -129,4 +129,31 @@ class SettingsRepositoryTest {
         assertEquals("DARK", customSettings.themeMode)
         assertEquals("OCEAN_CYAN", customSettings.themePalette)
     }
+
+    @Test
+    fun testDeliveryNodeJsonPreservesSpecialDelimitersAndSupportsLegacyDeserialization() {
+        val nodeWithDelimiters =
+            DeliveryNode(
+                id = "node_delim",
+                name = "Prod: Primary | US-East",
+                serverType = ServerType.NTFY,
+                serverUrl = "https://ntfy.example.com/path:::v1",
+                topic = "alerts|otp",
+                token = "tok_::|_123",
+                healthcheckHeaders = "X-Custom: a|b\nAuthorization: Bearer xyz",
+            )
+
+        val serialized = EncryptedSettingsRepository.serializeNodes(listOf(nodeWithDelimiters))
+        assertTrue(serialized.trimStart().startsWith("["))
+        val restored = EncryptedSettingsRepository.deserializeNodes(serialized)
+        assertEquals(1, restored.size)
+        assertEquals(nodeWithDelimiters, restored.single())
+
+        val legacyPayload =
+            "legacy_1:::Legacy Node:::NTFY:::https://ntfy.sh:::otp:::tok_1:::true:::true:::false:::false::::::GET:::X-Test: 1___X-Other: 2:::200"
+        val fromLegacy = EncryptedSettingsRepository.deserializeNodes(legacyPayload)
+        assertEquals(1, fromLegacy.size)
+        assertEquals("legacy_1", fromLegacy.single().id)
+        assertEquals("X-Test: 1\nX-Other: 2", fromLegacy.single().healthcheckHeaders)
+    }
 }

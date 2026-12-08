@@ -11,10 +11,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.IOException
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -198,7 +201,7 @@ internal class ChatLinkPreviewRepository(
         runCatching {
             val req = Request.Builder().url(imageUrl).build()
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
+                if (!resp.isSuccessful || !isPublicPreviewableUrl(resp.request.url.toString())) return@use null
                 val type = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
                 if (type.isNotBlank() && !type.startsWith("image/")) return@use null
                 val stream = resp.body.byteStream()
@@ -295,24 +298,84 @@ internal class ChatLinkPreviewRepository(
                 .Builder()
                 .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .dns(createPublicPreviewDns())
+                .addNetworkInterceptor(createPublicPreviewNetworkInterceptor())
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build()
+
+        private fun createPublicPreviewDns(): Dns =
+            Dns { hostname ->
+                if (!isPublicPreviewableHostname(hostname)) {
+                    throw IOException("Blocked non-public link preview host: $hostname")
+                }
+                val addresses = Dns.SYSTEM.lookup(hostname)
+                if (addresses.isEmpty() || addresses.any(::isPrivateOrReservedAddress)) {
+                    throw IOException("Blocked SSRF target address for link preview host: $hostname")
+                }
+                addresses
+            }
+
+        private fun createPublicPreviewNetworkInterceptor(): Interceptor =
+            Interceptor { chain ->
+                val request = chain.request()
+                val urlString = request.url.toString()
+                if (!isPublicPreviewableUrl(urlString)) {
+                    throw IOException("Blocked non-public link preview redirect or target: ${request.url.host}")
+                }
+                val remoteAddr = chain.connection()?.socket()?.inetAddress
+                if (remoteAddr != null && isPrivateOrReservedAddress(remoteAddr)) {
+                    throw IOException("Blocked connection to private/reserved address for ${request.url.host}")
+                }
+                chain.proceed(request)
+            }
     }
 }
 
 internal fun isPublicPreviewableUrl(rawUrl: String): Boolean {
-    val httpUrl = rawUrl.trim().toHttpUrlOrNull()
-    val schemeOk = httpUrl != null && (httpUrl.scheme == "http" || httpUrl.scheme == "https")
-    val host = httpUrl?.host?.lowercase(Locale.ROOT).orEmpty()
+    val httpUrl = rawUrl.trim().toHttpUrlOrNull() ?: return false
+    val schemeOk = httpUrl.scheme == "http" || httpUrl.scheme == "https"
+    val hasCredentials = httpUrl.username.isNotEmpty() || httpUrl.password.isNotEmpty()
+    val host = httpUrl.host.lowercase(Locale.ROOT).trimEnd('.')
+    if (!schemeOk || hasCredentials || !isPublicPreviewableHostname(host)) {
+        return false
+    }
+    val parsedIp = parseNumericIpAddressOrNull(host)
+    return parsedIp == null || !isPrivateOrReservedAddress(parsedIp)
+}
+
+private fun isPublicPreviewableHostname(rawHost: String): Boolean {
+    val host = rawHost.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").trimEnd('.')
     val isReservedLocalHost =
         host.isBlank() ||
             host == "localhost" ||
             host.endsWith(".local") ||
             host.endsWith(".internal") ||
-            host.endsWith(".localhost")
-    val parsedIp = if (schemeOk && !isReservedLocalHost) parseNumericIpAddressOrNull(host) else null
-    return schemeOk && !isReservedLocalHost && (parsedIp == null || !isPrivateOrReservedAddress(parsedIp))
+            host.endsWith(".localhost") ||
+            host.endsWith(".lan") ||
+            host.endsWith(".home.arpa")
+    if (isReservedLocalHost || isObfuscatedNumericHostname(host)) {
+        return false
+    }
+    val parsedIp = parseNumericIpAddressOrNull(host)
+    return parsedIp == null || !isPrivateOrReservedAddress(parsedIp)
+}
+
+private fun isObfuscatedNumericHostname(host: String): Boolean {
+    val isScalarDigits = host.all { it.isDigit() }
+    val isHexScalar = host.startsWith("0x") && host.length > 2 && host.substring(2).all { it in '0'..'9' || it in 'a'..'f' }
+    val parts = host.split('.')
+    val hasOctalOrHexIpv4Parts =
+        parts.size == 4 &&
+            parts.any { part ->
+                part.startsWith("0x") ||
+                    (part.length > 1 && part.startsWith('0') && part.all { it.isDigit() })
+            } &&
+            parts.all { part ->
+                part.isNotEmpty() &&
+                    (part.all { it.isDigit() } || (part.startsWith("0x") && part.substring(2).all { it in '0'..'9' || it in 'a'..'f' }))
+            }
+    return isScalarDigits || isHexScalar || hasOctalOrHexIpv4Parts
 }
 
 private fun parseNumericIpAddressOrNull(host: String): InetAddress? {
@@ -323,7 +386,23 @@ private fun parseNumericIpAddressOrNull(host: String): InetAddress? {
     return runCatching { InetAddress.getByName(clean) }.getOrNull()
 }
 
-private fun isPrivateOrReservedAddress(addr: InetAddress): Boolean {
+private fun unwrapMappedAddress(addr: InetAddress): InetAddress {
+    if (addr is Inet6Address) {
+        val bytes = addr.address
+        val isV4Mapped =
+            bytes.size == 16 &&
+                (0..9).all { bytes[it] == 0.toByte() } &&
+                bytes[10] == 0xFF.toByte() &&
+                bytes[11] == 0xFF.toByte()
+        if (isV4Mapped) {
+            return Inet4Address.getByAddress(bytes.copyOfRange(12, 16))
+        }
+    }
+    return addr
+}
+
+private fun isPrivateOrReservedAddress(rawAddr: InetAddress): Boolean {
+    val addr = unwrapMappedAddress(rawAddr)
     val baseRestricted =
         addr.isAnyLocalAddress ||
             addr.isLoopbackAddress ||
@@ -342,7 +421,8 @@ private fun isPrivateOrReservedAddress(addr: InetAddress): Boolean {
                 val b1 = bytes[1].toInt() and 0xFF
                 val isCgnat = b0 == 100 && b1 in CGNAT_OCTET_MIN..CGNAT_OCTET_MAX
                 val isRfc1918 = b0 == 10 || (b0 == 172 && b1 in RFC1918_172_MIN..RFC1918_172_MAX) || (b0 == 192 && b1 == 168)
-                b0 == 0 || isCgnat || isRfc1918
+                val isLinkLocal = b0 == 169 && b1 == 254
+                b0 == 0 || b0 >= 224 || isLinkLocal || isCgnat || isRfc1918
             }
             else -> false
         }

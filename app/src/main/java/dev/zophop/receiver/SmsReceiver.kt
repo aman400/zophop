@@ -234,8 +234,16 @@ class SmsReceiver : BroadcastReceiver() {
             jobs.add(job)
         }
         // Release goAsync() well before Android's ~10s BroadcastReceiver ANR window while long QUEUE/RETRY jobs continue running.
-        withTimeoutOrNull(8_000.milliseconds) {
-            jobs.joinAll()
+        val finishedWithinReceiverWindow =
+            withTimeoutOrNull(8_000.milliseconds) {
+                jobs.joinAll()
+            } != null
+        if (!finishedWithinReceiverWindow) {
+            WorkflowQueueManager.scheduleWorkManagerRetry(
+                context = appContext,
+                initialDelayMs = 15_000L,
+                replaceExisting = false,
+            )
         }
     }
 

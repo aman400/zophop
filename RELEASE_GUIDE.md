@@ -1,6 +1,6 @@
 # ZopHop Signed Release & JitPack SDK Guide
 
-<!-- APP_VERSION = "3.6.0" -->
+<!-- APP_VERSION = "3.7.0" -->
 
 This guide details how to generate signed Release APKs and Plugin SDK AARs locally, and how automated GitHub Release + JitPack distribution works via [`.github/workflows/release.yml`](.github/workflows/release.yml) and [`jitpack.yml`](jitpack.yml).
 
@@ -33,11 +33,11 @@ KEY_PASSWORD=your_password \
 The signed release binaries and AAR libraries are generated at:
 
 ```text
-app/build/outputs/apk/release/ZopHop-v3.6.0.apk
-external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.6.0.apk
-external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v3.6.0.apk
-core/plugin-api/build/outputs/aar/zophop-plugin-api-v3.6.0.aar
-core/model/build/outputs/aar/zophop-core-model-v3.6.0.aar
+app/build/outputs/apk/release/ZopHop-v3.7.0.apk
+external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.7.0.apk
+external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v3.7.0.apk
+core/plugin-api/build/outputs/aar/zophop-plugin-api-v3.7.0.aar
+core/model/build/outputs/aar/zophop-core-model-v3.7.0.aar
 ```
 
 ---
@@ -46,8 +46,8 @@ core/model/build/outputs/aar/zophop-core-model-v3.6.0.aar
 
 The repository includes a pre-configured release workflow in `.github/workflows/release.yml` triggered on `v*` tag pushes or manual `workflow_dispatch`.
 
-### Step A: Configure Repository Secrets (Optional)
-If you want GitHub Actions to sign `ZopHop-v3.6.0.apk`, `ZopHop-Telegram-Plugin-v3.6.0.apk`, and `ZopHop-SMTP-Plugin-v3.6.0.apk` with your production keystore, encode `release.keystore` to Base64:
+### Step A: Configure Required Signing Secrets
+GitHub Actions requires your production keystore secrets to sign `ZopHop-v3.7.0.apk`, `ZopHop-Telegram-Plugin-v3.7.0.apk`, and `ZopHop-SMTP-Plugin-v3.7.0.apk` (the workflow refuses to publish an unsigned release if required secrets are missing). Encode `release.keystore` to Base64:
 
 ```bash
 base64 -i release.keystore -o keystore_base64.txt
@@ -57,9 +57,9 @@ Then in your GitHub Repository, navigate to **Settings → Secrets and variables
 - `KEYSTORE_BASE64`: Contents of `keystore_base64.txt`
 - `KEYSTORE_PASSWORD`: Keystore password
 - `KEY_ALIAS`: Keystore alias (e.g., `zophop_key`)
-- `KEY_PASSWORD`: Key password
+- `KEY_PASSWORD`: Key password (optional; defaults to `KEYSTORE_PASSWORD` if omitted)
 
-*(If omitted, GitHub Actions falls back to debug-signed release builds. No extra secrets or environment variables are required for GitHub Releases — the workflow uses the built-in `GITHUB_TOKEN` with `contents: write` permission.)*
+*(No extra tokens are required for GitHub Releases — the workflow uses the built-in `GITHUB_TOKEN` with `contents: write` permission.)*
 
 ### Step B: Synchronize Docs & Publish a Release Tag
 Before tagging, run `./gradlew syncVersion` if you bumped `ZOPHOP_VERSION` in `gradle.properties`, then tag and push:
@@ -73,10 +73,11 @@ git push origin "v$VERSION"
 ```
 
 GitHub Actions will automatically:
-1. Run the full unit and Robolectric integration test suite (`./gradlew test --stacktrace`).
-2. Build and sign the main app (`ZopHop-v3.6.0.apk`) and external plugin APKs (`ZopHop-Telegram-Plugin-v3.6.0.apk`, `ZopHop-SMTP-Plugin-v3.6.0.apk`).
-3. Build release AAR libraries (`zophop-plugin-api-v3.6.0.aar` and `zophop-core-model-v3.6.0.aar`).
-4. Create a GitHub Release and attach all `.apk` and `.aar` assets.
+1. Validate required signing secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`).
+2. Run static checks and the full unit/integration test suite (`./gradlew ktlintCheck detekt test --stacktrace`).
+3. Build and sign the main app (`ZopHop-v3.7.0.apk`) and external plugin APKs (`ZopHop-Telegram-Plugin-v3.7.0.apk`, `ZopHop-SMTP-Plugin-v3.7.0.apk`).
+4. Build release AAR libraries (`zophop-plugin-api-v3.7.0.aar` and `zophop-core-model-v3.7.0.aar`).
+5. Create a GitHub Release and attach all `.apk` and `.aar` assets.
 
 Once the release tag is pushed, **JitPack** (`jitpack.yml`) builds and serves `com.github.aman400.zophop:plugin-api` and `com.github.aman400.zophop:core-model` publicly without authentication.
 
@@ -92,7 +93,7 @@ maven { url = uri("https://jitpack.io") }
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.aman400.zophop:plugin-api:v3.6.0")
+    implementation("com.github.aman400.zophop:plugin-api:v3.7.0")
 }
 ```
 

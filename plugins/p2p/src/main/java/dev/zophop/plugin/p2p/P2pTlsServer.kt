@@ -591,8 +591,16 @@ class P2pTlsServer(
                 val safeLimit = req.limit.coerceIn(1, MAX_PULL_PAGE_SIZE)
                 val isVpn = isCallOverVpn(call)
                 val fetched = runCatching { onPullPendingForPeer(peer.peerId, safeLimit + 1, isVpn) }.getOrDefault(emptyList())
-                val hasMore = fetched.size > safeLimit
-                val page = if (hasMore) fetched.take(safeLimit) else fetched
+                val page = mutableListOf<P2pEnvelope>()
+                var pageBytes = 0
+                for (env in fetched) {
+                    if (page.size >= safeLimit) break
+                    val envBytes = env.encryptedBody.length + env.body.length + PULL_ENVELOPE_OVERHEAD_BYTES
+                    if (page.isNotEmpty() && pageBytes + envBytes > MAX_PULL_PAGE_BYTES) break
+                    page += env
+                    pageBytes += envBytes
+                }
+                val hasMore = fetched.size > page.size
                 val resp = P2pPullResponse(status = "ok", envelopes = page, hasMore = hasMore)
                 call.respondText(AppJson.encodeToString(resp), ContentType.Application.Json, HttpStatusCode.OK)
             }
@@ -696,8 +704,12 @@ class P2pTlsServer(
         val targetMismatch =
             envelope.targetPeerId.isNotBlank() &&
                 !envelope.targetPeerId.equals(identity.peerId, ignoreCase = true)
+        val requiresEncryption =
+            envelope.topic.equals(P2pConstants.DIRECT_CHAT_TOPIC, ignoreCase = true) ||
+                envelope.topic.startsWith("zophop.chat.", ignoreCase = true)
+        val plaintextRejected = requiresEncryption && !envelope.isEncrypted
         val plaintextBody =
-            if (!targetMismatch) {
+            if (!targetMismatch && !plaintextRejected) {
                 if (envelope.isEncrypted) {
                     P2pCrypto.decryptE2eePayload(
                         encrypted = envelope.encryptedBody,
@@ -713,6 +725,7 @@ class P2pTlsServer(
 
         return when {
             targetMismatch -> EnvelopeProcessResult(error = "Target peerId mismatch")
+            plaintextRejected -> EnvelopeProcessResult(error = "Encrypted payload required for chat topic")
             envelope.messageId.isBlank() -> EnvelopeProcessResult(error = "Missing messageId")
             plaintextBody == null -> EnvelopeProcessResult(error = "Failed to decrypt E2EE payload")
             !messageIdCache.recordIfFresh(peer.peerId, envelope.messageId) -> {
@@ -953,6 +966,8 @@ class P2pTlsServer(
         private const val MAX_DEDUP_MESSAGE_IDS = 8192
         private const val MAX_PULL_PAGE_SIZE = 100
         private const val MAX_CONTROL_BODY_BYTES = 256 * 1024
-        private const val MAX_MESSAGE_BODY_BYTES = 2 * 1024 * 1024
+        private const val MAX_MESSAGE_BODY_BYTES = 4 * 1024 * 1024
+        private const val MAX_PULL_PAGE_BYTES = 3 * 1024 * 1024
+        private const val PULL_ENVELOPE_OVERHEAD_BYTES = 512
     }
 }

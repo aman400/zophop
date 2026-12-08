@@ -17,6 +17,7 @@ zxing = "3.5.4"
 camerax = "1.7.0"
 bouncycastle = "1.87"
 biometric = "1.1.0"
+exifinterface = "1.4.2"
 splashscreen = "1.2.0"
 coroutinesTest = "1.11.0"
 robolectric = "4.18.1"
@@ -60,6 +61,7 @@ androidx-camera-view = { group = "androidx.camera", name = "camera-view", versio
 bouncycastle-bcpkix = { group = "org.bouncycastle", name = "bcpkix-jdk18on", version.ref = "bouncycastle" }
 bouncycastle-bcprov = { group = "org.bouncycastle", name = "bcprov-jdk18on", version.ref = "bouncycastle" }
 androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
+androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterface", version.ref = "exifinterface" }
 androidx-core-splashscreen = { group = "androidx.core", name = "core-splashscreen", version.ref = "splashscreen" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }

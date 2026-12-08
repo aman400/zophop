@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -78,6 +79,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -653,6 +655,10 @@ fun MainAppScreen(
                     remember(effectiveChatId) {
                         viewModel.getChatMessages(effectiveChatId)
                     }.collectAsState(initial = emptyList())
+                val chatReactions by
+                    remember(effectiveChatId) {
+                        viewModel.getChatReactions(effectiveChatId)
+                    }.collectAsState(initial = emptyList())
                 val externalReplyVersion by viewModel.externalReplyTargetsVersion.collectAsState()
                 val canReplyExternal =
                     remember(effectiveChatId, effectiveChatTitle, chatMessages, externalReplyVersion, connectedDevice) {
@@ -681,18 +687,11 @@ fun MainAppScreen(
                     searchHighlightQuery = destination.highlightQuery,
                     isRefreshingDevice = isRefreshingConnectedDevices,
                     enableContextualActions = uiState.enableSmartChatActions,
+                    reactions = chatReactions,
                     onRefreshDeviceStatus = { viewModel.refreshConnectedDevicesStatus() },
                     onSendMessage =
-                        when {
-                            connectedDevice != null -> { text ->
-                                viewModel.sendDirectChatMessageToPeer(
-                                    peer = connectedDevice.peer,
-                                    chatId = effectiveChatId,
-                                    chatTitle = effectiveChatTitle,
-                                    body = text,
-                                )
-                            }
-                            canReplyExternal -> { text ->
+                        if (canReplyExternal) {
+                            { text ->
                                 viewModel.sendExternalNotificationReply(
                                     chatId = effectiveChatId,
                                     chatTitle = effectiveChatTitle,
@@ -700,7 +699,66 @@ fun MainAppScreen(
                                     body = text,
                                 )
                             }
-                            else -> null
+                        } else {
+                            null
+                        },
+                    onSendMessageWithReply =
+                        if (connectedDevice != null) {
+                            { text, replyTo ->
+                                viewModel.sendDirectChatMessageToPeer(
+                                    peer = connectedDevice.peer,
+                                    chatId = effectiveChatId,
+                                    chatTitle = effectiveChatTitle,
+                                    body = text,
+                                    replyTo = replyTo,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    onSendRichMessage =
+                        if (connectedDevice != null) {
+                            { messageType, body, payload, mediaBytes, replyTo ->
+                                viewModel.sendRichChatMessageToPeer(
+                                    peer = connectedDevice.peer,
+                                    chatId = effectiveChatId,
+                                    chatTitle = effectiveChatTitle,
+                                    messageType = messageType,
+                                    body = body,
+                                    payload = payload,
+                                    mediaBytes = mediaBytes,
+                                    replyTo = replyTo,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    onSendMultiPhotos =
+                        if (connectedDevice != null) {
+                            { attachments, caption, replyTo ->
+                                viewModel.sendPhotoAlbumToPeer(
+                                    peer = connectedDevice.peer,
+                                    chatId = effectiveChatId,
+                                    chatTitle = effectiveChatTitle,
+                                    attachments = attachments,
+                                    caption = caption,
+                                    replyTo = replyTo,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    onToggleReaction =
+                        if (connectedDevice != null) {
+                            { message, emoji ->
+                                viewModel.toggleChatMessageReaction(
+                                    message = message,
+                                    emoji = emoji,
+                                    targetPeerId = connectedDevice.peer.peerId,
+                                )
+                            }
+                        } else {
+                            null
                         },
                     onRetryMessage = { msgId -> viewModel.retryChatMessage(msgId) },
                     onRetryAllQueued = { viewModel.retryQueuedChatMessages(effectiveChatId) },
@@ -728,6 +786,7 @@ fun MainAppScreen(
                     onBack = { activeChatThread = null },
                     onMarkAsRead = { viewModel.markChatAsRead(effectiveChatId) },
                     onDeleteMessage = { msgId -> viewModel.deleteChatMessage(msgId) },
+                    onDeleteMessageForEveryone = { msgId -> viewModel.deleteChatMessageForEveryone(msgId) },
                     onDeleteChat = { viewModel.deleteChatThread(effectiveChatId) },
                 )
                 if (showPeerPolicyDialog && connectedDevice != null) {
@@ -1105,7 +1164,7 @@ private fun MainTopAppBar(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NavbarSearchTopAppBar(
+internal fun NavbarSearchTopAppBar(
     query: String,
     placeholder: String,
     closeContentDescription: String,
@@ -1121,9 +1180,22 @@ private fun NavbarSearchTopAppBar(
         title = {
             TextField(
                 value = query,
-                onValueChange = onQueryChange,
-                placeholder = { Text(placeholder) },
+                onValueChange = { updated ->
+                    onQueryChange(updated.replace('\n', ' ').replace('\r', ' '))
+                },
+                placeholder = {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodyLarge,
                 singleLine = true,
+                maxLines = 1,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 colors =
                     TextFieldDefaults.colors(
                         focusedContainerColor = Color.Transparent,
