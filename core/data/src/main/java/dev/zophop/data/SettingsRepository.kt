@@ -3,6 +3,7 @@ package dev.zophop.data
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import dev.zophop.domain.model.AppJson
 
 object ServerType {
     const val NTFY = "NTFY"
@@ -251,21 +252,21 @@ class EncryptedSettingsRepository(
             raw.orEmpty().split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
         fun serializeNodes(nodes: List<DeliveryNode>): String =
-            nodes.joinToString("|||") { node ->
-                val name = node.name.replace("|", "_").replace(":", "_")
-                val type = node.serverType.replace("|", "_")
-                val url = node.serverUrl.replace("|", "_")
-                val topic = node.topic.replace("|", "_")
-                val token = node.token.replace("|", "_")
-                val healthUrl = node.customHealthcheckUrl.replace("|", "_")
-                val method = node.healthcheckMethod.replace("|", "_")
-                val headers = node.healthcheckHeaders.replace("|", "_").replace("\n", "___")
-                "${node.id}:::$name:::$type:::$url:::$topic:::$token:::${node.isEnabled}:::${node.requireInternet}:::${node.requireVpn}:::${node.requireHealthcheck}:::$healthUrl:::$method:::$headers:::${node.healthcheckExpectedStatus}"
-            }
+            if (nodes.isEmpty()) "" else AppJson.encodeToString(nodes)
 
         fun deserializeNodes(raw: String): List<DeliveryNode> {
-            if (raw.isBlank()) return emptyList()
-            return raw.split("|||").mapNotNull { entry ->
+            val trimmed = raw.trim()
+            return when {
+                trimmed.isBlank() -> emptyList()
+                trimmed.startsWith("[") ->
+                    runCatching { AppJson.decodeFromString<List<DeliveryNode>>(trimmed) }
+                        .getOrDefault(emptyList())
+                else -> deserializeLegacyNodes(trimmed)
+            }
+        }
+
+        private fun deserializeLegacyNodes(raw: String): List<DeliveryNode> =
+            raw.split("|||").mapNotNull { entry ->
                 val parts = entry.split(":::")
                 if (parts.size >= 7) {
                     DeliveryNode(
@@ -288,6 +289,5 @@ class EncryptedSettingsRepository(
                     null
                 }
             }
-        }
     }
 }

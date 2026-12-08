@@ -1,5 +1,7 @@
 package dev.zophop.ui.chats
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -182,6 +184,7 @@ fun ChatFilterStrip(
             ChatCompactPill(
                 label = label,
                 selected = threadFilter == filter,
+                modifier = Modifier.animateItem(),
                 onClick = {
                     val next =
                         if (threadFilter == filter && filter != ChatThreadFilter.ALL) {
@@ -196,7 +199,7 @@ fun ChatFilterStrip(
 
         if (onSortOptionChange != null && sortOption != ChatSortOption.RECENT_DESC) {
             item(key = "chat_sort_pill") {
-                Box {
+                Box(modifier = Modifier.animateItem()) {
                     ChatCompactPill(
                         label = "Sort: ${sortOption.shortLabel}",
                         selected = true,
@@ -222,6 +225,7 @@ fun ChatFilterStrip(
                     label = "Reset",
                     selected = false,
                     icon = Icons.Default.Close,
+                    modifier = Modifier.animateItem(),
                     onClick = onResetFilters,
                 )
             }
@@ -233,35 +237,51 @@ fun ChatFilterStrip(
 private fun ChatCompactPill(
     label: String,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     onClick: () -> Unit,
 ) {
-    val containerColor =
-        if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        }
-    val contentColor =
-        if (selected) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        }
-    val border =
-        if (selected) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-        } else {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-        }
+    val containerColor by
+        animateColorAsState(
+            targetValue =
+                if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+            animationSpec = tween(180),
+            label = "FilterPillContainer",
+        )
+    val contentColor by
+        animateColorAsState(
+            targetValue =
+                if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            animationSpec = tween(180),
+            label = "FilterPillContent",
+        )
+    val borderColor by
+        animateColorAsState(
+            targetValue =
+                if (selected) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                },
+            animationSpec = tween(180),
+            label = "FilterPillBorder",
+        )
 
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
         color = containerColor,
         contentColor = contentColor,
-        border = border,
-        modifier = Modifier.height(30.dp),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier.height(30.dp),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp),

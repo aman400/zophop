@@ -1,6 +1,7 @@
 package dev.zophop.data
 
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import dev.zophop.domain.model.generateShortWorkflowId
@@ -48,6 +49,44 @@ data class ChatMessageEntity(
     val nextRetryAtMs: Long = 0L,
     val queueDeadlineMs: Long = 0L,
     val preconditionIdsJson: String = "",
+    val messageType: String = ChatMessageType.TEXT,
+    val payloadJson: String = "",
+    val replyToMessageId: String = "",
+    val replyToSender: String = "",
+    val replyToPreview: String = "",
+    val replyToType: String = "",
+    val isDeleted: Boolean = false,
+    val deletedAt: Long = 0L,
+    val deletedBy: String = "",
+    val pendingDeleteSync: Boolean = false,
+)
+
+@Entity(
+    tableName = "chat_message_reactions",
+    primaryKeys = ["messageId", "reactorPeerId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = ChatMessageEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["messageId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["chatId"]),
+    ],
+)
+data class ChatReactionEntity(
+    val messageId: String,
+    val chatId: String,
+    val reactorPeerId: String,
+    val reactorName: String,
+    val emoji: String,
+    val isRemoved: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val pendingSync: Boolean = false,
+    val lastEventId: String = "",
+    val targetPeerId: String = "",
 )
 
 data class ChatThreadSummary(
@@ -64,4 +103,7 @@ data class ChatThreadSummary(
     val lastDirection: String = ChatDirection.INCOMING,
     val lastDeliveryStatus: String = ChatDeliveryStatus.DELIVERED,
     val lastExecutionId: String = "",
+    val lastMessageType: String = ChatMessageType.TEXT,
+    val lastPayloadJson: String = "",
+    val lastIsDeleted: Boolean = false,
 )

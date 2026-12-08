@@ -1,8 +1,9 @@
 package dev.zophop.ui.p2p
 
 import android.Manifest
-import android.content.pm.PackageManager
+import android.content.Context
 import android.util.Size
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -49,8 +50,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.zophop.plugin.p2p.P2pPairingPayload
+import dev.zophop.ui.UI_PREFS_NAME
+import dev.zophop.ui.chats.ChatPermissionKind
+import dev.zophop.ui.chats.ChatPermissionRationaleDialog
+import dev.zophop.ui.chats.ChatPermissionRationaleState
+import dev.zophop.ui.chats.clearChatPermissionRequested
+import dev.zophop.ui.chats.hasCameraPermission
+import dev.zophop.ui.chats.markChatPermissionRequested
+import dev.zophop.ui.chats.openChatAppSettings
+import dev.zophop.ui.chats.resolveChatPermissionRejectionState
+import dev.zophop.ui.chats.shouldShowChatPermissionRationaleBeforeRequest
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -60,21 +73,66 @@ fun CameraXQrScannerSection(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val activity = LocalActivity.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestOnDetected by rememberUpdatedState(onQrCodeDetected)
+    val uiPrefs = remember(context) { context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE) }
 
     var hasCameraPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED,
-        )
+        mutableStateOf(hasCameraPermission(context))
     }
     var cameraError by remember { mutableStateOf<String?>(null) }
+    var rationaleState by remember { mutableStateOf<ChatPermissionRationaleState?>(null) }
 
     val permissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             hasCameraPermission = granted
+            if (granted) {
+                clearChatPermissionRequested(uiPrefs, ChatPermissionKind.CAMERA)
+                rationaleState = null
+            } else {
+                rationaleState =
+                    resolveChatPermissionRejectionState(
+                        activity = activity,
+                        uiPrefs = uiPrefs,
+                        kind = ChatPermissionKind.CAMERA,
+                        permissions = listOf(Manifest.permission.CAMERA),
+                        customReason = "Camera access is needed to scan a peer's QR pairing code.",
+                    )
+            }
         }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    val granted = hasCameraPermission(context)
+                    hasCameraPermission = granted
+                    if (granted) {
+                        clearChatPermissionRequested(uiPrefs, ChatPermissionKind.CAMERA)
+                        rationaleState = null
+                    }
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    rationaleState?.let { activeRationale ->
+        ChatPermissionRationaleDialog(
+            state = activeRationale,
+            onDismiss = { rationaleState = null },
+            onOpenSettings = {
+                rationaleState = null
+                openChatAppSettings(context)
+            },
+            onRetryPermission = {
+                rationaleState = null
+                markChatPermissionRequested(uiPrefs, ChatPermissionKind.CAMERA)
+                permissionLauncher.launch(Manifest.permission.CAMERA)
+            },
+        )
+    }
 
     if (!hasCameraPermission) {
         OutlinedCard(
@@ -112,7 +170,29 @@ fun CameraXQrScannerSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
-                Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                Button(
+                    onClick = {
+                        if (shouldShowChatPermissionRationaleBeforeRequest(
+                                activity = activity,
+                                uiPrefs = uiPrefs,
+                                kind = ChatPermissionKind.CAMERA,
+                                permissions = listOf(Manifest.permission.CAMERA),
+                            )
+                        ) {
+                            rationaleState =
+                                resolveChatPermissionRejectionState(
+                                    activity = activity,
+                                    uiPrefs = uiPrefs,
+                                    kind = ChatPermissionKind.CAMERA,
+                                    permissions = listOf(Manifest.permission.CAMERA),
+                                    customReason = "Camera access is needed to scan a peer's QR pairing code.",
+                                )
+                        } else {
+                            markChatPermissionRequested(uiPrefs, ChatPermissionKind.CAMERA)
+                            permissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                ) {
                     Text("Allow Camera")
                 }
             }

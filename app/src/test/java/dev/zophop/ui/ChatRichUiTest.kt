@@ -1,0 +1,887 @@
+package dev.zophop.ui
+
+import android.graphics.Bitmap
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.zophop.core.ui.ZopHopTheme
+import dev.zophop.data.ChatContactField
+import dev.zophop.data.ChatDeliveryStatus
+import dev.zophop.data.ChatDirection
+import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatMessageType
+import dev.zophop.data.ChatReactionEntity
+import dev.zophop.data.ChatRichContentCodec
+import dev.zophop.data.ChatRichLimits
+import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatThreadSummary
+import dev.zophop.plugin.p2p.P2pPeerConfig
+import dev.zophop.ui.chats.ChatDetailScreen
+import dev.zophop.ui.chats.ChatMultiPhotoSendSheet
+import dev.zophop.ui.chats.ChatsScreen
+import dev.zophop.ui.chats.ConnectedChatDevice
+import dev.zophop.ui.chats.PreparedMediaAttachment
+import dev.zophop.ui.chats.formatDateSeparator
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Base64
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [33], application = TestApp::class)
+class ChatRichUiTest {
+    @get:Rule
+    val composeTestRule = createComposeRule()
+
+    private fun testPeer(): ConnectedChatDevice =
+        ConnectedChatDevice(
+            peer =
+                P2pPeerConfig(
+                    peerId = "peer_b",
+                    name = "Phone B",
+                    deviceName = "Phone B",
+                    primaryEndpoint = "https://127.0.0.1:8443",
+                    sharedSecret = "secret",
+                ),
+            displayName = "Phone B",
+            chatId = "phone b",
+            isMdnsNearby = false,
+            isOnline = true,
+            endpointLabel = "127.0.0.1:8443",
+            lastSeenAt = 1_700_000_000_000L,
+        )
+
+    @Test
+    fun longPressMessage_showsQuickReactionBar_andTogglesReaction() {
+        val msg1 =
+            ChatMessageEntity(
+                id = "m1",
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                sender = "Phone B",
+                body = "Dinner at 8?",
+                direction = ChatDirection.INCOMING,
+                timestamp = 1_700_000_000_000L,
+            )
+        var reactedEmoji = ""
+        var reactedMsgId = ""
+        val reactionsState = mutableStateOf<List<ChatReactionEntity>>(emptyList())
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = listOf(msg1),
+                    connectedDevice = testPeer(),
+                    reactions = reactionsState.value,
+                    onSendMessageWithReply = { _, _ -> },
+                    onSendRichMessage = { _, _, _, _, _ -> },
+                    onToggleReaction = { msg, emoji ->
+                        reactedMsgId = msg.id
+                        reactedEmoji = emoji
+                        reactionsState.value =
+                            listOf(
+                                ChatReactionEntity(
+                                    messageId = msg.id,
+                                    chatId = msg.chatId,
+                                    reactorPeerId = ChatRichLimits.LOCAL_SELF_REACTOR_ID,
+                                    reactorName = "You",
+                                    emoji = emoji,
+                                    updatedAt = 1000L,
+                                ),
+                            )
+                    },
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        // Long-press bubble enters selection bar + shows floating quick reaction bar
+        composeTestRule.onNodeWithText("Dinner at 8?").performTouchInput { longClick() }
+        composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chat_quick_reaction_bar").assertIsDisplayed()
+
+        // Tap quick reaction "❤️"
+        composeTestRule.onNodeWithText("❤️").performClick()
+        assertEquals("m1", reactedMsgId)
+        assertEquals("❤️", reactedEmoji)
+        composeTestRule.waitForIdle()
+
+        // Selection clears and reaction chip remains below bubble
+        composeTestRule.onAllNodesWithText("1 selected").fetchSemanticsNodes().let {
+            assertEquals(0, it.size)
+        }
+        composeTestRule.onNodeWithText("❤️").assertIsDisplayed()
+    }
+
+    @Test
+    fun richBubbles_attachmentSheet_andReplyQuoteRenderProperly() {
+        val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        val baos = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+        val thumbB64 = Base64.getEncoder().encodeToString(baos.toByteArray())
+
+        val messages =
+            listOf(
+                ChatMessageEntity(
+                    id = "m_photo",
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    sender = "Phone B",
+                    body = "Sunset photo",
+                    direction = ChatDirection.INCOMING,
+                    timestamp = 1_700_000_001_000L,
+                    messageType = ChatMessageType.PHOTO,
+                    payloadJson =
+                        ChatRichContentCodec.encodePayload(
+                            ChatRichPayload(
+                                mediaId = "p1",
+                                fileName = "sunset.jpg",
+                                mimeType = "image/jpeg",
+                                width = 16,
+                                height = 16,
+                                sizeBytes = 42_000L,
+                                thumbnailBase64 = thumbB64,
+                            ),
+                        ),
+                ),
+                ChatMessageEntity(
+                    id = "m_file",
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    sender = "You",
+                    body = "See report",
+                    direction = ChatDirection.OUTGOING,
+                    deliveryStatus = ChatDeliveryStatus.DELIVERED,
+                    timestamp = 1_700_000_002_000L,
+                    messageType = ChatMessageType.FILE,
+                    payloadJson =
+                        ChatRichContentCodec.encodePayload(
+                            ChatRichPayload(
+                                mediaId = "f1",
+                                fileName = "budget_q4.pdf",
+                                mimeType = "application/pdf",
+                                sizeBytes = 128_000L,
+                            ),
+                        ),
+                ),
+                ChatMessageEntity(
+                    id = "m_contact",
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    sender = "Phone B",
+                    body = "",
+                    direction = ChatDirection.INCOMING,
+                    timestamp = 1_700_000_003_000L,
+                    messageType = ChatMessageType.CONTACT,
+                    payloadJson =
+                        ChatRichContentCodec.encodePayload(
+                            ChatRichPayload(
+                                displayName = "Alice Cooper",
+                                phones = listOf(ChatContactField("Mobile", "+15551234567")),
+                            ),
+                        ),
+                ),
+                ChatMessageEntity(
+                    id = "m_location",
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    sender = "You",
+                    body = "Meet outside",
+                    direction = ChatDirection.OUTGOING,
+                    deliveryStatus = ChatDeliveryStatus.DELIVERED,
+                    timestamp = 1_700_000_004_000L,
+                    messageType = ChatMessageType.LOCATION,
+                    payloadJson =
+                        ChatRichContentCodec.encodePayload(
+                            ChatRichPayload(
+                                latitude = 51.5074,
+                                longitude = -0.1278,
+                                label = "London Eye",
+                            ),
+                        ),
+                    replyToMessageId = "m_photo",
+                    replyToSender = "Phone B",
+                    replyToPreview = "📷 Sunset photo",
+                    replyToType = ChatMessageType.PHOTO,
+                ),
+            )
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = messages,
+                    connectedDevice = testPeer(),
+                    onSendMessageWithReply = { _, _ -> },
+                    onSendRichMessage = { _, _, _, _, _ -> },
+                    onToggleReaction = { _, _ -> },
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Sunset photo"))
+        composeTestRule.onNodeWithText("Sunset photo").assertIsDisplayed()
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("budget_q4.pdf"))
+        composeTestRule.onNodeWithText("budget_q4.pdf").assertIsDisplayed()
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Alice Cooper"))
+        composeTestRule.onNodeWithText("Alice Cooper").assertIsDisplayed()
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Save Contact"))
+        composeTestRule.onNodeWithText("Save Contact").assertIsDisplayed()
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("London Eye"))
+        composeTestRule.onNodeWithText("London Eye").assertIsDisplayed()
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Open in Maps"))
+        composeTestRule.onNodeWithText("Open in Maps").assertIsDisplayed()
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("📷 Sunset photo"))
+        composeTestRule.onNodeWithText("📷 Sunset photo").assertIsDisplayed()
+
+        // Tap attachment button -> opens attachment picker sheet
+        composeTestRule.onNodeWithContentDescription("Attach media or share").performClick()
+        composeTestRule.onNodeWithText("Share to chat").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Photo").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Camera").assertIsDisplayed()
+        composeTestRule.onNodeWithText("File (≤1.5 MB)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Contact").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Location").assertIsDisplayed()
+    }
+
+    @Test
+    fun replySelectionAndComposerSend_invokesOnSendMessageWithReply() {
+        val msg =
+            ChatMessageEntity(
+                id = "orig_9",
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                sender = "Phone B",
+                body = "Ping me",
+                direction = ChatDirection.INCOMING,
+                timestamp = 1_700_000_000_000L,
+            )
+        var capturedBody = ""
+        var capturedReplyId = ""
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = listOf(msg),
+                    connectedDevice = testPeer(),
+                    onSendMessageWithReply = { text, replyTo ->
+                        capturedBody = text
+                        capturedReplyId = replyTo?.id.orEmpty()
+                    },
+                    onSendRichMessage = { _, _, _, _, _ -> },
+                    onToggleReaction = { _, _ -> },
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Ping me").performTouchInput { longClick() }
+        composeTestRule.onAllNodes(hasContentDescription("Reply to message"))[0].performClick()
+        composeTestRule.onNodeWithTag("chat_composer_reply_banner").assertIsDisplayed()
+
+        composeTestRule.onNodeWithText("Message").performTextInput("Pong!")
+        composeTestRule.onNodeWithContentDescription("Send message").performClick()
+
+        assertEquals("Pong!", capturedBody)
+        assertEquals("orig_9", capturedReplyId)
+    }
+
+    @Test
+    fun chatsScreen_showsFormattedRichPreviewForNonTextThreads() {
+        val threads =
+            listOf(
+                ChatThreadSummary(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    lastSender = "Phone B",
+                    lastBody = "",
+                    lastTopic = "chat",
+                    lastSourceType = "P2P",
+                    lastWorkflowName = "",
+                    lastTimestamp = 1_700_000_000_000L,
+                    messageCount = 1,
+                    unreadCount = 1,
+                    lastMessageType = ChatMessageType.LOCATION,
+                    lastPayloadJson =
+                        ChatRichContentCodec.encodePayload(
+                            ChatRichPayload(latitude = 35.6762, longitude = 139.6503, label = "Tokyo Station"),
+                        ),
+                ),
+            )
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatsScreen(
+                    threads = threads,
+                    connectedDevices = listOf(testPeer()),
+                    onOpenChat = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("📍 Tokyo Station").assertIsDisplayed()
+    }
+
+    private fun createTinyJpegBytes(): ByteArray {
+        val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        val baos = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+        return baos.toByteArray()
+    }
+
+    @Test
+    fun pdfBubble_showsInlinePreviewAndPageCount_andTapOpensInAppPdfViewer() {
+        val thumbB64 = Base64.getEncoder().encodeToString(createTinyJpegBytes())
+        val pdfMsg =
+            ChatMessageEntity(
+                id = "m_pdf_ui",
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                sender = "Phone B",
+                body = "Quarterly deck",
+                direction = ChatDirection.INCOMING,
+                timestamp = 1_700_000_000_000L,
+                messageType = ChatMessageType.FILE,
+                payloadJson =
+                    ChatRichContentCodec.encodePayload(
+                        ChatRichPayload(
+                            mediaId = "pdf_ui_1",
+                            fileName = "quarterly_plan.pdf",
+                            mimeType = "application/pdf",
+                            sizeBytes = 250_000L,
+                            thumbnailBase64 = thumbB64,
+                            pageCount = 4,
+                        ),
+                    ),
+            )
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = listOf(pdfMsg),
+                    connectedDevice = testPeer(),
+                    onSendMessageWithReply = { _, _ -> },
+                    onSendRichMessage = { _, _, _, _, _ -> },
+                    onToggleReaction = { _, _ -> },
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("quarterly_plan.pdf").assertIsDisplayed()
+        composeTestRule.onNodeWithText("4 pages").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("PDF preview").assertIsDisplayed()
+
+        // Tap PDF bubble -> opens in-app PDF viewer dialog
+        composeTestRule.onNodeWithText("quarterly_plan.pdf").performClick()
+        composeTestRule.onNodeWithTag("chat_pdf_viewer_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Open externally").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Save PDF").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Share PDF").assertIsDisplayed()
+
+        composeTestRule.onNodeWithContentDescription("Close PDF viewer").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0, composeTestRule.onAllNodes(hasText("Open in external app")).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun multiPhotosClubIntoAlbumGrid_andOpenSwipeablePhotoGalleryViewer() {
+        val thumbB64 = Base64.getEncoder().encodeToString(createTinyJpegBytes())
+        val baseTs = 1_700_000_000_000L
+        val albumMsgs =
+            (0 until 5).map { idx ->
+                ChatMessageEntity(
+                    id = "alb_$idx",
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    sender = "Phone B",
+                    body = if (idx == 0) "Mountain trip" else "",
+                    direction = ChatDirection.INCOMING,
+                    timestamp = baseTs + idx * 10L,
+                    messageType = ChatMessageType.PHOTO,
+                    payloadJson =
+                        ChatRichContentCodec.encodePayload(
+                            ChatRichPayload(
+                                mediaId = "alb_m_$idx",
+                                fileName = "trip_$idx.jpg",
+                                mimeType = "image/jpeg",
+                                width = 800,
+                                height = 600,
+                                sizeBytes = 48_000L,
+                                thumbnailBase64 = thumbB64,
+                                albumId = "album_mountain",
+                                albumIndex = idx,
+                                albumTotal = 5,
+                            ),
+                        ),
+                )
+            }
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = albumMsgs,
+                    connectedDevice = testPeer(),
+                    onSendMessageWithReply = { _, _ -> },
+                    onSendRichMessage = { _, _, _, _, _ -> },
+                    onToggleReaction = { _, _ -> },
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        // Clubbed into a single 2x2 album grid with "+2" overflow indicator and caption
+        composeTestRule.onNodeWithTag("chat_photo_album_grid").assertIsDisplayed()
+        composeTestRule.onNodeWithText("+2").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Mountain trip").assertIsDisplayed()
+
+        // Tap first tile -> opens WhatsApp-style swipeable gallery viewer at 1 / 5
+        composeTestRule.onNodeWithContentDescription("trip_0.jpg").performClick()
+        composeTestRule.onNodeWithTag("chat_photo_viewer_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1 / 5").assertIsDisplayed()
+
+        // Swipe left -> advances to 2 / 5
+        composeTestRule.onNodeWithTag("chat_photo_viewer_dialog").performTouchInput { swipeLeft() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("2 / 5").assertIsDisplayed()
+
+        composeTestRule.onNodeWithContentDescription("Close viewer").performClick()
+    }
+
+    @Test
+    fun multiPhotoSendSheet_previewsRemovesAndSendsSelectedPhotos() {
+        val jpeg = createTinyJpegBytes()
+        val thumbB64 = Base64.getEncoder().encodeToString(jpeg)
+        val listState =
+            mutableStateOf(
+                (0 until 3).map { idx ->
+                    PreparedMediaAttachment(
+                        payload =
+                            ChatRichPayload(
+                                mediaId = "pick_$idx",
+                                fileName = "pick_$idx.jpg",
+                                mimeType = "image/jpeg",
+                                sizeBytes = jpeg.size.toLong(),
+                                thumbnailBase64 = thumbB64,
+                            ),
+                        mediaBytes = jpeg,
+                    )
+                },
+            )
+        var sentCaption = ""
+        var sentCount = 0
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatMultiPhotoSendSheet(
+                    attachments = listState.value,
+                    onAddMore = {},
+                    onRemoveAt = { idx ->
+                        listState.value = listState.value.filterIndexed { i, _ -> i != idx }
+                    },
+                    onSend = { cap ->
+                        sentCaption = cap
+                        sentCount = listState.value.size
+                    },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_multi_photo_send_sheet").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Send 3 Photos").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1 / 3").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Send (3)").performScrollTo().assertIsDisplayed()
+
+        // Remove photo 2
+        composeTestRule.onNodeWithContentDescription("Remove photo 2").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Send 2 Photos").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Send (2)").performScrollTo().assertIsDisplayed()
+
+        composeTestRule.onNodeWithText("Add a caption (optional)").performScrollTo().performTextInput("Beach day")
+        composeTestRule.onNodeWithText("Send (2)").performScrollTo().performClick()
+
+        assertEquals("Beach day", sentCaption)
+        assertEquals(2, sentCount)
+    }
+
+    @Test
+    fun composerQuickCameraTogglesOnDraft_andScrollToLatestAppearsWhenScrolledUp() {
+        val longThread =
+            (0 until 30).map { idx ->
+                ChatMessageEntity(
+                    id = "m_$idx",
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    sender = if (idx % 2 == 0) "Phone B" else "You",
+                    body = "Message #$idx with enough text to span the bubble cleanly",
+                    direction = if (idx % 2 == 0) ChatDirection.INCOMING else ChatDirection.OUTGOING,
+                    deliveryStatus = ChatDeliveryStatus.READ,
+                    timestamp = 1_700_000_000_000L + idx * 5_000L,
+                )
+            }
+        var lastSentText = ""
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = longThread,
+                    connectedDevice = testPeer(),
+                    targetMessageId = "m_0",
+                    onSendMessageWithReply = { text, _ -> lastSentText = text },
+                    onSendRichMessage = { _, _, _, _, _ -> },
+                    onToggleReaction = { _, _ -> },
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // Opened at top (m_0) -> floating scroll-to-latest button is visible
+        composeTestRule.onNodeWithContentDescription("Scroll to latest message").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Quick camera").assertIsDisplayed()
+
+        // Typing hides quick camera button inside the pill composer; sending brings it back
+        composeTestRule.onNodeWithText("Message").performTextInput("Hello")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Quick camera").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Send message").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("Hello", lastSentText)
+        composeTestRule.onNodeWithContentDescription("Quick camera").assertIsDisplayed()
+
+        // Tap scroll-to-latest button -> reveals the final message cleanly
+        composeTestRule.onNodeWithContentDescription("Scroll to latest message").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule
+            .onNodeWithText("Message #29 with enough text to span the bubble cleanly")
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun formatDateSeparator_formatsRelativeTodayYesterdayWeekdayAndDates() {
+        val nowCal =
+            Calendar.getInstance().apply {
+                set(2026, Calendar.DECEMBER, 8, 13, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+        val nowMs = nowCal.timeInMillis
+        val yesterdayMs = (nowCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }.timeInMillis
+        val threeDaysAgoCal = (nowCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -3) }
+        val sameYearOlderMs = (nowCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -20) }.timeInMillis
+        val prevYearMs = (nowCal.clone() as Calendar).apply { add(Calendar.YEAR, -1) }.timeInMillis
+
+        assertEquals("Today", formatDateSeparator(nowMs, nowMs))
+        assertEquals("Yesterday", formatDateSeparator(yesterdayMs, nowMs))
+        val expectedWeekday = SimpleDateFormat("EEEE", Locale.getDefault()).format(Date(threeDaysAgoCal.timeInMillis))
+        assertEquals(expectedWeekday, formatDateSeparator(threeDaysAgoCal.timeInMillis, nowMs))
+        val expectedSameYear = SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(sameYearOlderMs))
+        assertEquals(expectedSameYear, formatDateSeparator(sameYearOlderMs, nowMs))
+        val expectedPrevYear = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(prevYearMs))
+        assertEquals(expectedPrevYear, formatDateSeparator(prevYearMs, nowMs))
+    }
+
+    @Test
+    fun stickyDateHeader_appearsOnScrollAndAutoDismisses() {
+        val now = System.currentTimeMillis()
+        val dayMs = 24L * 60L * 60L * 1000L
+        val messages =
+            (0 until 15).map { idx ->
+                ChatMessageEntity(
+                    id = "y_$idx",
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    sender = "Phone B",
+                    body = "Yesterday message #$idx",
+                    direction = ChatDirection.INCOMING,
+                    timestamp = now - dayMs + idx * 1_000L,
+                )
+            } +
+                (0 until 15).map { idx ->
+                    ChatMessageEntity(
+                        id = "t_$idx",
+                        chatId = "phone b",
+                        chatTitle = "Phone B",
+                        sender = "You",
+                        body = "Today message #$idx",
+                        direction = ChatDirection.OUTGOING,
+                        deliveryStatus = ChatDeliveryStatus.READ,
+                        timestamp = now - 60_000L + idx * 1_000L,
+                    )
+                }
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = messages,
+                    connectedDevice = testPeer(),
+                    onSendMessageWithReply = { _, _ -> },
+                    onSendRichMessage = { _, _, _, _, _ -> },
+                    onToggleReaction = { _, _ -> },
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        // Let initial scroll-to-bottom settle & sticky arm delay pass
+        composeTestRule.mainClock.advanceTimeBy(300)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_sticky_date_header").assertDoesNotExist()
+
+        // Scroll up to a message in the middle of Yesterday's block
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Yesterday message #5"))
+        composeTestRule.mainClock.advanceTimeBy(100)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_sticky_date_header").assertIsDisplayed()
+
+        // Wait past STICKY_DATE_AUTO_DISMISS_MS (1400ms) -> sticky header auto-dismisses
+        composeTestRule.mainClock.advanceTimeBy(1800)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_sticky_date_header").assertDoesNotExist()
+    }
+
+    @Test
+    fun deleteMessage_showsWhatsAppOptions_andRendersDeletedTombstonesAndThreadPreview() {
+        val messagesState =
+            mutableStateOf(
+                listOf(
+                    ChatMessageEntity(
+                        id = "out_1",
+                        chatId = "phone b",
+                        chatTitle = "Phone B",
+                        sender = "You",
+                        body = "Secret typo",
+                        sourceType = "P2P",
+                        direction = ChatDirection.OUTGOING,
+                        deliveryStatus = ChatDeliveryStatus.DELIVERED,
+                        targetPeerId = "peer_b",
+                        timestamp = 1_700_000_000_000L,
+                    ),
+                    ChatMessageEntity(
+                        id = "in_reply_1",
+                        chatId = "phone b",
+                        chatTitle = "Phone B",
+                        sender = "Phone B",
+                        body = "Saw that!",
+                        sourceType = "P2P",
+                        direction = ChatDirection.INCOMING,
+                        targetPeerId = "peer_b",
+                        timestamp = 1_700_000_005_000L,
+                        replyToMessageId = "out_1",
+                        replyToSender = "You",
+                        replyToPreview = "Secret typo",
+                    ),
+                ),
+            )
+        var deletedForEveryoneId = ""
+        var deletedForMeId = ""
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = messagesState.value,
+                    connectedDevice = testPeer(),
+                    onSendMessageWithReply = { _, _ -> },
+                    onSendRichMessage = { _, _, _, _, _ -> },
+                    onToggleReaction = { _, _ -> },
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = { deletedForMeId = it },
+                    onDeleteMessageForEveryone = { id ->
+                        deletedForEveryoneId = id
+                        messagesState.value =
+                            messagesState.value.map { m ->
+                                if (m.id == id) {
+                                    m.copy(isDeleted = true, body = "", deletedAt = 1_700_000_010_000L)
+                                } else {
+                                    m
+                                }
+                            }
+                    },
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        // Long-press outgoing message -> tap Delete message -> WhatsApp dialog offers Delete for everyone & Delete for me
+        composeTestRule.onAllNodesWithText("Secret typo").onFirst().performTouchInput { longClick() }
+        composeTestRule.onNodeWithContentDescription("Delete message").performClick()
+        composeTestRule.onNodeWithText("Delete message?").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Delete for everyone").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Delete for me").assertIsDisplayed()
+
+        // Confirm "Delete for everyone"
+        composeTestRule.onNodeWithText("Delete for everyone").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("out_1", deletedForEveryoneId)
+        assertEquals("", deletedForMeId)
+
+        // Original bubble renders tombstone, and reply quote updates to deleted label
+        composeTestRule.onNodeWithText("You deleted this message").assertIsDisplayed()
+        composeTestRule.onNodeWithText("🚫 You deleted this message").assertIsDisplayed()
+        composeTestRule.onAllNodesWithText("Secret typo").fetchSemanticsNodes().let {
+            assertTrue(it.isEmpty())
+        }
+
+        // Long-pressing a deleted message does NOT show quick reaction bar or reply button, only Delete
+        composeTestRule.onNodeWithText("You deleted this message").performTouchInput { longClick() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_quick_reaction_bar").assertDoesNotExist()
+        composeTestRule.onAllNodes(hasContentDescription("Reply to message")).fetchSemanticsNodes().let {
+            assertTrue(it.isEmpty())
+        }
+        composeTestRule.onNodeWithContentDescription("Delete message").performClick()
+        composeTestRule.onNodeWithText("Delete for everyone").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Delete for me").performClick()
+        assertEquals("out_1", deletedForMeId)
+    }
+
+    @Test
+    fun chatsScreen_rendersDeletedLastMessagePreview() {
+        val thread =
+            ChatThreadSummary(
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                lastSender = "Phone B",
+                lastBody = "",
+                lastTopic = "chat",
+                lastSourceType = "P2P",
+                lastWorkflowName = "",
+                lastTimestamp = System.currentTimeMillis(),
+                messageCount = 2,
+                unreadCount = 0,
+                lastDirection = ChatDirection.INCOMING,
+                lastIsDeleted = true,
+            )
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatsScreen(
+                    threads = listOf(thread),
+                    connectedDevices = listOf(testPeer()),
+                    onOpenChat = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("🚫 This message was deleted").assertIsDisplayed()
+    }
+
+    @Test
+    fun topBar_movesDeleteAndDeliveryRulesToOverflowMenu() {
+        var openedPolicy = false
+        var deletedChat = false
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages =
+                        listOf(
+                            ChatMessageEntity(
+                                id = "m1",
+                                chatId = "phone b",
+                                chatTitle = "Phone B",
+                                sender = "Phone B",
+                                body = "Hey",
+                                direction = ChatDirection.INCOMING,
+                                timestamp = 1_700_000_000_000L,
+                            ),
+                        ),
+                    connectedDevice = testPeer(),
+                    onOpenDeliveryPolicy = { openedPolicy = true },
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = { deletedChat = true },
+                )
+            }
+        }
+
+        // Top bar keeps search & overflow, while policy/delete live inside overflow menu
+        composeTestRule.onNodeWithContentDescription("Search in chat").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Chat options").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Queue & precondition rules").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Delete conversation").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Queue & precondition rules").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Delete conversation").assertDoesNotExist()
+
+        // Open overflow -> tap Queue & precondition rules
+        composeTestRule.onNodeWithContentDescription("Chat options").performClick()
+        composeTestRule.onNodeWithText("Queue & precondition rules").assertIsDisplayed().performClick()
+        assertTrue(openedPolicy)
+
+        // Open overflow -> tap Delete conversation -> confirm dialog deletes chat
+        composeTestRule.onNodeWithContentDescription("Chat options").performClick()
+        composeTestRule.onNodeWithText("Delete conversation").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithText("Delete Conversation?").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Delete").performClick()
+        assertTrue(deletedChat)
+    }
+}

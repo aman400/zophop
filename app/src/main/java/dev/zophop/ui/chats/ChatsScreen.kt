@@ -2,10 +2,26 @@ package dev.zophop.ui.chats
 
 import android.content.Context
 import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,12 +79,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +97,8 @@ import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatMessageType
+import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatThreadSummary
 import dev.zophop.ui.KEY_NOTIF_PERMISSION_REQUESTED
 import dev.zophop.ui.NotificationPermissionRationaleDialog
@@ -138,49 +158,59 @@ fun ChatDeliveryStatusIcon(
 ) {
     val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val readTint = if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
-    when (status) {
-        ChatDeliveryStatus.PENDING ->
-            Icon(
-                imageVector = Icons.Default.Schedule,
-                contentDescription = "Pending",
-                tint = tintDefault,
-                modifier = modifier.size(14.dp),
-            )
-        ChatDeliveryStatus.QUEUED ->
-            Icon(
-                imageVector = Icons.Default.Schedule,
-                contentDescription = "Queued for retry",
-                tint = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706),
-                modifier = modifier.size(14.dp),
-            )
-        ChatDeliveryStatus.SENT ->
-            Icon(
-                imageVector = Icons.Default.Done,
-                contentDescription = "Sent",
-                tint = tintDefault,
-                modifier = modifier.size(15.dp),
-            )
-        ChatDeliveryStatus.DELIVERED ->
-            Icon(
-                imageVector = Icons.Default.DoneAll,
-                contentDescription = "Delivered",
-                tint = tintDefault,
-                modifier = modifier.size(15.dp),
-            )
-        ChatDeliveryStatus.READ ->
-            Icon(
-                imageVector = Icons.Default.DoneAll,
-                contentDescription = "Read",
-                tint = readTint,
-                modifier = modifier.size(15.dp),
-            )
-        ChatDeliveryStatus.FAILED ->
-            Icon(
-                imageVector = Icons.Default.Error,
-                contentDescription = "Delivery failed",
-                tint = MaterialTheme.colorScheme.error,
-                modifier = modifier.size(15.dp),
-            )
+    AnimatedContent(
+        targetState = status,
+        transitionSpec = {
+            (fadeIn(tween(180)) + scaleIn(initialScale = 0.72f, animationSpec = tween(180))) togetherWith
+                (fadeOut(tween(120)) + scaleOut(targetScale = 0.72f, animationSpec = tween(120)))
+        },
+        label = "DeliveryStatusIcon",
+        modifier = modifier,
+    ) { targetStatus ->
+        when (targetStatus) {
+            ChatDeliveryStatus.PENDING ->
+                Icon(
+                    imageVector = Icons.Default.Schedule,
+                    contentDescription = "Pending",
+                    tint = tintDefault,
+                    modifier = Modifier.size(14.dp),
+                )
+            ChatDeliveryStatus.QUEUED ->
+                Icon(
+                    imageVector = Icons.Default.Schedule,
+                    contentDescription = "Queued for retry",
+                    tint = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706),
+                    modifier = Modifier.size(14.dp),
+                )
+            ChatDeliveryStatus.SENT ->
+                Icon(
+                    imageVector = Icons.Default.Done,
+                    contentDescription = "Sent",
+                    tint = tintDefault,
+                    modifier = Modifier.size(15.dp),
+                )
+            ChatDeliveryStatus.DELIVERED ->
+                Icon(
+                    imageVector = Icons.Default.DoneAll,
+                    contentDescription = "Delivered",
+                    tint = tintDefault,
+                    modifier = Modifier.size(15.dp),
+                )
+            ChatDeliveryStatus.READ ->
+                Icon(
+                    imageVector = Icons.Default.DoneAll,
+                    contentDescription = "Read",
+                    tint = readTint,
+                    modifier = Modifier.size(15.dp),
+                )
+            ChatDeliveryStatus.FAILED ->
+                Icon(
+                    imageVector = Icons.Default.Error,
+                    contentDescription = "Delivery failed",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(15.dp),
+                )
+        }
     }
 }
 
@@ -499,6 +529,7 @@ private fun ChatsSearchResultsContent(
                     highlightQuery = query,
                     onClick = { onOpenChat(thread) },
                     onLongClick = { onLongClickThread(thread) },
+                    modifier = Modifier.animateItem(),
                 )
             }
         }
@@ -520,17 +551,19 @@ private fun ChatsSearchResultsContent(
                             allThreadIds,
                         )
                     }
-                WhatsAppSearchedMessageRow(
-                    message = msg,
-                    linkedDevice = linkedDevice,
-                    searchQuery = query,
-                    onClick = { onOpenSearchedMessage(msg) },
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp),
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                )
+                Column(modifier = Modifier.animateItem()) {
+                    WhatsAppSearchedMessageRow(
+                        message = msg,
+                        linkedDevice = linkedDevice,
+                        searchQuery = query,
+                        onClick = { onOpenSearchedMessage(msg) },
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                    )
+                }
             }
         }
     }
@@ -552,8 +585,12 @@ private fun ChatsThreadListContent(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 6.dp, bottom = 88.dp),
     ) {
-        if (showNotificationBanner) {
-            item(key = "notification_permission_banner") {
+        item(key = "notification_permission_banner") {
+            AnimatedVisibility(
+                visible = showNotificationBanner,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
                 ChatsNotificationPermissionBanner(
                     onEnableClick = onEnableNotifications,
                     onDismissClick = onDismissNotificationBanner,
@@ -580,6 +617,7 @@ private fun ChatsThreadListContent(
                 highlightQuery = "",
                 onClick = { onOpenChat(thread) },
                 onLongClick = { onLongClickThread(thread) },
+                modifier = Modifier.animateItem(),
             )
         }
     }
@@ -592,27 +630,30 @@ private fun WhatsAppThreadListItem(
     highlightQuery: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    if (isWorkflowThread(thread, linkedDevice)) {
-        WorkflowThreadCard(
-            thread = thread,
-            highlightQuery = highlightQuery,
-            onClick = onClick,
-            onLongClick = onLongClick,
-        )
-    } else {
-        WhatsAppThreadRow(
-            thread = thread,
-            linkedDevice = linkedDevice,
-            highlightQuery = highlightQuery,
-            onClick = onClick,
-            onLongClick = onLongClick,
-        )
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 78.dp, end = 16.dp),
-            thickness = 0.5.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-        )
+    Column(modifier = modifier) {
+        if (isWorkflowThread(thread, linkedDevice)) {
+            WorkflowThreadCard(
+                thread = thread,
+                highlightQuery = highlightQuery,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+        } else {
+            WhatsAppThreadRow(
+                thread = thread,
+                linkedDevice = linkedDevice,
+                highlightQuery = highlightQuery,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 78.dp, end = 16.dp),
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+            )
+        }
     }
 }
 
@@ -639,26 +680,43 @@ private fun WorkflowThreadCard(
         thread.lastWorkflowName.isNotBlank() ||
             (thread.lastTopic.isNotBlank() && thread.lastTopic != "chat")
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by
+        animateFloatAsState(
+            targetValue = if (isPressed) 0.985f else 1f,
+            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+            label = "WorkflowCardPressScale",
+        )
+    val borderColor by
+        animateColorAsState(
+            targetValue =
+                sourceVisual.accentColor.copy(
+                    alpha = if (thread.unreadCount > 0) 0.45f else 0.18f,
+                ),
+            animationSpec = tween(220),
+            label = "WorkflowCardBorder",
+        )
+
     Surface(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 5.dp)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
                 .clip(RoundedCornerShape(16.dp))
                 .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = androidx.compose.material3.ripple(),
                     onClick = onClick,
                     onLongClick = onLongClick,
                 ),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
-        border =
-            BorderStroke(
-                width = 1.dp,
-                color =
-                    sourceVisual.accentColor.copy(
-                        alpha = if (thread.unreadCount > 0) 0.45f else 0.18f,
-                    ),
-            ),
+        border = BorderStroke(width = 1.dp, color = borderColor),
         tonalElevation = 1.dp,
     ) {
         Row(
@@ -759,24 +817,45 @@ private fun WorkflowThreadCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (isOutgoing) {
+                        if (isOutgoing && !thread.lastIsDeleted) {
                             ChatDeliveryStatusIcon(
                                 status = thread.lastDeliveryStatus,
                                 tintDefault = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         val bodyHighlightAccent = MaterialTheme.colorScheme.primary
+                        val formattedPreviewBody =
+                            remember(
+                                thread.lastIsDeleted,
+                                thread.lastDirection,
+                                thread.lastMessageType,
+                                thread.lastBody,
+                                thread.lastPayloadJson,
+                            ) {
+                                when {
+                                    thread.lastIsDeleted ->
+                                        ChatRichContentFormatter.formatDeletedPreview(isOutgoing)
+                                    thread.lastMessageType != ChatMessageType.TEXT ->
+                                        ChatRichContentFormatter.formatPreview(
+                                            messageType = thread.lastMessageType,
+                                            body = thread.lastBody,
+                                            payloadJson = thread.lastPayloadJson,
+                                        )
+                                    else -> thread.lastBody
+                                }
+                            }
                         Text(
                             text =
                                 buildHighlightedText(
-                                    text = previewPrefix + thread.lastBody,
+                                    text = previewPrefix + formattedPreviewBody,
                                     query = highlightQuery,
                                     highlightColor = bodyHighlightAccent,
                                     highlightBackground = bodyHighlightAccent.copy(alpha = 0.18f),
                                 ),
                             style = MaterialTheme.typography.bodyMedium,
+                            fontStyle = if (thread.lastIsDeleted) FontStyle.Italic else FontStyle.Normal,
                             color =
-                                if (thread.unreadCount > 0) {
+                                if (thread.unreadCount > 0 && !thread.lastIsDeleted) {
                                     MaterialTheme.colorScheme.onSurface
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -785,7 +864,11 @@ private fun WorkflowThreadCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        if (thread.unreadCount > 0) {
+                        AnimatedVisibility(
+                            visible = thread.unreadCount > 0,
+                            enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(),
+                            exit = scaleOut() + fadeOut(),
+                        ) {
                             Box(
                                 modifier =
                                     Modifier
@@ -879,9 +962,21 @@ private fun WhatsAppSearchedMessageRow(
     val displayTitle = linkedDevice?.displayName?.ifBlank { message.chatTitle } ?: message.chatTitle
     val timeLabel = remember(message.timestamp) { formatChatThreadTime(message.timestamp) }
     val isOutgoing = message.direction == ChatDirection.OUTGOING
+    val displayBody =
+        remember(message.messageType, message.body, message.payloadJson) {
+            if (message.messageType != ChatMessageType.TEXT) {
+                ChatRichContentFormatter.formatPreview(
+                    messageType = message.messageType,
+                    body = message.body,
+                    payloadJson = message.payloadJson,
+                )
+            } else {
+                message.body
+            }
+        }
     val snippet =
-        remember(message.body, searchQuery) {
-            buildSearchSnippet(message.body, searchQuery)
+        remember(displayBody, searchQuery) {
+            buildSearchSnippet(displayBody, searchQuery)
         }
     val senderPrefix =
         when {
@@ -1011,23 +1106,38 @@ private fun WhatsAppThreadRow(
             ""
         }
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by
+        animateFloatAsState(
+            targetValue = if (isPressed) 0.985f else 1f,
+            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+            label = "ThreadRowPressScale",
+        )
+
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
                 .background(MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.88f else 0.94f))
                 .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = androidx.compose.material3.ripple(),
                     onClick = onClick,
                     onLongClick = onLongClick,
-                ).padding(horizontal = 16.dp, vertical = 11.dp),
+                ).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(modifier = Modifier.size(50.dp)) {
+        Box(modifier = Modifier.size(52.dp)) {
             Box(
                 modifier =
                     Modifier
-                        .size(50.dp)
+                        .size(52.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
@@ -1040,16 +1150,21 @@ private fun WhatsAppThreadRow(
                 )
             }
             if (linkedDevice != null) {
-                val dotColor =
-                    if (linkedDevice.isOnline) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                    }
+                val dotColor by
+                    animateColorAsState(
+                        targetValue =
+                            if (linkedDevice.isOnline) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                            },
+                        animationSpec = tween(250),
+                        label = "ThreadOnlineDotColor",
+                    )
                 Box(
                     modifier =
                         Modifier
-                            .size(13.dp)
+                            .size(14.dp)
                             .align(Alignment.BottomEnd)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surface)
@@ -1103,23 +1218,44 @@ private fun WhatsAppThreadRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (isOutgoing) {
+                if (isOutgoing && !thread.lastIsDeleted) {
                     ChatDeliveryStatusIcon(
                         status = thread.lastDeliveryStatus,
                         tintDefault = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                val formattedPreviewBody =
+                    remember(
+                        thread.lastIsDeleted,
+                        thread.lastDirection,
+                        thread.lastMessageType,
+                        thread.lastBody,
+                        thread.lastPayloadJson,
+                    ) {
+                        when {
+                            thread.lastIsDeleted ->
+                                ChatRichContentFormatter.formatDeletedPreview(isOutgoing)
+                            thread.lastMessageType != ChatMessageType.TEXT ->
+                                ChatRichContentFormatter.formatPreview(
+                                    messageType = thread.lastMessageType,
+                                    body = thread.lastBody,
+                                    payloadJson = thread.lastPayloadJson,
+                                )
+                            else -> thread.lastBody
+                        }
+                    }
                 Text(
                     text =
                         buildHighlightedText(
-                            text = previewPrefix + thread.lastBody,
+                            text = previewPrefix + formattedPreviewBody,
                             query = highlightQuery,
                             highlightColor = highlightAccent,
                             highlightBackground = highlightAccent.copy(alpha = 0.18f),
                         ),
                     style = MaterialTheme.typography.bodyMedium,
+                    fontStyle = if (thread.lastIsDeleted) FontStyle.Italic else FontStyle.Normal,
                     color =
-                        if (thread.unreadCount > 0) {
+                        if (thread.unreadCount > 0 && !thread.lastIsDeleted) {
                             MaterialTheme.colorScheme.onSurface
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -1128,7 +1264,11 @@ private fun WhatsAppThreadRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (thread.unreadCount > 0) {
+                AnimatedVisibility(
+                    visible = thread.unreadCount > 0,
+                    enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(),
+                    exit = scaleOut() + fadeOut(),
+                ) {
                     Box(
                         modifier =
                             Modifier

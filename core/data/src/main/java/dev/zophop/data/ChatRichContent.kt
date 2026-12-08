@@ -1,0 +1,536 @@
+package dev.zophop.data
+
+import dev.zophop.domain.model.AppJson
+import kotlinx.serialization.Serializable
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.Locale
+
+object ChatMessageType {
+    const val TEXT = "TEXT"
+    const val PHOTO = "PHOTO"
+    const val FILE = "FILE"
+    const val CONTACT = "CONTACT"
+    const val LOCATION = "LOCATION"
+}
+
+object ChatRichLimits {
+    const val MAX_ATTACHMENT_BYTES = 1_572_864 // 1.5 MiB initial limit
+    const val MAX_INLINE_TRANSFER_BYTES = MAX_ATTACHMENT_BYTES
+    const val MAX_THUMBNAIL_BYTES = 24 * 1024
+    const val MAX_CAPTION_LENGTH = 4096
+    const val MAX_FILENAME_LENGTH = 180
+    const val MAX_REPLY_PREVIEW_LENGTH = 140
+    const val MAX_LATITUDE = 90.0
+    const val MAX_LONGITUDE = 180.0
+    const val WIRE_PREFIX = "zophop-chat:v1:"
+    const val WIRE_KIND_REACTION = "REACTION"
+    const val WIRE_KIND_DELETE = "DELETE"
+    const val REACTION_TOPIC = "chat_reaction"
+    const val DELETE_TOPIC = "chat_delete"
+    const val DELETE_EVENT_ID_PREFIX = "del_"
+    const val LOCAL_SELF_REACTOR_ID = "__self__"
+}
+
+@Serializable
+data class ChatContactField(
+    val label: String = "",
+    val value: String = "",
+)
+
+@Serializable
+data class ChatRichPayload(
+    val mediaId: String = "",
+    val fileName: String = "",
+    val mimeType: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val sizeBytes: Long = 0L,
+    val sha256: String = "",
+    val thumbnailBase64: String = "",
+    val displayName: String = "",
+    val phones: List<ChatContactField> = emptyList(),
+    val emails: List<ChatContactField> = emptyList(),
+    val organization: String = "",
+    val vcard: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val accuracyMeters: Float = 0f,
+    val label: String = "",
+    val address: String = "",
+    val pageCount: Int = 0,
+    val albumId: String = "",
+    val albumIndex: Int = 0,
+    val albumTotal: Int = 0,
+)
+
+@Serializable
+data class ChatReplyQuote(
+    val messageId: String = "",
+    val sender: String = "",
+    val preview: String = "",
+    val messageType: String = ChatMessageType.TEXT,
+)
+
+@Serializable
+data class ChatWirePacket(
+    val v: Int = 1,
+    val kind: String = ChatMessageType.TEXT,
+    val text: String = "",
+    val replyTo: ChatReplyQuote? = null,
+    val payload: ChatRichPayload? = null,
+    val inlineDataBase64: String = "",
+    val reactionTargetMessageId: String = "",
+    val reactionEmoji: String = "",
+    val reactionRemoved: Boolean = false,
+    val reactionUpdatedAt: Long = 0L,
+    val deleteTargetMessageId: String = "",
+    val deletedAt: Long = 0L,
+)
+
+sealed interface DecodedChatWire {
+    data class Message(
+        val messageType: String,
+        val body: String,
+        val payload: ChatRichPayload?,
+        val replyTo: ChatReplyQuote?,
+        val mediaBytes: ByteArray?,
+    ) : DecodedChatWire
+
+    data class Reaction(
+        val targetMessageId: String,
+        val emoji: String,
+        val removed: Boolean,
+        val updatedAt: Long,
+    ) : DecodedChatWire
+
+    data class Delete(
+        val targetMessageId: String,
+        val deletedAt: Long,
+    ) : DecodedChatWire
+
+    data class Invalid(
+        val reason: String,
+    ) : DecodedChatWire
+}
+
+object ChatRichContentCodec {
+    fun parsePayload(payloadJson: String): ChatRichPayload? {
+        if (payloadJson.isBlank()) return null
+        return runCatching { AppJson.decodeFromString<ChatRichPayload>(payloadJson) }.getOrNull()
+    }
+
+    fun encodePayload(payload: ChatRichPayload?): String {
+        if (payload == null) return ""
+        return AppJson.encodeToString(payload)
+    }
+
+    fun encodeOutgoingMessageWireBody(
+        message: ChatMessageEntity,
+        mediaBytes: ByteArray? = null,
+    ): String {
+        val hasReply = message.replyToMessageId.isNotBlank()
+        val type = message.messageType.ifBlank { ChatMessageType.TEXT }.uppercase(Locale.ROOT)
+        if (type == ChatMessageType.TEXT && !hasReply && message.payloadJson.isBlank()) {
+            return message.body
+        }
+        val payload = parsePayload(message.payloadJson)
+        val inlineBase64 =
+            if (mediaBytes != null && mediaBytes.isNotEmpty()) {
+                require(mediaBytes.size <= ChatRichLimits.MAX_ATTACHMENT_BYTES) {
+                    "Attachment exceeds ${ChatRichLimits.MAX_ATTACHMENT_BYTES} bytes limit"
+                }
+                Base64.getEncoder().encodeToString(mediaBytes)
+            } else {
+                ""
+            }
+        val replyQuote =
+            if (hasReply) {
+                ChatReplyQuote(
+                    messageId = message.replyToMessageId,
+                    sender = message.replyToSender.take(80),
+                    preview = message.replyToPreview.take(ChatRichLimits.MAX_REPLY_PREVIEW_LENGTH),
+                    messageType = message.replyToType.ifBlank { ChatMessageType.TEXT },
+                )
+            } else {
+                null
+            }
+        val packet =
+            ChatWirePacket(
+                v = 1,
+                kind = type,
+                text = message.body.take(ChatRichLimits.MAX_CAPTION_LENGTH),
+                replyTo = replyQuote,
+                payload = payload,
+                inlineDataBase64 = inlineBase64,
+            )
+        return ChatRichLimits.WIRE_PREFIX + AppJson.encodeToString(packet)
+    }
+
+    fun encodeReactionWireBody(
+        targetMessageId: String,
+        emoji: String,
+        removed: Boolean,
+        updatedAt: Long,
+    ): String {
+        val packet =
+            ChatWirePacket(
+                v = 1,
+                kind = ChatRichLimits.WIRE_KIND_REACTION,
+                reactionTargetMessageId = targetMessageId.trim(),
+                reactionEmoji = emoji.trim(),
+                reactionRemoved = removed,
+                reactionUpdatedAt = updatedAt,
+            )
+        return ChatRichLimits.WIRE_PREFIX + AppJson.encodeToString(packet)
+    }
+
+    fun encodeDeleteWireBody(
+        targetMessageId: String,
+        deletedAt: Long,
+    ): String {
+        val packet =
+            ChatWirePacket(
+                v = 1,
+                kind = ChatRichLimits.WIRE_KIND_DELETE,
+                deleteTargetMessageId = targetMessageId.trim(),
+                deletedAt = deletedAt,
+            )
+        return ChatRichLimits.WIRE_PREFIX + AppJson.encodeToString(packet)
+    }
+
+    fun decodeWireBody(rawBody: String): DecodedChatWire {
+        val decoded: DecodedChatWire =
+            if (!rawBody.startsWith(ChatRichLimits.WIRE_PREFIX)) {
+                DecodedChatWire.Message(
+                    messageType = ChatMessageType.TEXT,
+                    body = rawBody,
+                    payload = null,
+                    replyTo = null,
+                    mediaBytes = null,
+                )
+            } else {
+                val jsonStr = rawBody.removePrefix(ChatRichLimits.WIRE_PREFIX)
+                val packet = runCatching { AppJson.decodeFromString<ChatWirePacket>(jsonStr) }.getOrNull()
+                if (packet == null) {
+                    DecodedChatWire.Invalid("Malformed rich chat wire packet")
+                } else {
+                    val kind = packet.kind.trim().uppercase(Locale.ROOT)
+                    when (kind) {
+                        ChatRichLimits.WIRE_KIND_REACTION -> decodeReactionPacket(packet)
+                        ChatRichLimits.WIRE_KIND_DELETE -> decodeDeletePacket(packet)
+                        else -> decodeMessagePacket(kind, packet)
+                    }
+                }
+            }
+        return decoded
+    }
+
+    private fun decodeDeletePacket(packet: ChatWirePacket): DecodedChatWire {
+        val targetId = packet.deleteTargetMessageId.trim()
+        if (targetId.isBlank()) {
+            return DecodedChatWire.Invalid("Delete missing targetMessageId")
+        }
+        return DecodedChatWire.Delete(
+            targetMessageId = targetId,
+            deletedAt = packet.deletedAt,
+        )
+    }
+
+    private fun decodeReactionPacket(packet: ChatWirePacket): DecodedChatWire {
+        val targetId = packet.reactionTargetMessageId.trim()
+        val emoji = packet.reactionEmoji.trim().take(32)
+        if (targetId.isBlank() || (!packet.reactionRemoved && emoji.isBlank())) {
+            return DecodedChatWire.Invalid("Reaction missing targetMessageId or emoji")
+        }
+        return DecodedChatWire.Reaction(
+            targetMessageId = targetId,
+            emoji = emoji,
+            removed = packet.reactionRemoved,
+            updatedAt = packet.reactionUpdatedAt,
+        )
+    }
+
+    private fun decodeMessagePacket(
+        kind: String,
+        packet: ChatWirePacket,
+    ): DecodedChatWire {
+        val cleanReply =
+            packet.replyTo
+                ?.takeIf { it.messageId.isNotBlank() }
+                ?.let { q ->
+                    q.copy(
+                        messageId = q.messageId.trim(),
+                        sender = q.sender.trim().take(80),
+                        preview = q.preview.trim().take(ChatRichLimits.MAX_REPLY_PREVIEW_LENGTH),
+                        messageType = q.messageType.trim().uppercase(Locale.ROOT).ifBlank { ChatMessageType.TEXT },
+                    )
+                }
+        val cleanText = packet.text.take(ChatRichLimits.MAX_CAPTION_LENGTH)
+
+        return when (kind) {
+            ChatMessageType.TEXT ->
+                DecodedChatWire.Message(
+                    messageType = ChatMessageType.TEXT,
+                    body = cleanText,
+                    payload = null,
+                    replyTo = cleanReply,
+                    mediaBytes = null,
+                )
+            ChatMessageType.PHOTO, ChatMessageType.FILE -> decodeMediaPacket(kind, packet, cleanText, cleanReply)
+            ChatMessageType.CONTACT -> decodeContactPacket(packet, cleanText, cleanReply)
+            ChatMessageType.LOCATION -> decodeLocationPacket(packet, cleanText, cleanReply)
+            else ->
+                DecodedChatWire.Message(
+                    messageType = ChatMessageType.TEXT,
+                    body = cleanText.ifBlank { "Unsupported message type ($kind)" },
+                    payload = null,
+                    replyTo = cleanReply,
+                    mediaBytes = null,
+                )
+        }
+    }
+
+    private fun decodeMediaPacket(
+        kind: String,
+        packet: ChatWirePacket,
+        cleanText: String,
+        cleanReply: ChatReplyQuote?,
+    ): DecodedChatWire {
+        val rawPayload = packet.payload
+        val mediaResult = decodeInlineMediaBytes(packet.inlineDataBase64, rawPayload?.sha256.orEmpty())
+        return when {
+            rawPayload == null -> DecodedChatWire.Invalid("Missing $kind metadata")
+            mediaResult.errorReason != null -> DecodedChatWire.Invalid(mediaResult.errorReason)
+            else -> {
+                val mediaBytes = mediaResult.bytes
+                val thumbBase64 =
+                    rawPayload.thumbnailBase64.takeIf { thumb ->
+                        thumb.isNotBlank() && ((thumb.length * 3) / 4) <= ChatRichLimits.MAX_THUMBNAIL_BYTES
+                    }.orEmpty()
+                val fallbackName = if (kind == ChatMessageType.PHOTO) "photo.jpg" else "file.bin"
+                val fallbackMime = if (kind == ChatMessageType.PHOTO) "image/jpeg" else "application/octet-stream"
+                val cleanPayload =
+                    rawPayload.copy(
+                        mediaId = sanitizeMediaId(rawPayload.mediaId),
+                        fileName = sanitizeFileName(rawPayload.fileName.ifBlank { fallbackName }),
+                        mimeType = rawPayload.mimeType.trim().take(120).ifBlank { fallbackMime },
+                        width = rawPayload.width.coerceIn(0, 16_384),
+                        height = rawPayload.height.coerceIn(0, 16_384),
+                        sizeBytes = mediaBytes?.size?.toLong() ?: rawPayload.sizeBytes.coerceAtLeast(0L),
+                        sha256 = mediaBytes?.let(::sha256Hex) ?: rawPayload.sha256.trim().take(64),
+                        thumbnailBase64 = thumbBase64,
+                        pageCount = rawPayload.pageCount.coerceIn(0, 10_000),
+                        albumId = rawPayload.albumId.trim().take(64),
+                        albumIndex = rawPayload.albumIndex.coerceIn(0, 100),
+                        albumTotal = rawPayload.albumTotal.coerceIn(0, 100),
+                    )
+                DecodedChatWire.Message(
+                    messageType = kind,
+                    body = cleanText,
+                    payload = cleanPayload,
+                    replyTo = cleanReply,
+                    mediaBytes = mediaBytes,
+                )
+            }
+        }
+    }
+
+    private data class MediaDecodeResult(
+        val bytes: ByteArray? = null,
+        val errorReason: String? = null,
+    )
+
+    private fun decodeInlineMediaBytes(
+        inlineDataBase64: String,
+        expectedSha256: String,
+    ): MediaDecodeResult {
+        if (inlineDataBase64.isBlank()) return MediaDecodeResult()
+        val estimatedBytes = (inlineDataBase64.length * 3L) / 4L
+        val decoded =
+            if (estimatedBytes > ChatRichLimits.MAX_ATTACHMENT_BYTES + 64L) {
+                null
+            } else {
+                runCatching { Base64.getDecoder().decode(inlineDataBase64) }.getOrNull()
+            }
+        val error =
+            when {
+                estimatedBytes > ChatRichLimits.MAX_ATTACHMENT_BYTES + 64L ->
+                    "Attachment exceeds ${ChatRichLimits.MAX_ATTACHMENT_BYTES} bytes limit"
+                decoded == null -> "Malformed attachment Base64"
+                decoded.size > ChatRichLimits.MAX_ATTACHMENT_BYTES ->
+                    "Attachment exceeds ${ChatRichLimits.MAX_ATTACHMENT_BYTES} bytes limit"
+                expectedSha256.isNotBlank() && !sha256Hex(decoded).equals(expectedSha256.trim(), ignoreCase = true) ->
+                    "Attachment SHA-256 verification failed"
+                else -> null
+            }
+        return if (error != null) MediaDecodeResult(errorReason = error) else MediaDecodeResult(bytes = decoded)
+    }
+
+    private fun decodeContactPacket(
+        packet: ChatWirePacket,
+        cleanText: String,
+        cleanReply: ChatReplyQuote?,
+    ): DecodedChatWire {
+        val rawPayload = packet.payload ?: return DecodedChatWire.Invalid("Missing contact metadata")
+        val cleanName = rawPayload.displayName.trim().take(120)
+        val cleanPhones =
+            rawPayload.phones
+                .mapNotNull { field ->
+                    val v = field.value.trim().take(48)
+                    if (v.isBlank()) null else ChatContactField(field.label.trim().take(32), v)
+                }.take(10)
+        val cleanEmails =
+            rawPayload.emails
+                .mapNotNull { field ->
+                    val v = field.value.trim().take(120)
+                    if (v.isBlank()) null else ChatContactField(field.label.trim().take(32), v)
+                }.take(10)
+        if (cleanName.isBlank() && cleanPhones.isEmpty() && cleanEmails.isEmpty()) {
+            return DecodedChatWire.Invalid("Empty contact payload")
+        }
+        val cleanPayload =
+            ChatRichPayload(
+                displayName = cleanName.ifBlank { cleanPhones.firstOrNull()?.value ?: cleanEmails.firstOrNull()?.value ?: "Contact" },
+                phones = cleanPhones,
+                emails = cleanEmails,
+                organization = rawPayload.organization.trim().take(120),
+                vcard = rawPayload.vcard.take(8192),
+            )
+        return DecodedChatWire.Message(
+            messageType = ChatMessageType.CONTACT,
+            body = cleanText,
+            payload = cleanPayload,
+            replyTo = cleanReply,
+            mediaBytes = null,
+        )
+    }
+
+    private fun decodeLocationPacket(
+        packet: ChatWirePacket,
+        cleanText: String,
+        cleanReply: ChatReplyQuote?,
+    ): DecodedChatWire {
+        val rawPayload = packet.payload ?: return DecodedChatWire.Invalid("Missing location metadata")
+        val lat = rawPayload.latitude
+        val lng = rawPayload.longitude
+        if (!isValidCoordinates(lat, lng)) {
+            return DecodedChatWire.Invalid("Location coordinates out of bounds")
+        }
+        val cleanPayload =
+            ChatRichPayload(
+                latitude = lat,
+                longitude = lng,
+                accuracyMeters = rawPayload.accuracyMeters.takeIf { it.isFinite() && it >= 0f } ?: 0f,
+                label = rawPayload.label.trim().take(120),
+                address = rawPayload.address.trim().take(240),
+            )
+        return DecodedChatWire.Message(
+            messageType = ChatMessageType.LOCATION,
+            body = cleanText,
+            payload = cleanPayload,
+            replyTo = cleanReply,
+            mediaBytes = null,
+        )
+    }
+
+    private fun isValidCoordinates(
+        lat: Double,
+        lng: Double,
+    ): Boolean {
+        val finite = lat.isFinite() && lng.isFinite()
+        val latValid = lat in -ChatRichLimits.MAX_LATITUDE..ChatRichLimits.MAX_LATITUDE
+        val lngValid = lng in -ChatRichLimits.MAX_LONGITUDE..ChatRichLimits.MAX_LONGITUDE
+        return finite && latValid && lngValid
+    }
+
+    private fun isAllowedFileNameChar(ch: Char): Boolean {
+        val isPrintable = ch.code >= 32
+        val isSeparator = ch == '/' || ch == '\\'
+        return isPrintable && !isSeparator && ch != '\u0000'
+    }
+
+    fun sanitizeFileName(raw: String): String {
+        val base = raw.replace('\\', '/').substringAfterLast('/').trim()
+        val stripped =
+            buildString {
+                for (ch in base) {
+                    if (isAllowedFileNameChar(ch)) {
+                        append(ch)
+                    }
+                }
+            }.trim().trimStart('.')
+        return stripped.take(ChatRichLimits.MAX_FILENAME_LENGTH).ifBlank { "attachment.bin" }
+    }
+
+    fun sanitizeMediaId(raw: String): String {
+        val filtered = raw.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(64)
+        return filtered.ifBlank { java.util.UUID.randomUUID().toString() }
+    }
+
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(Locale.ROOT, it) }
+    }
+}
+
+object ChatRichContentFormatter {
+    fun formatDeletedLabel(isOutgoing: Boolean): String =
+        if (isOutgoing) "You deleted this message" else "This message was deleted"
+
+    fun formatDeletedPreview(isOutgoing: Boolean): String =
+        "🚫 ${formatDeletedLabel(isOutgoing)}"
+
+    fun formatPreview(
+        messageType: String,
+        body: String,
+        payloadJson: String,
+    ): String {
+        val normalizedType = messageType.trim().uppercase(Locale.ROOT)
+        val trimmedBody = body.trim()
+        val payload = ChatRichContentCodec.parsePayload(payloadJson)
+        return when (normalizedType) {
+            ChatMessageType.PHOTO ->
+                if (trimmedBody.isNotBlank()) "📷 $trimmedBody" else "📷 Photo"
+            ChatMessageType.FILE -> {
+                val name = payload?.fileName?.ifBlank { null } ?: "File"
+                if (trimmedBody.isNotBlank()) "📎 $name • $trimmedBody" else "📎 $name"
+            }
+            ChatMessageType.CONTACT -> {
+                val name = payload?.displayName?.ifBlank { null } ?: "Contact"
+                "👤 $name"
+            }
+            ChatMessageType.LOCATION -> {
+                val place =
+                    payload?.label?.ifBlank { null }
+                        ?: payload?.address?.ifBlank { null }
+                        ?: payload?.let {
+                            String.format(Locale.US, "%.4f, %.4f", it.latitude, it.longitude)
+                        }
+                        ?: "Location"
+                "📍 $place"
+            }
+            else -> trimmedBody
+        }
+    }
+
+    fun formatReplyPreview(message: ChatMessageEntity): String =
+        formatPreview(message.messageType, message.body, message.payloadJson)
+            .replace('\n', ' ')
+            .trim()
+            .take(ChatRichLimits.MAX_REPLY_PREVIEW_LENGTH)
+
+    fun formatByteSize(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe < 1024L -> "$safe B"
+            safe < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", safe / 1024.0)
+            else -> String.format(Locale.US, "%.2f MB", safe / (1024.0 * 1024.0))
+        }
+    }
+
+    fun formatCoordinates(
+        latitude: Double,
+        longitude: Double,
+    ): String = String.format(Locale.US, "%.5f, %.5f", latitude, longitude)
+}

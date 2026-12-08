@@ -311,10 +311,18 @@ internal fun ChatMessageInfoDialog(
             }
         }
     val directionLabel =
-        if (message.direction == ChatDirection.OUTGOING) {
-            "Outgoing (${message.deliveryStatus})"
-        } else {
-            "Incoming"
+        when {
+            message.isDeleted -> "Deleted"
+            message.direction == ChatDirection.OUTGOING -> "Outgoing (${message.deliveryStatus})"
+            else -> "Incoming"
+        }
+    val deletedAtFormatted =
+        remember(message.isDeleted, message.deletedAt) {
+            if (message.isDeleted && message.deletedAt > 0L) {
+                SimpleDateFormat("MMM d, yyyy • HH:mm:ss", Locale.getDefault()).format(Date(message.deletedAt))
+            } else {
+                ""
+            }
         }
     val nextRetryFormatted =
         remember(message.nextRetryAtMs) {
@@ -341,6 +349,9 @@ internal fun ChatMessageInfoDialog(
                 MessageInfoDetailRow(label = "Time", value = formattedTimestamp)
                 MessageInfoDetailRow(label = "Status", value = directionLabel)
                 MessageInfoDetailRow(label = "Source", value = message.sourceType)
+                if (deletedAtFormatted.isNotBlank()) {
+                    MessageInfoDetailRow(label = "Deleted at", value = deletedAtFormatted)
+                }
                 if (message.retryAttemptCount > 0) {
                     MessageInfoDetailRow(label = "Auto retries", value = message.retryAttemptCount.toString())
                 }
@@ -361,7 +372,7 @@ internal fun ChatMessageInfoDialog(
                     )
                 }
 
-                if (entities.isNotEmpty()) {
+                if (!message.isDeleted && entities.isNotEmpty()) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                     Text(
                         text = "Detected Links & Numbers",
@@ -377,52 +388,54 @@ internal fun ChatMessageInfoDialog(
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    TextButton(
-                        onClick = {
-                            onDismiss()
-                            onSelectText()
-                        },
-                        modifier = Modifier.weight(1f),
+                if (!message.isDeleted) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.SelectAll,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(" Select", maxLines = 1)
-                    }
-                    TextButton(
-                        onClick = {
-                            onCopy()
-                            onDismiss()
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ContentCopy,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(" Copy", maxLines = 1)
-                    }
-                    TextButton(
-                        onClick = {
-                            onShare()
-                            onDismiss()
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(" Share", maxLines = 1)
+                        TextButton(
+                            onClick = {
+                                onDismiss()
+                                onSelectText()
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SelectAll,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(" Select", maxLines = 1)
+                        }
+                        TextButton(
+                            onClick = {
+                                onCopy()
+                                onDismiss()
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(" Copy", maxLines = 1)
+                        }
+                        TextButton(
+                            onClick = {
+                                onShare()
+                                onDismiss()
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(" Share", maxLines = 1)
+                        }
                     }
                 }
             }
