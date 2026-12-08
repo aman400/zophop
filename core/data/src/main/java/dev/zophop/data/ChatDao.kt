@@ -29,7 +29,10 @@ interface ChatDao {
                agg.unreadCount AS unreadCount,
                m.direction AS lastDirection,
                m.deliveryStatus AS lastDeliveryStatus,
-               m.executionId AS lastExecutionId
+               m.executionId AS lastExecutionId,
+               m.messageType AS lastMessageType,
+               m.payloadJson AS lastPayloadJson,
+               m.isDeleted AS lastIsDeleted
         FROM chat_messages m
         INNER JOIN (
             SELECT chatId,
@@ -56,10 +59,11 @@ interface ChatDao {
     @Query(
         """
         SELECT * FROM chat_messages
-        WHERE body LIKE :likePattern ESCAPE '\'
+        WHERE isDeleted = 0
+          AND (body LIKE :likePattern ESCAPE '\'
            OR sender LIKE :likePattern ESCAPE '\'
            OR chatTitle LIKE :likePattern ESCAPE '\'
-           OR topic LIKE :likePattern ESCAPE '\'
+           OR topic LIKE :likePattern ESCAPE '\')
         ORDER BY timestamp DESC, rowid DESC
         LIMIT :limit
         """,
@@ -278,6 +282,10 @@ interface ChatDao {
                 peerId = peerId,
                 newSender = newChatTitle,
             )
+            updateReactionChatIdByPeerId(
+                peerId = peerId,
+                newChatId = newChatId,
+            )
         }
         val distinctOldChatIds = oldChatIds.filter { it.isNotBlank() }.distinct()
         distinctOldChatIds.forEach { oldId ->
@@ -346,9 +354,144 @@ interface ChatDao {
     @Query("DELETE FROM chat_messages WHERE id = :messageId")
     suspend fun deleteMessage(messageId: String)
 
+    @Query("DELETE FROM chat_message_reactions WHERE messageId = :messageId")
+    suspend fun deleteReactionsForMessage(messageId: String)
+
+    @Query(
+        """
+        UPDATE chat_messages
+        SET isDeleted = 1,
+            deletedAt = :deletedAt,
+            deletedBy = :deletedBy,
+            pendingDeleteSync = :pendingDeleteSync,
+            body = '',
+            payloadJson = '',
+            messageType = 'TEXT',
+            replyToMessageId = '',
+            replyToSender = '',
+            replyToPreview = '',
+            replyToType = '',
+            isRead = 1,
+            deliveryStatus = CASE
+                WHEN direction = 'OUTGOING' AND deliveryStatus IN ('PENDING', 'QUEUED') THEN 'SENT'
+                ELSE deliveryStatus
+            END,
+            nextRetryAtMs = 0,
+            errorMessage = ''
+        WHERE id = :messageId
+        """,
+    )
+    suspend fun markMessageDeletedRow(
+        messageId: String,
+        deletedAt: Long,
+        deletedBy: String,
+        pendingDeleteSync: Boolean,
+    ): Int
+
+    @Transaction
+    suspend fun markMessageDeleted(
+        messageId: String,
+        deletedAt: Long,
+        deletedBy: String,
+        pendingDeleteSync: Boolean,
+    ): Int {
+        deleteReactionsForMessage(messageId)
+        return markMessageDeletedRow(
+            messageId = messageId,
+            deletedAt = deletedAt,
+            deletedBy = deletedBy,
+            pendingDeleteSync = pendingDeleteSync,
+        )
+    }
+
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE isDeleted = 1 AND pendingDeleteSync = 1 AND targetPeerId = :peerId
+        ORDER BY deletedAt ASC
+        """,
+    )
+    suspend fun getPendingDeleteMessagesForPeer(peerId: String): List<ChatMessageEntity>
+
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE isDeleted = 1 AND pendingDeleteSync = 1
+        ORDER BY deletedAt ASC
+        """,
+    )
+    suspend fun getAllPendingDeleteMessages(): List<ChatMessageEntity>
+
+    @Query(
+        """
+        UPDATE chat_messages
+        SET pendingDeleteSync = 0
+        WHERE id IN (:messageIds)
+        """,
+    )
+    suspend fun markDeletesSynced(messageIds: List<String>): Int
+
     @Query("DELETE FROM chat_messages WHERE chatId = :chatId")
     suspend fun deleteChatThread(chatId: String)
 
     @Query("DELETE FROM chat_messages")
     suspend fun clearAllChats()
+
+    @Query(
+        """
+        SELECT * FROM chat_message_reactions
+        WHERE chatId = :chatId AND isRemoved = 0
+        ORDER BY updatedAt ASC
+        """,
+    )
+    fun getReactionsForChatFlow(chatId: String): Flow<List<ChatReactionEntity>>
+
+    @Query("SELECT * FROM chat_message_reactions WHERE messageId = :messageId AND reactorPeerId = :reactorPeerId LIMIT 1")
+    suspend fun getReaction(
+        messageId: String,
+        reactorPeerId: String,
+    ): ChatReactionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReaction(reaction: ChatReactionEntity)
+
+    @Transaction
+    suspend fun upsertReactionIfNewer(reaction: ChatReactionEntity): Boolean {
+        val existing = getReaction(reaction.messageId, reaction.reactorPeerId)
+        if (existing != null && reaction.updatedAt < existing.updatedAt) {
+            return false
+        }
+        upsertReaction(reaction)
+        return true
+    }
+
+    @Query(
+        """
+        SELECT * FROM chat_message_reactions
+        WHERE pendingSync = 1 AND targetPeerId = :peerId
+        ORDER BY updatedAt ASC
+        """,
+    )
+    suspend fun getPendingOutgoingReactionsForPeer(peerId: String): List<ChatReactionEntity>
+
+    @Query("SELECT * FROM chat_message_reactions WHERE pendingSync = 1 ORDER BY updatedAt ASC")
+    suspend fun getAllPendingOutgoingReactions(): List<ChatReactionEntity>
+
+    @Query(
+        """
+        UPDATE chat_message_reactions
+        SET pendingSync = 0
+        WHERE targetPeerId = :peerId AND lastEventId IN (:eventIds)
+        """,
+    )
+    suspend fun markReactionsSyncedByEventIds(
+        peerId: String,
+        eventIds: List<String>,
+    ): Int
+
+    @Query("UPDATE chat_message_reactions SET chatId = :newChatId WHERE targetPeerId = :peerId")
+    suspend fun updateReactionChatIdByPeerId(
+        peerId: String,
+        newChatId: String,
+    )
 }

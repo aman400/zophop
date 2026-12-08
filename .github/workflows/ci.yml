@@ -26,6 +26,9 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
+      - name: Run Static Code Checks (ktlint & detekt)
+        run: ./gradlew ktlintCheck detekt --stacktrace
+
       - name: Run All Module Unit & Integration Tests
         run: ./gradlew test --stacktrace
 

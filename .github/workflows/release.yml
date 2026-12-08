@@ -29,19 +29,23 @@ jobs:
       - name: Setup Gradle Cache
         uses: gradle/actions/setup-gradle@v3
 
-      - name: Decode Keystore (Optional Secrets)
+      - name: Decode & Validate Signing Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          INPUT_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          INPUT_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/release.keystore"
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$INPUT_KEYSTORE_PASSWORD" ] || [ -z "$INPUT_KEY_ALIAS" ]; then
+            echo "::error::Missing required signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS). Refusing to publish an unsigned release."
+            exit 1
           fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/release.keystore"
 
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
-      - name: Run Unit & Integration Tests Before Release
-        run: ./gradlew test --stacktrace
+      - name: Run Static Checks & Unit/Integration Tests Before Release
+        run: ./gradlew ktlintCheck detekt test --stacktrace
 
       - name: Build Release APKs (App, Telegram & SMTP Plugins) & Plugin AAR Libraries
         env:
@@ -50,8 +54,8 @@ jobs:
           INPUT_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           export KEYSTORE_FILE="${{ github.workspace }}/release.keystore"
-          export KEYSTORE_PASSWORD="${INPUT_KEYSTORE_PASSWORD:-zophop_secret}"
-          export KEY_ALIAS="${INPUT_KEY_ALIAS:-zophop_key}"
+          export KEYSTORE_PASSWORD="${INPUT_KEYSTORE_PASSWORD}"
+          export KEY_ALIAS="${INPUT_KEY_ALIAS}"
           export KEY_PASSWORD="${INPUT_KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
           ./gradlew :app:assembleRelease :external:telegram:assembleRelease :external:smtp:assembleRelease :core:plugin-api:assembleRelease :core:model:assembleRelease --stacktrace
 

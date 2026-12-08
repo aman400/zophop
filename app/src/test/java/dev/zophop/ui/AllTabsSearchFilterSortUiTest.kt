@@ -1,12 +1,25 @@
 package dev.zophop.ui
 
 import android.app.Application
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.work.testing.WorkManagerTestInitHelper
@@ -19,6 +32,7 @@ import dev.zophop.data.PreconditionEntity
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.PreconditionType
+import dev.zophop.ui.workflows.NodeSearchField
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -26,6 +40,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import kotlin.math.abs
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [33], qualifiers = "w411dp-h891dp", application = TestApp::class)
@@ -347,5 +362,115 @@ class AllTabsSearchFilterSortUiTest {
         composeTestRule.onNodeWithText("Global Automations Switch").assertIsDisplayed()
 
         viewModel.cancelViewModelScopeForTest()
+    }
+
+    @Test
+    fun mainAppScreen_navbarSearch_staysSingleLineForLongPlaceholderAndLongInput() {
+        val viewModel = MainViewModel(application)
+        composeTestRule.setContent {
+            Box(modifier = Modifier.width(320.dp)) {
+                MainAppScreen(
+                    viewModel = viewModel,
+                    hasSmsPermission = true,
+                    onRequestSmsPermission = {},
+                    hasNotificationPermission = true,
+                    onRequestNotificationPermission = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithContentDescription("Search workflows").performClick()
+        composeTestRule.waitForIdle()
+
+        val searchNode = composeTestRule.onNodeWithText("Search workflows, triggers, or nodes")
+        searchNode.assertIsDisplayed()
+        val semanticsNode = searchNode.fetchSemanticsNode()
+        val initialHeight = semanticsNode.boundsInRoot.height
+
+        searchNode.performTextInput("very long query that overflows horizontally\nand has newline")
+        composeTestRule.waitForIdle()
+
+        val afterInputNode =
+            composeTestRule
+                .onNodeWithText("very long query that overflows horizontally and has newline")
+                .fetchSemanticsNode()
+        val afterHeight = afterInputNode.boundsInRoot.height
+        val afterTextLayouts = mutableListOf<TextLayoutResult>()
+        afterInputNode.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(afterTextLayouts)
+        val inputLineCount = afterTextLayouts.firstOrNull()?.lineCount ?: -1
+        val editableText = afterInputNode.config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+        assertTrue("Newlines should be collapsed in search input", !editableText.contains('\n'))
+        assertTrue("Expected input to stay 1 line (lineCount=$inputLineCount, height=$afterHeight)", inputLineCount <= 1)
+        assertTrue(
+            "Expected search input height to remain single-line (was $initialHeight, now $afterHeight)",
+            afterHeight <= initialHeight + 1f,
+        )
+
+        viewModel.cancelViewModelScopeForTest()
+    }
+
+    @Test
+    fun navbarSearch_longPlaceholder_matchesShortPlaceholderSingleLineHeight() {
+        composeTestRule.setContent {
+            Column(modifier = Modifier.width(320.dp)) {
+                NavbarSearchTopAppBar(
+                    query = "",
+                    placeholder = "Search",
+                    closeContentDescription = "Close short search",
+                    onClose = {},
+                    onQueryChange = {},
+                )
+                NavbarSearchTopAppBar(
+                    query = "",
+                    placeholder = "Search workflows, triggers, or nodes with a very long placeholder",
+                    closeContentDescription = "Close long search",
+                    onClose = {},
+                    onQueryChange = {},
+                )
+                var nodeQuery by remember { mutableStateOf("") }
+                NodeSearchField(
+                    query = nodeQuery,
+                    onQueryChange = { nodeQuery = it },
+                    placeholder = "Short",
+                )
+                var longNodeQuery by remember { mutableStateOf("") }
+                NodeSearchField(
+                    query = longNodeQuery,
+                    onQueryChange = { longNodeQuery = it },
+                    placeholder = "Search nodes by name, category, or detailed description...",
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val shortNavbarHeight = composeTestRule.onNodeWithText("Search").fetchSemanticsNode().boundsInRoot.height
+        val longNavbarHeight =
+            composeTestRule
+                .onNodeWithText("Search workflows, triggers, or nodes with a very long placeholder")
+                .fetchSemanticsNode()
+                .boundsInRoot
+                .height
+        assertTrue(
+            "Expected long navbar placeholder height ($longNavbarHeight) to equal short 1-line height ($shortNavbarHeight)",
+            abs(longNavbarHeight - shortNavbarHeight) <= 1f,
+        )
+
+        val shortNodeHeight = composeTestRule.onNodeWithText("Short").fetchSemanticsNode().boundsInRoot.height
+        val longNodeSearchNode =
+            composeTestRule.onNodeWithText("Search nodes by name, category, or detailed description...")
+        val longNodeHeight = longNodeSearchNode.fetchSemanticsNode().boundsInRoot.height
+        assertTrue(
+            "Expected long node search placeholder height ($longNodeHeight) to equal short 1-line height ($shortNodeHeight)",
+            abs(longNodeHeight - shortNodeHeight) <= 1f,
+        )
+
+        longNodeSearchNode.performTextInput("overflowing horizontally\nand newline")
+        composeTestRule.waitForIdle()
+        val afterNodeSearch =
+            composeTestRule.onNodeWithText("overflowing horizontally and newline").fetchSemanticsNode()
+        assertTrue(
+            "Expected node search height (${afterNodeSearch.boundsInRoot.height}) to match single-line height ($shortNodeHeight)",
+            abs(afterNodeSearch.boundsInRoot.height - shortNodeHeight) <= 1f,
+        )
     }
 }

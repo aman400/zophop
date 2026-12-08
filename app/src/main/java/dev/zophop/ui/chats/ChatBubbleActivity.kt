@@ -152,6 +152,11 @@ class ChatBubbleActivity : FragmentActivity() {
                         .toSet()
                 }
 
+            val chatReactions by
+                remember(effectiveChatId) {
+                    viewModel.getChatReactions(effectiveChatId)
+                }.collectAsState(initial = emptyList())
+
             ZopHopTheme(
                 themeMode = themeMode,
                 themePalette = themePalette,
@@ -166,18 +171,11 @@ class ChatBubbleActivity : FragmentActivity() {
                         isRefreshingDevice = isRefreshingConnectedDevices,
                         enableContextualActions = uiState.enableSmartChatActions,
                         isBubbleMode = true,
+                        reactions = chatReactions,
                         onRefreshDeviceStatus = { viewModel.refreshConnectedDevicesStatus() },
                         onSendMessage =
-                            when {
-                                connectedDevice != null -> { text ->
-                                    viewModel.sendDirectChatMessageToPeer(
-                                        peer = connectedDevice.peer,
-                                        chatId = effectiveChatId,
-                                        chatTitle = effectiveChatTitle,
-                                        body = text,
-                                    )
-                                }
-                                canReplyExternal -> { text ->
+                            if (canReplyExternal) {
+                                { text ->
                                     viewModel.sendExternalNotificationReply(
                                         chatId = effectiveChatId,
                                         chatTitle = effectiveChatTitle,
@@ -186,7 +184,66 @@ class ChatBubbleActivity : FragmentActivity() {
                                         explicitKey = requestedExternalReplyKey,
                                     )
                                 }
-                                else -> null
+                            } else {
+                                null
+                            },
+                        onSendMessageWithReply =
+                            if (connectedDevice != null) {
+                                { text, replyTo ->
+                                    viewModel.sendDirectChatMessageToPeer(
+                                        peer = connectedDevice.peer,
+                                        chatId = effectiveChatId,
+                                        chatTitle = effectiveChatTitle,
+                                        body = text,
+                                        replyTo = replyTo,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        onSendRichMessage =
+                            if (connectedDevice != null) {
+                                { messageType, body, payload, mediaBytes, replyTo ->
+                                    viewModel.sendRichChatMessageToPeer(
+                                        peer = connectedDevice.peer,
+                                        chatId = effectiveChatId,
+                                        chatTitle = effectiveChatTitle,
+                                        messageType = messageType,
+                                        body = body,
+                                        payload = payload,
+                                        mediaBytes = mediaBytes,
+                                        replyTo = replyTo,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        onSendMultiPhotos =
+                            if (connectedDevice != null) {
+                                { attachments, caption, replyTo ->
+                                    viewModel.sendPhotoAlbumToPeer(
+                                        peer = connectedDevice.peer,
+                                        chatId = effectiveChatId,
+                                        chatTitle = effectiveChatTitle,
+                                        attachments = attachments,
+                                        caption = caption,
+                                        replyTo = replyTo,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        onToggleReaction =
+                            if (connectedDevice != null) {
+                                { message, emoji ->
+                                    viewModel.toggleChatMessageReaction(
+                                        message = message,
+                                        emoji = emoji,
+                                        targetPeerId = connectedDevice.peer.peerId,
+                                    )
+                                }
+                            } else {
+                                null
                             },
                         onRetryMessage = { msgId -> viewModel.retryChatMessage(msgId) },
                         onRetryAllQueued = { viewModel.retryQueuedChatMessages(effectiveChatId) },
@@ -194,6 +251,7 @@ class ChatBubbleActivity : FragmentActivity() {
                         onBack = { finish() },
                         onMarkAsRead = { viewModel.markChatAsRead(effectiveChatId) },
                         onDeleteMessage = { msgId -> viewModel.deleteChatMessage(msgId) },
+                        onDeleteMessageForEveryone = { msgId -> viewModel.deleteChatMessageForEveryone(msgId) },
                         onDeleteChat = {
                             viewModel.deleteChatThread(effectiveChatId)
                             finish()

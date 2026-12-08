@@ -246,7 +246,91 @@ val MIGRATION_8_9 =
         }
     }
 
-val ALL_MIGRATIONS = arrayOf(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+val MIGRATION_9_10 =
+    object : Migration(9, 10) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            val cursor = db.query("PRAGMA table_info(`chat_messages`)")
+            val cols = mutableSetOf<String>()
+            cursor.use {
+                val nameIndex = it.getColumnIndex("name")
+                while (it.moveToNext()) {
+                    if (nameIndex != -1) {
+                        cols.add(it.getString(nameIndex))
+                    }
+                }
+            }
+            if ("messageType" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `messageType` TEXT NOT NULL DEFAULT 'TEXT'")
+            }
+            if ("payloadJson" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `payloadJson` TEXT NOT NULL DEFAULT ''")
+            }
+            if ("replyToMessageId" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `replyToMessageId` TEXT NOT NULL DEFAULT ''")
+            }
+            if ("replyToSender" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `replyToSender` TEXT NOT NULL DEFAULT ''")
+            }
+            if ("replyToPreview" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `replyToPreview` TEXT NOT NULL DEFAULT ''")
+            }
+            if ("replyToType" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `replyToType` TEXT NOT NULL DEFAULT ''")
+            }
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `chat_message_reactions` (
+                    `messageId` TEXT NOT NULL,
+                    `chatId` TEXT NOT NULL,
+                    `reactorPeerId` TEXT NOT NULL,
+                    `reactorName` TEXT NOT NULL,
+                    `emoji` TEXT NOT NULL,
+                    `isRemoved` INTEGER NOT NULL DEFAULT 0,
+                    `updatedAt` INTEGER NOT NULL,
+                    `pendingSync` INTEGER NOT NULL DEFAULT 0,
+                    `lastEventId` TEXT NOT NULL DEFAULT '',
+                    `targetPeerId` TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY(`messageId`, `reactorPeerId`),
+                    FOREIGN KEY(`messageId`) REFERENCES `chat_messages`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_chat_message_reactions_chatId` ON `chat_message_reactions` (`chatId`)",
+            )
+        }
+    }
+
+val MIGRATION_10_11 =
+    object : Migration(10, 11) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            val cols = queryTableColumns(db, "chat_messages")
+            if ("isDeleted" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `isDeleted` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("deletedAt" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `deletedAt` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("deletedBy" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `deletedBy` TEXT NOT NULL DEFAULT ''")
+            }
+            if ("pendingDeleteSync" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `pendingDeleteSync` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+    }
+
+val ALL_MIGRATIONS =
+    arrayOf(
+        MIGRATION_4_5,
+        MIGRATION_5_6,
+        MIGRATION_6_7,
+        MIGRATION_7_8,
+        MIGRATION_8_9,
+        MIGRATION_9_10,
+        MIGRATION_10_11,
+    )
 
 @Database(
     entities = [
@@ -256,9 +340,10 @@ val ALL_MIGRATIONS = arrayOf(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRAT
         CredentialEntity::class,
         PreconditionEntity::class,
         ChatMessageEntity::class,
+        ChatReactionEntity::class,
     ],
-    version = 9,
-    exportSchema = false,
+    version = 11,
+    exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun messageDao(): MessageDao
@@ -286,22 +371,6 @@ abstract class AppDatabase : RoomDatabase() {
                 ALL_MIGRATIONS.forEach { builder.addMigrations(it) }
                 val instance =
                     builder
-                        .addCallback(
-                            object : Callback() {
-                                override fun onOpen(db: SupportSQLiteDatabase) {
-                                    super.onOpen(db)
-                                    if (!db.isReadOnly) {
-                                        db.beginTransaction()
-                                        try {
-                                            shortenUuidWorkflowAndExecutionIds(db)
-                                            db.setTransactionSuccessful()
-                                        } finally {
-                                            db.endTransaction()
-                                        }
-                                    }
-                                }
-                            },
-                        )
                         .fallbackToDestructiveMigrationFrom(dropAllTables = true, 1, 2, 3)
                         .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                         .build()
