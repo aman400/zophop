@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -673,6 +674,277 @@ class CallCoordinatorTest {
             assertTrue(bridge.sentSignals.any { it.second.type == P2pCallSignalType.HANGUP })
         }
 
+    @Test
+    fun outgoingVideoCall_sendsVideoInviteAndSyncsVideoStateAndCameraSwitch() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var now = 990_000L
+            val bridge = FakeCallTransportBridge(localPeerId = "peer-local", cameraGranted = true)
+            val media = FakeCallMediaEngine()
+            val notifier = FakeCallUiNotifier()
+            val coordinator =
+                CallCoordinator(
+                    transportBridge = bridge,
+                    mediaEngine = media,
+                    uiNotifier = notifier,
+                    clock = { now },
+                    dispatcher = dispatcher,
+                )
+
+            coordinator.startOutgoingCall(
+                peerId = "peer-remote",
+                peerName = "Alice",
+                chatId = "alice",
+                mediaType = P2pCallMediaType.VIDEO,
+            )
+            runCurrent()
+
+            val state = coordinator.sessionState.value
+            assertTrue(state.isVideoCall)
+            assertTrue(state.isLocalVideoEnabled)
+            assertTrue(state.isFrontCamera)
+            assertEquals(P2pCallMediaType.VIDEO, media.lastMediaType)
+            val invite = bridge.sentSignals.last().second
+            assertEquals(P2pCallMediaType.VIDEO, invite.mediaType)
+            assertTrue(invite.videoEnabled)
+
+            coordinator.onInboundSignal(
+                senderPeerId = "peer-remote",
+                senderName = "Alice",
+                envelopeTimestamp = now,
+                packet =
+                    P2pCallSignalPacket(
+                        callId = invite.callId,
+                        type = P2pCallSignalType.ANSWER,
+                        mediaType = P2pCallMediaType.VIDEO,
+                        sdp = "fake-answer-sdp",
+                        videoEnabled = true,
+                        sentAt = now,
+                    ),
+            )
+            media.simulateConnected(CallTransportMode.DIRECT_LAN)
+            runCurrent()
+
+            coordinator.toggleVideo()
+            runCurrent()
+            assertFalse(coordinator.sessionState.value.isLocalVideoEnabled)
+            assertFalse(media.lastLocalVideoEnabled)
+            val pausePacket = bridge.sentSignals.last().second
+            assertEquals(P2pCallSignalType.VIDEO_STATE, pausePacket.type)
+            assertFalse(pausePacket.videoEnabled)
+
+            coordinator.onInboundSignal(
+                senderPeerId = "peer-remote",
+                senderName = "Alice",
+                envelopeTimestamp = now,
+                packet =
+                    P2pCallSignalPacket(
+                        callId = invite.callId,
+                        type = P2pCallSignalType.VIDEO_STATE,
+                        mediaType = P2pCallMediaType.VIDEO,
+                        videoEnabled = false,
+                        sentAt = now,
+                    ),
+            )
+            runCurrent()
+            assertFalse(coordinator.sessionState.value.isRemoteVideoEnabled)
+
+            coordinator.toggleVideo()
+            runCurrent()
+            coordinator.switchCamera()
+            runCurrent()
+            assertEquals(1, media.switchCameraCount)
+            media.simulateLocalCameraFacingChanged(isFront = false)
+            runCurrent()
+            assertFalse(coordinator.sessionState.value.isFrontCamera)
+
+            now += 10_000L
+            coordinator.endCall()
+            runCurrent()
+            assertEquals(P2pCallMediaType.VIDEO, bridge.loggedCalls.first().mediaType)
+        }
+
+    @Test
+    fun outgoingVideoCall_withoutCameraPermission_startsWithLocalVideoDisabled() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val bridge = FakeCallTransportBridge(localPeerId = "peer-local", cameraGranted = false)
+            val media = FakeCallMediaEngine()
+            val notifier = FakeCallUiNotifier()
+            val coordinator =
+                CallCoordinator(
+                    transportBridge = bridge,
+                    mediaEngine = media,
+                    uiNotifier = notifier,
+                    clock = { 1_000_000L },
+                    dispatcher = dispatcher,
+                )
+
+            coordinator.startOutgoingCall(
+                peerId = "peer-remote",
+                peerName = "Alice",
+                chatId = "alice",
+                mediaType = P2pCallMediaType.VIDEO,
+            )
+            runCurrent()
+
+            assertTrue(coordinator.sessionState.value.isVideoCall)
+            assertFalse(coordinator.sessionState.value.isLocalVideoEnabled)
+            assertFalse(bridge.sentSignals.last().second.videoEnabled)
+        }
+
+    @Test
+    fun incomingVideoCall_receivesRemoteVideoFlagAndAnswersWithVideo() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val now = 1_100_000L
+            val bridge = FakeCallTransportBridge(localPeerId = "peer-local", cameraGranted = true)
+            val media = FakeCallMediaEngine()
+            val notifier = FakeCallUiNotifier()
+            val coordinator =
+                CallCoordinator(
+                    transportBridge = bridge,
+                    mediaEngine = media,
+                    uiNotifier = notifier,
+                    clock = { now },
+                    dispatcher = dispatcher,
+                )
+
+            coordinator.onInboundSignal(
+                senderPeerId = "peer-remote",
+                senderName = "Carol",
+                envelopeTimestamp = now,
+                packet =
+                    P2pCallSignalPacket(
+                        callId = "video-in-1",
+                        type = P2pCallSignalType.INVITE,
+                        mediaType = P2pCallMediaType.VIDEO,
+                        sdp = "remote-video-offer",
+                        videoEnabled = false,
+                        sentAt = now,
+                    ),
+            )
+            runCurrent()
+
+            assertTrue(coordinator.sessionState.value.isVideoCall)
+            assertFalse(coordinator.sessionState.value.isRemoteVideoEnabled)
+
+            coordinator.acceptIncomingCall()
+            runCurrent()
+            assertEquals(P2pCallMediaType.VIDEO, media.lastMediaType)
+            assertTrue(coordinator.sessionState.value.isLocalVideoEnabled)
+            val answer = bridge.sentSignals.first { it.second.type == P2pCallSignalType.ANSWER }.second
+            assertEquals(P2pCallMediaType.VIDEO, answer.mediaType)
+            assertTrue(answer.videoEnabled)
+        }
+
+    @Test
+    fun outgoingCallWhileCallInProgress_opensActiveCallScreenInsteadOfStartingSecondCall() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val bridge = FakeCallTransportBridge(localPeerId = "peer-local")
+            val media = FakeCallMediaEngine()
+            val notifier = FakeCallUiNotifier()
+            val coordinator =
+                CallCoordinator(
+                    transportBridge = bridge,
+                    mediaEngine = media,
+                    uiNotifier = notifier,
+                    clock = { 1_200_000L },
+                    dispatcher = dispatcher,
+                )
+
+            coordinator.startOutgoingCall("peer-1", "Alice", "alice")
+            runCurrent()
+            val openCountAfterFirstCall = notifier.openScreenCount
+
+            coordinator.startOutgoingCall("peer-2", "Bob", "bob")
+            runCurrent()
+
+            assertEquals(openCountAfterFirstCall + 1, notifier.openScreenCount)
+            assertEquals("peer-1", coordinator.sessionState.value.peerId)
+        }
+
+    @Test
+    fun incomingVideoCall_videoToggledWhileAnswerSuspended_syncsVideoStateAfterAnswerSent() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val now = 1_300_000L
+            val answerGate = CompletableDeferred<Result<String>>()
+            val bridge = FakeCallTransportBridge(localPeerId = "peer-local", cameraGranted = true, answerGate = answerGate)
+            val media = FakeCallMediaEngine()
+            val notifier = FakeCallUiNotifier()
+            val coordinator =
+                CallCoordinator(
+                    transportBridge = bridge,
+                    mediaEngine = media,
+                    uiNotifier = notifier,
+                    clock = { now },
+                    dispatcher = dispatcher,
+                )
+
+            coordinator.onInboundSignal(
+                senderPeerId = "peer-remote",
+                senderName = "Carol",
+                envelopeTimestamp = now,
+                packet =
+                    P2pCallSignalPacket(
+                        callId = "video-sync-race",
+                        type = P2pCallSignalType.INVITE,
+                        mediaType = P2pCallMediaType.VIDEO,
+                        sdp = "remote-video-offer",
+                        videoEnabled = true,
+                        sentAt = now,
+                    ),
+            )
+            runCurrent()
+
+            coordinator.acceptIncomingCall()
+            runCurrent()
+            coordinator.setLocalVideoEnabled(false)
+            runCurrent()
+
+            answerGate.complete(Result.success("https://192.168.1.50:8443"))
+            runCurrent()
+
+            val videoSync = bridge.sentSignals.lastOrNull { it.second.type == P2pCallSignalType.VIDEO_STATE }?.second
+            assertEquals(false, videoSync?.videoEnabled)
+        }
+
+    @Test
+    fun onCallUiForegrounded_reNotifiesOngoingCallUpdate() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val bridge = FakeCallTransportBridge(localPeerId = "peer-local")
+            val media = FakeCallMediaEngine()
+            val notifier = FakeCallUiNotifier()
+            val coordinator =
+                CallCoordinator(
+                    transportBridge = bridge,
+                    mediaEngine = media,
+                    uiNotifier = notifier,
+                    clock = { 1_400_000L },
+                    dispatcher = dispatcher,
+                )
+
+            coordinator.startOutgoingCall(
+                peerId = "peer-remote",
+                peerName = "Alice",
+                chatId = "alice",
+                mediaType = P2pCallMediaType.VIDEO,
+            )
+            runCurrent()
+            val updatesBefore = notifier.outgoingOrActiveCount
+
+            coordinator.onCallUiForegrounded()
+            runCurrent()
+            assertEquals(updatesBefore + 1, notifier.outgoingOrActiveCount)
+
+            coordinator.setCameraCaptureSuspended(true)
+            runCurrent()
+            assertEquals(true, media.lastCameraSuspended)
+        }
+
     private suspend fun kotlinx.coroutines.test.TestScope.connectOutgoingCall(
         coordinator: CallCoordinator,
         bridge: FakeCallTransportBridge,
@@ -702,6 +974,7 @@ class CallCoordinatorTest {
 
     private data class LoggedCall(
         val callId: String,
+        val mediaType: P2pCallMediaType,
         val outcome: CallEndReason,
         val durationSeconds: Long,
     )
@@ -709,11 +982,13 @@ class CallCoordinatorTest {
     private class FakeCallTransportBridge(
         private val localPeerId: String,
         private val micGranted: Boolean = true,
+        private val cameraGranted: Boolean = true,
         private val iceConfig: CallIceConfig = CallIceConfig(),
         private var failNextInvites: Int = 0,
         private var failNextMidCallSignals: Int = 0,
         private val wakePingSuccess: Boolean = false,
         private val inviteGate: CompletableDeferred<Result<String>>? = null,
+        private val answerGate: CompletableDeferred<Result<String>>? = null,
     ) : CallTransportBridge {
         val sentSignals = mutableListOf<Pair<String, P2pCallSignalPacket>>()
         val loggedCalls = mutableListOf<LoggedCall>()
@@ -725,14 +1000,13 @@ class CallCoordinatorTest {
             packet: P2pCallSignalPacket,
         ): Result<String> {
             sentSignals.add(peerId to packet)
-            if (packet.type == P2pCallSignalType.INVITE && inviteGate != null) {
-                return inviteGate.await()
-            }
             val isMidCall =
                 packet.type == P2pCallSignalType.RECONNECT_OFFER ||
                     packet.type == P2pCallSignalType.RECONNECT_ANSWER ||
                     packet.type == P2pCallSignalType.ICE
             return when {
+                packet.type == P2pCallSignalType.INVITE && inviteGate != null -> inviteGate.await()
+                packet.type == P2pCallSignalType.ANSWER && answerGate != null -> answerGate.await()
                 packet.type == P2pCallSignalType.INVITE && failNextInvites > 0 -> {
                     failNextInvites--
                     Result.failure(IllegalStateException("Peer sleeping"))
@@ -767,16 +1041,19 @@ class CallCoordinatorTest {
             outcome: CallEndReason,
             durationSeconds: Long,
         ) {
-            loggedCalls.add(LoggedCall(callId, outcome, durationSeconds))
+            loggedCalls.add(LoggedCall(callId, mediaType, outcome, durationSeconds))
         }
 
         override fun isRecordAudioPermissionGranted(): Boolean = micGranted
+
+        override fun isCameraPermissionGranted(): Boolean = cameraGranted
 
         override fun getIceConfig(): CallIceConfig = iceConfig
 
         override suspend fun sendWakePingIfConfigured(
             peerId: String,
             callId: String,
+            mediaType: P2pCallMediaType,
         ): Boolean {
             wakePingsSent.add(peerId to callId)
             return wakePingSuccess
@@ -797,6 +1074,10 @@ class CallCoordinatorTest {
         var lastIceRestartAnswer: String = ""
         var lastSelectedDevice: CallAudioDevice? = null
         var lastIceConfig: CallIceConfig? = null
+        var lastMediaType: P2pCallMediaType = P2pCallMediaType.AUDIO
+        var lastLocalVideoEnabled: Boolean = true
+        var lastCameraSuspended: Boolean? = null
+        var switchCameraCount: Int = 0
         val addedRemoteCandidates = mutableListOf<String>()
 
         override fun setListener(listener: CallMediaEngine.Listener?) {
@@ -808,8 +1089,10 @@ class CallCoordinatorTest {
             displayName: String,
             endpointHint: String,
             iceConfig: CallIceConfig,
+            mediaType: P2pCallMediaType,
         ): Result<String> {
             lastIceConfig = iceConfig
+            lastMediaType = mediaType
             if (emitIceDuringCreateOffer) {
                 listener?.onLocalIceCandidate("candidate:local-1", "0", 0)
             }
@@ -822,9 +1105,11 @@ class CallCoordinatorTest {
             remoteOfferSdp: String,
             endpointHint: String,
             iceConfig: CallIceConfig,
+            mediaType: P2pCallMediaType,
         ): Result<String> {
             lastIceConfig = iceConfig
             lastRemoteOffer = remoteOfferSdp
+            lastMediaType = mediaType
             return Result.success("fake-answer-sdp")
         }
 
@@ -855,6 +1140,18 @@ class CallCoordinatorTest {
 
         override fun setMuted(muted: Boolean) = Unit
 
+        override fun setLocalVideoEnabled(enabled: Boolean) {
+            lastLocalVideoEnabled = enabled
+        }
+
+        override fun setCameraCaptureSuspended(suspended: Boolean) {
+            lastCameraSuspended = suspended
+        }
+
+        override fun switchCamera() {
+            switchCameraCount++
+        }
+
         override fun selectAudioRoute(route: CallAudioRoute) = Unit
 
         override fun selectAudioDevice(device: CallAudioDevice) {
@@ -879,6 +1176,10 @@ class CallCoordinatorTest {
             listener?.onNetworkChanged()
         }
 
+        fun simulateLocalCameraFacingChanged(isFront: Boolean) {
+            listener?.onLocalCameraFacingChanged(isFront)
+        }
+
         fun simulateAudioRouteChanged(
             activeRoute: CallAudioRoute,
             availableRoutes: List<CallAudioRoute>,
@@ -896,15 +1197,21 @@ class CallCoordinatorTest {
 
     private class FakeCallUiNotifier : CallUiNotifier {
         var incomingCount: Int = 0
+        var outgoingOrActiveCount: Int = 0
+        var openScreenCount: Int = 0
 
         override fun onIncomingCallRinging(state: CallSessionState) {
             incomingCount++
         }
 
-        override fun onOutgoingOrActiveCallUpdated(state: CallSessionState) = Unit
+        override fun onOutgoingOrActiveCallUpdated(state: CallSessionState) {
+            outgoingOrActiveCount++
+        }
 
         override fun onCallEnded(state: CallSessionState) = Unit
 
-        override fun openCallScreen() = Unit
+        override fun openCallScreen() {
+            openScreenCount++
+        }
     }
 }

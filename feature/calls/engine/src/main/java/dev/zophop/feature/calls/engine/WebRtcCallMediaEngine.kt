@@ -24,6 +24,7 @@ import dev.zophop.feature.calls.domain.CallAudioRoute
 import dev.zophop.feature.calls.domain.CallIceConfig
 import dev.zophop.feature.calls.domain.CallMediaEngine
 import dev.zophop.feature.calls.domain.CallTransportMode
+import dev.zophop.feature.calls.domain.P2pCallMediaType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -35,15 +36,26 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
+import org.webrtc.Camera1Enumerator
+import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraVideoCapturer
 import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
+import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoSink
+import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -79,6 +91,9 @@ class WebRtcCallMediaEngine
         private var peerConnectionFactory: PeerConnectionFactory? = null
 
         @Volatile
+        private var eglBase: EglBase? = null
+
+        @Volatile
         private var peerConnection: PeerConnection? = null
 
         @Volatile
@@ -86,6 +101,45 @@ class WebRtcCallMediaEngine
 
         @Volatile
         private var localAudioTrack: AudioTrack? = null
+
+        @Volatile
+        private var videoCapturer: CameraVideoCapturer? = null
+
+        @Volatile
+        private var surfaceTextureHelper: SurfaceTextureHelper? = null
+
+        @Volatile
+        private var videoSource: VideoSource? = null
+
+        @Volatile
+        private var localVideoTrack: VideoTrack? = null
+
+        @Volatile
+        private var remoteVideoTrack: VideoTrack? = null
+
+        @Volatile
+        private var localVideoSink: VideoSink? = null
+
+        @Volatile
+        private var remoteVideoSink: VideoSink? = null
+
+        @Volatile
+        private var currentMediaType: P2pCallMediaType = P2pCallMediaType.AUDIO
+
+        @Volatile
+        private var isCapturingVideo = false
+
+        @Volatile
+        private var isCameraSuspendedForBackground = false
+
+        @Volatile
+        private var isFrontCamera = true
+
+        @Volatile
+        private var desiredLocalVideoEnabled = true
+
+        @Volatile
+        private var preferSpeakerByDefault = false
 
         @Volatile
         private var isFactoryInitialized = false
@@ -106,6 +160,7 @@ class WebRtcCallMediaEngine
         private val pendingSdpDeferreds = CopyOnWriteArrayList<CompletableDeferred<*>>()
 
         private var audioFocusRequest: AudioFocusRequest? = null
+        private var audioFocusChangeListener: AudioManager.OnAudioFocusChangeListener? = null
         private var isAudioSessionActive = false
         private var currentRoute: CallAudioRoute = CallAudioRoute.EARPIECE
         private var currentDeviceId: String = CallAudioDevice.ID_EARPIECE
@@ -121,17 +176,23 @@ class WebRtcCallMediaEngine
             this.listener = listener
         }
 
+        override fun getEglBaseContext(): Any = ensureEglBase().eglBaseContext
+
         override suspend fun createOffer(
             callId: String,
             displayName: String,
             endpointHint: String,
             iceConfig: CallIceConfig,
+            mediaType: P2pCallMediaType,
         ): Result<String> =
             runCatching {
-                prepareAudioSession()
+                currentMediaType = mediaType
+                isCameraSuspendedForBackground = false
+                desiredLocalVideoEnabled = mediaType == P2pCallMediaType.VIDEO && hasCameraPermission()
+                prepareAudioSession(preferSpeaker = mediaType == P2pCallMediaType.VIDEO)
                 withContext(webrtcDispatcher) {
                     lastEndpointHint = endpointHint
-                    val pc = createPeerConnectionLocked(iceConfig)
+                    val pc = createPeerConnectionLocked(iceConfig, mediaType)
                     val offer = awaitCreateOffer(pc)
                     awaitSetLocalDescription(pc, offer)
                     offer.description
@@ -144,12 +205,16 @@ class WebRtcCallMediaEngine
             remoteOfferSdp: String,
             endpointHint: String,
             iceConfig: CallIceConfig,
+            mediaType: P2pCallMediaType,
         ): Result<String> =
             runCatching {
-                prepareAudioSession()
+                currentMediaType = mediaType
+                isCameraSuspendedForBackground = false
+                desiredLocalVideoEnabled = mediaType == P2pCallMediaType.VIDEO && hasCameraPermission()
+                prepareAudioSession(preferSpeaker = mediaType == P2pCallMediaType.VIDEO)
                 withContext(webrtcDispatcher) {
                     lastEndpointHint = endpointHint
-                    val pc = createPeerConnectionLocked(iceConfig)
+                    val pc = createPeerConnectionLocked(iceConfig, mediaType)
                     val remoteSdp = SessionDescription(SessionDescription.Type.OFFER, remoteOfferSdp)
                     awaitSetRemoteDescription(pc, remoteSdp)
                     val answer = awaitCreateAnswer(pc)
@@ -224,6 +289,99 @@ class WebRtcCallMediaEngine
             }
         }
 
+        override fun setLocalVideoEnabled(enabled: Boolean) {
+            desiredLocalVideoEnabled = enabled
+            engineScope.launch(webrtcDispatcher) {
+                if (currentMediaType != P2pCallMediaType.VIDEO || isDisposingOrClosed) return@launch
+                val canCapture = enabled && hasCameraPermission() && !isCameraSuspendedForBackground
+                localVideoTrack?.setEnabled(enabled && hasCameraPermission())
+                if (canCapture) {
+                    startCameraCaptureLocked()
+                } else {
+                    stopCameraCaptureLocked()
+                }
+            }
+        }
+
+        override fun setCameraCaptureSuspended(suspended: Boolean) {
+            isCameraSuspendedForBackground = suspended
+            engineScope.launch(webrtcDispatcher) {
+                if (currentMediaType != P2pCallMediaType.VIDEO || isDisposingOrClosed) return@launch
+                if (suspended) {
+                    stopCameraCaptureLocked()
+                } else if (desiredLocalVideoEnabled && hasCameraPermission()) {
+                    startCameraCaptureLocked()
+                }
+            }
+        }
+
+        override fun switchCamera() {
+            engineScope.launch(webrtcDispatcher) {
+                val capturer = videoCapturer ?: return@launch
+                if (!isCapturingVideo) return@launch
+                capturer.switchCamera(
+                    object : CameraVideoCapturer.CameraSwitchHandler {
+                        override fun onCameraSwitchDone(isFrontCamera: Boolean) {
+                            this@WebRtcCallMediaEngine.isFrontCamera = isFrontCamera
+                            listener?.onLocalCameraFacingChanged(isFrontCamera)
+                        }
+
+                        override fun onCameraSwitchError(errorDescription: String?) = Unit
+                    },
+                )
+            }
+        }
+
+        override fun attachLocalVideoSink(sink: Any?) {
+            val newSink = sink as? VideoSink
+            engineScope.launch(webrtcDispatcher) {
+                val track = localVideoTrack
+                val previous = localVideoSink
+                if (previous != null && previous !== newSink && track != null) {
+                    runCatching { track.removeSink(previous) }
+                }
+                localVideoSink = newSink
+                if (newSink != null && track != null) {
+                    runCatching { track.addSink(newSink) }
+                }
+            }
+        }
+
+        override fun detachLocalVideoSink(sink: Any?) {
+            val target = sink as? VideoSink ?: return
+            engineScope.launch(webrtcDispatcher) {
+                localVideoTrack?.let { track -> runCatching { track.removeSink(target) } }
+                if (localVideoSink === target) {
+                    localVideoSink = null
+                }
+            }
+        }
+
+        override fun attachRemoteVideoSink(sink: Any?) {
+            val newSink = sink as? VideoSink
+            engineScope.launch(webrtcDispatcher) {
+                val track = remoteVideoTrack
+                val previous = remoteVideoSink
+                if (previous != null && previous !== newSink && track != null) {
+                    runCatching { track.removeSink(previous) }
+                }
+                remoteVideoSink = newSink
+                if (newSink != null && track != null) {
+                    runCatching { track.addSink(newSink) }
+                }
+            }
+        }
+
+        override fun detachRemoteVideoSink(sink: Any?) {
+            val target = sink as? VideoSink ?: return
+            engineScope.launch(webrtcDispatcher) {
+                remoteVideoTrack?.let { track -> runCatching { track.removeSink(target) } }
+                if (remoteVideoSink === target) {
+                    remoteVideoSink = null
+                }
+            }
+        }
+
         override fun selectAudioRoute(route: CallAudioRoute) {
             engineScope.launch(Dispatchers.Main.immediate) {
                 val devices = enumerateAvailableDevices()
@@ -259,22 +417,25 @@ class WebRtcCallMediaEngine
 
         override fun close() {
             isDisposingOrClosed = true
+            isCameraSuspendedForBackground = false
             desiredMuted = false
+            desiredLocalVideoEnabled = true
+            preferSpeakerByDefault = false
+            currentMediaType = P2pCallMediaType.AUDIO
             val expectedGeneration = audioSessionGeneration.get()
             cancelPendingSdpOperations("Call closed")
             engineScope.launch(webrtcDispatcher) {
-                runCatching { peerConnection?.close() }
-                runCatching { peerConnection?.dispose() }
-                peerConnection = null
-                runCatching { localAudioTrack?.dispose() }
-                localAudioTrack = null
-                runCatching { audioSource?.dispose() }
-                audioSource = null
+                releaseMediaResourcesLocked(clearUiSinks = true)
             }
             engineScope.launch(Dispatchers.Main.immediate) {
                 restoreAudioSession(expectedGeneration)
             }
         }
+
+        private fun ensureEglBase(): EglBase =
+            eglBase ?: synchronized(this) {
+                eglBase ?: EglBase.create().also { eglBase = it }
+            }
 
         private fun ensureFactory(): PeerConnectionFactory {
             peerConnectionFactory?.let { return it }
@@ -287,6 +448,9 @@ class WebRtcCallMediaEngine
                 )
                 isFactoryInitialized = true
             }
+            val eglContext = ensureEglBase().eglBaseContext
+            val encoderFactory = DefaultVideoEncoderFactory(eglContext, true, true)
+            val decoderFactory = DefaultVideoDecoderFactory(eglContext)
             val adm =
                 JavaAudioDeviceModule
                     .builder(appContext)
@@ -297,17 +461,19 @@ class WebRtcCallMediaEngine
                 PeerConnectionFactory
                     .builder()
                     .setAudioDeviceModule(adm)
+                    .setVideoEncoderFactory(encoderFactory)
+                    .setVideoDecoderFactory(decoderFactory)
                     .createPeerConnectionFactory()
             adm.release()
             peerConnectionFactory = factory
             return factory
         }
 
-        private fun createPeerConnectionLocked(iceConfig: CallIceConfig): PeerConnection {
-            runCatching { peerConnection?.close() }
-            runCatching { peerConnection?.dispose() }
-            runCatching { localAudioTrack?.dispose() }
-            runCatching { audioSource?.dispose() }
+        private fun createPeerConnectionLocked(
+            iceConfig: CallIceConfig,
+            mediaType: P2pCallMediaType,
+        ): PeerConnection {
+            releaseMediaResourcesLocked(clearUiSinks = false)
 
             val factory = ensureFactory()
             val rtcIceServers = buildRtcIceServers(iceConfig)
@@ -377,7 +543,21 @@ class WebRtcCallMediaEngine
                     override fun onAddTrack(
                         receiver: RtpReceiver?,
                         mediaStreams: Array<out MediaStream>?,
-                    ) = Unit
+                    ) {
+                        if (isDisposingOrClosed) return
+                        val track = receiver?.track()
+                        if (track is VideoTrack) {
+                            attachDiscoveredRemoteVideoTrack(track)
+                        }
+                    }
+
+                    override fun onTrack(transceiver: RtpTransceiver?) {
+                        if (isDisposingOrClosed) return
+                        val track = transceiver?.receiver?.track()
+                        if (track is VideoTrack) {
+                            attachDiscoveredRemoteVideoTrack(track)
+                        }
+                    }
                 }
 
             val pc = factory.createPeerConnection(rtcConfig, observer) ?: error("Unable to create PeerConnection")
@@ -394,14 +574,151 @@ class WebRtcCallMediaEngine
             peerConnection = pc
             audioSource = source
             localAudioTrack = track
+
+            if (mediaType == P2pCallMediaType.VIDEO) {
+                setupLocalVideoTrackLocked(factory, pc)
+            }
             return pc
         }
 
-        private suspend fun prepareAudioSession() {
+        private fun setupLocalVideoTrackLocked(
+            factory: PeerConnectionFactory,
+            pc: PeerConnection,
+        ) {
+            val vSource = factory.createVideoSource(false)
+            val vTrack = factory.createVideoTrack(LOCAL_VIDEO_TRACK_ID, vSource)
+            vTrack.setEnabled(desiredLocalVideoEnabled && hasCameraPermission())
+            videoSource = vSource
+            localVideoTrack = vTrack
+            localVideoSink?.let { sink ->
+                runCatching { vTrack.addSink(sink) }
+            }
+            pc.addTrack(vTrack, listOf(LOCAL_MEDIA_STREAM_ID))
+            if (desiredLocalVideoEnabled && hasCameraPermission() && !isCameraSuspendedForBackground) {
+                startCameraCaptureLocked()
+            }
+        }
+
+        private fun attachDiscoveredRemoteVideoTrack(track: VideoTrack) {
+            engineScope.launch(webrtcDispatcher) {
+                if (isDisposingOrClosed || remoteVideoTrack === track) return@launch
+                val previousTrack = remoteVideoTrack
+                val currentSink = remoteVideoSink
+                if (previousTrack != null && currentSink != null) {
+                    runCatching { previousTrack.removeSink(currentSink) }
+                }
+                remoteVideoTrack = track
+                track.setEnabled(true)
+                if (currentSink != null) {
+                    runCatching { track.addSink(currentSink) }
+                }
+                listener?.onRemoteVideoStateChanged(true)
+            }
+        }
+
+        private fun startCameraCaptureLocked() {
+            val vSource = videoSource ?: return
+            if (isCapturingVideo && videoCapturer != null) return
+            val created = createCameraCapturer() ?: return
+            val capturer = created.first
+            val frontFacing = created.second
+            val textureHelper =
+                surfaceTextureHelper ?: SurfaceTextureHelper.create("zophop-capture", ensureEglBase().eglBaseContext).also {
+                    surfaceTextureHelper = it
+                }
+            runCatching {
+                capturer.initialize(textureHelper, appContext, vSource.capturerObserver)
+                capturer.startCapture(VIDEO_CAPTURE_WIDTH, VIDEO_CAPTURE_HEIGHT, VIDEO_CAPTURE_FPS)
+                videoCapturer = capturer
+                isCapturingVideo = true
+                isFrontCamera = frontFacing
+                listener?.onLocalCameraFacingChanged(frontFacing)
+            }.onFailure {
+                runCatching { capturer.dispose() }
+                isCapturingVideo = false
+            }
+        }
+
+        private fun stopCameraCaptureLocked() {
+            val capturer = videoCapturer ?: return
+            isCapturingVideo = false
+            runCatching { capturer.stopCapture() }
+            runCatching { capturer.dispose() }
+            videoCapturer = null
+        }
+
+        private fun releaseMediaResourcesLocked(clearUiSinks: Boolean) {
+            stopCameraCaptureLocked()
+            val localSink = localVideoSink
+            if (localSink != null) {
+                localVideoTrack?.let { runCatching { it.removeSink(localSink) } }
+                if (clearUiSinks) {
+                    localVideoSink = null
+                }
+            }
+            val remoteSink = remoteVideoSink
+            if (remoteSink != null) {
+                remoteVideoTrack?.let { runCatching { it.removeSink(remoteSink) } }
+                if (clearUiSinks) {
+                    remoteVideoSink = null
+                }
+            }
+            remoteVideoTrack = null
+            runCatching { peerConnection?.close() }
+            runCatching { peerConnection?.dispose() }
+            peerConnection = null
+            runCatching { localAudioTrack?.dispose() }
+            localAudioTrack = null
+            runCatching { audioSource?.dispose() }
+            audioSource = null
+            runCatching { localVideoTrack?.dispose() }
+            localVideoTrack = null
+            runCatching { videoSource?.dispose() }
+            videoSource = null
+            runCatching { surfaceTextureHelper?.dispose() }
+            surfaceTextureHelper = null
+        }
+
+        private fun createCameraCapturer(): Pair<CameraVideoCapturer, Boolean>? {
+            val enumerator =
+                if (Camera2Enumerator.isSupported(appContext)) {
+                    Camera2Enumerator(appContext)
+                } else {
+                    Camera1Enumerator(true)
+                }
+            val names = enumerator.deviceNames
+            val frontCapturer =
+                names.firstOrNull { enumerator.isFrontFacing(it) }
+                    ?.let { name -> enumerator.createCapturer(name, null) }
+            val result =
+                when {
+                    frontCapturer != null -> frontCapturer to true
+                    else -> {
+                        val backCapturer =
+                            names.firstOrNull { enumerator.isBackFacing(it) }
+                                ?.let { name -> enumerator.createCapturer(name, null) }
+                        when {
+                            backCapturer != null -> backCapturer to false
+                            else ->
+                                names.firstOrNull()
+                                    ?.let { name -> enumerator.createCapturer(name, null) }
+                                    ?.let { it to false }
+                        }
+                    }
+                }
+            return result
+        }
+
+        private fun hasCameraPermission(): Boolean =
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+
+        private suspend fun prepareAudioSession(preferSpeaker: Boolean) {
             val sessionGen = audioSessionGeneration.incrementAndGet()
             withContext(Dispatchers.Main.immediate) {
                 if (audioSessionGeneration.get() != sessionGen) return@withContext
                 isDisposingOrClosed = false
+                preferSpeakerByDefault = preferSpeaker
                 registerNetworkCallback()
                 ensureTelecomRegisteredBestEffort()
                 val manager = audioManager ?: return@withContext
@@ -411,9 +728,42 @@ class WebRtcCallMediaEngine
                             .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
+                    val focusListener =
+                        AudioManager.OnAudioFocusChangeListener { focusChange ->
+                            if (!isAudioSessionActive || isDisposingOrClosed) return@OnAudioFocusChangeListener
+                            when (focusChange) {
+                                AudioManager.AUDIOFOCUS_GAIN -> {
+                                    runCatching {
+                                        manager.mode = AudioManager.MODE_IN_COMMUNICATION
+                                    }
+                                    refreshAudioRoutes()
+                                }
+                                AudioManager.AUDIOFOCUS_LOSS -> {
+                                    // Another app (e.g., GSM call) took permanent audio focus; pause capture mute safely
+                                    engineScope.launch(webrtcDispatcher) {
+                                        localAudioTrack?.setEnabled(false)
+                                    }
+                                }
+                                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                                    engineScope.launch(webrtcDispatcher) {
+                                        localAudioTrack?.setEnabled(false)
+                                    }
+                                }
+                                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+                                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                                -> {
+                                    engineScope.launch(webrtcDispatcher) {
+                                        localAudioTrack?.setEnabled(!desiredMuted)
+                                    }
+                                    refreshAudioRoutes()
+                                }
+                            }
+                        }
+                    audioFocusChangeListener = focusListener
                     val focusRequest =
                         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                             .setAudioAttributes(attrs)
+                            .setOnAudioFocusChangeListener(focusListener, mainHandler)
                             .build()
                     audioFocusRequest = focusRequest
                     manager.requestAudioFocus(focusRequest)
@@ -448,6 +798,7 @@ class WebRtcCallMediaEngine
                 manager.mode = AudioManager.MODE_NORMAL
                 audioFocusRequest?.let { manager.abandonAudioFocusRequest(it) }
                 audioFocusRequest = null
+                audioFocusChangeListener = null
             }
             availableDevices = CallAudioDevice.defaultDevices()
             knownDeviceIds = emptySet()
@@ -576,16 +927,21 @@ class WebRtcCallMediaEngine
             activeNetworkHandle = null
         }
 
-        private fun pickDefaultDevice(devices: List<CallAudioDevice>): CallAudioDevice =
-            devices.firstOrNull { it.route == CallAudioRoute.BLUETOOTH }
+        private fun pickDefaultDevice(devices: List<CallAudioDevice>): CallAudioDevice {
+            val preferredPrimary =
+                if (preferSpeakerByDefault) CallAudioRoute.SPEAKER else CallAudioRoute.EARPIECE
+            val preferredFallback =
+                if (preferSpeakerByDefault) CallAudioRoute.EARPIECE else CallAudioRoute.SPEAKER
+            return devices.firstOrNull { it.route == CallAudioRoute.BLUETOOTH }
                 ?: devices.firstOrNull { it.route == CallAudioRoute.WIRED_HEADSET }
-                ?: devices.firstOrNull { it.route == CallAudioRoute.EARPIECE }
-                ?: devices.firstOrNull { it.route == CallAudioRoute.SPEAKER }
+                ?: devices.firstOrNull { it.route == preferredPrimary }
+                ?: devices.firstOrNull { it.route == preferredFallback }
                 ?: CallAudioDevice(
                     id = CallAudioDevice.ID_EARPIECE,
                     route = CallAudioRoute.EARPIECE,
                     name = CallAudioRoute.EARPIECE.label,
                 )
+        }
 
         private fun applyAndNotifyDevice(
             device: CallAudioDevice,
@@ -882,10 +1238,11 @@ class WebRtcCallMediaEngine
             iceRestart: Boolean = false,
         ): SessionDescription {
             val deferred = CompletableDeferred<SessionDescription>()
+            val receiveVideo = if (currentMediaType == P2pCallMediaType.VIDEO) "true" else "false"
             val constraints =
                 MediaConstraints().apply {
                     mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-                    mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+                    mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", receiveVideo))
                     if (iceRestart) {
                         mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
                     }
@@ -915,10 +1272,11 @@ class WebRtcCallMediaEngine
 
         private suspend fun awaitCreateAnswer(pc: PeerConnection): SessionDescription {
             val deferred = CompletableDeferred<SessionDescription>()
+            val receiveVideo = if (currentMediaType == P2pCallMediaType.VIDEO) "true" else "false"
             val constraints =
                 MediaConstraints().apply {
                     mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-                    mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+                    mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", receiveVideo))
                 }
             pc.createAnswer(
                 object : SdpObserver {
@@ -1071,7 +1429,11 @@ class WebRtcCallMediaEngine
 
         companion object {
             private const val LOCAL_AUDIO_TRACK_ID = "zophop-audio-0"
+            private const val LOCAL_VIDEO_TRACK_ID = "zophop-video-0"
             private const val LOCAL_MEDIA_STREAM_ID = "zophop-stream-0"
+            private const val VIDEO_CAPTURE_WIDTH = 1280
+            private const val VIDEO_CAPTURE_HEIGHT = 720
+            private const val VIDEO_CAPTURE_FPS = 30
             private const val SDP_OPERATION_TIMEOUT_MS = 10_000L
 
             internal fun resolveTransportModeFromCandidates(

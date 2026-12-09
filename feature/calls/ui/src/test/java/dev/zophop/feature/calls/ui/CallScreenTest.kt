@@ -1,6 +1,11 @@
 package dev.zophop.feature.calls.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -12,6 +17,7 @@ import dev.zophop.feature.calls.domain.CallAudioRoute
 import dev.zophop.feature.calls.domain.CallPhase
 import dev.zophop.feature.calls.domain.CallSessionState
 import dev.zophop.feature.calls.domain.CallTransportMode
+import dev.zophop.feature.calls.domain.P2pCallMediaType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -213,5 +219,157 @@ class CallScreenTest {
         composeRule.onNodeWithTag("audio_output_sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("audio_grant_bluetooth_row").assertIsDisplayed().performClick()
         assertTrue(requestedBt)
+    }
+
+    @Test
+    fun incomingVideoCallScreen_showsIncomingVideoLabelAndAcceptDecline() {
+        var accepted = false
+        var declined = false
+        composeRule.setContent {
+            MaterialTheme {
+                CallScreen(
+                    state =
+                        CallSessionState(
+                            callId = "video-call-1",
+                            peerId = "peer-1",
+                            peerName = "Alice Video",
+                            mediaType = P2pCallMediaType.VIDEO,
+                            phase = CallPhase.INCOMING_RINGING,
+                        ),
+                    hasMicPermission = true,
+                    hasCameraPermission = true,
+                    onRequestMicPermission = {},
+                    onAccept = { accepted = true },
+                    onDecline = { declined = true },
+                    onEndCall = {},
+                    onToggleMute = {},
+                    onSelectAudioRoute = {},
+                    onMinimize = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Alice Video").assertIsDisplayed()
+        composeRule.onNodeWithText("Incoming video call").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_accept_button").performClick()
+        composeRule.onNodeWithTag("call_decline_button").performClick()
+        assertTrue(accepted)
+        assertTrue(declined)
+    }
+
+    @Test
+    fun activeVideoCallScreen_whatsappControlsAndPipSwapWork() {
+        var switchedCamera = false
+        var toggledVideo = false
+        var toggledMute = false
+        var routeChanged = false
+        var ended = false
+
+        composeRule.setContent {
+            MaterialTheme {
+                CallScreen(
+                    state =
+                        CallSessionState(
+                            callId = "video-call-2",
+                            peerId = "peer-2",
+                            peerName = "Bob Video",
+                            mediaType = P2pCallMediaType.VIDEO,
+                            phase = CallPhase.ACTIVE,
+                            connectedAtMillis = System.currentTimeMillis(),
+                            audioRoute = CallAudioRoute.SPEAKER,
+                            isLocalVideoEnabled = true,
+                            isRemoteVideoEnabled = true,
+                        ),
+                    hasMicPermission = true,
+                    hasCameraPermission = true,
+                    onRequestMicPermission = {},
+                    onAccept = {},
+                    onDecline = {},
+                    onEndCall = { ended = true },
+                    onToggleMute = { toggledMute = true },
+                    onSelectAudioRoute = { routeChanged = true },
+                    onMinimize = {},
+                    onToggleVideo = { toggledVideo = true },
+                    onSwitchCamera = { switchedCamera = true },
+                    localVideoContent = { modifier, isOverlay ->
+                        Box(modifier = modifier) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxSize()
+                                        .testTag(if (isOverlay) "local_in_pip" else "local_in_primary"),
+                            )
+                        }
+                    },
+                    remoteVideoContent = { modifier, isOverlay, onFirstFrame ->
+                        LaunchedEffect(isOverlay) {
+                            if (!isOverlay) onFirstFrame()
+                        }
+                        Box(modifier = modifier) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxSize()
+                                        .testTag(if (isOverlay) "remote_in_pip" else "remote_in_primary"),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("remote_in_primary").assertIsDisplayed()
+        composeRule.onNodeWithTag("local_in_pip", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("call_pip_preview").performClick()
+        composeRule.onNodeWithTag("local_in_primary").assertIsDisplayed()
+        composeRule.onNodeWithTag("remote_in_pip", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("call_switch_camera_button").performClick()
+        composeRule.onNodeWithTag("call_toggle_video_button").performClick()
+        composeRule.onNodeWithTag("call_route_button").performClick()
+        composeRule.onNodeWithTag("call_mute_button").performClick()
+        composeRule.onNodeWithTag("call_end_button").performClick()
+
+        assertTrue(switchedCamera)
+        assertTrue(toggledVideo)
+        assertTrue(routeChanged)
+        assertTrue(toggledMute)
+        assertTrue(ended)
+    }
+
+    @Test
+    fun activeVideoCallScreen_missingCameraPermission_showsBannerAndRequestsCamera() {
+        var requestedCamera = false
+        composeRule.setContent {
+            MaterialTheme {
+                CallScreen(
+                    state =
+                        CallSessionState(
+                            callId = "video-call-3",
+                            peerId = "peer-3",
+                            peerName = "Carol",
+                            mediaType = P2pCallMediaType.VIDEO,
+                            phase = CallPhase.ACTIVE,
+                            connectedAtMillis = System.currentTimeMillis(),
+                            isLocalVideoEnabled = false,
+                        ),
+                    hasMicPermission = true,
+                    hasCameraPermission = false,
+                    onRequestCameraPermission = { requestedCamera = true },
+                    onRequestMicPermission = {},
+                    onAccept = {},
+                    onDecline = {},
+                    onEndCall = {},
+                    onToggleMute = {},
+                    onSelectAudioRoute = {},
+                    onMinimize = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("call_camera_permission_banner").assertIsDisplayed()
+        composeRule.onNodeWithText("Grant").performClick()
+        assertTrue(requestedCamera)
     }
 }

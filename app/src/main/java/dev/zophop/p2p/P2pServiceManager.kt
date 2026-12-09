@@ -1368,6 +1368,7 @@ class P2pServiceManager
                 val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
                 val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
                 val liveExtras = resolveTrustedMdnsEndpoints(peer)
+                val requireVpn = resolveEffectiveRequireVpn(peer)
                 val msgId = java.util.UUID.randomUUID().toString()
                 val outcome =
                     p2pClient.sendMessage(
@@ -1379,7 +1380,7 @@ class P2pServiceManager
                             messageId = msgId,
                             transport = "AUTO",
                             encryptPayload = true,
-                            requireVpn = false,
+                            requireVpn = requireVpn,
                             extraEndpoints = liveExtras,
                             localVpnEndpoint = localEndpoints.vpnEndpoint,
                             localLanEndpoint = localEndpoints.lanEndpoint,
@@ -1391,15 +1392,19 @@ class P2pServiceManager
                 }
 
                 val relayResult =
-                    sendViaWssRelayIfEnabled(
-                        peer = peer,
-                        localIdentity = localIdentity,
-                        topic = P2pConstants.CALL_SIGNAL_TOPIC,
-                        body = body,
-                        messageId = msgId,
-                        localEndpoints = localEndpoints,
-                        timeoutSeconds = 6L,
-                    )
+                    if (!requireVpn) {
+                        sendViaWssRelayIfEnabled(
+                            peer = peer,
+                            localIdentity = localIdentity,
+                            topic = P2pConstants.CALL_SIGNAL_TOPIC,
+                            body = body,
+                            messageId = msgId,
+                            localEndpoints = localEndpoints,
+                            timeoutSeconds = 6L,
+                        )
+                    } else {
+                        null
+                    }
                 if (relayResult != null && relayResult.isSuccess) {
                     Result.success(relayResult.getOrThrow().endpointUsed)
                 } else {

@@ -874,13 +874,19 @@ class ChatRichUiTest {
             }
         }
 
-        // Top bar keeps search & overflow, while policy/delete live inside overflow menu
-        composeTestRule.onNodeWithContentDescription("Search in chat").assertIsDisplayed()
+        // Search, policy, and delete live inside overflow menu while top bar stays clean
         composeTestRule.onNodeWithContentDescription("Chat options").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Search in chat").assertDoesNotExist()
         composeTestRule.onNodeWithContentDescription("Queue & precondition rules").assertDoesNotExist()
         composeTestRule.onNodeWithContentDescription("Delete conversation").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Search in chat").assertDoesNotExist()
         composeTestRule.onNodeWithText("Queue & precondition rules").assertDoesNotExist()
         composeTestRule.onNodeWithText("Delete conversation").assertDoesNotExist()
+
+        // Open overflow -> tap Search in chat -> search bar opens cleanly
+        composeTestRule.onNodeWithContentDescription("Chat options").performClick()
+        composeTestRule.onNodeWithText("Search in chat").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithContentDescription("Close chat search").assertIsDisplayed().performClick()
 
         // Open overflow -> tap Queue & precondition rules
         composeTestRule.onNodeWithContentDescription("Chat options").performClick()

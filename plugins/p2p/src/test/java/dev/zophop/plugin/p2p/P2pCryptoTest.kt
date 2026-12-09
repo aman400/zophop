@@ -115,6 +115,26 @@ class P2pCryptoTest {
         assertFalse(
             P2pNetworkUtils.isAllowedInboundSocket(null, publicIp, P2pConstants.MODE_VPN_AND_LAN).first,
         )
-        assertNotNull(P2pCrypto.derivePinPairingSecret("123456", "peer-a", "sha256/abc"))
+        val secretA = P2pCrypto.derivePinPairingSecret("123456", "peer-a", "sha256/abc")
+        val secretB = P2pCrypto.derivePinPairingSecret("123456", "peer-a", "sha256/abc")
+        val secretDiffPin = P2pCrypto.derivePinPairingSecret("654321", "peer-a", "sha256/abc")
+        assertNotNull(secretA)
+        assertEquals(secretA, secretB)
+        assertNotEquals(secretA, secretDiffPin)
+    }
+
+    @Test
+    fun testNonceReplayCacheIsolatesPerPeerFloodEviction() {
+        val cache = NonceReplayCache(ttlMs = 60_000L, maxEntries = 10)
+        val t0 = 10_000L
+        assertTrue(cache.recordIfFresh("peer-honest", "nonce-important", t0))
+        // Flood from another peer exceeds per-peer cap (5) without evicting peer-honest
+        for (i in 1..15) {
+            assertTrue(cache.recordIfFresh("peer-flooder", "flood-$i", t0 + i))
+        }
+        assertFalse(
+            "Honest peer nonce must not be evicted by flooder peer",
+            cache.recordIfFresh("peer-honest", "nonce-important", t0 + 100L),
+        )
     }
 }

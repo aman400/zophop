@@ -6,10 +6,18 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,12 +42,15 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PhoneInTalk
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,6 +68,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,11 +77,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.zophop.feature.calls.domain.CallAudioDevice
 import dev.zophop.feature.calls.domain.CallAudioRoute
@@ -76,6 +94,16 @@ import dev.zophop.feature.calls.domain.CallPhase
 import dev.zophop.feature.calls.domain.CallSessionState
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.roundToInt
+
+private val WhatsAppVideoDarkBg = Color(0xFF0B141A)
+private val WhatsAppVideoDarkAccent = Color(0xFF14262E)
+private val WhatsAppControlPillBg = Color(0xCC1A242B)
+private val WhatsAppAcceptGreen = Color(0xFF00A884)
+private val WhatsAppEndRed = Color(0xFFE53935)
+private val WhatsAppActiveToggleBg = Color(0xFFFFFFFF)
+private val WhatsAppInactiveToggleBg = Color(0x33FFFFFF)
+private const val HUD_AUTO_HIDE_DELAY_MS = 4_500L
 
 @Suppress("LongParameterList")
 @Composable
@@ -92,6 +120,66 @@ fun CallScreen(
     hasBluetoothPermission: Boolean = true,
     onRequestBluetoothPermission: () -> Unit = {},
     onSelectAudioDevice: (CallAudioDevice) -> Unit = { onSelectAudioRoute(it.route) },
+    hasCameraPermission: Boolean = true,
+    onRequestCameraPermission: () -> Unit = {},
+    onToggleVideo: () -> Unit = {},
+    onSwitchCamera: () -> Unit = {},
+    isInPictureInPictureMode: Boolean = false,
+    localVideoContent: (@Composable (Modifier, Boolean) -> Unit)? = null,
+    remoteVideoContent: (@Composable (Modifier, Boolean, () -> Unit) -> Unit)? = null,
+) {
+    if (state.isVideoCall) {
+        VideoCallScreen(
+            state = state,
+            hasMicPermission = hasMicPermission,
+            hasCameraPermission = hasCameraPermission,
+            hasBluetoothPermission = hasBluetoothPermission,
+            isInPictureInPictureMode = isInPictureInPictureMode,
+            onRequestMicPermission = onRequestMicPermission,
+            onRequestCameraPermission = onRequestCameraPermission,
+            onRequestBluetoothPermission = onRequestBluetoothPermission,
+            onAccept = onAccept,
+            onDecline = onDecline,
+            onEndCall = onEndCall,
+            onToggleMute = onToggleMute,
+            onToggleVideo = onToggleVideo,
+            onSwitchCamera = onSwitchCamera,
+            onSelectAudioDevice = onSelectAudioDevice,
+            onMinimize = onMinimize,
+            localVideoContent = localVideoContent,
+            remoteVideoContent = remoteVideoContent,
+        )
+    } else {
+        VoiceCallScreen(
+            state = state,
+            hasMicPermission = hasMicPermission,
+            hasBluetoothPermission = hasBluetoothPermission,
+            onRequestMicPermission = onRequestMicPermission,
+            onRequestBluetoothPermission = onRequestBluetoothPermission,
+            onAccept = onAccept,
+            onDecline = onDecline,
+            onEndCall = onEndCall,
+            onToggleMute = onToggleMute,
+            onSelectAudioDevice = onSelectAudioDevice,
+            onMinimize = onMinimize,
+        )
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun VoiceCallScreen(
+    state: CallSessionState,
+    hasMicPermission: Boolean,
+    hasBluetoothPermission: Boolean,
+    onRequestMicPermission: () -> Unit,
+    onRequestBluetoothPermission: () -> Unit,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+    onEndCall: () -> Unit,
+    onToggleMute: () -> Unit,
+    onSelectAudioDevice: (CallAudioDevice) -> Unit,
+    onMinimize: () -> Unit,
 ) {
     val durationSeconds = rememberLiveCallDurationSeconds(state)
     val isRinging = state.phase == CallPhase.INCOMING_RINGING || state.phase == CallPhase.OUTGOING_RINGING
@@ -122,6 +210,7 @@ fun CallScreen(
             CallTopHeader(
                 state = state,
                 onMinimize = onMinimize,
+                darkOverlayStyle = false,
             )
 
             Spacer(modifier = Modifier.weight(1f))
@@ -157,45 +246,23 @@ fun CallScreen(
             )
 
             AnimatedVisibility(visible = !hasMicPermission && state.isCallInProgress) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
+                PermissionWarningCard(
+                    message = "Microphone access required for voice call",
+                    onGrant = onRequestMicPermission,
                     modifier = Modifier.padding(top = 20.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            text = "Microphone access required for voice call",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Button(
-                            onClick = onRequestMicPermission,
-                            colors =
-                                ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError,
-                                ),
-                        ) {
-                            Text("Grant")
-                        }
-                    }
-                }
+                )
             }
 
             Spacer(modifier = Modifier.weight(1.2f))
 
             if (state.phase == CallPhase.INCOMING_RINGING) {
                 IncomingCallControls(
+                    isVideoCall = false,
                     onDecline = onDecline,
                     onAccept = onAccept,
                 )
             } else {
-                ActiveCallControls(
+                ActiveVoiceCallControls(
                     state = state,
                     hasBluetoothPermission = hasBluetoothPermission,
                     onRequestBluetoothPermission = onRequestBluetoothPermission,
@@ -210,10 +277,772 @@ fun CallScreen(
     }
 }
 
+@Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
+@Composable
+private fun VideoCallScreen(
+    state: CallSessionState,
+    hasMicPermission: Boolean,
+    hasCameraPermission: Boolean,
+    hasBluetoothPermission: Boolean,
+    isInPictureInPictureMode: Boolean,
+    onRequestMicPermission: () -> Unit,
+    onRequestCameraPermission: () -> Unit,
+    onRequestBluetoothPermission: () -> Unit,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+    onEndCall: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleVideo: () -> Unit,
+    onSwitchCamera: () -> Unit,
+    onSelectAudioDevice: (CallAudioDevice) -> Unit,
+    onMinimize: () -> Unit,
+    localVideoContent: (@Composable (Modifier, Boolean) -> Unit)?,
+    remoteVideoContent: (@Composable (Modifier, Boolean, () -> Unit) -> Unit)?,
+) {
+    val durationSeconds = rememberLiveCallDurationSeconds(state)
+    val peerDisplayName = state.peerName.ifBlank { "ZopHop Peer" }
+    val isIncomingRinging = state.phase == CallPhase.INCOMING_RINGING
+    val isPreRemoteVideoPhase =
+        state.phase == CallPhase.OUTGOING_RINGING || state.phase == CallPhase.CONNECTING
+    val isActiveOrReconnecting =
+        state.phase == CallPhase.ACTIVE || state.phase == CallPhase.RECONNECTING
+
+    var hasRemoteFirstFrame by remember(state.callId) { mutableStateOf(false) }
+    var isSwapped by remember(state.callId) { mutableStateOf(false) }
+    var controlsVisible by remember(state.callId) { mutableStateOf(true) }
+    var showAudioSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.isRemoteVideoEnabled) {
+        if (!state.isRemoteVideoEnabled) {
+            hasRemoteFirstFrame = false
+        }
+    }
+
+    LaunchedEffect(controlsVisible, state.phase, hasRemoteFirstFrame, isInPictureInPictureMode) {
+        val shouldAutoHide =
+            controlsVisible &&
+                state.phase == CallPhase.ACTIVE &&
+                hasRemoteFirstFrame &&
+                !isInPictureInPictureMode
+        if (shouldAutoHide) {
+            delay(HUD_AUTO_HIDE_DELAY_MS)
+            controlsVisible = false
+        }
+    }
+
+    val effectiveControlsVisible =
+        !isInPictureInPictureMode &&
+            (controlsVisible || !hasRemoteFirstFrame || state.phase != CallPhase.ACTIVE)
+
+    val backgroundInteraction = remember { MutableInteractionSource() }
+
+    BoxWithConstraints(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(WhatsAppVideoDarkBg),
+    ) {
+        val density = LocalDensity.current
+        val pipWidthDp = 108.dp
+        val pipHeightDp = 164.dp
+        val edgeMarginPx = with(density) { 16.dp.toPx() }
+        val bottomReservedPx = with(density) { if (effectiveControlsVisible) 138.dp.toPx() else 28.dp.toPx() }
+        val maxWidthPx = with(density) { (maxWidth - pipWidthDp).toPx().coerceAtLeast(0f) }
+        val maxHeightPx = with(density) { (maxHeight - pipHeightDp).toPx().coerceAtLeast(0f) }
+
+        var pipOffsetX by remember(state.callId) {
+            mutableFloatStateOf((maxWidthPx - edgeMarginPx).coerceAtLeast(0f))
+        }
+        var pipOffsetY by remember(state.callId) {
+            mutableFloatStateOf((maxHeightPx - bottomReservedPx).coerceAtLeast(0f))
+        }
+
+        LaunchedEffect(maxWidthPx, maxHeightPx, effectiveControlsVisible) {
+            pipOffsetX = pipOffsetX.coerceIn(edgeMarginPx, (maxWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx))
+            val safeMaxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(edgeMarginPx)
+            pipOffsetY = pipOffsetY.coerceIn(edgeMarginPx, safeMaxY)
+        }
+
+        VideoPrimaryLayer(
+            state = state,
+            peerDisplayName = peerDisplayName,
+            hasCameraPermission = hasCameraPermission,
+            isIncomingRinging = isIncomingRinging,
+            isPreRemoteVideoPhase = isPreRemoteVideoPhase,
+            hasRemoteFirstFrame = hasRemoteFirstFrame,
+            isSwapped = isSwapped,
+            onRemoteFirstFrame = { hasRemoteFirstFrame = true },
+            localVideoContent = localVideoContent,
+            remoteVideoContent = remoteVideoContent,
+        )
+
+        if (isActiveOrReconnecting && hasRemoteFirstFrame && !isInPictureInPictureMode) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = backgroundInteraction,
+                            indication = null,
+                        ) {
+                            controlsVisible = !controlsVisible
+                        },
+            )
+        }
+
+        val showHudScrim = effectiveControlsVisible && !isIncomingRinging
+        if (showHudScrim) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors =
+                                    listOf(
+                                        Color.Black.copy(alpha = 0.60f),
+                                        Color.Transparent,
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.72f),
+                                    ),
+                            ),
+                        ),
+            )
+        }
+
+        val showFloatingPip =
+            !isInPictureInPictureMode &&
+                isActiveOrReconnecting &&
+                (hasRemoteFirstFrame || isSwapped || !state.isRemoteVideoEnabled)
+
+        if (showFloatingPip) {
+            Box(
+                modifier =
+                    Modifier
+                        .offset { IntOffset(pipOffsetX.roundToInt(), pipOffsetY.roundToInt()) }
+                        .size(width = pipWidthDp, height = pipHeightDp)
+                        .shadow(10.dp, RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(WhatsAppVideoDarkAccent)
+                        .clickable { isSwapped = !isSwapped }
+                        .pointerInput(maxWidthPx, maxHeightPx, bottomReservedPx) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                val maxX = (maxWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+                                val maxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(edgeMarginPx)
+                                pipOffsetX = (pipOffsetX + dragAmount.x).coerceIn(edgeMarginPx, maxX)
+                                pipOffsetY = (pipOffsetY + dragAmount.y).coerceIn(edgeMarginPx, maxY)
+                            }
+                        }.testTag("call_pip_preview"),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.Transparent,
+                    border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.30f)),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    VideoPipContent(
+                        state = state,
+                        peerDisplayName = peerDisplayName,
+                        hasCameraPermission = hasCameraPermission,
+                        isSwapped = isSwapped,
+                        onRemoteFirstFrame = { hasRemoteFirstFrame = true },
+                        localVideoContent = localVideoContent,
+                        remoteVideoContent = remoteVideoContent,
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = effectiveControlsVisible,
+            enter = fadeIn() + slideInVertically { -it / 2 },
+            exit = fadeOut() + slideOutVertically { -it / 2 },
+            modifier =
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+        ) {
+            VideoTopHudOverlay(
+                state = state,
+                peerDisplayName = peerDisplayName,
+                durationSeconds = durationSeconds,
+                hasMicPermission = hasMicPermission,
+                hasCameraPermission = hasCameraPermission,
+                showHeaderIdentity = !isIncomingRinging && (isPreRemoteVideoPhase || hasRemoteFirstFrame || isSwapped),
+                isIncomingRinging = isIncomingRinging,
+                onRequestMicPermission = onRequestMicPermission,
+                onRequestCameraPermission = onRequestCameraPermission,
+                onMinimize = onMinimize,
+            )
+        }
+
+        if (isIncomingRinging && !isInPictureInPictureMode) {
+            VideoIncomingCenterStage(
+                peerDisplayName = peerDisplayName,
+                statusLine = formatCallStatusLine(state, durationSeconds),
+                modifier =
+                    Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 24.dp),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = effectiveControlsVisible,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier =
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 22.dp),
+        ) {
+            if (isIncomingRinging) {
+                IncomingCallControls(
+                    isVideoCall = true,
+                    onDecline = onDecline,
+                    onAccept = onAccept,
+                    lightLabelColor = Color.White.copy(alpha = 0.85f),
+                )
+            } else {
+                WhatsAppVideoControlsBar(
+                    state = state,
+                    hasCameraPermission = hasCameraPermission,
+                    hasBluetoothPermission = hasBluetoothPermission,
+                    onSwitchCamera = onSwitchCamera,
+                    onToggleVideo = {
+                        if (!hasCameraPermission) {
+                            onRequestCameraPermission()
+                        } else {
+                            onToggleVideo()
+                        }
+                    },
+                    onAudioButtonClick = {
+                        val devices = state.availableAudioDevices.ifEmpty { CallAudioDevice.defaultDevices() }
+                        val showSheet = devices.size > 2 || !hasBluetoothPermission
+                        if (showSheet) {
+                            showAudioSheet = true
+                        } else {
+                            val nextRoute =
+                                if (state.audioRoute == CallAudioRoute.SPEAKER) {
+                                    CallAudioRoute.EARPIECE
+                                } else {
+                                    CallAudioRoute.SPEAKER
+                                }
+                            val nextDevice =
+                                devices.firstOrNull { it.route == nextRoute }
+                                    ?: CallAudioDevice(nextRoute.name, nextRoute, nextRoute.label)
+                            onSelectAudioDevice(nextDevice)
+                        }
+                    },
+                    onToggleMute = onToggleMute,
+                    onEndCall = onEndCall,
+                )
+            }
+        }
+    }
+
+    if (showAudioSheet) {
+        val devices = state.availableAudioDevices.ifEmpty { CallAudioDevice.defaultDevices() }
+        AudioOutputSelectionSheet(
+            devices = devices,
+            state = state,
+            hasBluetoothPermission = hasBluetoothPermission,
+            onSelectDevice = { device ->
+                showAudioSheet = false
+                onSelectAudioDevice(device)
+            },
+            onRequestBluetoothPermission = {
+                showAudioSheet = false
+                onRequestBluetoothPermission()
+            },
+            onDismiss = { showAudioSheet = false },
+        )
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun VideoTopHudOverlay(
+    state: CallSessionState,
+    peerDisplayName: String,
+    durationSeconds: Long,
+    hasMicPermission: Boolean,
+    hasCameraPermission: Boolean,
+    showHeaderIdentity: Boolean,
+    isIncomingRinging: Boolean,
+    onRequestMicPermission: () -> Unit,
+    onRequestCameraPermission: () -> Unit,
+    onMinimize: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        CallTopHeader(
+            state = state,
+            onMinimize = onMinimize,
+            darkOverlayStyle = true,
+        )
+
+        if (showHeaderIdentity) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = peerDisplayName,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = formatCallStatusLine(state, durationSeconds),
+                style = MaterialTheme.typography.bodyMedium,
+                color =
+                    if (state.phase == CallPhase.RECONNECTING) {
+                        Color(0xFFFF8A80)
+                    } else {
+                        Color.White.copy(alpha = 0.85f)
+                    },
+                modifier = Modifier.testTag("call_status_label"),
+            )
+        }
+
+        if (!hasMicPermission && state.isCallInProgress) {
+            PermissionWarningCard(
+                message = "Microphone access required for call",
+                onGrant = onRequestMicPermission,
+                modifier = Modifier.padding(top = 14.dp),
+            )
+        } else if (!hasCameraPermission && state.isCallInProgress && !isIncomingRinging) {
+            PermissionWarningCard(
+                message = "Camera permission needed to share video",
+                onGrant = onRequestCameraPermission,
+                modifier =
+                    Modifier
+                        .padding(top = 14.dp)
+                        .testTag("call_camera_permission_banner"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoIncomingCenterStage(
+    peerDisplayName: String,
+    statusLine: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        CallAvatarWithPulse(
+            peerName = peerDisplayName,
+            isPulsing = true,
+        )
+        Spacer(modifier = Modifier.height(22.dp))
+        Text(
+            text = peerDisplayName,
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Videocam,
+                contentDescription = null,
+                tint = WhatsAppAcceptGreen,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = statusLine,
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.testTag("call_status_label"),
+            )
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun VideoPrimaryLayer(
+    state: CallSessionState,
+    peerDisplayName: String,
+    hasCameraPermission: Boolean,
+    isIncomingRinging: Boolean,
+    isPreRemoteVideoPhase: Boolean,
+    hasRemoteFirstFrame: Boolean,
+    isSwapped: Boolean,
+    onRemoteFirstFrame: () -> Unit,
+    localVideoContent: (@Composable (Modifier, Boolean) -> Unit)?,
+    remoteVideoContent: (@Composable (Modifier, Boolean, () -> Unit) -> Unit)?,
+) {
+    val canShowLocal = state.isLocalVideoEnabled && hasCameraPermission && localVideoContent != null
+    val canShowRemote = state.isRemoteVideoEnabled && remoteVideoContent != null
+
+    when {
+        isIncomingRinging -> {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(WhatsAppVideoDarkAccent, WhatsAppVideoDarkBg),
+                            ),
+                        ),
+            )
+        }
+        isPreRemoteVideoPhase -> {
+            if (canShowLocal) {
+                localVideoContent(
+                    Modifier
+                        .fillMaxSize()
+                        .testTag("call_local_video_primary"),
+                    false,
+                )
+            } else {
+                VideoFallbackAvatarStage(
+                    name = peerDisplayName,
+                    subtitle = if (state.isLocalVideoEnabled) "" else "Camera off",
+                    isPulsing = state.phase == CallPhase.OUTGOING_RINGING,
+                )
+            }
+        }
+        isSwapped -> {
+            if (canShowLocal) {
+                localVideoContent(
+                    Modifier
+                        .fillMaxSize()
+                        .testTag("call_local_video_primary"),
+                    false,
+                )
+            } else {
+                VideoFallbackAvatarStage(
+                    name = "You",
+                    subtitle = "Your camera is off",
+                    isPulsing = false,
+                )
+            }
+        }
+        else -> {
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (canShowRemote) {
+                    remoteVideoContent(
+                        Modifier
+                            .fillMaxSize()
+                            .testTag("call_remote_video_primary"),
+                        false,
+                        onRemoteFirstFrame,
+                    )
+                }
+                val showRemotePlaceholder = !state.isRemoteVideoEnabled || !hasRemoteFirstFrame || remoteVideoContent == null
+                if (showRemotePlaceholder) {
+                    val subtitle =
+                        if (!state.isRemoteVideoEnabled) {
+                            "$peerDisplayName turned off camera"
+                        } else {
+                            "Connecting video..."
+                        }
+                    VideoFallbackAvatarStage(
+                        name = peerDisplayName,
+                        subtitle = subtitle,
+                        isPulsing = state.isRemoteVideoEnabled,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun VideoPipContent(
+    state: CallSessionState,
+    peerDisplayName: String,
+    hasCameraPermission: Boolean,
+    isSwapped: Boolean,
+    onRemoteFirstFrame: () -> Unit,
+    localVideoContent: (@Composable (Modifier, Boolean) -> Unit)?,
+    remoteVideoContent: (@Composable (Modifier, Boolean, () -> Unit) -> Unit)?,
+) {
+    if (isSwapped) {
+        if (state.isRemoteVideoEnabled && remoteVideoContent != null) {
+            remoteVideoContent(Modifier.fillMaxSize(), true, onRemoteFirstFrame)
+        } else {
+            PipCameraOffBadge(
+                initials = computePeerInitials(peerDisplayName),
+                label = "Camera off",
+            )
+        }
+    } else if (state.isLocalVideoEnabled && hasCameraPermission && localVideoContent != null) {
+        localVideoContent(Modifier.fillMaxSize(), true)
+    } else {
+        PipCameraOffBadge(
+            initials = null,
+            label = "Camera off",
+        )
+    }
+}
+
+@Composable
+private fun PipCameraOffBadge(
+    initials: String?,
+    label: String,
+) {
+    Box(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(WhatsAppVideoDarkAccent),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (initials != null) {
+                Text(
+                    text = initials,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.VideocamOff,
+                    contentDescription = label,
+                    tint = Color.White.copy(alpha = 0.8f),
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.72f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoFallbackAvatarStage(
+    name: String,
+    subtitle: String,
+    isPulsing: Boolean,
+) {
+    Box(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(WhatsAppVideoDarkAccent, WhatsAppVideoDarkBg),
+                    ),
+                ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            CallAvatarWithPulse(peerName = name, isPulsing = isPulsing)
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.78f),
+                )
+            }
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun WhatsAppVideoControlsBar(
+    state: CallSessionState,
+    hasCameraPermission: Boolean,
+    hasBluetoothPermission: Boolean,
+    onSwitchCamera: () -> Unit,
+    onToggleVideo: () -> Unit,
+    onAudioButtonClick: () -> Unit,
+    onToggleMute: () -> Unit,
+    onEndCall: () -> Unit,
+) {
+    val isCameraOn = state.isLocalVideoEnabled && hasCameraPermission
+    val isSpeakerOrExternal =
+        state.audioRoute == CallAudioRoute.SPEAKER ||
+            state.audioRoute == CallAudioRoute.BLUETOOTH ||
+            state.audioRoute == CallAudioRoute.WIRED_HEADSET
+    val showAudioSheetChevron = state.availableAudioDevices.size > 2 || !hasBluetoothPermission
+
+    Surface(
+        shape = RoundedCornerShape(32.dp),
+        color = WhatsAppControlPillBg,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilledTonalIconButton(
+                onClick = onSwitchCamera,
+                enabled = isCameraOn,
+                modifier =
+                    Modifier
+                        .size(48.dp)
+                        .testTag("call_switch_camera_button"),
+                colors =
+                    IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = WhatsAppInactiveToggleBg,
+                        contentColor = Color.White,
+                        disabledContainerColor = Color.White.copy(alpha = 0.08f),
+                        disabledContentColor = Color.White.copy(alpha = 0.35f),
+                    ),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Cameraswitch,
+                    contentDescription = "Flip camera",
+                )
+            }
+
+            FilledTonalIconButton(
+                onClick = onToggleVideo,
+                modifier =
+                    Modifier
+                        .size(48.dp)
+                        .testTag("call_toggle_video_button"),
+                colors =
+                    IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = if (isCameraOn) WhatsAppInactiveToggleBg else WhatsAppActiveToggleBg,
+                        contentColor = if (isCameraOn) Color.White else Color.Black,
+                    ),
+            ) {
+                Icon(
+                    imageVector = if (isCameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                    contentDescription = if (isCameraOn) "Turn off camera" else "Turn on camera",
+                )
+            }
+
+            FilledTonalIconButton(
+                onClick = onAudioButtonClick,
+                modifier =
+                    Modifier
+                        .size(48.dp)
+                        .testTag("call_route_button"),
+                colors =
+                    IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = if (isSpeakerOrExternal) WhatsAppActiveToggleBg else WhatsAppInactiveToggleBg,
+                        contentColor = if (isSpeakerOrExternal) Color.Black else Color.White,
+                    ),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = iconForAudioRoute(state.audioRoute),
+                        contentDescription =
+                            if (showAudioSheetChevron) "Choose audio output" else "Audio output route",
+                    )
+                }
+            }
+
+            FilledTonalIconButton(
+                onClick = onToggleMute,
+                modifier =
+                    Modifier
+                        .size(48.dp)
+                        .testTag("call_mute_button"),
+                colors =
+                    IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = if (state.isMuted) WhatsAppActiveToggleBg else WhatsAppInactiveToggleBg,
+                        contentColor = if (state.isMuted) Color.Black else Color.White,
+                    ),
+            ) {
+                Icon(
+                    imageVector = if (state.isMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                    contentDescription = if (state.isMuted) "Unmute" else "Mute",
+                )
+            }
+
+            FilledIconButton(
+                onClick = onEndCall,
+                modifier =
+                    Modifier
+                        .size(52.dp)
+                        .testTag("call_end_button"),
+                colors =
+                    IconButtonDefaults.filledIconButtonColors(
+                        containerColor = WhatsAppEndRed,
+                        contentColor = Color.White,
+                    ),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CallEnd,
+                    contentDescription = "End call",
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionWarningCard(
+    message: String,
+    onGrant: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Button(
+                onClick = onGrant,
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+            ) {
+                Text("Grant")
+            }
+        }
+    }
+}
+
 @Composable
 private fun CallTopHeader(
     state: CallSessionState,
     onMinimize: () -> Unit,
+    darkOverlayStyle: Boolean,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -224,12 +1053,18 @@ private fun CallTopHeader(
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "Minimize call",
+                tint = if (darkOverlayStyle) Color.White else MaterialTheme.colorScheme.onSurface,
             )
         }
 
         Surface(
             shape = RoundedCornerShape(50),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            color =
+                if (darkOverlayStyle) {
+                    Color.Black.copy(alpha = 0.45f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -240,7 +1075,7 @@ private fun CallTopHeader(
                     imageVector = Icons.Default.Lock,
                     contentDescription = null,
                     modifier = Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = if (darkOverlayStyle) WhatsAppAcceptGreen else MaterialTheme.colorScheme.primary,
                 )
                 val label =
                     buildString {
@@ -253,7 +1088,7 @@ private fun CallTopHeader(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (darkOverlayStyle) Color.White else MaterialTheme.colorScheme.onSurface,
                 )
             }
         }
@@ -315,8 +1150,10 @@ private fun CallAvatarWithPulse(
 
 @Composable
 private fun IncomingCallControls(
+    isVideoCall: Boolean,
     onDecline: () -> Unit,
     onAccept: () -> Unit,
+    lightLabelColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -346,7 +1183,7 @@ private fun IncomingCallControls(
             Text(
                 text = "Decline",
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = lightLabelColor,
             )
         }
 
@@ -359,13 +1196,13 @@ private fun IncomingCallControls(
                         .testTag("call_accept_button"),
                 colors =
                     IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        containerColor = if (isVideoCall) WhatsAppAcceptGreen else MaterialTheme.colorScheme.primary,
+                        contentColor = Color.White,
                     ),
             ) {
                 Icon(
-                    imageVector = Icons.Default.Call,
-                    contentDescription = "Answer call",
+                    imageVector = if (isVideoCall) Icons.Default.Videocam else Icons.Default.Call,
+                    contentDescription = if (isVideoCall) "Answer video call" else "Answer call",
                     modifier = Modifier.size(32.dp),
                 )
             }
@@ -373,7 +1210,7 @@ private fun IncomingCallControls(
             Text(
                 text = "Answer",
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = lightLabelColor,
             )
         }
     }
@@ -382,7 +1219,7 @@ private fun IncomingCallControls(
 @Suppress("LongMethod")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ActiveCallControls(
+private fun ActiveVoiceCallControls(
     state: CallSessionState,
     hasBluetoothPermission: Boolean,
     onRequestBluetoothPermission: () -> Unit,
@@ -733,7 +1570,7 @@ fun ActiveCallBanner(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = Icons.Default.PhoneInTalk,
+                imageVector = if (state.isVideoCall) Icons.Default.Videocam else Icons.Default.PhoneInTalk,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp),
@@ -741,7 +1578,7 @@ fun ActiveCallBanner(
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = state.peerName.ifBlank { "Voice call" },
+                    text = state.peerName.ifBlank { if (state.isVideoCall) "Video call" else "Voice call" },
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -796,7 +1633,8 @@ private fun formatCallStatusLine(
     durationSeconds: Long,
 ): String =
     when (state.phase) {
-        CallPhase.INCOMING_RINGING -> "Incoming voice call"
+        CallPhase.INCOMING_RINGING ->
+            if (state.isVideoCall) "Incoming video call" else "Incoming voice call"
         CallPhase.OUTGOING_RINGING -> state.statusDetail.ifBlank { "Ringing..." }
         CallPhase.CONNECTING -> "Connecting..."
         CallPhase.RECONNECTING -> "Reconnecting... (${formatTimer(durationSeconds)})"

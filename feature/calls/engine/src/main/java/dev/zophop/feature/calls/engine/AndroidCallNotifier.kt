@@ -41,6 +41,7 @@ class AndroidCallNotifier
                 peerName = state.peerName,
                 statusText = CallNotificationHelper.statusLabelForState(state),
                 isMuted = state.isMuted,
+                isVideo = state.isVideoCall,
             )
         }
 

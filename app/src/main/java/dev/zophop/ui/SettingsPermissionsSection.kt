@@ -63,6 +63,8 @@ fun SettingsPermissionsSection(
     modifier: Modifier = Modifier,
     hasMicrophonePermission: Boolean = true,
     onRequestMicrophonePermission: () -> Unit = {},
+    hasFullScreenIntentPermission: Boolean = true,
+    onRequestFullScreenIntentPermission: () -> Unit = {},
 ) {
     val context = LocalContext.current
 
@@ -160,6 +162,16 @@ fun SettingsPermissionsSection(
                     subtitle = "Required by workflow alerts, chat messages, and incoming P2P calls",
                     isGranted = hasNotificationPermission,
                     onGrantClick = onRequestNotificationPermission,
+                )
+            }
+
+            // Full-Screen Call Alerts Row (Android 14+ / API 34+)
+            if (Build.VERSION.SDK_INT >= 34) {
+                PermissionStatusRow(
+                    title = "Full-Screen Call Alerts",
+                    subtitle = "Allows incoming voice and video calls to wake the lock screen cleanly",
+                    isGranted = hasFullScreenIntentPermission,
+                    onGrantClick = onRequestFullScreenIntentPermission,
                 )
             }
 

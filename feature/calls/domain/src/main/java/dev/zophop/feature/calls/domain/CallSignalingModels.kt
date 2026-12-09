@@ -14,6 +14,7 @@ enum class P2pCallSignalType {
     HANGUP,
     REJECT,
     BUSY,
+    VIDEO_STATE,
 }
 
 @Serializable
@@ -34,6 +35,7 @@ data class P2pCallSignalPacket(
     val iceSdpMLineIndex: Int = 0,
     val reason: String = "",
     val sentAt: Long = 0L,
+    val videoEnabled: Boolean = true,
 )
 
 object CallSignalCodec {
@@ -120,7 +122,13 @@ data class CallSessionState(
     val connectedAtMillis: Long = 0L,
     val endReason: CallEndReason? = null,
     val statusDetail: String = "",
+    val isLocalVideoEnabled: Boolean = true,
+    val isRemoteVideoEnabled: Boolean = true,
+    val isFrontCamera: Boolean = true,
 ) {
+    val isVideoCall: Boolean
+        get() = mediaType == P2pCallMediaType.VIDEO
+
     val isCallInProgress: Boolean
         get() =
             phase == CallPhase.OUTGOING_RINGING ||

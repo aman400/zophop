@@ -32,11 +32,14 @@ interface CallTransportBridge {
 
     fun isRecordAudioPermissionGranted(): Boolean
 
+    fun isCameraPermissionGranted(): Boolean = false
+
     fun getIceConfig(): CallIceConfig = CallIceConfig()
 
     suspend fun sendWakePingIfConfigured(
         peerId: String,
         callId: String,
+        mediaType: P2pCallMediaType = P2pCallMediaType.AUDIO,
     ): Boolean = false
 
     suspend fun onNetworkChangedRefresh() {}

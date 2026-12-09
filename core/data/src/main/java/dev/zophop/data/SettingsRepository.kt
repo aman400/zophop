@@ -119,12 +119,12 @@ class EncryptedSettingsRepository(
             p2pChatRetryIntervalSeconds = prefs.getInt(KEY_P2P_CHAT_RETRY_INTERVAL_SECONDS, 15).coerceIn(5, 3600),
             p2pChatQueueTimeoutMinutes = prefs.getInt(KEY_P2P_CHAT_QUEUE_TIMEOUT_MINUTES, 60).coerceIn(1, 10080),
             p2pCallIceEnabled = prefs.getBoolean(KEY_P2P_CALL_ICE_ENABLED, false),
-            p2pCallStunUrls = getNonBlankString(KEY_P2P_CALL_STUN_URLS, AppSettings.DEFAULT_P2P_CALL_STUN_URLS),
+            p2pCallStunUrls = decryptPreferenceString(KEY_P2P_CALL_STUN_URLS, AppSettings.DEFAULT_P2P_CALL_STUN_URLS),
             p2pCallTurnUrl = decryptPreferenceString(KEY_P2P_CALL_TURN_URL, ""),
             p2pCallTurnUsername = decryptPreferenceString(KEY_P2P_CALL_TURN_USERNAME, ""),
             p2pCallTurnPassword = decryptPreferenceString(KEY_P2P_CALL_TURN_PASSWORD, ""),
             p2pCallForceRelay = prefs.getBoolean(KEY_P2P_CALL_FORCE_RELAY, false),
-            p2pCallWakeNodeId = prefs.getString(KEY_P2P_CALL_WAKE_NODE_ID, "").orEmpty(),
+            p2pCallWakeNodeId = decryptPreferenceString(KEY_P2P_CALL_WAKE_NODE_ID, ""),
             p2pRelayEnabled = prefs.getBoolean(KEY_P2P_RELAY_ENABLED, false),
             p2pRelayUrl = decryptPreferenceString(KEY_P2P_RELAY_URL, ""),
             p2pRelayToken = decryptPreferenceString(KEY_P2P_RELAY_TOKEN, ""),
@@ -224,12 +224,12 @@ class EncryptedSettingsRepository(
             putInt(KEY_P2P_CHAT_RETRY_INTERVAL_SECONDS, settings.p2pChatRetryIntervalSeconds.coerceIn(5, 3600))
             putInt(KEY_P2P_CHAT_QUEUE_TIMEOUT_MINUTES, settings.p2pChatQueueTimeoutMinutes.coerceIn(1, 10080))
             putBoolean(KEY_P2P_CALL_ICE_ENABLED, settings.p2pCallIceEnabled)
-            putString(KEY_P2P_CALL_STUN_URLS, settings.p2pCallStunUrls.trim())
+            putString(KEY_P2P_CALL_STUN_URLS, encryptPreferenceValue(settings.p2pCallStunUrls.trim()))
             putString(KEY_P2P_CALL_TURN_URL, encryptPreferenceValue(settings.p2pCallTurnUrl.trim()))
             putString(KEY_P2P_CALL_TURN_USERNAME, encryptPreferenceValue(settings.p2pCallTurnUsername.trim()))
             putString(KEY_P2P_CALL_TURN_PASSWORD, encryptPreferenceValue(settings.p2pCallTurnPassword))
             putBoolean(KEY_P2P_CALL_FORCE_RELAY, settings.p2pCallForceRelay)
-            putString(KEY_P2P_CALL_WAKE_NODE_ID, settings.p2pCallWakeNodeId.trim())
+            putString(KEY_P2P_CALL_WAKE_NODE_ID, encryptPreferenceValue(settings.p2pCallWakeNodeId.trim()))
             putBoolean(KEY_P2P_RELAY_ENABLED, settings.p2pRelayEnabled)
             putString(KEY_P2P_RELAY_URL, encryptPreferenceValue(settings.p2pRelayUrl.trim()))
             putString(KEY_P2P_RELAY_TOKEN, encryptPreferenceValue(settings.p2pRelayToken.trim()))

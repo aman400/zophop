@@ -1,8 +1,13 @@
 package dev.zophop.feature.calls.ui
 
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -10,9 +15,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.edit
+import androidx.lifecycle.Lifecycle
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.core.ui.AppThemeMode
 import dev.zophop.core.ui.AppThemePalette
@@ -22,7 +30,9 @@ import dev.zophop.core.ui.components.UI_PREFS_NAME
 import dev.zophop.data.SettingsRepository
 import dev.zophop.feature.calls.domain.CallCoordinator
 import dev.zophop.feature.calls.domain.CallPhase
+import dev.zophop.feature.calls.domain.CallSessionState
 import dev.zophop.feature.calls.engine.CallNotificationHelper
+import dev.zophop.feature.calls.engine.CallVideoSurfaceView
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -34,6 +44,7 @@ class CallActivity : ComponentActivity() {
     lateinit var settingsRepository: SettingsRepository
 
     private var pendingAnswerAction by mutableStateOf(false)
+    private var isInPictureInPictureModeState by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,13 +70,7 @@ class CallActivity : ComponentActivity() {
                 if (pendingAnswerAction) {
                     if (sessionState.phase == CallPhase.INCOMING_RINGING) {
                         pendingAnswerAction = false
-                        if (permissionController.hasMicrophonePermission) {
-                            callCoordinator.acceptIncomingCall()
-                        } else {
-                            permissionController.requestMicrophone {
-                                callCoordinator.acceptIncomingCall()
-                            }
-                        }
+                        acceptIncomingWithPermissions(sessionState, permissionController)
                     } else if (!sessionState.isCallInProgress) {
                         pendingAnswerAction = false
                     }
@@ -74,39 +79,7 @@ class CallActivity : ComponentActivity() {
 
             LaunchedEffect(Unit) {
                 if (pendingAnswerAction) return@LaunchedEffect
-                val callPrefs = getSharedPreferences(CALL_PREFS_NAME, MODE_PRIVATE)
-                val uiPrefs = getSharedPreferences(UI_PREFS_NAME, MODE_PRIVATE)
-                val hasPromptedBluetooth = callPrefs.getBoolean(KEY_PROMPTED_BLUETOOTH, false)
-
-                if (!permissionController.hasMicrophonePermission) {
-                    val shouldDeferAutoPrompt =
-                        shouldShowCallPermissionRationaleBeforeRequest(
-                            activity = this@CallActivity,
-                            uiPrefs = uiPrefs,
-                            kind = CallPermissionKind.MICROPHONE,
-                        )
-                    if (!shouldDeferAutoPrompt) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            callPrefs.edit { putBoolean(KEY_PROMPTED_BLUETOOTH, true) }
-                        }
-                        permissionController.requestMicrophoneAndOptionalBluetooth {
-                            callCoordinator.refreshAudioRoutes()
-                        }
-                    }
-                } else if (!permissionController.hasBluetoothPermission && !hasPromptedBluetooth) {
-                    callPrefs.edit { putBoolean(KEY_PROMPTED_BLUETOOTH, true) }
-                    val shouldDeferBt =
-                        shouldShowCallPermissionRationaleBeforeRequest(
-                            activity = this@CallActivity,
-                            uiPrefs = uiPrefs,
-                            kind = CallPermissionKind.BLUETOOTH,
-                        )
-                    if (!shouldDeferBt) {
-                        permissionController.requestBluetooth {
-                            callCoordinator.refreshAudioRoutes()
-                        }
-                    }
-                }
+                runInitialPermissionPrompts(sessionState, permissionController)
             }
 
             LaunchedEffect(sessionState.phase) {
@@ -129,15 +102,18 @@ class CallActivity : ComponentActivity() {
                         }
                     },
                     onAccept = {
-                        permissionController.requestMicrophone {
-                            callCoordinator.acceptIncomingCall()
-                        }
+                        acceptIncomingWithPermissions(sessionState, permissionController)
                     },
                     onDecline = { callCoordinator.rejectIncomingCall() },
                     onEndCall = { callCoordinator.endCall() },
                     onToggleMute = { callCoordinator.toggleMute() },
                     onSelectAudioRoute = { route -> callCoordinator.selectAudioRoute(route) },
-                    onMinimize = { finish() },
+                    onMinimize = {
+                        val enteredPip = canMinimizeToPip(sessionState) && tryEnterVideoPip()
+                        if (!enteredPip) {
+                            finish()
+                        }
+                    },
                     hasBluetoothPermission = permissionController.hasBluetoothPermission,
                     onRequestBluetoothPermission = {
                         permissionController.requestBluetooth {
@@ -145,6 +121,61 @@ class CallActivity : ComponentActivity() {
                         }
                     },
                     onSelectAudioDevice = { device -> callCoordinator.selectAudioDevice(device) },
+                    hasCameraPermission = permissionController.hasCameraPermission,
+                    onRequestCameraPermission = {
+                        permissionController.requestCamera {
+                            callCoordinator.setLocalVideoEnabled(true)
+                        }
+                    },
+                    onToggleVideo = { callCoordinator.toggleVideo() },
+                    onSwitchCamera = { callCoordinator.switchCamera() },
+                    isInPictureInPictureMode = isInPictureInPictureModeState,
+                    localVideoContent = { modifier, isOverlay ->
+                        key(isOverlay) {
+                            AndroidView(
+                                modifier = modifier,
+                                factory = { ctx ->
+                                    CallVideoSurfaceView(
+                                        context = ctx,
+                                        eglBaseContext = callCoordinator.getEglBaseContext(),
+                                        isOverlay = isOverlay,
+                                        mirror = sessionState.isFrontCamera,
+                                    ).also { view ->
+                                        callCoordinator.attachLocalVideoSink(view.sink)
+                                    }
+                                },
+                                update = { view ->
+                                    view.setMirror(sessionState.isFrontCamera)
+                                },
+                                onRelease = { view ->
+                                    callCoordinator.detachLocalVideoSink(view.sink)
+                                    view.release()
+                                },
+                            )
+                        }
+                    },
+                    remoteVideoContent = { modifier, isOverlay, onFirstFrame ->
+                        key(isOverlay) {
+                            AndroidView(
+                                modifier = modifier,
+                                factory = { ctx ->
+                                    CallVideoSurfaceView(
+                                        context = ctx,
+                                        eglBaseContext = callCoordinator.getEglBaseContext(),
+                                        isOverlay = isOverlay,
+                                        mirror = false,
+                                        onFirstFrameRendered = onFirstFrame,
+                                    ).also { view ->
+                                        callCoordinator.attachRemoteVideoSink(view.sink)
+                                    }
+                                },
+                                onRelease = { view ->
+                                    callCoordinator.detachRemoteVideoSink(view.sink)
+                                    view.release()
+                                },
+                            )
+                        }
+                    },
                 )
             }
         }
@@ -156,6 +187,155 @@ class CallActivity : ComponentActivity() {
         if (intent.action == CallNotificationHelper.ACTION_CALL_ANSWER) {
             pendingAnswerAction = true
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        callCoordinator.onCallUiForegrounded()
+        callCoordinator.setCameraCaptureSuspended(false)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !isInPictureInPictureModeState) {
+            callCoordinator.setCameraCaptureSuspended(true)
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPictureInPictureModeState = isInPictureInPictureMode
+        if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            callCoordinator.setCameraCaptureSuspended(true)
+        } else if (isInPictureInPictureMode) {
+            callCoordinator.setCameraCaptureSuspended(false)
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val current = callCoordinator.sessionState.value
+        if (!isInPictureInPictureModeState && canMinimizeToPip(current)) {
+            tryEnterVideoPip()
+        }
+    }
+
+    private fun canMinimizeToPip(state: CallSessionState): Boolean =
+        state.isVideoCall &&
+            state.isCallInProgress &&
+            state.phase != CallPhase.INCOMING_RINGING
+
+    private fun acceptIncomingWithPermissions(
+        sessionState: CallSessionState,
+        permissionController: CallPermissionController,
+    ) {
+        when {
+            permissionController.hasMicrophonePermission &&
+                (!sessionState.isVideoCall || permissionController.hasCameraPermission) -> {
+                callCoordinator.acceptIncomingCall()
+            }
+            !permissionController.hasMicrophonePermission && sessionState.isVideoCall -> {
+                permissionController.requestAudioAndCameraAndOptionalBluetooth {
+                    callCoordinator.acceptIncomingCall()
+                }
+            }
+            !permissionController.hasMicrophonePermission -> {
+                permissionController.requestMicrophone {
+                    callCoordinator.acceptIncomingCall()
+                }
+            }
+            else -> {
+                callCoordinator.acceptIncomingCall()
+            }
+        }
+    }
+
+    private fun runInitialPermissionPrompts(
+        sessionState: CallSessionState,
+        permissionController: CallPermissionController,
+    ) {
+        val callPrefs = getSharedPreferences(CALL_PREFS_NAME, MODE_PRIVATE)
+        val uiPrefs = getSharedPreferences(UI_PREFS_NAME, MODE_PRIVATE)
+        val hasPromptedBluetooth = callPrefs.getBoolean(KEY_PROMPTED_BLUETOOTH, false)
+
+        if (!permissionController.hasMicrophonePermission) {
+            promptMissingMicrophoneAtLaunch(
+                sessionState = sessionState,
+                permissionController = permissionController,
+                callPrefs = callPrefs,
+                uiPrefs = uiPrefs,
+            )
+        } else if (sessionState.isVideoCall && !permissionController.hasCameraPermission) {
+            val shouldDeferCam =
+                shouldShowCallPermissionRationaleBeforeRequest(
+                    activity = this,
+                    uiPrefs = uiPrefs,
+                    kind = CallPermissionKind.CAMERA,
+                )
+            if (!shouldDeferCam) {
+                permissionController.requestCamera {
+                    callCoordinator.setLocalVideoEnabled(true)
+                }
+            }
+        } else if (!permissionController.hasBluetoothPermission && !hasPromptedBluetooth) {
+            callPrefs.edit { putBoolean(KEY_PROMPTED_BLUETOOTH, true) }
+            val shouldDeferBt =
+                shouldShowCallPermissionRationaleBeforeRequest(
+                    activity = this,
+                    uiPrefs = uiPrefs,
+                    kind = CallPermissionKind.BLUETOOTH,
+                )
+            if (!shouldDeferBt) {
+                permissionController.requestBluetooth {
+                    callCoordinator.refreshAudioRoutes()
+                }
+            }
+        }
+    }
+
+    private fun promptMissingMicrophoneAtLaunch(
+        sessionState: CallSessionState,
+        permissionController: CallPermissionController,
+        callPrefs: SharedPreferences,
+        uiPrefs: SharedPreferences,
+    ) {
+        val shouldDeferMic =
+            shouldShowCallPermissionRationaleBeforeRequest(
+                activity = this,
+                uiPrefs = uiPrefs,
+                kind = CallPermissionKind.MICROPHONE,
+            )
+        if (!shouldDeferMic) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                callPrefs.edit { putBoolean(KEY_PROMPTED_BLUETOOTH, true) }
+            }
+            if (sessionState.isVideoCall && !permissionController.hasCameraPermission) {
+                permissionController.requestAudioAndCameraAndOptionalBluetooth {
+                    callCoordinator.refreshAudioRoutes()
+                }
+            } else {
+                permissionController.requestMicrophoneAndOptionalBluetooth {
+                    callCoordinator.refreshAudioRoutes()
+                }
+            }
+        }
+    }
+
+    private fun tryEnterVideoPip(): Boolean {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            return false
+        }
+        return runCatching {
+            val params =
+                PictureInPictureParams
+                    .Builder()
+                    .setAspectRatio(Rational(9, 16))
+                    .build()
+            enterPictureInPictureMode(params)
+        }.getOrDefault(false)
     }
 
     private fun configureLockscreenFlags() {

@@ -232,6 +232,30 @@ class CallCoordinator(
                         }
                     }
                 }
+
+                override fun onRemoteVideoStateChanged(enabled: Boolean) {
+                    scope.launch {
+                        stateMutex.withLock {
+                            val current = _sessionState.value
+                            if (!current.isCallInProgress || !current.isVideoCall) return@withLock
+                            if (current.isRemoteVideoEnabled != enabled) {
+                                _sessionState.value = current.copy(isRemoteVideoEnabled = enabled)
+                            }
+                        }
+                    }
+                }
+
+                override fun onLocalCameraFacingChanged(isFront: Boolean) {
+                    scope.launch {
+                        stateMutex.withLock {
+                            val current = _sessionState.value
+                            if (!current.isCallInProgress || !current.isVideoCall) return@withLock
+                            if (current.isFrontCamera != isFront) {
+                                _sessionState.value = current.copy(isFrontCamera = isFront)
+                            }
+                        }
+                    }
+                }
             },
         )
     }
@@ -248,7 +272,10 @@ class CallCoordinator(
             val setupContext =
                 stateMutex.withLock {
                     val current = _sessionState.value
-                    if (current.isCallInProgress) return@withLock null
+                    if (current.isCallInProgress) {
+                        uiNotifier.openCallScreen()
+                        return@withLock null
+                    }
                     if (!transportBridge.isRecordAudioPermissionGranted()) {
                         emitTransientFailure(cleanPeerId, peerName, chatId, "Microphone permission required")
                         return@withLock null
@@ -271,6 +298,8 @@ class CallCoordinator(
                     val resolvedName = transportBridge.resolvePeerDisplayName(cleanPeerId, peerName)
                     val resolvedChatId =
                         chatId.ifBlank { transportBridge.resolveChatIdForPeer(cleanPeerId, resolvedName) }
+                    val isVideo = mediaType == P2pCallMediaType.VIDEO
+                    val initialLocalVideoEnabled = isVideo && transportBridge.isCameraPermissionGranted()
                     val initial =
                         CallSessionState(
                             callId = callId,
@@ -282,6 +311,8 @@ class CallCoordinator(
                             phase = CallPhase.OUTGOING_RINGING,
                             startedAtMillis = clock(),
                             statusDetail = "Calling...",
+                            isLocalVideoEnabled = initialLocalVideoEnabled,
+                            isRemoteVideoEnabled = isVideo,
                         )
                     _sessionState.value = initial
                     uiNotifier.onOutgoingOrActiveCallUpdated(initial)
@@ -296,6 +327,7 @@ class CallCoordinator(
                     displayName = initial.peerName,
                     endpointHint = "",
                     iceConfig = iceConfig,
+                    mediaType = mediaType,
                 )
 
             val invitePacket =
@@ -319,6 +351,7 @@ class CallCoordinator(
                         mediaType = mediaType,
                         sdp = offerResult.getOrThrow(),
                         sentAt = clock(),
+                        videoEnabled = latest.isLocalVideoEnabled,
                     )
                 } ?: return@launch
 
@@ -366,7 +399,12 @@ class CallCoordinator(
         initialError: String,
     ) {
         scope.launch {
-            val wakeSent = transportBridge.sendWakePingIfConfigured(peerId, invitePacket.callId)
+            val wakeSent =
+                transportBridge.sendWakePingIfConfigured(
+                    peerId = peerId,
+                    callId = invitePacket.callId,
+                    mediaType = invitePacket.mediaType,
+                )
             val retryOutcome =
                 if (wakeSent) {
                     delay(WAKE_RETRY_DELAY_MS)
@@ -436,7 +474,13 @@ class CallCoordinator(
                     ringTimeoutJob?.cancel()
                     canSendLocalIce = false
                     hasAppliedRemoteSdp = false
-                    val connecting = current.copy(phase = CallPhase.CONNECTING, statusDetail = "Connecting...")
+                    val localVideoEnabled = current.isVideoCall && transportBridge.isCameraPermissionGranted()
+                    val connecting =
+                        current.copy(
+                            phase = CallPhase.CONNECTING,
+                            statusDetail = "Connecting...",
+                            isLocalVideoEnabled = localVideoEnabled,
+                        )
                     _sessionState.value = connecting
                     uiNotifier.onOutgoingOrActiveCallUpdated(connecting)
                     scheduleConnectTimeoutLocked(connecting.callId)
@@ -451,6 +495,7 @@ class CallCoordinator(
                     remoteOfferSdp = offerSdp,
                     endpointHint = lastEndpointHint,
                     iceConfig = iceConfig,
+                    mediaType = connecting.mediaType,
                 )
 
             val answerPacket =
@@ -479,6 +524,7 @@ class CallCoordinator(
                         mediaType = connecting.mediaType,
                         sdp = answerResult.getOrThrow(),
                         sentAt = clock(),
+                        videoEnabled = latest.isLocalVideoEnabled,
                     )
                 } ?: return@launch
 
@@ -487,7 +533,7 @@ class CallCoordinator(
                     peerId = connecting.peerId,
                     packet = answerPacket,
                 )
-            val localIceToFlush =
+            val (videoSyncPacket, localIceToFlush) =
                 stateMutex.withLock {
                     val latest = _sessionState.value
                     if (!latest.isCallInProgress || latest.callId != connecting.callId) {
@@ -499,7 +545,7 @@ class CallCoordinator(
                                 connecting.mediaType,
                             )
                         }
-                        return@withLock emptyList()
+                        return@withLock null to emptyList()
                     }
                     if (sendOutcome.isFailure) {
                         finishCallLocked(
@@ -507,12 +553,27 @@ class CallCoordinator(
                             reason = CallEndReason.FAILED,
                             detail = sendOutcome.exceptionOrNull()?.message ?: "Failed to send answer",
                         )
-                        emptyList()
+                        null to emptyList()
                     } else {
                         canSendLocalIce = true
-                        drainLocalIceBufferLocked()
+                        val videoSync =
+                            if (latest.isVideoCall && latest.isLocalVideoEnabled != answerPacket.videoEnabled) {
+                                P2pCallSignalPacket(
+                                    callId = latest.callId,
+                                    type = P2pCallSignalType.VIDEO_STATE,
+                                    mediaType = latest.mediaType,
+                                    videoEnabled = latest.isLocalVideoEnabled,
+                                    sentAt = clock(),
+                                )
+                            } else {
+                                null
+                            }
+                        videoSync to drainLocalIceBufferLocked()
                     }
                 }
+            if (videoSyncPacket != null) {
+                sendMidCallSignalWithRetry(connecting.peerId, videoSyncPacket)
+            }
             flushLocalIceCandidates(connecting.peerId, connecting.callId, connecting.mediaType, localIceToFlush)
         }
     }
@@ -567,6 +628,62 @@ class CallCoordinator(
         }
     }
 
+    fun toggleVideo() {
+        val current = _sessionState.value
+        if (!current.isCallInProgress || !current.isVideoCall) return
+        setLocalVideoEnabled(!current.isLocalVideoEnabled)
+    }
+
+    fun setLocalVideoEnabled(enabled: Boolean) {
+        scope.launch {
+            val packetToSend =
+                stateMutex.withLock {
+                    val current = _sessionState.value
+                    if (!current.isCallInProgress || !current.isVideoCall) return@withLock null
+                    val actualEnabled = enabled && transportBridge.isCameraPermissionGranted()
+                    mediaEngine.setLocalVideoEnabled(actualEnabled)
+                    val updated = current.copy(isLocalVideoEnabled = actualEnabled)
+                    _sessionState.value = updated
+                    if (updated.phase != CallPhase.INCOMING_RINGING) {
+                        uiNotifier.onOutgoingOrActiveCallUpdated(updated)
+                    }
+                    if (canSendLocalIce) {
+                        P2pCallSignalPacket(
+                            callId = updated.callId,
+                            type = P2pCallSignalType.VIDEO_STATE,
+                            mediaType = updated.mediaType,
+                            videoEnabled = actualEnabled,
+                            sentAt = clock(),
+                        ) to updated.peerId
+                    } else {
+                        null
+                    }
+                }
+            if (packetToSend != null) {
+                sendMidCallSignalWithRetry(
+                    peerId = packetToSend.second,
+                    packet = packetToSend.first,
+                )
+            }
+        }
+    }
+
+    fun switchCamera() {
+        val current = _sessionState.value
+        if (!current.isCallInProgress || !current.isVideoCall || !current.isLocalVideoEnabled) return
+        mediaEngine.switchCamera()
+    }
+
+    fun getEglBaseContext(): Any? = mediaEngine.getEglBaseContext()
+
+    fun attachLocalVideoSink(sink: Any?) = mediaEngine.attachLocalVideoSink(sink)
+
+    fun detachLocalVideoSink(sink: Any?) = mediaEngine.detachLocalVideoSink(sink)
+
+    fun attachRemoteVideoSink(sink: Any?) = mediaEngine.attachRemoteVideoSink(sink)
+
+    fun detachRemoteVideoSink(sink: Any?) = mediaEngine.detachRemoteVideoSink(sink)
+
     fun selectAudioRoute(route: CallAudioRoute) {
         scope.launch {
             stateMutex.withLock {
@@ -620,6 +737,28 @@ class CallCoordinator(
         }
     }
 
+    fun onCallUiForegrounded() {
+        scope.launch {
+            stateMutex.withLock {
+                val current = _sessionState.value
+                if (current.isCallInProgress && current.phase != CallPhase.INCOMING_RINGING) {
+                    uiNotifier.onOutgoingOrActiveCallUpdated(current)
+                }
+            }
+        }
+    }
+
+    fun setCameraCaptureSuspended(suspended: Boolean) {
+        scope.launch {
+            stateMutex.withLock {
+                val current = _sessionState.value
+                if (current.isCallInProgress && current.isVideoCall) {
+                    mediaEngine.setCameraCaptureSuspended(suspended)
+                }
+            }
+        }
+    }
+
     suspend fun onInboundSignal(
         senderPeerId: String,
         senderName: String,
@@ -646,6 +785,8 @@ class CallCoordinator(
                     handleInboundRejectLocked(senderPeerId, packet, CallEndReason.DECLINED, "Declined")
                 P2pCallSignalType.BUSY ->
                     handleInboundRejectLocked(senderPeerId, packet, CallEndReason.BUSY, "Busy on another call")
+                P2pCallSignalType.VIDEO_STATE ->
+                    handleInboundVideoStateLocked(senderPeerId, packet)
             }
         }
     }
@@ -731,6 +872,7 @@ class CallCoordinator(
         pendingIncomingOfferSdp = packet.sdp
         hasLoggedCurrentCall = false
 
+        val isVideo = packet.mediaType == P2pCallMediaType.VIDEO
         val incoming =
             CallSessionState(
                 callId = packet.callId,
@@ -741,7 +883,9 @@ class CallCoordinator(
                 mediaType = packet.mediaType,
                 phase = CallPhase.INCOMING_RINGING,
                 startedAtMillis = clock(),
-                statusDetail = "Incoming voice call",
+                statusDetail = if (isVideo) "Incoming video call" else "Incoming voice call",
+                isLocalVideoEnabled = isVideo && transportBridge.isCameraPermissionGranted(),
+                isRemoteVideoEnabled = isVideo && packet.videoEnabled,
             )
         _sessionState.value = incoming
         uiNotifier.onIncomingCallRinging(incoming)
@@ -786,7 +930,12 @@ class CallCoordinator(
         }
 
         ringTimeoutJob?.cancel()
-        val connecting = current.copy(phase = CallPhase.CONNECTING, statusDetail = "Connecting...")
+        val connecting =
+            current.copy(
+                phase = CallPhase.CONNECTING,
+                statusDetail = "Connecting...",
+                isRemoteVideoEnabled = if (current.isVideoCall) packet.videoEnabled else false,
+            )
         _sessionState.value = connecting
         uiNotifier.onOutgoingOrActiveCallUpdated(connecting)
         scheduleConnectTimeoutLocked(connecting.callId)
@@ -916,6 +1065,17 @@ class CallCoordinator(
         val current = _sessionState.value
         if (!matchesActiveCall(current, senderPeerId, packet.callId)) return
         finishCallLocked(current, reason, detail)
+    }
+
+    private fun handleInboundVideoStateLocked(
+        senderPeerId: String,
+        packet: P2pCallSignalPacket,
+    ) {
+        val current = _sessionState.value
+        if (!matchesActiveCall(current, senderPeerId, packet.callId) || !current.isVideoCall) return
+        if (current.isRemoteVideoEnabled != packet.videoEnabled) {
+            _sessionState.value = current.copy(isRemoteVideoEnabled = packet.videoEnabled)
+        }
     }
 
     private suspend fun finishCallLocked(

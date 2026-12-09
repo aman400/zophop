@@ -105,6 +105,7 @@ import dev.zophop.feature.backup.ExportBackupDialog
 import dev.zophop.feature.backup.ImportBackupDialog
 import dev.zophop.feature.calls.domain.CallCoordinator
 import dev.zophop.feature.calls.domain.CallSessionState
+import dev.zophop.feature.calls.domain.P2pCallMediaType
 import dev.zophop.feature.calls.ui.ActiveCallBanner
 import dev.zophop.feature.calls.ui.rememberCallPermissionController
 import dev.zophop.feature.chat.domain.ChatsViewModel
@@ -680,6 +681,21 @@ fun MainAppScreen(
                                                 peerId = device.peer.peerId,
                                                 peerName = device.displayName,
                                                 chatId = device.chatId,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                            onStartVideoCall =
+                                if (callCoordinator != null) {
+                                    { device ->
+                                        callPermissionController.requestAudioAndCameraAndOptionalBluetooth {
+                                            callCoordinator.startOutgoingCall(
+                                                peerId = device.peer.peerId,
+                                                peerName = device.displayName,
+                                                chatId = device.chatId,
+                                                mediaType = P2pCallMediaType.VIDEO,
                                             )
                                         }
                                     }

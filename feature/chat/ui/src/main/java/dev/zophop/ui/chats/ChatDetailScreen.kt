@@ -91,6 +91,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Info
@@ -258,6 +259,7 @@ fun ChatDetailScreen(
     onCancelQueuedMessage: ((String) -> Unit)? = null,
     onOpenDeliveryPolicy: (() -> Unit)? = null,
     onStartVoiceCall: (() -> Unit)? = null,
+    onStartVideoCall: (() -> Unit)? = null,
     linkPreviewFetcher: (suspend (String) -> ChatLinkPreview?)? = null,
     isBubbleMode: Boolean = false,
     onBack: () -> Unit,
@@ -649,6 +651,7 @@ fun ChatDetailScreen(
                     onRefreshDeviceStatus = onRefreshDeviceStatus,
                     onOpenDeliveryPolicy = onOpenDeliveryPolicy,
                     onStartVoiceCall = onStartVoiceCall,
+                    onStartVideoCall = onStartVideoCall,
                     onBack = onBack,
                     onDeleteChatClick = { showDeleteChatDialog = true },
                     onClearTextSelection = { textSelectionMessageId = null },
@@ -1436,6 +1439,7 @@ private fun ChatDetailScaffoldTopBar(
     onRefreshDeviceStatus: (() -> Unit)?,
     onOpenDeliveryPolicy: (() -> Unit)?,
     onStartVoiceCall: (() -> Unit)? = null,
+    onStartVideoCall: (() -> Unit)? = null,
     onBack: () -> Unit,
     onDeleteChatClick: () -> Unit,
     onClearTextSelection: () -> Unit,
@@ -1548,6 +1552,7 @@ private fun ChatDetailScaffoldTopBar(
                     onRefreshDeviceStatus = onRefreshDeviceStatus,
                     onOpenDeliveryPolicy = onOpenDeliveryPolicy,
                     onStartVoiceCall = onStartVoiceCall,
+                    onStartVideoCall = onStartVideoCall,
                     onOpenSearch = onOpenSearch,
                     onBack = onBack,
                     onDeleteClick = onDeleteChatClick,
@@ -2467,6 +2472,7 @@ private fun ChatDetailTopBar(
     onRefreshDeviceStatus: (() -> Unit)?,
     onOpenDeliveryPolicy: (() -> Unit)?,
     onStartVoiceCall: (() -> Unit)? = null,
+    onStartVideoCall: (() -> Unit)? = null,
     onOpenSearch: () -> Unit,
     onBack: () -> Unit,
     onDeleteClick: () -> Unit,
@@ -2597,6 +2603,14 @@ private fun ChatDetailTopBar(
             }
         },
         actions = {
+            if (connectedDevice != null && onStartVideoCall != null) {
+                IconButton(onClick = onStartVideoCall) {
+                    Icon(
+                        imageVector = Icons.Default.Videocam,
+                        contentDescription = "Video call",
+                    )
+                }
+            }
             if (connectedDevice != null && onStartVoiceCall != null) {
                 IconButton(onClick = onStartVoiceCall) {
                     Icon(
@@ -2604,12 +2618,6 @@ private fun ChatDetailTopBar(
                         contentDescription = "Voice call",
                     )
                 }
-            }
-            IconButton(onClick = onOpenSearch) {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = "Search in chat",
-                )
             }
             if (connectedDevice != null && onRefreshDeviceStatus != null) {
                 IconButton(
@@ -2640,6 +2648,19 @@ private fun ChatDetailTopBar(
                     expanded = showOverflowMenu,
                     onDismissRequest = { showOverflowMenu = false },
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Search in chat") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            onOpenSearch()
+                        },
+                    )
                     if (connectedDevice != null && onOpenDeliveryPolicy != null) {
                         DropdownMenuItem(
                             text = { Text("Queue & precondition rules") },

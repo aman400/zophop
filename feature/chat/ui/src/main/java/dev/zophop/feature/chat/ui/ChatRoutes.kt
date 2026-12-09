@@ -92,6 +92,7 @@ fun ChatDetailRoute(
     enableContextualActions: Boolean = true,
     onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
     onStartVoiceCall: ((ConnectedChatDevice) -> Unit)? = null,
+    onStartVideoCall: ((ConnectedChatDevice) -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val connectedChatDevices by chatsViewModel.connectedChatDevices.collectAsState()
@@ -223,6 +224,12 @@ fun ChatDetailRoute(
         onStartVoiceCall =
             if (connectedDevice != null && onStartVoiceCall != null) {
                 { onStartVoiceCall(connectedDevice) }
+            } else {
+                null
+            },
+        onStartVideoCall =
+            if (connectedDevice != null && onStartVideoCall != null) {
+                { onStartVideoCall(connectedDevice) }
             } else {
                 null
             },

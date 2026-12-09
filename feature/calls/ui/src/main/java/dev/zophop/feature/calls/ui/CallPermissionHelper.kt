@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -51,6 +52,7 @@ import dev.zophop.core.ui.components.UI_PREFS_NAME
 
 enum class CallPermissionKind {
     MICROPHONE,
+    CAMERA,
     BLUETOOTH,
 }
 
@@ -62,12 +64,16 @@ data class CallPermissionRationaleState(
 
 class CallPermissionController(
     val hasMicrophonePermission: Boolean,
+    val hasCameraPermission: Boolean,
     val hasBluetoothPermission: Boolean,
     val requestMicrophone: (onGranted: () -> Unit) -> Unit,
     val requestMicrophoneAndOptionalBluetooth: (onMicGranted: () -> Unit) -> Unit,
+    val requestCamera: (onGranted: () -> Unit) -> Unit,
+    val requestAudioAndCameraAndOptionalBluetooth: (onReady: () -> Unit) -> Unit,
     val requestBluetooth: (onGranted: () -> Unit) -> Unit,
 )
 
+@Suppress("LongMethod", "CyclomaticComplexMethod")
 @Composable
 fun rememberCallPermissionController(
     onPermissionsChanged: (micGranted: Boolean, bluetoothGranted: Boolean) -> Unit = { _, _ -> },
@@ -77,25 +83,30 @@ fun rememberCallPermissionController(
     val uiPrefs = remember(context) { context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE) }
 
     var hasMic by remember { mutableStateOf(hasCallMicrophonePermission(context)) }
+    var hasCam by remember { mutableStateOf(hasCallCameraPermission(context)) }
     var hasBt by remember { mutableStateOf(hasCallBluetoothPermission(context)) }
     var rationaleState by remember { mutableStateOf<CallPermissionRationaleState?>(null) }
     var pendingMicGrantedAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingCameraGrantedAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingVideoReadyAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingBtGrantedAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val latestOnPermissionsChanged by rememberUpdatedState(onPermissionsChanged)
 
-    val syncPermissions: () -> Pair<Boolean, Boolean> = {
+    val syncPermissions: () -> Triple<Boolean, Boolean, Boolean> = {
         val mic = hasCallMicrophonePermission(context)
+        val cam = hasCallCameraPermission(context)
         val bt = hasCallBluetoothPermission(context)
         hasMic = mic
+        hasCam = cam
         hasBt = bt
         latestOnPermissionsChanged(mic, bt)
-        mic to bt
+        Triple(mic, cam, bt)
     }
 
     val micAndOptionalBtLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            val (micGranted, btGranted) = syncPermissions()
+            val (micGranted, _, btGranted) = syncPermissions()
             if (btGranted) {
                 clearCallPermissionRequested(uiPrefs, CallPermissionKind.BLUETOOTH)
             }
@@ -116,65 +127,150 @@ fun rememberCallPermissionController(
             }
         }
 
-    val micOnlyLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            val (micGranted, _) = syncPermissions()
-            if (granted || micGranted) {
+    val videoCallPermissionsLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            val (micGranted, camGranted, btGranted) = syncPermissions()
+            if (btGranted) {
+                clearCallPermissionRequested(uiPrefs, CallPermissionKind.BLUETOOTH)
+            }
+            if (micGranted) {
                 clearCallPermissionRequested(uiPrefs, CallPermissionKind.MICROPHONE)
-                rationaleState = null
-                val action = pendingMicGrantedAction
-                pendingMicGrantedAction = null
-                action?.invoke()
-            } else {
-                pendingMicGrantedAction = null
-                rationaleState =
-                    resolveCallPermissionRejectionState(
-                        activity = activity,
-                        uiPrefs = uiPrefs,
-                        kind = CallPermissionKind.MICROPHONE,
-                    )
+            }
+            if (camGranted) {
+                clearCallPermissionRequested(uiPrefs, CallPermissionKind.CAMERA)
+            }
+            when {
+                micGranted && camGranted -> {
+                    rationaleState = null
+                    val action = pendingVideoReadyAction
+                    pendingVideoReadyAction = null
+                    action?.invoke()
+                }
+                !micGranted -> {
+                    pendingVideoReadyAction = null
+                    rationaleState =
+                        resolveCallPermissionRejectionState(
+                            activity = activity,
+                            uiPrefs = uiPrefs,
+                            kind = CallPermissionKind.MICROPHONE,
+                        )
+                }
+                else -> {
+                    pendingVideoReadyAction = null
+                    rationaleState =
+                        resolveCallPermissionRejectionState(
+                            activity = activity,
+                            uiPrefs = uiPrefs,
+                            kind = CallPermissionKind.CAMERA,
+                        )
+                }
             }
         }
 
-    val btLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            val (_, btGranted) = syncPermissions()
-            if (granted || btGranted) {
-                clearCallPermissionRequested(uiPrefs, CallPermissionKind.BLUETOOTH)
+    val micOnlyLauncher =
+        rememberSingleCallPermissionLauncher(
+            kind = CallPermissionKind.MICROPHONE,
+            uiPrefs = uiPrefs,
+            activity = activity,
+            syncPermissions = { syncPermissions().first },
+            onGranted = {
                 rationaleState = null
-                val action = pendingBtGrantedAction
+                pendingMicGrantedAction?.let { action ->
+                    pendingMicGrantedAction = null
+                    action()
+                }
+            },
+            onRejected = { rejected ->
+                pendingMicGrantedAction = null
+                rationaleState = rejected
+            },
+        )
+
+    val cameraOnlyLauncher =
+        rememberSingleCallPermissionLauncher(
+            kind = CallPermissionKind.CAMERA,
+            uiPrefs = uiPrefs,
+            activity = activity,
+            syncPermissions = { syncPermissions().second },
+            onGranted = {
+                rationaleState = null
+                pendingCameraGrantedAction?.let { action ->
+                    pendingCameraGrantedAction = null
+                    action()
+                }
+            },
+            onRejected = { rejected ->
+                pendingCameraGrantedAction = null
+                rationaleState = rejected
+            },
+        )
+
+    val btLauncher =
+        rememberSingleCallPermissionLauncher(
+            kind = CallPermissionKind.BLUETOOTH,
+            uiPrefs = uiPrefs,
+            activity = activity,
+            syncPermissions = { syncPermissions().third },
+            onGranted = {
+                rationaleState = null
+                pendingBtGrantedAction?.let { action ->
+                    pendingBtGrantedAction = null
+                    action()
+                }
+            },
+            onRejected = { rejected ->
                 pendingBtGrantedAction = null
-                action?.invoke()
-            } else {
-                pendingBtGrantedAction = null
-                rationaleState =
-                    resolveCallPermissionRejectionState(
-                        activity = activity,
-                        uiPrefs = uiPrefs,
-                        kind = CallPermissionKind.BLUETOOTH,
-                    )
-            }
-        }
+                rationaleState = rejected
+            },
+        )
 
     CallPermissionResumeObserver(
         context = context,
         uiPrefs = uiPrefs,
         activeKind = rationaleState?.kind,
-        onResumeSync = { mic, bt ->
+        onResumeSync = { mic, cam, bt ->
             hasMic = mic
+            hasCam = cam
             hasBt = bt
             latestOnPermissionsChanged(mic, bt)
-            if (mic && rationaleState?.kind == CallPermissionKind.MICROPHONE) {
-                rationaleState = null
-                val action = pendingMicGrantedAction
-                pendingMicGrantedAction = null
-                action?.invoke()
-            }
-            if (bt && rationaleState?.kind == CallPermissionKind.BLUETOOTH) {
-                rationaleState = null
-                val action = pendingBtGrantedAction
-                pendingBtGrantedAction = null
-                action?.invoke()
+            when (rationaleState?.kind) {
+                CallPermissionKind.MICROPHONE ->
+                    if (mic) {
+                        rationaleState = null
+                        pendingMicGrantedAction?.let { action ->
+                            pendingMicGrantedAction = null
+                            action()
+                        }
+                        if (cam) {
+                            pendingVideoReadyAction?.let { action ->
+                                pendingVideoReadyAction = null
+                                action()
+                            }
+                        }
+                    }
+                CallPermissionKind.CAMERA ->
+                    if (cam) {
+                        rationaleState = null
+                        pendingCameraGrantedAction?.let { action ->
+                            pendingCameraGrantedAction = null
+                            action()
+                        }
+                        if (mic) {
+                            pendingVideoReadyAction?.let { action ->
+                                pendingVideoReadyAction = null
+                                action()
+                            }
+                        }
+                    }
+                CallPermissionKind.BLUETOOTH ->
+                    if (bt) {
+                        rationaleState = null
+                        pendingBtGrantedAction?.let { action ->
+                            pendingBtGrantedAction = null
+                            action()
+                        }
+                    }
+                null -> Unit
             }
         },
     )
@@ -182,6 +278,11 @@ fun rememberCallPermissionController(
     val launchMicOnlyPrompt = {
         markCallPermissionRequested(uiPrefs, CallPermissionKind.MICROPHONE)
         micOnlyLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    val launchCameraOnlyPrompt = {
+        markCallPermissionRequested(uiPrefs, CallPermissionKind.CAMERA)
+        cameraOnlyLauncher.launch(Manifest.permission.CAMERA)
     }
 
     val launchMicAndBtPrompt = {
@@ -195,6 +296,25 @@ fun rememberCallPermissionController(
                 }
             }.toTypedArray()
         micAndOptionalBtLauncher.launch(perms)
+    }
+
+    val launchVideoCallPrompt = {
+        val perms =
+            buildList {
+                if (!hasCallMicrophonePermission(context)) {
+                    markCallPermissionRequested(uiPrefs, CallPermissionKind.MICROPHONE)
+                    add(Manifest.permission.RECORD_AUDIO)
+                }
+                if (!hasCallCameraPermission(context)) {
+                    markCallPermissionRequested(uiPrefs, CallPermissionKind.CAMERA)
+                    add(Manifest.permission.CAMERA)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasCallBluetoothPermission(context)) {
+                    markCallPermissionRequested(uiPrefs, CallPermissionKind.BLUETOOTH)
+                    add(Manifest.permission.BLUETOOTH_CONNECT)
+                }
+            }.toTypedArray()
+        videoCallPermissionsLauncher.launch(perms)
     }
 
     val launchBtPrompt = {
@@ -214,6 +334,8 @@ fun rememberCallPermissionController(
             onDismiss = {
                 rationaleState = null
                 pendingMicGrantedAction = null
+                pendingCameraGrantedAction = null
+                pendingVideoReadyAction = null
                 pendingBtGrantedAction = null
             },
             onOpenSettings = {
@@ -224,15 +346,17 @@ fun rememberCallPermissionController(
                 rationaleState = null
                 when (activeRationale.kind) {
                     CallPermissionKind.MICROPHONE -> launchMicOnlyPrompt()
+                    CallPermissionKind.CAMERA -> launchCameraOnlyPrompt()
                     CallPermissionKind.BLUETOOTH -> launchBtPrompt()
                 }
             },
         )
     }
 
-    return remember(hasMic, hasBt, activity, uiPrefs) {
+    return remember(hasMic, hasCam, hasBt, activity, uiPrefs) {
         CallPermissionController(
             hasMicrophonePermission = hasMic,
+            hasCameraPermission = hasCam,
             hasBluetoothPermission = hasBt,
             requestMicrophone = { onGranted ->
                 if (hasCallMicrophonePermission(context)) {
@@ -270,6 +394,53 @@ fun rememberCallPermissionController(
                     launchMicAndBtPrompt()
                 }
             },
+            requestCamera = { onGranted ->
+                if (hasCallCameraPermission(context)) {
+                    clearCallPermissionRequested(uiPrefs, CallPermissionKind.CAMERA)
+                    syncPermissions()
+                    onGranted()
+                } else if (shouldShowCallPermissionRationaleBeforeRequest(activity, uiPrefs, CallPermissionKind.CAMERA)) {
+                    pendingCameraGrantedAction = onGranted
+                    rationaleState =
+                        resolveCallPermissionRejectionState(
+                            activity = activity,
+                            uiPrefs = uiPrefs,
+                            kind = CallPermissionKind.CAMERA,
+                        )
+                } else {
+                    pendingCameraGrantedAction = onGranted
+                    launchCameraOnlyPrompt()
+                }
+            },
+            requestAudioAndCameraAndOptionalBluetooth = { onReady ->
+                val micOk = hasCallMicrophonePermission(context)
+                val camOk = hasCallCameraPermission(context)
+                if (micOk && camOk) {
+                    clearCallPermissionRequested(uiPrefs, CallPermissionKind.MICROPHONE)
+                    clearCallPermissionRequested(uiPrefs, CallPermissionKind.CAMERA)
+                    syncPermissions()
+                    onReady()
+                } else if (!micOk && shouldShowCallPermissionRationaleBeforeRequest(activity, uiPrefs, CallPermissionKind.MICROPHONE)) {
+                    pendingVideoReadyAction = onReady
+                    rationaleState =
+                        resolveCallPermissionRejectionState(
+                            activity = activity,
+                            uiPrefs = uiPrefs,
+                            kind = CallPermissionKind.MICROPHONE,
+                        )
+                } else if (!camOk && shouldShowCallPermissionRationaleBeforeRequest(activity, uiPrefs, CallPermissionKind.CAMERA)) {
+                    pendingVideoReadyAction = onReady
+                    rationaleState =
+                        resolveCallPermissionRejectionState(
+                            activity = activity,
+                            uiPrefs = uiPrefs,
+                            kind = CallPermissionKind.CAMERA,
+                        )
+                } else {
+                    pendingVideoReadyAction = onReady
+                    launchVideoCallPrompt()
+                }
+            },
             requestBluetooth = { onGranted ->
                 if (hasCallBluetoothPermission(context)) {
                     clearCallPermissionRequested(uiPrefs, CallPermissionKind.BLUETOOTH)
@@ -297,7 +468,7 @@ private fun CallPermissionResumeObserver(
     context: Context,
     uiPrefs: SharedPreferences,
     activeKind: CallPermissionKind?,
-    onResumeSync: (micGranted: Boolean, bluetoothGranted: Boolean) -> Unit,
+    onResumeSync: (micGranted: Boolean, cameraGranted: Boolean, bluetoothGranted: Boolean) -> Unit,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestOnResumeSync by rememberUpdatedState(onResumeSync)
@@ -308,15 +479,20 @@ private fun CallPermissionResumeObserver(
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     val mic = hasCallMicrophonePermission(context)
+                    val cam = hasCallCameraPermission(context)
                     val bt = hasCallBluetoothPermission(context)
                     if (mic) {
                         clearCallPermissionRequested(uiPrefs, CallPermissionKind.MICROPHONE)
                     }
+                    if (cam) {
+                        clearCallPermissionRequested(uiPrefs, CallPermissionKind.CAMERA)
+                    }
                     if (bt) {
                         clearCallPermissionRequested(uiPrefs, CallPermissionKind.BLUETOOTH)
                     }
-                    if (latestActiveKind != null || mic || bt) {
-                        latestOnResumeSync(mic, bt)
+                    val anyGranted = mic || cam || bt
+                    if (latestActiveKind != null || anyGranted) {
+                        latestOnResumeSync(mic, cam, bt)
                     }
                 }
             }
@@ -325,8 +501,37 @@ private fun CallPermissionResumeObserver(
     }
 }
 
+@Suppress("LongParameterList")
+@Composable
+private fun rememberSingleCallPermissionLauncher(
+    kind: CallPermissionKind,
+    uiPrefs: SharedPreferences,
+    activity: Activity?,
+    syncPermissions: () -> Boolean,
+    onGranted: () -> Unit,
+    onRejected: (CallPermissionRationaleState) -> Unit,
+) = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    val isGrantedNow = syncPermissions()
+    if (granted || isGrantedNow) {
+        clearCallPermissionRequested(uiPrefs, kind)
+        onGranted()
+    } else {
+        onRejected(
+            resolveCallPermissionRejectionState(
+                activity = activity,
+                uiPrefs = uiPrefs,
+                kind = kind,
+            ),
+        )
+    }
+}
+
 fun hasCallMicrophonePermission(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+        PackageManager.PERMISSION_GRANTED
+
+fun hasCallCameraPermission(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
         PackageManager.PERMISSION_GRANTED
 
 fun hasCallBluetoothPermission(context: Context): Boolean =
@@ -359,6 +564,7 @@ fun clearCallPermissionRequested(
 fun permissionsForCallKind(kind: CallPermissionKind): List<String> =
     when (kind) {
         CallPermissionKind.MICROPHONE -> listOf(Manifest.permission.RECORD_AUDIO)
+        CallPermissionKind.CAMERA -> listOf(Manifest.permission.CAMERA)
         CallPermissionKind.BLUETOOTH ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 listOf(Manifest.permission.BLUETOOTH_CONNECT)
@@ -500,7 +706,10 @@ private data class CallPermissionRationaleCopy(
     val message: String,
 )
 
-private fun resolveCallPermissionRationaleCopy(state: CallPermissionKind, isPermanentlyDenied: Boolean): CallPermissionRationaleCopy =
+private fun resolveCallPermissionRationaleCopy(
+    state: CallPermissionKind,
+    isPermanentlyDenied: Boolean,
+): CallPermissionRationaleCopy =
     when (state) {
         CallPermissionKind.MICROPHONE ->
             CallPermissionRationaleCopy(
@@ -508,9 +717,20 @@ private fun resolveCallPermissionRationaleCopy(state: CallPermissionKind, isPerm
                 title = "Microphone Permission Required",
                 message =
                     if (isPermanentlyDenied) {
-                        "Microphone access was denied. Enable Microphone permission for ZopHop in App Settings to place or answer encrypted voice calls."
+                        "Microphone access was denied. Enable Microphone permission for ZopHop in App Settings to place or answer encrypted calls."
                     } else {
                         "ZopHop needs microphone access to capture your voice during end-to-end encrypted P2P calls."
+                    },
+            )
+        CallPermissionKind.CAMERA ->
+            CallPermissionRationaleCopy(
+                icon = Icons.Default.Videocam,
+                title = "Camera Permission Required",
+                message =
+                    if (isPermanentlyDenied) {
+                        "Camera access was denied. Enable Camera permission for ZopHop in App Settings to share your video during calls."
+                    } else {
+                        "ZopHop needs camera access to share your live video during end-to-end encrypted video calls."
                     },
             )
         CallPermissionKind.BLUETOOTH ->

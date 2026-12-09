@@ -24,6 +24,10 @@ interface CallMediaEngine {
             activeDevice: CallAudioDevice? = null,
             availableDevices: List<CallAudioDevice> = emptyList(),
         )
+
+        fun onRemoteVideoStateChanged(enabled: Boolean) {}
+
+        fun onLocalCameraFacingChanged(isFront: Boolean) {}
     }
 
     fun setListener(listener: Listener?)
@@ -33,6 +37,7 @@ interface CallMediaEngine {
         displayName: String,
         endpointHint: String = "",
         iceConfig: CallIceConfig = CallIceConfig(),
+        mediaType: P2pCallMediaType = P2pCallMediaType.AUDIO,
     ): Result<String>
 
     suspend fun acceptOfferAndCreateAnswer(
@@ -41,6 +46,7 @@ interface CallMediaEngine {
         remoteOfferSdp: String,
         endpointHint: String = "",
         iceConfig: CallIceConfig = CallIceConfig(),
+        mediaType: P2pCallMediaType = P2pCallMediaType.AUDIO,
     ): Result<String>
 
     suspend fun setRemoteAnswer(remoteAnswerSdp: String): Result<Unit>
@@ -61,6 +67,26 @@ interface CallMediaEngine {
     )
 
     fun setMuted(muted: Boolean)
+
+    fun setLocalVideoEnabled(enabled: Boolean) {}
+
+    fun setCameraCaptureSuspended(suspended: Boolean) {}
+
+    fun switchCamera() {}
+
+    fun attachLocalVideoSink(sink: Any?) {}
+
+    fun detachLocalVideoSink(sink: Any?) {
+        attachLocalVideoSink(null)
+    }
+
+    fun attachRemoteVideoSink(sink: Any?) {}
+
+    fun detachRemoteVideoSink(sink: Any?) {
+        attachRemoteVideoSink(null)
+    }
+
+    fun getEglBaseContext(): Any? = null
 
     fun selectAudioRoute(route: CallAudioRoute)
 

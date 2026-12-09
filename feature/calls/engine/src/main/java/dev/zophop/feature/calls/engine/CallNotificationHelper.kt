@@ -141,12 +141,14 @@ object CallNotificationHelper {
         return builder.build()
     }
 
+    @Suppress("LongParameterList")
     fun buildOngoingCallNotification(
         context: Context,
         peerName: String,
         statusText: String,
         isMuted: Boolean,
         launchIntent: Intent?,
+        isVideo: Boolean = false,
     ): Notification {
         ensureChannels(context)
         val caller =
@@ -165,12 +167,13 @@ object CallNotificationHelper {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
             }
+        val fallbackStatus = if (isVideo) "Encrypted video call" else "Encrypted voice call"
 
         val builder =
             NotificationCompat.Builder(context, CHANNEL_ONGOING_CALLS)
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle(peerName.ifBlank { "ZopHop Peer" })
-                .setContentText(statusText.ifBlank { "Encrypted voice call" })
+                .setContentText(statusText.ifBlank { fallbackStatus })
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -222,10 +225,11 @@ object CallNotificationHelper {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
             }
+        val title = if (state.isVideoCall) "Missed video call" else "Missed voice call"
         val notification =
             NotificationCompat.Builder(context, CHANNEL_MISSED_CALLS)
                 .setSmallIcon(android.R.drawable.sym_call_missed)
-                .setContentTitle("Missed voice call")
+                .setContentTitle(title)
                 .setContentText(state.peerName.ifBlank { "ZopHop Peer" })
                 .setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
@@ -310,8 +314,10 @@ object CallNotificationHelper {
             CallPhase.CONNECTING -> "Connecting..."
             CallPhase.ACTIVE -> "Connected"
             CallPhase.RECONNECTING -> "Reconnecting..."
-            CallPhase.INCOMING_RINGING -> "Incoming voice call"
-            else -> "Encrypted voice call"
+            CallPhase.INCOMING_RINGING ->
+                if (state.isVideoCall) "Incoming video call" else "Incoming voice call"
+            else ->
+                if (state.isVideoCall) "Encrypted video call" else "Encrypted voice call"
         }
 
     private fun actionPendingIntent(

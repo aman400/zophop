@@ -13,7 +13,6 @@ import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
-import dev.zophop.data.CredentialRepository
 import dev.zophop.data.SettingsRepository
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.feature.calls.domain.CallCoordinator
@@ -27,7 +26,6 @@ import dev.zophop.feature.calls.domain.P2pCallSignalPacket
 import dev.zophop.network.NtfyClient
 import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.plugin.p2p.P2pConstants
-import dev.zophop.plugin.p2p.P2pIdentityStore
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -41,7 +39,6 @@ class AppCallTransportBridge
         private val p2pServiceManager: P2pServiceManager,
         private val chatRepository: ChatRepository,
         private val settingsRepository: SettingsRepository,
-        private val credentialRepository: CredentialRepository,
         private val ntfyClient: NtfyClient,
         private val callCoordinatorProvider: Provider<CallCoordinator>,
     ) : CallTransportBridge {
@@ -131,6 +128,10 @@ class AppCallTransportBridge
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
 
+        override fun isCameraPermissionGranted(): Boolean =
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+
         override fun getIceConfig(): CallIceConfig {
             val settings = settingsRepository.getSettings()
             return IceServerConfigParser.buildIceConfig(
@@ -146,6 +147,7 @@ class AppCallTransportBridge
         override suspend fun sendWakePingIfConfigured(
             peerId: String,
             callId: String,
+            mediaType: P2pCallMediaType,
         ): Boolean {
             val settings = settingsRepository.getSettings()
             val wakeNodeId = settings.p2pCallWakeNodeId.trim()
@@ -157,18 +159,13 @@ class AppCallTransportBridge
                 }
             var delivered = false
             if (wakeNode != null) {
-                val localName =
-                    runCatching {
-                        P2pIdentityStore.ensureLocalIdentity(credentialRepository).deviceName
-                    }.getOrDefault("ZopHop Peer")
-                val targetName = resolvePeerDisplayName(peerId, "Peer")
                 val result =
                     ntfyClient.postMessage(
                         serverUrl = wakeNode.serverUrl,
                         topic = wakeNode.topic,
                         token = wakeNode.token,
                         sender = "ZopHop Call Wake",
-                        body = "Incoming voice call from $localName for $targetName (ref ${callId.take(8)})",
+                        body = "Encrypted wake ping (ref ${callId.take(8)})",
                         allowInsecurePrivateHttp = settings.allowInsecureHttp,
                         serverType = wakeNode.serverType,
                     )

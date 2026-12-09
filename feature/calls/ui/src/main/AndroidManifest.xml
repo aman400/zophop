@@ -4,10 +4,12 @@
     <application>
         <activity
             android:name="dev.zophop.feature.calls.ui.CallActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTop"
-            android:showOnLockScreen="true" />
+            android:showOnLockScreen="true"
+            android:supportsPictureInPicture="true" />
     </application>
 
 </manifest>

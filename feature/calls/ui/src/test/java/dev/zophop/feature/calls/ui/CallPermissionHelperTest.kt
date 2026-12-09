@@ -112,5 +112,34 @@ class CallPermissionHelperTest {
 
         clearCallPermissionRequested(prefs, CallPermissionKind.MICROPHONE)
         assertFalse(shouldShowCallPermissionRationaleBeforeRequest(null, prefs, CallPermissionKind.MICROPHONE))
+
+        markCallPermissionRequested(prefs, CallPermissionKind.CAMERA)
+        assertTrue(shouldShowCallPermissionRationaleBeforeRequest(null, prefs, CallPermissionKind.CAMERA))
+        clearCallPermissionRequested(prefs, CallPermissionKind.CAMERA)
+        assertFalse(shouldShowCallPermissionRationaleBeforeRequest(null, prefs, CallPermissionKind.CAMERA))
+    }
+
+    @Test
+    fun cameraRationaleDialog_showsExpectedCopy() {
+        var retried = false
+        composeRule.setContent {
+            MaterialTheme {
+                CallPermissionRationaleDialog(
+                    state =
+                        CallPermissionRationaleState(
+                            kind = CallPermissionKind.CAMERA,
+                            isPermanentlyDenied = false,
+                        ),
+                    onDismiss = {},
+                    onOpenSettings = {},
+                    onRetryPermission = { retried = true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("call_permission_rationale_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("Camera Permission Required").assertIsDisplayed()
+        composeRule.onNodeWithText("Try Again").assertIsDisplayed().performClick()
+        assertTrue(retried)
     }
 }

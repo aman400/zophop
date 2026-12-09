@@ -2,6 +2,7 @@ package dev.zophop.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -238,7 +239,7 @@ fun SettingsScreen(
         matchesSettingsQuery(
             trimmedQuery,
             "App Permissions",
-            "Receive SMS Send SMS Location GPS Phone State SIM Microphone Voice Calls Audio Bluetooth Devices Show Notifications Read App Notifications Battery Keep App Running Optimization $pluginKeywords",
+            "Receive SMS Send SMS Location GPS Phone State SIM Microphone Voice Calls Audio Bluetooth Devices Show Notifications Full-Screen Call Alerts Read App Notifications Battery Keep App Running Optimization $pluginKeywords",
         )
     val showBackup =
         matchesSettingsQuery(
@@ -501,6 +502,8 @@ fun SettingsScreen(
                         onRequestMicrophonePermission = {
                             callPermissionController.requestMicrophone {}
                         },
+                        hasFullScreenIntentPermission = permissionsState.hasFullScreenIntentPermission,
+                        onRequestFullScreenIntentPermission = permissionsState.onRequestFullScreenIntentPermission,
                     )
                 }
             }
@@ -1353,11 +1356,19 @@ private class SettingsPermissionsState(
     val hasLocationPermission: Boolean,
     val hasPhoneStatePermission: Boolean,
     val hasSendSmsPermission: Boolean,
+    val hasFullScreenIntentPermission: Boolean,
     val onRequestLocationPermission: () -> Unit,
     val onRequestPhoneStatePermission: () -> Unit,
     val onRequestSendSmsPermission: () -> Unit,
+    val onRequestFullScreenIntentPermission: () -> Unit,
     val refresh: () -> Unit,
 )
+
+private fun checkCanUseFullScreenIntent(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    return runCatching { manager?.canUseFullScreenIntent() != false }.getOrDefault(true)
+}
 
 @Composable
 private fun rememberSettingsPermissions(context: Context): SettingsPermissionsState {
@@ -1380,6 +1391,10 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
         )
     }
 
+    var hasFullScreenIntentPermission by remember {
+        mutableStateOf(checkCanUseFullScreenIntent(context))
+    }
+
     fun refreshLocalPermissions() {
         hasLocationPermission =
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
@@ -1387,6 +1402,7 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
         hasPhoneStatePermission =
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
         hasSendSmsPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+        hasFullScreenIntentPermission = checkCanUseFullScreenIntent(context)
     }
 
     val locationPermissionLauncher =
@@ -1414,11 +1430,13 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
         hasLocationPermission,
         hasPhoneStatePermission,
         hasSendSmsPermission,
+        hasFullScreenIntentPermission,
     ) {
         SettingsPermissionsState(
             hasLocationPermission = hasLocationPermission,
             hasPhoneStatePermission = hasPhoneStatePermission,
             hasSendSmsPermission = hasSendSmsPermission,
+            hasFullScreenIntentPermission = hasFullScreenIntentPermission,
             onRequestLocationPermission = {
                 locationPermissionLauncher.launch(
                     arrayOf(
@@ -1432,6 +1450,25 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
             },
             onRequestSendSmsPermission = {
                 sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+            },
+            onRequestFullScreenIntentPermission = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                                data = "package:${context.packageName}".toUri()
+                            },
+                        )
+                    }.onFailure {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = "package:${context.packageName}".toUri()
+                                },
+                            )
+                        }
+                    }
+                }
             },
             refresh = ::refreshLocalPermissions,
         )

@@ -8,12 +8,14 @@ import androidx.test.core.app.ApplicationProvider
 import dev.zophop.feature.calls.domain.CallPhase
 import dev.zophop.feature.calls.domain.CallSessionState
 import dev.zophop.feature.calls.domain.CallTransportMode
+import dev.zophop.feature.calls.domain.P2pCallMediaType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -76,6 +78,54 @@ class CallNotificationHelperTest {
         assertEquals(
             "Ringing...",
             CallNotificationHelper.statusLabelForState(CallSessionState(phase = CallPhase.OUTGOING_RINGING)),
+        )
+        assertEquals(
+            "Incoming video call",
+            CallNotificationHelper.statusLabelForState(
+                CallSessionState(phase = CallPhase.INCOMING_RINGING, mediaType = P2pCallMediaType.VIDEO),
+            ),
+        )
+        assertEquals(
+            "Encrypted video call",
+            CallNotificationHelper.statusLabelForState(
+                CallSessionState(phase = CallPhase.ENDED, mediaType = P2pCallMediaType.VIDEO),
+            ),
+        )
+    }
+
+    @Test
+    fun videoCallMissedAndOngoingNotifications_useVideoCopy() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val state =
+            CallSessionState(
+                callId = "video-missed-1",
+                peerId = "peer-1",
+                peerName = "Alice",
+                mediaType = P2pCallMediaType.VIDEO,
+                phase = CallPhase.ENDED,
+            )
+
+        CallNotificationHelper.postMissedCallNotification(context, state)
+        val manager = shadowOf(context.getSystemService(NotificationManager::class.java))
+        val missedNotification = manager.allNotifications.lastOrNull()
+        assertNotNull(missedNotification)
+        assertEquals(
+            "Missed video call",
+            missedNotification?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+        )
+
+        val ongoingVideo =
+            CallNotificationHelper.buildOngoingCallNotification(
+                context = context,
+                peerName = "Alice",
+                statusText = "",
+                isMuted = false,
+                launchIntent = Intent("dev.zophop.TEST_CALL_UI"),
+                isVideo = true,
+            )
+        assertEquals(
+            "Encrypted video call",
+            ongoingVideo.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
         )
     }
 

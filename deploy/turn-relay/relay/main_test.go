@@ -175,3 +175,37 @@ func TestRelayLiveDeliveryAndOfflineQueueFlush(t *testing.T) {
 	}
 	_ = binary.BigEndian
 }
+
+func TestRelayRejectsEmptyTokenByDefault(t *testing.T) {
+	cfg := Config{
+		ListenAddr:      ":0",
+		RelayPath:       "/p2p/v1/relay",
+		AuthToken:       "",
+		MaxFrameBytes:   1048576,
+		QueueMaxPerPeer: 8,
+		QueueMaxGlobal:  64,
+		QueueTTL:        30 * time.Second,
+		MaxPeers:        100,
+		PingInterval:    20 * time.Second,
+		ReadTimeout:     60 * time.Second,
+		WriteTimeout:    5 * time.Second,
+	}
+	hub := NewHub(cfg)
+	srv := httptest.NewServer(newRelayMux(cfg, hub))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/p2p/v1/relay")
+	if err != nil {
+		t.Fatalf("http get failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when AuthToken is empty without opt-in, got %d", resp.StatusCode)
+	}
+
+	cfg.AllowUnauthenticated = true
+	srvUnauth := httptest.NewServer(newRelayMux(cfg, hub))
+	defer srvUnauth.Close()
+	conn, _ := dialTestWS(t, srvUnauth.URL, cfg.RelayPath, "peerA", "")
+	_ = conn.Close()
+}

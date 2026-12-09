@@ -9,12 +9,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -23,12 +25,11 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
 import kotlin.time.Duration.Companion.milliseconds
 
 data class P2pRelaySendOutcome(
@@ -62,7 +63,11 @@ class P2pRelayClient(
     private val generationCounter = AtomicLong(0L)
     private val reconnectAttempts = AtomicInteger(0)
     private val pendingAcks = ConcurrentHashMap<String, CompletableDeferred<P2pRelayFrame>>()
-    private val inboundChannel = Channel<Pair<WebSocket, P2pEnvelope>>(Channel.UNLIMITED)
+    private val inboundChannel =
+        Channel<Pair<WebSocket, P2pEnvelope>>(
+            capacity = INBOUND_CHANNEL_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
 
     init {
         scope.launch {
@@ -246,13 +251,15 @@ class P2pRelayClient(
             )
         }
 
+        val cleanToken = authToken.trim()
         val currentSocket =
             synchronized(lock) {
                 val cfg = activeConfig
                 val matchesActive =
                     cfg != null &&
                         cfg.relayUrl == normalizedUrl &&
-                        cfg.localPeerId == localPeerId.trim()
+                        cfg.localPeerId == localPeerId.trim() &&
+                        cfg.authToken == cleanToken
                 if (matchesActive && _state.value.isConnected) activeWebSocket else null
             }
 
@@ -324,7 +331,7 @@ class P2pRelayClient(
         }
     }
 
-    private fun sendOneShot(
+    private suspend fun sendOneShot(
         normalizedUrl: String,
         authToken: String,
         localPeerId: String,
@@ -333,98 +340,115 @@ class P2pRelayClient(
         timeoutMs: Long,
     ): P2pRelaySendOutcome {
         val request = buildUpgradeRequest(normalizedUrl, authToken, localPeerId)
-        val latch = CountDownLatch(1)
-        val ackRef = AtomicReference<P2pRelayFrame?>(null)
-        val errRef = AtomicReference<String?>(null)
+        val outcome =
+            withTimeoutOrNull(timeoutMs.milliseconds) {
+                suspendCancellableCoroutine { continuation ->
+                    val settled = AtomicBoolean(false)
+                    lateinit var webSocketRef: WebSocket
+                    val listener =
+                        object : WebSocketListener() {
+                            override fun onOpen(
+                                webSocket: WebSocket,
+                                response: Response,
+                            ) {
+                                if (!webSocket.send(payloadJson)) {
+                                    webSocket.close(CLOSE_NORMAL, "send failed")
+                                    if (settled.compareAndSet(false, true) && continuation.isActive) {
+                                        continuation.resume(
+                                            P2pRelaySendOutcome(
+                                                isSuccess = false,
+                                                endpointUsed = normalizedUrl,
+                                                errorReason = "Failed to queue WSS relay frame",
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
 
-        val ws =
-            oneShotClient.newWebSocket(
-                request,
-                object : WebSocketListener() {
-                    override fun onOpen(
-                        webSocket: WebSocket,
-                        response: Response,
-                    ) {
-                        if (!webSocket.send(payloadJson)) {
-                            errRef.compareAndSet(null, "Failed to queue WSS relay frame")
-                            webSocket.close(CLOSE_NORMAL, "send failed")
-                            latch.countDown()
+                            override fun onMessage(
+                                webSocket: WebSocket,
+                                text: String,
+                            ) {
+                                val frame =
+                                    runCatching { AppJson.decodeFromString<P2pRelayFrame>(text) }.getOrNull() ?: return
+                                if (frame.type.equals(FRAME_DELIVER, ignoreCase = true) && frame.envelope != null) {
+                                    inboundChannel.trySend(webSocket to frame.envelope)
+                                    return
+                                }
+                                val isAckOrError =
+                                    frame.type.equals(FRAME_ACK, ignoreCase = true) ||
+                                        frame.type.equals(FRAME_ERROR, ignoreCase = true)
+                                val matchesMessageId =
+                                    frame.ackMessageId.isBlank() || frame.ackMessageId == messageId
+                                if (isAckOrError && matchesMessageId) {
+                                    webSocket.close(CLOSE_NORMAL, "done")
+                                    if (settled.compareAndSet(false, true) && continuation.isActive) {
+                                        val res =
+                                            if (frame.type.equals(FRAME_ERROR, ignoreCase = true)) {
+                                                P2pRelaySendOutcome(
+                                                    isSuccess = false,
+                                                    endpointUsed = normalizedUrl,
+                                                    errorReason = frame.error.ifBlank { "WSS relay rejected message" },
+                                                )
+                                            } else {
+                                                P2pRelaySendOutcome(
+                                                    isSuccess = true,
+                                                    deliveryStatus = frame.status.ifBlank { STATUS_DELIVERED_LIVE },
+                                                    endpointUsed = normalizedUrl,
+                                                )
+                                            }
+                                        continuation.resume(res)
+                                    }
+                                }
+                            }
+
+                            override fun onFailure(
+                                webSocket: WebSocket,
+                                t: Throwable,
+                                response: Response?,
+                            ) {
+                                if (settled.compareAndSet(false, true) && continuation.isActive) {
+                                    val codeHint = response?.code?.let { "HTTP $it: " }.orEmpty()
+                                    continuation.resume(
+                                        P2pRelaySendOutcome(
+                                            isSuccess = false,
+                                            endpointUsed = normalizedUrl,
+                                            errorReason = "WSS relay error: $codeHint${t.message ?: "connection failed"}",
+                                        ),
+                                    )
+                                }
+                            }
+
+                            override fun onClosed(
+                                webSocket: WebSocket,
+                                code: Int,
+                                reason: String,
+                            ) {
+                                if (settled.compareAndSet(false, true) && continuation.isActive) {
+                                    continuation.resume(
+                                        P2pRelaySendOutcome(
+                                            isSuccess = false,
+                                            endpointUsed = normalizedUrl,
+                                            errorReason = "WSS relay closed ($code): $reason",
+                                        ),
+                                    )
+                                }
+                            }
                         }
-                    }
 
-                    override fun onMessage(
-                        webSocket: WebSocket,
-                        text: String,
-                    ) {
-                        val frame = runCatching { AppJson.decodeFromString<P2pRelayFrame>(text) }.getOrNull() ?: return
-                        if (frame.type.equals(FRAME_DELIVER, ignoreCase = true) && frame.envelope != null) {
-                            inboundChannel.trySend(webSocket to frame.envelope)
-                            return
-                        }
-                        val isAckOrError =
-                            frame.type.equals(FRAME_ACK, ignoreCase = true) ||
-                                frame.type.equals(FRAME_ERROR, ignoreCase = true)
-                        val matchesMessageId = frame.ackMessageId.isBlank() || frame.ackMessageId == messageId
-                        if (isAckOrError && matchesMessageId) {
-                            ackRef.set(frame)
-                            webSocket.close(CLOSE_NORMAL, "done")
-                            latch.countDown()
-                        }
+                    webSocketRef = oneShotClient.newWebSocket(request, listener)
+                    continuation.invokeOnCancellation {
+                        settled.set(true)
+                        webSocketRef.cancel()
                     }
-
-                    override fun onFailure(
-                        webSocket: WebSocket,
-                        t: Throwable,
-                        response: Response?,
-                    ) {
-                        val codeHint = response?.code?.let { "HTTP $it: " }.orEmpty()
-                        errRef.compareAndSet(null, "WSS relay error: $codeHint${t.message ?: "connection failed"}")
-                        latch.countDown()
-                    }
-
-                    override fun onClosed(
-                        webSocket: WebSocket,
-                        code: Int,
-                        reason: String,
-                    ) {
-                        if (ackRef.get() == null) {
-                            errRef.compareAndSet(null, "WSS relay closed ($code): $reason")
-                        }
-                        latch.countDown()
-                    }
-                },
-            )
-
-        val completed = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-        if (!completed) {
-            ws.cancel()
-            return P2pRelaySendOutcome(
+                }
+            }
+        return outcome
+            ?: P2pRelaySendOutcome(
                 isSuccess = false,
                 endpointUsed = normalizedUrl,
                 errorReason = "WSS relay send timed out",
             )
-        }
-        val ack = ackRef.get()
-        return when {
-            ack == null ->
-                P2pRelaySendOutcome(
-                    isSuccess = false,
-                    endpointUsed = normalizedUrl,
-                    errorReason = errRef.get() ?: "WSS relay send failed",
-                )
-            ack.type.equals(FRAME_ERROR, ignoreCase = true) ->
-                P2pRelaySendOutcome(
-                    isSuccess = false,
-                    endpointUsed = normalizedUrl,
-                    errorReason = ack.error.ifBlank { "WSS relay rejected message" },
-                )
-            else ->
-                P2pRelaySendOutcome(
-                    isSuccess = true,
-                    deliveryStatus = ack.status.ifBlank { STATUS_DELIVERED_LIVE },
-                    endpointUsed = normalizedUrl,
-                )
-        }
     }
 
     private fun openPersistentSocket(config: ActiveRelayConfig) {
@@ -608,6 +632,7 @@ class P2pRelayClient(
 
     companion object {
         private const val TAG = "P2pRelayClient"
+        private const val INBOUND_CHANNEL_CAPACITY = 256
         private const val CONNECT_TIMEOUT_SECONDS = 8L
         private const val IO_TIMEOUT_SECONDS = 12L
         private const val KEEPALIVE_PING_SECONDS = 25L

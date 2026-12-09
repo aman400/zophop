@@ -36,32 +36,46 @@ const (
 )
 
 type Config struct {
-	ListenAddr       string
-	RelayPath        string
-	AuthToken        string
-	MaxFrameBytes    int
-	QueueMaxPerPeer  int
-	QueueMaxGlobal   int
-	QueueTTL         time.Duration
-	MaxPeers         int
-	PingInterval     time.Duration
-	ReadTimeout      time.Duration
-	WriteTimeout     time.Duration
+	ListenAddr           string
+	RelayPath            string
+	AuthToken            string
+	AllowUnauthenticated bool
+	MaxFrameBytes        int
+	QueueMaxPerPeer      int
+	QueueMaxGlobal       int
+	QueueTTL             time.Duration
+	MaxPeers             int
+	PingInterval         time.Duration
+	ReadTimeout          time.Duration
+	WriteTimeout         time.Duration
 }
 
 func loadConfigFromEnv() Config {
 	return Config{
-		ListenAddr:      envString("RELAY_LISTEN_ADDR", ":8080"),
-		RelayPath:       normalizePath(envString("RELAY_PATH", "/p2p/v1/relay")),
-		AuthToken:       strings.TrimSpace(os.Getenv("RELAY_AUTH_TOKEN")),
-		MaxFrameBytes:   envInt("RELAY_MAX_FRAME_BYTES", 1048576, 4096, 8*1048576),
-		QueueMaxPerPeer: envInt("RELAY_QUEUE_MAX_PER_PEER", 32, 1, 256),
-		QueueMaxGlobal:  envInt("RELAY_QUEUE_MAX_GLOBAL", 1024, 16, 16384),
-		QueueTTL:        time.Duration(envInt("RELAY_QUEUE_TTL_SEC", 120, 10, 600)) * time.Second,
-		MaxPeers:        envInt("RELAY_MAX_PEERS", 1000, 10, 10000),
-		PingInterval:    time.Duration(envInt("RELAY_PING_INTERVAL_SEC", 25, 5, 120)) * time.Second,
-		ReadTimeout:     time.Duration(envInt("RELAY_READ_TIMEOUT_SEC", 65, 15, 300)) * time.Second,
-		WriteTimeout:    10 * time.Second,
+		ListenAddr:           envString("RELAY_LISTEN_ADDR", ":8080"),
+		RelayPath:            normalizePath(envString("RELAY_PATH", "/p2p/v1/relay")),
+		AuthToken:            strings.TrimSpace(os.Getenv("RELAY_AUTH_TOKEN")),
+		AllowUnauthenticated: envBool("RELAY_ALLOW_UNAUTHENTICATED", false),
+		MaxFrameBytes:        envInt("RELAY_MAX_FRAME_BYTES", 1048576, 4096, 8*1048576),
+		QueueMaxPerPeer:      envInt("RELAY_QUEUE_MAX_PER_PEER", 32, 1, 256),
+		QueueMaxGlobal:       envInt("RELAY_QUEUE_MAX_GLOBAL", 1024, 16, 16384),
+		QueueTTL:             time.Duration(envInt("RELAY_QUEUE_TTL_SEC", 120, 10, 600)) * time.Second,
+		MaxPeers:             envInt("RELAY_MAX_PEERS", 1000, 10, 10000),
+		PingInterval:         time.Duration(envInt("RELAY_PING_INTERVAL_SEC", 25, 5, 120)) * time.Second,
+		ReadTimeout:          time.Duration(envInt("RELAY_READ_TIMEOUT_SEC", 65, 15, 300)) * time.Second,
+		WriteTimeout:         10 * time.Second,
+	}
+}
+
+func envBool(key string, fallback bool) bool {
+	raw := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	switch raw {
+	case "true", "1", "yes":
+		return true
+	case "false", "0", "no":
+		return false
+	default:
+		return fallback
 	}
 }
 
@@ -352,9 +366,9 @@ func (h *Hub) CloseAll() {
 	}
 }
 
-func checkAuthToken(r *http.Request, expected string) bool {
+func checkAuthToken(r *http.Request, expected string, allowUnauthenticated bool) bool {
 	if expected == "" {
-		return true
+		return allowUnauthenticated
 	}
 	provided := ""
 	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
@@ -680,7 +694,7 @@ func newRelayMux(cfg Config, hub *Hub) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if !checkAuthToken(r, cfg.AuthToken) {
+		if !checkAuthToken(r, cfg.AuthToken, cfg.AllowUnauthenticated) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -775,11 +789,18 @@ func runHealthcheck(listenAddr string) int {
 
 func main() {
 	healthcheckFlag := flag.Bool("healthcheck", false, "run local healthcheck probe and exit")
+	allowUnauthFlag := flag.Bool("allow-unauthenticated", false, "explicitly permit running without RELAY_AUTH_TOKEN")
 	flag.Parse()
 
 	cfg := loadConfigFromEnv()
+	if *allowUnauthFlag {
+		cfg.AllowUnauthenticated = true
+	}
 	if *healthcheckFlag {
 		os.Exit(runHealthcheck(cfg.ListenAddr))
+	}
+	if cfg.AuthToken == "" && !cfg.AllowUnauthenticated {
+		log.Fatalf("[wss-relay] Refusing to start with empty RELAY_AUTH_TOKEN (set RELAY_AUTH_TOKEN or pass --allow-unauthenticated / RELAY_ALLOW_UNAUTHENTICATED=true)")
 	}
 
 	hub := NewHub(cfg)
