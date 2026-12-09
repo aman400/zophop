@@ -428,6 +428,7 @@ fun SettingsScreen(
                             viewModel.updateP2pRelayConfig(url, token)
                             Toast.makeText(context, "Updated WSS signaling relay config", Toast.LENGTH_SHORT).show()
                         },
+                        isLockEnabled = uiState.lockCredentialsWithBiometric,
                     )
                 }
             }
@@ -449,6 +450,7 @@ fun SettingsScreen(
                             Toast.makeText(context, "Updated voice call STUN/TURN config", Toast.LENGTH_SHORT).show()
                         },
                         onSelectWakeNodeId = { viewModel.updateP2pCallWakeNodeId(it) },
+                        isLockEnabled = uiState.lockCredentialsWithBiometric,
                     )
                 }
             }

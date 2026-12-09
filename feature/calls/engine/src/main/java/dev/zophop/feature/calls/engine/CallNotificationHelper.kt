@@ -7,9 +7,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -91,7 +93,20 @@ object CallNotificationHelper {
                 .build()
 
         val answerPendingIntent =
-            actionPendingIntent(context, ACTION_CALL_ANSWER, 101)
+            if (fullScreenLaunchIntent != null) {
+                val answerIntent =
+                    Intent(fullScreenLaunchIntent).apply {
+                        action = ACTION_CALL_ANSWER
+                    }
+                PendingIntent.getActivity(
+                    context,
+                    101,
+                    answerIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            } else {
+                actionPendingIntent(context, ACTION_CALL_ANSWER, 101)
+            }
         val declinePendingIntent =
             actionPendingIntent(context, ACTION_CALL_DECLINE, 102)
         val contentIntent =
@@ -228,32 +243,47 @@ object CallNotificationHelper {
 
     fun startRinging(context: Context) {
         stopRinging(context)
-        runCatching {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            val ringtone = RingtoneManager.getRingtone(context.applicationContext, uri)
-            if (ringtone != null) {
-                ringtone.audioAttributes =
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    ringtone.isLooping = true
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val ringerMode = audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+        if (ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+            runCatching {
+                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                val ringtone = RingtoneManager.getRingtone(context.applicationContext, uri)
+                if (ringtone != null) {
+                    ringtone.audioAttributes =
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        ringtone.isLooping = true
+                    }
+                    ringtone.play()
+                    activeRingtone = ringtone
                 }
-                ringtone.play()
-                activeRingtone = ringtone
             }
         }
-        runCatching {
-            val pattern = longArrayOf(0L, 800L, 900L)
-            val vibrator =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        if (ringerMode != AudioManager.RINGER_MODE_SILENT) {
+            runCatching {
+                val pattern = longArrayOf(0L, 800L, 900L)
+                val effect = VibrationEffect.createWaveform(pattern, 0)
+                val vibrator =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+                    } else {
+                        @Suppress("DEPRECATION")
+                        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                    }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val attrs =
+                        VibrationAttributes.Builder()
+                            .setUsage(VibrationAttributes.USAGE_RINGTONE)
+                            .build()
+                    vibrator?.vibrate(effect, attrs)
                 } else {
-                    @Suppress("DEPRECATION")
-                    context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                    vibrator?.vibrate(effect)
                 }
-            vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
+            }
         }
     }
 

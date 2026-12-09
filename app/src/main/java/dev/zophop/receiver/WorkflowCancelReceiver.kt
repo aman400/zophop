@@ -4,6 +4,7 @@ import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -12,6 +13,7 @@ import dev.zophop.data.WorkflowRepository
 import dev.zophop.domain.engine.ActiveExecutionTracker
 import dev.zophop.domain.engine.ExecutionJobRegistry
 import dev.zophop.worker.WorkflowQueueManager
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -65,7 +67,11 @@ class WorkflowCancelReceiver : BroadcastReceiver() {
                     .workflowRepository()
 
             val pendingResult = goAsync()
-            CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+            val exceptionHandler =
+                CoroutineExceptionHandler { _, throwable ->
+                    Log.w("WorkflowCancelReceiver", "Unhandled error cancelling workflow: ${throwable.message}", throwable)
+                }
+            CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler).launch {
                 try {
                     if (jobCancelled) {
                         // Allow the cancelled coroutine's NonCancellable finalize block to persist step logs first,

@@ -11,6 +11,7 @@ import dev.zophop.service.SmsForwarderService
 import dev.zophop.worker.ForwardingManager
 import dev.zophop.worker.WorkflowQueueManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,7 +53,11 @@ class BootReceiver : BroadcastReceiver() {
 
         val appContext = context.applicationContext ?: context
         val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+        val exceptionHandler =
+            CoroutineExceptionHandler { _, throwable ->
+                Log.e("BootReceiver", "Unhandled error in BootReceiver: ${throwable.message}", throwable)
+            }
+        CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler).launch {
             try {
                 val settings = settingsRepository.getSettings()
                 val needsService = p2pServiceManager.shouldRunForegroundService()

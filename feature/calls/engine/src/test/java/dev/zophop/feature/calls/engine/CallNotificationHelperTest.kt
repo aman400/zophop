@@ -46,6 +46,9 @@ class CallNotificationHelperTest {
         assertEquals(Notification.CATEGORY_CALL, incoming.category)
         assertNotNull(incoming.fullScreenIntent)
         assertTrue((incoming.flags and Notification.FLAG_ONGOING_EVENT) != 0)
+        val answerAction = incoming.actions?.firstOrNull { it.title?.toString() == "Answer" }
+        assertNotNull(answerAction)
+        assertTrue(answerAction?.actionIntent?.isActivity == true)
 
         val ongoing =
             CallNotificationHelper.buildOngoingCallNotification(

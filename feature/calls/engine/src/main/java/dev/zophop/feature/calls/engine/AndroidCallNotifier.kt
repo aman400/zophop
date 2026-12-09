@@ -54,6 +54,8 @@ class AndroidCallNotifier
         }
 
         override fun openCallScreen() {
-            callScreenLauncher.launchCallScreen(appContext)
+            runCatching {
+                callScreenLauncher.launchCallScreen(appContext)
+            }
         }
     }

@@ -1,5 +1,6 @@
 package dev.zophop.feature.calls.domain
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -513,6 +514,165 @@ class CallCoordinatorTest {
             assertEquals(2, bridge.sentSignals.count { it.second.type == P2pCallSignalType.RECONNECT_OFFER })
         }
 
+    @Test
+    fun outgoingCall_cancelWhileInviteInFlight_endsImmediatelyAndSendsHangup() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val now = 950_000L
+            val inviteGate = CompletableDeferred<Result<String>>()
+            val bridge = FakeCallTransportBridge(localPeerId = "peer-local", inviteGate = inviteGate)
+            val media = FakeCallMediaEngine()
+            val notifier = FakeCallUiNotifier()
+            val coordinator =
+                CallCoordinator(
+                    transportBridge = bridge,
+                    mediaEngine = media,
+                    uiNotifier = notifier,
+                    clock = { now },
+                    dispatcher = dispatcher,
+                )
+
+            coordinator.startOutgoingCall("peer-remote", "Alice", "alice")
+            runCurrent()
+            assertEquals(CallPhase.OUTGOING_RINGING, coordinator.sessionState.value.phase)
+
+            // User cancels while INVITE network send is still suspended
+            coordinator.endCall()
+            runCurrent()
+            assertEquals(CallPhase.ENDED, coordinator.sessionState.value.phase)
+            assertEquals(CallEndReason.CANCELED, coordinator.sessionState.value.endReason)
+
+            // Complete in-flight INVITE; CallCoordinator must still notify callee with HANGUP
+            inviteGate.complete(Result.success("https://192.168.1.50:8443"))
+            runCurrent()
+            assertTrue(bridge.sentSignals.any { it.second.type == P2pCallSignalType.HANGUP })
+        }
+
+    @Test
+    fun outgoingCall_localIceBufferedUntilInviteDelivered() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val now = 960_000L
+            val inviteGate = CompletableDeferred<Result<String>>()
+            val bridge = FakeCallTransportBridge(localPeerId = "peer-local", inviteGate = inviteGate)
+            val media = FakeCallMediaEngine(emitIceDuringCreateOffer = true)
+            val notifier = FakeCallUiNotifier()
+            val coordinator =
+                CallCoordinator(
+                    transportBridge = bridge,
+                    mediaEngine = media,
+                    uiNotifier = notifier,
+                    clock = { now },
+                    dispatcher = dispatcher,
+                )
+
+            coordinator.startOutgoingCall("peer-remote", "Alice", "alice")
+            runCurrent()
+
+            // Before INVITE completes, ICE candidate must NOT be sent yet
+            assertEquals(0, bridge.sentSignals.count { it.second.type == P2pCallSignalType.ICE })
+
+            inviteGate.complete(Result.success("https://192.168.1.50:8443"))
+            runCurrent()
+
+            val types = bridge.sentSignals.map { it.second.type }
+            assertEquals(listOf(P2pCallSignalType.INVITE, P2pCallSignalType.ICE), types)
+        }
+
+    @Test
+    fun incomingCall_iceBeforeInvite_bufferedAndFlushedOnAccept() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val now = 970_000L
+            val bridge = FakeCallTransportBridge(localPeerId = "peer-local")
+            val media = FakeCallMediaEngine()
+            val notifier = FakeCallUiNotifier()
+            val coordinator =
+                CallCoordinator(
+                    transportBridge = bridge,
+                    mediaEngine = media,
+                    uiNotifier = notifier,
+                    clock = { now },
+                    dispatcher = dispatcher,
+                )
+
+            coordinator.onInboundSignal(
+                senderPeerId = "peer-remote",
+                senderName = "Alice",
+                envelopeTimestamp = now,
+                packet =
+                    P2pCallSignalPacket(
+                        callId = "early-ice-call",
+                        type = P2pCallSignalType.ICE,
+                        iceCandidate = "candidate:early-1",
+                        iceSdpMid = "0",
+                        iceSdpMLineIndex = 0,
+                        sentAt = now,
+                    ),
+            )
+            coordinator.onInboundSignal(
+                senderPeerId = "peer-remote",
+                senderName = "Alice",
+                envelopeTimestamp = now,
+                packet =
+                    P2pCallSignalPacket(
+                        callId = "early-ice-call",
+                        type = P2pCallSignalType.INVITE,
+                        sdp = "remote-offer",
+                        sentAt = now,
+                    ),
+            )
+            runCurrent()
+            assertEquals(0, media.addedRemoteCandidates.size)
+
+            coordinator.acceptIncomingCall()
+            runCurrent()
+            assertEquals(listOf("candidate:early-1"), media.addedRemoteCandidates)
+        }
+
+    @Test
+    fun connectingCall_timeoutEndsWithFailedAndSendsHangup() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val now = 980_000L
+            val bridge = FakeCallTransportBridge(localPeerId = "peer-local")
+            val media = FakeCallMediaEngine()
+            val notifier = FakeCallUiNotifier()
+            val coordinator =
+                CallCoordinator(
+                    transportBridge = bridge,
+                    mediaEngine = media,
+                    uiNotifier = notifier,
+                    clock = { now },
+                    dispatcher = dispatcher,
+                )
+
+            coordinator.onInboundSignal(
+                senderPeerId = "peer-remote",
+                senderName = "Alice",
+                envelopeTimestamp = now,
+                packet =
+                    P2pCallSignalPacket(
+                        callId = "stalled-connect-call",
+                        type = P2pCallSignalType.INVITE,
+                        sdp = "remote-offer",
+                        sentAt = now,
+                    ),
+            )
+            runCurrent()
+            coordinator.acceptIncomingCall()
+            runCurrent()
+            assertEquals(CallPhase.CONNECTING, coordinator.sessionState.value.phase)
+
+            advanceTimeBy(CallCoordinator.CONNECT_TIMEOUT_MS + 1L)
+            runCurrent()
+
+            assertEquals(CallPhase.ENDED, coordinator.sessionState.value.phase)
+            assertEquals(CallEndReason.FAILED, coordinator.sessionState.value.endReason)
+            assertEquals("Connection timed out", coordinator.sessionState.value.statusDetail)
+            assertTrue(bridge.sentSignals.any { it.second.type == P2pCallSignalType.HANGUP })
+        }
+
     private suspend fun kotlinx.coroutines.test.TestScope.connectOutgoingCall(
         coordinator: CallCoordinator,
         bridge: FakeCallTransportBridge,
@@ -553,6 +713,7 @@ class CallCoordinatorTest {
         private var failNextInvites: Int = 0,
         private var failNextMidCallSignals: Int = 0,
         private val wakePingSuccess: Boolean = false,
+        private val inviteGate: CompletableDeferred<Result<String>>? = null,
     ) : CallTransportBridge {
         val sentSignals = mutableListOf<Pair<String, P2pCallSignalPacket>>()
         val loggedCalls = mutableListOf<LoggedCall>()
@@ -564,6 +725,9 @@ class CallCoordinatorTest {
             packet: P2pCallSignalPacket,
         ): Result<String> {
             sentSignals.add(peerId to packet)
+            if (packet.type == P2pCallSignalType.INVITE && inviteGate != null) {
+                return inviteGate.await()
+            }
             val isMidCall =
                 packet.type == P2pCallSignalType.RECONNECT_OFFER ||
                     packet.type == P2pCallSignalType.RECONNECT_ANSWER ||
@@ -623,7 +787,9 @@ class CallCoordinatorTest {
         }
     }
 
-    private class FakeCallMediaEngine : CallMediaEngine {
+    private class FakeCallMediaEngine(
+        private val emitIceDuringCreateOffer: Boolean = false,
+    ) : CallMediaEngine {
         private var listener: CallMediaEngine.Listener? = null
         var lastRemoteOffer: String = ""
         var lastRemoteAnswer: String = ""
@@ -631,6 +797,7 @@ class CallCoordinatorTest {
         var lastIceRestartAnswer: String = ""
         var lastSelectedDevice: CallAudioDevice? = null
         var lastIceConfig: CallIceConfig? = null
+        val addedRemoteCandidates = mutableListOf<String>()
 
         override fun setListener(listener: CallMediaEngine.Listener?) {
             this.listener = listener
@@ -643,6 +810,9 @@ class CallCoordinatorTest {
             iceConfig: CallIceConfig,
         ): Result<String> {
             lastIceConfig = iceConfig
+            if (emitIceDuringCreateOffer) {
+                listener?.onLocalIceCandidate("candidate:local-1", "0", 0)
+            }
             return Result.success("fake-offer-sdp")
         }
 
@@ -679,7 +849,9 @@ class CallCoordinatorTest {
             candidateSdp: String,
             sdpMid: String,
             sdpMLineIndex: Int,
-        ) = Unit
+        ) {
+            addedRemoteCandidates.add(candidateSdp)
+        }
 
         override fun setMuted(muted: Boolean) = Unit
 

@@ -41,17 +41,40 @@ class CallForegroundService : Service() {
         val hasMicPermission =
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMicPermission) {
-            ServiceCompat.startForeground(
-                this,
-                CallNotificationHelper.ONGOING_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-            )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (!hasMicPermission) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    CallNotificationHelper.ONGOING_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                )
+            }.onFailure {
+                stopSelf()
+            }
         } else {
-            startForeground(CallNotificationHelper.ONGOING_NOTIFICATION_ID, notification)
+            runCatching {
+                startForeground(CallNotificationHelper.ONGOING_NOTIFICATION_ID, notification)
+            }.onFailure {
+                stopSelf()
+            }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int) {
+        stopSelf()
+    }
+
+    override fun onTimeout(
+        startId: Int,
+        fgsType: Int,
+    ) {
+        stopSelf()
     }
 
     companion object {
@@ -65,24 +88,26 @@ class CallForegroundService : Service() {
             statusText: String,
             isMuted: Boolean,
         ) {
+            val appContext = context.applicationContext ?: context
             val hasMicPermission =
-                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
             if (!hasMicPermission) return
             val intent =
-                Intent(context, CallForegroundService::class.java).apply {
+                Intent(appContext, CallForegroundService::class.java).apply {
                     putExtra(EXTRA_PEER_NAME, peerName)
                     putExtra(EXTRA_STATUS_TEXT, statusText)
                     putExtra(EXTRA_IS_MUTED, isMuted)
                 }
             runCatching {
-                context.startForegroundService(intent)
+                appContext.startForegroundService(intent)
             }
         }
 
         fun stop(context: Context) {
+            val appContext = context.applicationContext ?: context
             runCatching {
-                context.stopService(Intent(context, CallForegroundService::class.java))
+                appContext.stopService(Intent(appContext, CallForegroundService::class.java))
             }
         }
     }

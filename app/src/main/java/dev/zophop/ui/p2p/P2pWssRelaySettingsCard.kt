@@ -1,5 +1,6 @@
 package dev.zophop.ui.p2p
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.CardDefaults
@@ -25,15 +27,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.p2p.P2pServerStatus
 import dev.zophop.plugin.p2p.P2pRelayClient
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "LongMethod")
 @Composable
 fun P2pWssRelaySettingsCard(
     relayEnabled: Boolean,
@@ -42,7 +46,9 @@ fun P2pWssRelaySettingsCard(
     serverStatus: P2pServerStatus,
     onToggleRelayEnabled: (Boolean) -> Unit,
     onApplyRelayConfig: (relayUrl: String, relayToken: String) -> Unit,
+    isLockEnabled: Boolean = false,
 ) {
+    val context = LocalContext.current
     var urlInput by remember(relayUrl) { mutableStateOf(relayUrl) }
     var tokenInput by remember(relayToken) { mutableStateOf(relayToken) }
 
@@ -143,6 +149,11 @@ fun P2pWssRelaySettingsCard(
                         onValueChange = { urlInput = it },
                         label = { Text("WSS Relay URL") },
                         placeholder = { Text("wss://turn.yourdomain.com/p2p/v1/relay") },
+                        keyboardOptions =
+                            KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                autoCorrectEnabled = false,
+                            ),
                         isError = !isUrlValid,
                         supportingText =
                             if (!isUrlValid) {
@@ -153,13 +164,16 @@ fun P2pWssRelaySettingsCard(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    ProtectedRelaySecretField(
                         value = tokenInput,
                         onValueChange = { tokenInput = it },
-                        label = { Text("Optional Relay Auth Token") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
+                        label = "Optional Relay Auth Token",
+                        visibilityContentDescription = "Toggle Relay Auth Token Visibility",
+                        isLockEnabled = isLockEnabled,
+                        unlockTitle = "Unlock Relay Auth Token",
+                        unlockSubtitle = "Authenticate using biometrics or device lock to view WSS relay token.",
                         modifier = Modifier.fillMaxWidth(),
+                        fieldTestTag = "p2p_wss_relay_token_field",
                     )
 
                     if (configDirty) {
@@ -170,14 +184,29 @@ fun P2pWssRelaySettingsCard(
                             OutlinedButton(
                                 enabled = isUrlValid,
                                 onClick = {
-                                    val normalized =
-                                        if (trimmedUrl.isBlank()) {
-                                            ""
-                                        } else {
-                                            P2pRelayClient.normalizeRelayUrl(trimmedUrl) ?: trimmedUrl
-                                        }
-                                    urlInput = normalized
-                                    onApplyRelayConfig(normalized, tokenInput.trim())
+                                    val applyConfig = {
+                                        val normalized =
+                                            if (trimmedUrl.isBlank()) {
+                                                ""
+                                            } else {
+                                                P2pRelayClient.normalizeRelayUrl(trimmedUrl) ?: trimmedUrl
+                                            }
+                                        urlInput = normalized
+                                        onApplyRelayConfig(normalized, tokenInput.trim())
+                                    }
+                                    if (isLockEnabled && relayToken.isNotBlank()) {
+                                        BiometricAuthHelper.requestBiometricUnlock(
+                                            context = context,
+                                            title = "Update WSS Relay Token",
+                                            subtitle = "Authenticate using biometrics or device lock to update saved relay settings.",
+                                            onSuccess = applyConfig,
+                                            onError = { message ->
+                                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                            },
+                                        )
+                                    } else {
+                                        applyConfig()
+                                    }
                                 },
                             ) {
                                 Text("Apply Relay Config")

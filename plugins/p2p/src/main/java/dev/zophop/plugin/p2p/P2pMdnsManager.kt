@@ -14,13 +14,17 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class P2pMdnsManager(
     context: Context,
 ) {
     private val appContext = context.applicationContext ?: context
     private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
-    private val callbackExecutor = Executors.newSingleThreadExecutor()
+    private val callbackExecutor =
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "zophop-mdns-cb").apply { isDaemon = true }
+        }
 
     private val _discoveredPeers = MutableStateFlow<List<DiscoveredMdnsPeer>>(emptyList())
     val discoveredPeers: StateFlow<List<DiscoveredMdnsPeer>> = _discoveredPeers.asStateFlow()
@@ -31,6 +35,7 @@ class P2pMdnsManager(
     private val registeredServiceName = MutableStateFlow<String?>(null)
     private val serviceInfoCallbacks = ConcurrentHashMap<String, Any>()
     private val resolveInFlight = AtomicBoolean(false)
+    private val discoveryGeneration = AtomicLong(0L)
     private val pendingResolveQueue = ArrayDeque<NsdServiceInfo>()
 
     @Synchronized
@@ -152,14 +157,16 @@ class P2pMdnsManager(
             _discoveredPeers.value = emptyList()
         }
 
+        val activeGeneration = discoveryGeneration.incrementAndGet()
         val listener =
             object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(regType: String) = Unit
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                    if (discoveryGeneration.get() != activeGeneration) return
                     if (!serviceInfo.serviceType.contains("_zophop-p2p")) return
                     if (registeredServiceName.value == serviceInfo.serviceName) return
-                    resolveDiscoveredService(manager, serviceInfo, localPeerId)
+                    resolveDiscoveredService(manager, serviceInfo, localPeerId, activeGeneration)
                 }
 
                 override fun onServiceLost(serviceInfo: NsdServiceInfo) {
@@ -214,6 +221,7 @@ class P2pMdnsManager(
 
     @Synchronized
     fun stopDiscovery() {
+        discoveryGeneration.incrementAndGet()
         val manager = nsdManager
         val listener = discoveryListener
         discoveryListener = null
@@ -237,6 +245,7 @@ class P2pMdnsManager(
         manager: NsdManager,
         serviceInfo: NsdServiceInfo,
         localPeerId: String,
+        generation: Long,
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val serviceName = serviceInfo.serviceName
@@ -250,6 +259,7 @@ class P2pMdnsManager(
                     }
 
                     override fun onServiceUpdated(updatedInfo: NsdServiceInfo) {
+                        if (discoveryGeneration.get() != generation) return
                         val addresses = updatedInfo.hostAddresses
                         val preferred =
                             addresses.firstOrNull { !it.isLinkLocalAddress && it is java.net.Inet4Address }
@@ -274,7 +284,7 @@ class P2pMdnsManager(
                 serviceInfoCallbacks.remove(serviceName, callback)
             }
         } else {
-            enqueueLegacyResolve(manager, serviceInfo, localPeerId)
+            enqueueLegacyResolve(manager, serviceInfo, localPeerId, generation)
         }
     }
 
@@ -283,9 +293,11 @@ class P2pMdnsManager(
         manager: NsdManager,
         serviceInfo: NsdServiceInfo,
         localPeerId: String,
+        generation: Long,
     ) {
         val next =
             synchronized(pendingResolveQueue) {
+                if (discoveryGeneration.get() != generation) return
                 pendingResolveQueue.addLast(serviceInfo)
                 if (resolveInFlight.compareAndSet(false, true)) {
                     pendingResolveQueue.removeFirstOrNull()
@@ -294,7 +306,7 @@ class P2pMdnsManager(
                 }
             } ?: return
 
-        resolveLegacySingle(manager, next, localPeerId)
+        resolveLegacySingle(manager, next, localPeerId, generation)
     }
 
     @Suppress("DEPRECATION")
@@ -302,7 +314,9 @@ class P2pMdnsManager(
         manager: NsdManager,
         target: NsdServiceInfo,
         localPeerId: String,
+        generation: Long,
     ) {
+        if (discoveryGeneration.get() != generation) return
         runCatching {
             manager.resolveService(
                 target,
@@ -311,28 +325,32 @@ class P2pMdnsManager(
                         serviceInfo: NsdServiceInfo,
                         errorCode: Int,
                     ) {
-                        advanceLegacyResolveQueue(manager, localPeerId)
+                        advanceLegacyResolveQueue(manager, localPeerId, generation)
                     }
 
                     override fun onServiceResolved(resolved: NsdServiceInfo) {
-                        val hostAddress = resolved.host?.let(::extractHostString) ?: ""
-                        upsertDiscoveredFromInfo(resolved, hostAddress, localPeerId)
-                        advanceLegacyResolveQueue(manager, localPeerId)
+                        if (discoveryGeneration.get() == generation) {
+                            val hostAddress = resolved.host?.let(::extractHostString) ?: ""
+                            upsertDiscoveredFromInfo(resolved, hostAddress, localPeerId)
+                        }
+                        advanceLegacyResolveQueue(manager, localPeerId, generation)
                     }
                 },
             )
         }.onFailure {
-            advanceLegacyResolveQueue(manager, localPeerId)
+            advanceLegacyResolveQueue(manager, localPeerId, generation)
         }
     }
 
     private fun advanceLegacyResolveQueue(
         manager: NsdManager,
         localPeerId: String,
+        generation: Long,
     ) {
+        if (discoveryGeneration.get() != generation) return
         val next = synchronized(pendingResolveQueue) { pendingResolveQueue.removeFirstOrNull() }
         if (next != null) {
-            resolveLegacySingle(manager, next, localPeerId)
+            resolveLegacySingle(manager, next, localPeerId, generation)
         } else {
             resolveInFlight.set(false)
         }

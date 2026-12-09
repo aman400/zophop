@@ -24,6 +24,7 @@ import io.ktor.websocket.readText
 import io.ktor.websocket.send
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -70,6 +71,7 @@ class P2pTlsServer(
     private val isRunning = AtomicBoolean(false)
     private val connectionSemaphore = Semaphore(MAX_CONCURRENT_CONNECTIONS)
     private val backendPortToMeta = ConcurrentHashMap<Int, InboundConnectionMeta>()
+    private val activeClientSockets = ConcurrentHashMap.newKeySet<Socket>()
 
     private var serverScope: CoroutineScope? = null
     private var sslServerSocket: SSLServerSocket? = null
@@ -84,75 +86,89 @@ class P2pTlsServer(
 
     fun isServerRunning(): Boolean = isRunning.get()
 
+    @Suppress("TooGenericExceptionCaught")
     suspend fun start(
         identity: P2pIdentity,
         requestedPort: Int = identity.listenPort,
     ): Int {
         stop()
         currentIdentity = identity
-        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-        serverScope = scope
-
-        val ktor =
-            embeddedServer(CIO, port = 0, host = "127.0.0.1") {
-                install(WebSockets) {
-                    maxFrameSize = MAX_MESSAGE_BODY_BYTES.toLong()
-                }
-                routing {
-                    get(P2pConstants.PATH_HEALTH) {
-                        handleHealthRoute(call)
-                    }
-                    post(P2pConstants.PATH_MESSAGE) {
-                        handleMessagePostRoute(call)
-                    }
-                    post(P2pConstants.PATH_PAIR) {
-                        handlePairRoute(call)
-                    }
-                    post(P2pConstants.PATH_HELLO) {
-                        handleHelloRoute(call)
-                    }
-                    post(P2pConstants.PATH_ROTATE_KEY) {
-                        handleRotateKeyRoute(call)
-                    }
-                    post(P2pConstants.PATH_RECEIPT) {
-                        handleReceiptRoute(call)
-                    }
-                    post(P2pConstants.PATH_PULL) {
-                        handlePullRoute(call)
-                    }
-                    post(P2pConstants.PATH_PULL_ACK) {
-                        handlePullAckRoute(call)
-                    }
-                    webSocket(P2pConstants.PATH_WS) {
-                        handleWebSocketSession(this)
-                    }
-                }
+        val scopeExceptionHandler =
+            CoroutineExceptionHandler { _, throwable ->
+                Log.w(TAG, "Unhandled error in P2pTlsServer scope: ${throwable.message}", throwable)
             }
-        ktor.start(wait = false)
-        ktorEngine = ktor
-        loopbackBackendPort = ktor.engine.resolvedConnectors().first().port
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + scopeExceptionHandler)
+        serverScope = scope
+        var createdServerSocket: SSLServerSocket? = null
 
-        val sslContext = P2pCrypto.createServerSslContext(identity)
-        val serverSocket = sslContext.serverSocketFactory.createServerSocket() as SSLServerSocket
-        serverSocket.reuseAddress = true
-        val supported = serverSocket.supportedProtocols.toSet()
-        val desired = listOf("TLSv1.3", "TLSv1.2").filter { it in supported }.toTypedArray()
-        if (desired.isNotEmpty()) {
-            serverSocket.enabledProtocols = desired
-        }
-        val bindPort = if (requestedPort == 0) 0 else requestedPort.coerceIn(P2pConstants.MIN_PORT, P2pConstants.MAX_PORT)
-        serverSocket.bind(InetSocketAddress(bindPort))
-        sslServerSocket = serverSocket
-        activePort = serverSocket.localPort
-        isRunning.set(true)
+        try {
+            val ktor =
+                embeddedServer(CIO, port = 0, host = "127.0.0.1") {
+                    install(WebSockets) {
+                        maxFrameSize = MAX_MESSAGE_BODY_BYTES.toLong()
+                    }
+                    routing {
+                        get(P2pConstants.PATH_HEALTH) {
+                            handleHealthRoute(call)
+                        }
+                        post(P2pConstants.PATH_MESSAGE) {
+                            handleMessagePostRoute(call)
+                        }
+                        post(P2pConstants.PATH_PAIR) {
+                            handlePairRoute(call)
+                        }
+                        post(P2pConstants.PATH_HELLO) {
+                            handleHelloRoute(call)
+                        }
+                        post(P2pConstants.PATH_ROTATE_KEY) {
+                            handleRotateKeyRoute(call)
+                        }
+                        post(P2pConstants.PATH_RECEIPT) {
+                            handleReceiptRoute(call)
+                        }
+                        post(P2pConstants.PATH_PULL) {
+                            handlePullRoute(call)
+                        }
+                        post(P2pConstants.PATH_PULL_ACK) {
+                            handlePullAckRoute(call)
+                        }
+                        webSocket(P2pConstants.PATH_WS) {
+                            handleWebSocketSession(this)
+                        }
+                    }
+                }
+            ktorEngine = ktor
+            ktor.start(wait = false)
+            loopbackBackendPort = ktor.engine.resolvedConnectors().first().port
 
-        val acceptLoopReady = CompletableDeferred<Unit>()
-        scope.launch {
-            acceptLoopReady.complete(Unit)
-            runAcceptLoop(serverSocket, scope)
+            val sslContext = P2pCrypto.createServerSslContext(identity)
+            val serverSocket = sslContext.serverSocketFactory.createServerSocket() as SSLServerSocket
+            createdServerSocket = serverSocket
+            serverSocket.reuseAddress = true
+            val supported = serverSocket.supportedProtocols.toSet()
+            val desired = listOf("TLSv1.3", "TLSv1.2").filter { it in supported }.toTypedArray()
+            if (desired.isNotEmpty()) {
+                serverSocket.enabledProtocols = desired
+            }
+            val bindPort =
+                if (requestedPort == 0) 0 else requestedPort.coerceIn(P2pConstants.MIN_PORT, P2pConstants.MAX_PORT)
+            serverSocket.bind(InetSocketAddress(bindPort))
+            sslServerSocket = serverSocket
+            activePort = serverSocket.localPort
+            isRunning.set(true)
+
+            val acceptLoopReady = CompletableDeferred<Unit>()
+            scope.launch {
+                acceptLoopReady.complete(Unit)
+                runAcceptLoop(serverSocket, scope)
+            }
+            acceptLoopReady.await()
+            return activePort
+        } catch (t: Throwable) {
+            runCatching { createdServerSocket?.close() }
+            stop()
+            throw t
         }
-        acceptLoopReady.await()
-        return activePort
     }
 
     fun stop() {
@@ -162,6 +178,10 @@ class P2pTlsServer(
         backendPortToMeta.clear()
         runCatching { sslServerSocket?.close() }
         sslServerSocket = null
+        activeClientSockets.forEach { socket ->
+            runCatching { socket.close() }
+        }
+        activeClientSockets.clear()
         runCatching { ktorEngine?.stop(150L, 400L) }
         ktorEngine = null
         serverScope?.cancel()
@@ -215,6 +235,7 @@ class P2pTlsServer(
         }
 
         var backendSocket: Socket? = null
+        activeClientSockets.add(tlsSocket)
         try {
             tlsSocket.soTimeout = SOCKET_SO_TIMEOUT_MS
             tlsSocket.tcpNoDelay = true
@@ -223,6 +244,7 @@ class P2pTlsServer(
             val remoteIp = tlsSocket.inetAddress?.let { P2pNetworkUtils.cleanHostAddressPublic(it) }.orEmpty()
             val backend = Socket("127.0.0.1", loopbackBackendPort)
             backendSocket = backend
+            activeClientSockets.add(backend)
             backendPortToMeta[backend.localPort] = InboundConnectionMeta(isVpn = classification.isVpn, remoteIp = remoteIp)
             backend.soTimeout = SOCKET_SO_TIMEOUT_MS
             backend.tcpNoDelay = true
@@ -254,8 +276,12 @@ class P2pTlsServer(
         } catch (_: IOException) {
             // Expected on normal socket close / abrupt peer disconnect
         } finally {
-            backendSocket?.let { backendPortToMeta.remove(it.localPort) }
-            runCatching { backendSocket?.close() }
+            backendSocket?.let { backend ->
+                backendPortToMeta.remove(backend.localPort)
+                activeClientSockets.remove(backend)
+                runCatching { backend.close() }
+            }
+            activeClientSockets.remove(tlsSocket)
             runCatching { tlsSocket.close() }
         }
     }

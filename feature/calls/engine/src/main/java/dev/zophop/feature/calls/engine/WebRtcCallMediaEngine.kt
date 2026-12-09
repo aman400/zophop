@@ -25,12 +25,14 @@ import dev.zophop.feature.calls.domain.CallIceConfig
 import dev.zophop.feature.calls.domain.CallMediaEngine
 import dev.zophop.feature.calls.domain.CallTransportMode
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
@@ -43,7 +45,9 @@ import org.webrtc.RtpReceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -64,7 +68,9 @@ class WebRtcCallMediaEngine
                 Thread(runnable, "zophop-webrtc").apply { isDaemon = true }
             }
         private val webrtcDispatcher = webrtcExecutor.asCoroutineDispatcher()
-        private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        private val scopeExceptionHandler =
+            CoroutineExceptionHandler { _, _ -> }
+        private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeExceptionHandler)
 
         @Volatile
         private var listener: CallMediaEngine.Listener? = null
@@ -91,7 +97,13 @@ class WebRtcCallMediaEngine
         private var isDisposingOrClosed = false
 
         @Volatile
+        private var desiredMuted = false
+
+        @Volatile
         private var activeNetworkHandle: Long? = null
+
+        private val audioSessionGeneration = AtomicLong(0L)
+        private val pendingSdpDeferreds = CopyOnWriteArrayList<CompletableDeferred<*>>()
 
         private var audioFocusRequest: AudioFocusRequest? = null
         private var isAudioSessionActive = false
@@ -206,6 +218,7 @@ class WebRtcCallMediaEngine
         }
 
         override fun setMuted(muted: Boolean) {
+            desiredMuted = muted
             engineScope.launch(webrtcDispatcher) {
                 localAudioTrack?.setEnabled(!muted)
             }
@@ -246,6 +259,9 @@ class WebRtcCallMediaEngine
 
         override fun close() {
             isDisposingOrClosed = true
+            desiredMuted = false
+            val expectedGeneration = audioSessionGeneration.get()
+            cancelPendingSdpOperations("Call closed")
             engineScope.launch(webrtcDispatcher) {
                 runCatching { peerConnection?.close() }
                 runCatching { peerConnection?.dispose() }
@@ -256,7 +272,7 @@ class WebRtcCallMediaEngine
                 audioSource = null
             }
             engineScope.launch(Dispatchers.Main.immediate) {
-                restoreAudioSession()
+                restoreAudioSession(expectedGeneration)
             }
         }
 
@@ -310,7 +326,7 @@ class WebRtcCallMediaEngine
             val observer =
                 object : PeerConnection.Observer {
                     override fun onIceCandidate(candidate: IceCandidate?) {
-                        if (candidate == null) return
+                        if (candidate == null || isDisposingOrClosed) return
                         listener?.onLocalIceCandidate(
                             candidateSdp = candidate.sdp,
                             sdpMid = candidate.sdpMid.orEmpty(),
@@ -373,7 +389,7 @@ class WebRtcCallMediaEngine
                 }
             val source = factory.createAudioSource(audioConstraints)
             val track = factory.createAudioTrack(LOCAL_AUDIO_TRACK_ID, source)
-            track.setEnabled(true)
+            track.setEnabled(!desiredMuted)
             pc.addTrack(track, listOf(LOCAL_MEDIA_STREAM_ID))
             peerConnection = pc
             audioSource = source
@@ -382,7 +398,9 @@ class WebRtcCallMediaEngine
         }
 
         private suspend fun prepareAudioSession() {
+            val sessionGen = audioSessionGeneration.incrementAndGet()
             withContext(Dispatchers.Main.immediate) {
+                if (audioSessionGeneration.get() != sessionGen) return@withContext
                 isDisposingOrClosed = false
                 registerNetworkCallback()
                 ensureTelecomRegisteredBestEffort()
@@ -410,7 +428,8 @@ class WebRtcCallMediaEngine
             }
         }
 
-        private fun restoreAudioSession() {
+        private fun restoreAudioSession(expectedGeneration: Long) {
+            if (audioSessionGeneration.get() != expectedGeneration) return
             isAudioSessionActive = false
             unregisterNetworkCallback()
             val manager = audioManager ?: return
@@ -499,6 +518,8 @@ class WebRtcCallMediaEngine
             commDeviceChangedListener = changeListener
             runCatching {
                 manager.addOnCommunicationDeviceChangedListener(appContext.mainExecutor, changeListener)
+            }.onFailure {
+                commDeviceChangedListener = null
             }
         }
 
@@ -889,7 +910,7 @@ class WebRtcCallMediaEngine
                 },
                 constraints,
             )
-            return deferred.await()
+            return awaitTrackedSdpOperation(deferred)
         }
 
         private suspend fun awaitCreateAnswer(pc: PeerConnection): SessionDescription {
@@ -919,7 +940,7 @@ class WebRtcCallMediaEngine
                 },
                 constraints,
             )
-            return deferred.await()
+            return awaitTrackedSdpOperation(deferred)
         }
 
         private suspend fun awaitSetLocalDescription(
@@ -943,7 +964,7 @@ class WebRtcCallMediaEngine
                 },
                 sdp,
             )
-            deferred.await()
+            awaitTrackedSdpOperation(deferred)
         }
 
         private suspend fun awaitSetRemoteDescription(
@@ -967,7 +988,26 @@ class WebRtcCallMediaEngine
                 },
                 sdp,
             )
-            deferred.await()
+            awaitTrackedSdpOperation(deferred)
+        }
+
+        private suspend fun <T> awaitTrackedSdpOperation(deferred: CompletableDeferred<T>): T {
+            pendingSdpDeferreds.add(deferred)
+            return try {
+                withTimeout(SDP_OPERATION_TIMEOUT_MS) {
+                    deferred.await()
+                }
+            } finally {
+                pendingSdpDeferreds.remove(deferred)
+            }
+        }
+
+        private fun cancelPendingSdpOperations(reason: String) {
+            val snapshot = pendingSdpDeferreds.toList()
+            pendingSdpDeferreds.clear()
+            snapshot.forEach { deferred ->
+                deferred.completeExceptionally(IllegalStateException(reason))
+            }
         }
 
         private fun buildRtcIceServers(iceConfig: CallIceConfig): List<PeerConnection.IceServer> =
@@ -987,6 +1027,7 @@ class WebRtcCallMediaEngine
                 }
 
         private fun notifyConnectedWithDetectedTransport() {
+            if (isDisposingOrClosed) return
             val fallback =
                 if (lastEndpointHint.contains("100.")) {
                     CallTransportMode.VPN
@@ -997,6 +1038,7 @@ class WebRtcCallMediaEngine
             val pc = peerConnection ?: return
             runCatching {
                 pc.getStats { report ->
+                    if (isDisposingOrClosed) return@getStats
                     val statsMap = report?.statsMap ?: return@getStats
                     val selectedPair =
                         statsMap.values.firstOrNull { stat ->
@@ -1015,7 +1057,7 @@ class WebRtcCallMediaEngine
                             ?.let { statsMap[it]?.members?.get("candidateType") as? String }
                             .orEmpty()
                     val detected = resolveTransportModeFromCandidates(localType, remoteType, lastEndpointHint)
-                    if (detected != null) {
+                    if (detected != null && !isDisposingOrClosed) {
                         listener?.onConnected(detected)
                     }
                 }
@@ -1030,6 +1072,7 @@ class WebRtcCallMediaEngine
         companion object {
             private const val LOCAL_AUDIO_TRACK_ID = "zophop-audio-0"
             private const val LOCAL_MEDIA_STREAM_ID = "zophop-stream-0"
+            private const val SDP_OPERATION_TIMEOUT_MS = 10_000L
 
             internal fun resolveTransportModeFromCandidates(
                 localCandidateType: String,

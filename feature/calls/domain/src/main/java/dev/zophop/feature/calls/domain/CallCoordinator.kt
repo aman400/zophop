@@ -1,6 +1,7 @@
 package dev.zophop.feature.calls.domain
 
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,15 +39,22 @@ class CallCoordinator(
         dispatcher = Dispatchers.Default,
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val scopeExceptionHandler =
+        CoroutineExceptionHandler { _, _ -> }
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher + scopeExceptionHandler)
     private val stateMutex = Mutex()
     private val _sessionState = MutableStateFlow(CallSessionState())
     val sessionState: StateFlow<CallSessionState> = _sessionState.asStateFlow()
 
     private val bufferedRemoteIceCandidates = CopyOnWriteArrayList<BufferedIceCandidate>()
+    private val bufferedLocalIceCandidates = mutableListOf<BufferedIceCandidate>()
+    private val preInviteRemoteIceCache = LinkedHashMap<String, MutableList<BufferedIceCandidate>>()
+    private var canSendLocalIce: Boolean = false
+    private var hasAppliedRemoteSdp: Boolean = false
     private var pendingIncomingOfferSdp: String = ""
     private var lastEndpointHint: String = ""
     private var ringTimeoutJob: Job? = null
+    private var connectTimeoutJob: Job? = null
     private var reconnectTimeoutJob: Job? = null
     private var disconnectIceRestartJob: Job? = null
     private var networkChangeDebounceJob: Job? = null
@@ -67,19 +75,38 @@ class CallCoordinator(
                     val snapshot = _sessionState.value
                     if (!snapshot.isCallInProgress || snapshot.callId.isBlank()) return
                     scope.launch {
-                        sendMidCallSignalWithRetry(
-                            peerId = snapshot.peerId,
-                            packet =
-                                P2pCallSignalPacket(
-                                    callId = snapshot.callId,
-                                    type = P2pCallSignalType.ICE,
-                                    mediaType = snapshot.mediaType,
-                                    iceCandidate = candidateSdp,
-                                    iceSdpMid = sdpMid,
-                                    iceSdpMLineIndex = sdpMLineIndex,
-                                    sentAt = clock(),
-                                ),
-                        )
+                        val packetToSend =
+                            stateMutex.withLock {
+                                val current = _sessionState.value
+                                if (!current.isCallInProgress || current.callId.isBlank()) {
+                                    null
+                                } else if (!canSendLocalIce) {
+                                    bufferedLocalIceCandidates.add(
+                                        BufferedIceCandidate(
+                                            sdp = candidateSdp,
+                                            sdpMid = sdpMid,
+                                            sdpMLineIndex = sdpMLineIndex,
+                                        ),
+                                    )
+                                    null
+                                } else {
+                                    P2pCallSignalPacket(
+                                        callId = current.callId,
+                                        type = P2pCallSignalType.ICE,
+                                        mediaType = current.mediaType,
+                                        iceCandidate = candidateSdp,
+                                        iceSdpMid = sdpMid,
+                                        iceSdpMLineIndex = sdpMLineIndex,
+                                        sentAt = clock(),
+                                    )
+                                }
+                            }
+                        if (packetToSend != null) {
+                            sendMidCallSignalWithRetry(
+                                peerId = snapshot.peerId,
+                                packet = packetToSend,
+                            )
+                        }
                     }
                 }
 
@@ -89,6 +116,8 @@ class CallCoordinator(
                             val current = _sessionState.value
                             if (!current.isCallInProgress) return@withLock
                             ringTimeoutJob?.cancel()
+                            connectTimeoutJob?.cancel()
+                            connectTimeoutJob = null
                             cancelRecoveryJobsLocked()
                             iceRestartAttempts = 0
                             isIceRestartInFlight = false
@@ -216,92 +245,118 @@ class CallCoordinator(
         scope.launch {
             val cleanPeerId = peerId.trim()
             if (cleanPeerId.isBlank()) return@launch
-            stateMutex.withLock {
-                val current = _sessionState.value
-                if (current.isCallInProgress) return@withLock
-                if (!transportBridge.isRecordAudioPermissionGranted()) {
-                    emitTransientFailure(cleanPeerId, peerName, chatId, "Microphone permission required")
-                    return@withLock
-                }
+            val setupContext =
+                stateMutex.withLock {
+                    val current = _sessionState.value
+                    if (current.isCallInProgress) return@withLock null
+                    if (!transportBridge.isRecordAudioPermissionGranted()) {
+                        emitTransientFailure(cleanPeerId, peerName, chatId, "Microphone permission required")
+                        return@withLock null
+                    }
 
-                endedResetJob?.cancel()
-                cancelRecoveryJobsLocked()
-                iceRestartAttempts = 0
-                isIceRestartInFlight = false
-                lastIceRestartOfferAtMillis = 0L
-                bufferedRemoteIceCandidates.clear()
-                pendingIncomingOfferSdp = ""
-                lastEndpointHint = ""
-                hasLoggedCurrentCall = false
+                    endedResetJob?.cancel()
+                    cancelRecoveryJobsLocked()
+                    iceRestartAttempts = 0
+                    isIceRestartInFlight = false
+                    lastIceRestartOfferAtMillis = 0L
+                    bufferedRemoteIceCandidates.clear()
+                    bufferedLocalIceCandidates.clear()
+                    canSendLocalIce = false
+                    hasAppliedRemoteSdp = false
+                    pendingIncomingOfferSdp = ""
+                    lastEndpointHint = ""
+                    hasLoggedCurrentCall = false
 
-                val callId = UUID.randomUUID().toString()
-                val resolvedName = transportBridge.resolvePeerDisplayName(cleanPeerId, peerName)
-                val resolvedChatId =
-                    chatId.ifBlank { transportBridge.resolveChatIdForPeer(cleanPeerId, resolvedName) }
-                val initial =
-                    CallSessionState(
-                        callId = callId,
-                        peerId = cleanPeerId,
-                        peerName = resolvedName,
-                        chatId = resolvedChatId,
-                        isOutgoing = true,
-                        mediaType = mediaType,
-                        phase = CallPhase.OUTGOING_RINGING,
-                        startedAtMillis = clock(),
-                        statusDetail = "Calling...",
-                    )
-                _sessionState.value = initial
-                uiNotifier.onOutgoingOrActiveCallUpdated(initial)
-                uiNotifier.openCallScreen()
+                    val callId = UUID.randomUUID().toString()
+                    val resolvedName = transportBridge.resolvePeerDisplayName(cleanPeerId, peerName)
+                    val resolvedChatId =
+                        chatId.ifBlank { transportBridge.resolveChatIdForPeer(cleanPeerId, resolvedName) }
+                    val initial =
+                        CallSessionState(
+                            callId = callId,
+                            peerId = cleanPeerId,
+                            peerName = resolvedName,
+                            chatId = resolvedChatId,
+                            isOutgoing = true,
+                            mediaType = mediaType,
+                            phase = CallPhase.OUTGOING_RINGING,
+                            startedAtMillis = clock(),
+                            statusDetail = "Calling...",
+                        )
+                    _sessionState.value = initial
+                    uiNotifier.onOutgoingOrActiveCallUpdated(initial)
+                    uiNotifier.openCallScreen()
+                    initial to transportBridge.getIceConfig()
+                } ?: return@launch
 
-                val iceConfig = transportBridge.getIceConfig()
-                val offerResult =
-                    mediaEngine.createOffer(
-                        callId = callId,
-                        displayName = resolvedName,
-                        endpointHint = lastEndpointHint,
-                        iceConfig = iceConfig,
-                    )
-                if (offerResult.isFailure) {
-                    finishCallLocked(
-                        current = initial,
-                        reason = CallEndReason.FAILED,
-                        detail = offerResult.exceptionOrNull()?.message ?: "Failed to initialize call",
-                    )
-                    return@withLock
-                }
+            val (initial, iceConfig) = setupContext
+            val offerResult =
+                mediaEngine.createOffer(
+                    callId = initial.callId,
+                    displayName = initial.peerName,
+                    endpointHint = "",
+                    iceConfig = iceConfig,
+                )
 
-                val invitePacket =
+            val invitePacket =
+                stateMutex.withLock {
+                    val latest = _sessionState.value
+                    if (!latest.isCallInProgress || latest.callId != initial.callId) {
+                        mediaEngine.close()
+                        return@withLock null
+                    }
+                    if (offerResult.isFailure) {
+                        finishCallLocked(
+                            current = latest,
+                            reason = CallEndReason.FAILED,
+                            detail = offerResult.exceptionOrNull()?.message ?: "Failed to initialize call",
+                        )
+                        return@withLock null
+                    }
                     P2pCallSignalPacket(
-                        callId = callId,
+                        callId = initial.callId,
                         type = P2pCallSignalType.INVITE,
                         mediaType = mediaType,
                         sdp = offerResult.getOrThrow(),
                         sentAt = clock(),
                     )
-                val sendOutcome = transportBridge.sendCallSignal(peerId = cleanPeerId, packet = invitePacket)
-                if (sendOutcome.isFailure) {
-                    val waking = _sessionState.value.copy(statusDetail = "Waking peer...")
-                    _sessionState.value = waking
-                    uiNotifier.onOutgoingOrActiveCallUpdated(waking)
-                    scheduleWakePingAndRetryInvite(
-                        peerId = cleanPeerId,
-                        invitePacket = invitePacket,
-                        initialError = sendOutcome.exceptionOrNull()?.message ?: "Peer unreachable",
-                    )
-                    return@withLock
-                }
+                } ?: return@launch
 
-                lastEndpointHint = sendOutcome.getOrDefault("")
-                val withMode =
-                    _sessionState.value.copy(
-                        transportMode = deriveTransportMode(lastEndpointHint),
-                        statusDetail = "Ringing...",
-                    )
-                _sessionState.value = withMode
-                uiNotifier.onOutgoingOrActiveCallUpdated(withMode)
-                scheduleRingTimeoutLocked(callId, isOutgoing = true)
-            }
+            val sendOutcome = transportBridge.sendCallSignal(peerId = cleanPeerId, packet = invitePacket)
+            val localIceToFlush =
+                stateMutex.withLock {
+                    val latest = _sessionState.value
+                    if (!latest.isCallInProgress || latest.callId != initial.callId) {
+                        if (sendOutcome.isSuccess) {
+                            sendTerminalSignalAsync(cleanPeerId, initial.callId, P2pCallSignalType.HANGUP, mediaType)
+                        }
+                        return@withLock emptyList()
+                    }
+                    if (sendOutcome.isFailure) {
+                        val waking = latest.copy(statusDetail = "Waking peer...")
+                        _sessionState.value = waking
+                        uiNotifier.onOutgoingOrActiveCallUpdated(waking)
+                        scheduleWakePingAndRetryInvite(
+                            peerId = cleanPeerId,
+                            invitePacket = invitePacket,
+                            initialError = sendOutcome.exceptionOrNull()?.message ?: "Peer unreachable",
+                        )
+                        return@withLock emptyList()
+                    }
+
+                    lastEndpointHint = sendOutcome.getOrDefault("")
+                    canSendLocalIce = true
+                    val withMode =
+                        latest.copy(
+                            transportMode = deriveTransportMode(lastEndpointHint),
+                            statusDetail = "Ringing...",
+                        )
+                    _sessionState.value = withMode
+                    uiNotifier.onOutgoingOrActiveCallUpdated(withMode)
+                    scheduleRingTimeoutLocked(initial.callId, isOutgoing = true)
+                    drainLocalIceBufferLocked()
+                }
+            flushLocalIceCandidates(cleanPeerId, initial.callId, mediaType, localIceToFlush)
         }
     }
 
@@ -325,92 +380,140 @@ class CallCoordinator(
                 } else {
                     Result.failure(IllegalStateException(initialError))
                 }
-            stateMutex.withLock {
-                val current = _sessionState.value
-                if (!current.isCallInProgress || current.callId != invitePacket.callId) return@withLock
-                if (retryOutcome.isFailure) {
-                    val err =
-                        if (wakeSent) {
-                            retryOutcome.exceptionOrNull()?.message ?: initialError
-                        } else {
-                            initialError
+            val localIceToFlush =
+                stateMutex.withLock {
+                    val current = _sessionState.value
+                    if (!current.isCallInProgress || current.callId != invitePacket.callId) {
+                        if (retryOutcome.isSuccess) {
+                            sendTerminalSignalAsync(peerId, invitePacket.callId, P2pCallSignalType.HANGUP, invitePacket.mediaType)
                         }
-                    finishCallLocked(current, CallEndReason.FAILED, err)
-                } else {
-                    lastEndpointHint = retryOutcome.getOrDefault("")
-                    val withMode =
-                        current.copy(
-                            transportMode = deriveTransportMode(lastEndpointHint),
-                            statusDetail = "Ringing...",
-                        )
-                    _sessionState.value = withMode
-                    uiNotifier.onOutgoingOrActiveCallUpdated(withMode)
-                    scheduleRingTimeoutLocked(invitePacket.callId, isOutgoing = true)
+                        return@withLock emptyList()
+                    }
+                    if (retryOutcome.isFailure) {
+                        val err =
+                            if (wakeSent) {
+                                retryOutcome.exceptionOrNull()?.message ?: initialError
+                            } else {
+                                initialError
+                            }
+                        finishCallLocked(current, CallEndReason.FAILED, err)
+                        emptyList()
+                    } else {
+                        lastEndpointHint = retryOutcome.getOrDefault("")
+                        canSendLocalIce = true
+                        val withMode =
+                            current.copy(
+                                transportMode = deriveTransportMode(lastEndpointHint),
+                                statusDetail = "Ringing...",
+                            )
+                        _sessionState.value = withMode
+                        uiNotifier.onOutgoingOrActiveCallUpdated(withMode)
+                        scheduleRingTimeoutLocked(invitePacket.callId, isOutgoing = true)
+                        drainLocalIceBufferLocked()
+                    }
                 }
-            }
+            flushLocalIceCandidates(peerId, invitePacket.callId, invitePacket.mediaType, localIceToFlush)
         }
     }
 
     fun acceptIncomingCall() {
         scope.launch {
-            stateMutex.withLock {
-                val current = _sessionState.value
-                if (current.phase != CallPhase.INCOMING_RINGING) return@withLock
-                if (!transportBridge.isRecordAudioPermissionGranted()) {
-                    _sessionState.value = current.copy(statusDetail = "Microphone permission required")
-                    uiNotifier.openCallScreen()
-                    return@withLock
-                }
-                val offerSdp = pendingIncomingOfferSdp
-                if (offerSdp.isBlank()) {
-                    finishCallLocked(current, CallEndReason.FAILED, "Missing call offer")
-                    return@withLock
-                }
+            val acceptContext =
+                stateMutex.withLock {
+                    val current = _sessionState.value
+                    if (current.phase != CallPhase.INCOMING_RINGING) return@withLock null
+                    if (!transportBridge.isRecordAudioPermissionGranted()) {
+                        _sessionState.value = current.copy(statusDetail = "Microphone permission required")
+                        uiNotifier.openCallScreen()
+                        return@withLock null
+                    }
+                    val offerSdp = pendingIncomingOfferSdp
+                    if (offerSdp.isBlank()) {
+                        finishCallLocked(current, CallEndReason.FAILED, "Missing call offer")
+                        return@withLock null
+                    }
 
-                ringTimeoutJob?.cancel()
-                val connecting = current.copy(phase = CallPhase.CONNECTING, statusDetail = "Connecting...")
-                _sessionState.value = connecting
-                uiNotifier.onOutgoingOrActiveCallUpdated(connecting)
+                    ringTimeoutJob?.cancel()
+                    canSendLocalIce = false
+                    hasAppliedRemoteSdp = false
+                    val connecting = current.copy(phase = CallPhase.CONNECTING, statusDetail = "Connecting...")
+                    _sessionState.value = connecting
+                    uiNotifier.onOutgoingOrActiveCallUpdated(connecting)
+                    scheduleConnectTimeoutLocked(connecting.callId)
+                    Triple(connecting, offerSdp, transportBridge.getIceConfig())
+                } ?: return@launch
 
-                val iceConfig = transportBridge.getIceConfig()
-                val answerResult =
-                    mediaEngine.acceptOfferAndCreateAnswer(
-                        callId = current.callId,
-                        displayName = current.peerName,
-                        remoteOfferSdp = offerSdp,
-                        endpointHint = lastEndpointHint,
-                        iceConfig = iceConfig,
-                    )
-                if (answerResult.isFailure) {
-                    finishCallLocked(
-                        current = connecting,
-                        reason = CallEndReason.FAILED,
-                        detail = answerResult.exceptionOrNull()?.message ?: "Failed to answer call",
-                    )
-                    return@withLock
-                }
+            val (connecting, offerSdp, iceConfig) = acceptContext
+            val answerResult =
+                mediaEngine.acceptOfferAndCreateAnswer(
+                    callId = connecting.callId,
+                    displayName = connecting.peerName,
+                    remoteOfferSdp = offerSdp,
+                    endpointHint = lastEndpointHint,
+                    iceConfig = iceConfig,
+                )
 
-                flushBufferedIceCandidates()
-                val sendOutcome =
-                    transportBridge.sendCallSignal(
-                        peerId = current.peerId,
-                        packet =
-                            P2pCallSignalPacket(
-                                callId = current.callId,
-                                type = P2pCallSignalType.ANSWER,
-                                mediaType = current.mediaType,
-                                sdp = answerResult.getOrThrow(),
-                                sentAt = clock(),
-                            ),
+            val answerPacket =
+                stateMutex.withLock {
+                    val latest = _sessionState.value
+                    if (!latest.isCallInProgress ||
+                        latest.callId != connecting.callId ||
+                        latest.phase != CallPhase.CONNECTING
+                    ) {
+                        mediaEngine.close()
+                        return@withLock null
+                    }
+                    if (answerResult.isFailure) {
+                        finishCallLocked(
+                            current = latest,
+                            reason = CallEndReason.FAILED,
+                            detail = answerResult.exceptionOrNull()?.message ?: "Failed to answer call",
+                        )
+                        return@withLock null
+                    }
+                    hasAppliedRemoteSdp = true
+                    flushBufferedIceCandidates()
+                    P2pCallSignalPacket(
+                        callId = connecting.callId,
+                        type = P2pCallSignalType.ANSWER,
+                        mediaType = connecting.mediaType,
+                        sdp = answerResult.getOrThrow(),
+                        sentAt = clock(),
                     )
-                if (sendOutcome.isFailure) {
-                    finishCallLocked(
-                        current = _sessionState.value,
-                        reason = CallEndReason.FAILED,
-                        detail = sendOutcome.exceptionOrNull()?.message ?: "Failed to send answer",
-                    )
+                } ?: return@launch
+
+            val sendOutcome =
+                transportBridge.sendCallSignal(
+                    peerId = connecting.peerId,
+                    packet = answerPacket,
+                )
+            val localIceToFlush =
+                stateMutex.withLock {
+                    val latest = _sessionState.value
+                    if (!latest.isCallInProgress || latest.callId != connecting.callId) {
+                        if (sendOutcome.isSuccess) {
+                            sendTerminalSignalAsync(
+                                connecting.peerId,
+                                connecting.callId,
+                                P2pCallSignalType.HANGUP,
+                                connecting.mediaType,
+                            )
+                        }
+                        return@withLock emptyList()
+                    }
+                    if (sendOutcome.isFailure) {
+                        finishCallLocked(
+                            current = latest,
+                            reason = CallEndReason.FAILED,
+                            detail = sendOutcome.exceptionOrNull()?.message ?: "Failed to send answer",
+                        )
+                        emptyList()
+                    } else {
+                        canSendLocalIce = true
+                        drainLocalIceBufferLocked()
+                    }
                 }
-            }
+            flushLocalIceCandidates(connecting.peerId, connecting.callId, connecting.mediaType, localIceToFlush)
         }
     }
 
@@ -594,13 +697,15 @@ class CallCoordinator(
             return
         }
         val localPeerId = runCatching { transportBridge.getLocalPeerId() }.getOrDefault("")
-        val localWins = localPeerId.isNotBlank() && localPeerId < senderPeerId
+        val localWins = localPeerId.isNotBlank() && localPeerId.lowercase() < senderPeerId.lowercase()
         if (localWins) {
             sendTerminalSignalAsync(senderPeerId, packet.callId, P2pCallSignalType.BUSY, packet.mediaType)
             return
         }
 
         ringTimeoutJob?.cancel()
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = null
         mediaEngine.close()
         acceptAsIncomingRingLocked(senderPeerId, resolvedName, resolvedChatId, packet)
     }
@@ -617,6 +722,12 @@ class CallCoordinator(
         isIceRestartInFlight = false
         lastIceRestartOfferAtMillis = 0L
         bufferedRemoteIceCandidates.clear()
+        preInviteRemoteIceCache.remove(preInviteCacheKey(senderPeerId, packet.callId))?.let { preBuffered ->
+            bufferedRemoteIceCandidates.addAll(preBuffered)
+        }
+        bufferedLocalIceCandidates.clear()
+        canSendLocalIce = false
+        hasAppliedRemoteSdp = false
         pendingIncomingOfferSdp = packet.sdp
         hasLoggedCurrentCall = false
 
@@ -678,6 +789,7 @@ class CallCoordinator(
         val connecting = current.copy(phase = CallPhase.CONNECTING, statusDetail = "Connecting...")
         _sessionState.value = connecting
         uiNotifier.onOutgoingOrActiveCallUpdated(connecting)
+        scheduleConnectTimeoutLocked(connecting.callId)
 
         val setAnswerResult = mediaEngine.setRemoteAnswer(packet.sdp)
         if (setAnswerResult.isFailure) {
@@ -687,6 +799,7 @@ class CallCoordinator(
                 detail = setAnswerResult.exceptionOrNull()?.message ?: "Failed to apply call answer",
             )
         } else {
+            hasAppliedRemoteSdp = true
             flushBufferedIceCandidates()
         }
     }
@@ -703,7 +816,7 @@ class CallCoordinator(
 
         if (isIceRestartInFlight) {
             val localPeerId = runCatching { transportBridge.getLocalPeerId() }.getOrDefault("")
-            val localWins = localPeerId.isNotBlank() && localPeerId < senderPeerId
+            val localWins = localPeerId.isNotBlank() && localPeerId.lowercase() < senderPeerId.lowercase()
             if (localWins) return
             isIceRestartInFlight = false
         }
@@ -746,17 +859,33 @@ class CallCoordinator(
         senderPeerId: String,
         packet: P2pCallSignalPacket,
     ) {
+        if (packet.iceCandidate.isBlank() || packet.callId.isBlank()) return
         val current = _sessionState.value
-        if (!matchesActiveCall(current, senderPeerId, packet.callId)) return
-        if (packet.iceCandidate.isBlank()) return
-        if (current.phase == CallPhase.INCOMING_RINGING || current.phase == CallPhase.OUTGOING_RINGING) {
-            bufferedRemoteIceCandidates.add(
-                BufferedIceCandidate(
-                    sdp = packet.iceCandidate,
-                    sdpMid = packet.iceSdpMid,
-                    sdpMLineIndex = packet.iceSdpMLineIndex,
-                ),
+        val candidate =
+            BufferedIceCandidate(
+                sdp = packet.iceCandidate,
+                sdpMid = packet.iceSdpMid,
+                sdpMLineIndex = packet.iceSdpMLineIndex,
             )
+        if (!current.isCallInProgress) {
+            val key = preInviteCacheKey(senderPeerId, packet.callId)
+            val list = preInviteRemoteIceCache.getOrPut(key) { mutableListOf() }
+            if (list.size < MAX_PRE_INVITE_ICE_PER_CALL) {
+                list.add(candidate)
+            }
+            while (preInviteRemoteIceCache.size > MAX_PRE_INVITE_CALL_ENTRIES) {
+                val eldestKey = preInviteRemoteIceCache.keys.firstOrNull() ?: break
+                preInviteRemoteIceCache.remove(eldestKey)
+            }
+            return
+        }
+        if (!matchesActiveCall(current, senderPeerId, packet.callId)) return
+        val shouldBuffer =
+            !hasAppliedRemoteSdp ||
+                current.phase == CallPhase.INCOMING_RINGING ||
+                current.phase == CallPhase.OUTGOING_RINGING
+        if (shouldBuffer) {
+            bufferedRemoteIceCandidates.add(candidate)
         } else {
             mediaEngine.addRemoteIceCandidate(packet.iceCandidate, packet.iceSdpMid, packet.iceSdpMLineIndex)
         }
@@ -796,11 +925,16 @@ class CallCoordinator(
     ) {
         ringTimeoutJob?.cancel()
         ringTimeoutJob = null
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = null
         cancelRecoveryJobsLocked()
         iceRestartAttempts = 0
         isIceRestartInFlight = false
         lastIceRestartOfferAtMillis = 0L
         bufferedRemoteIceCandidates.clear()
+        bufferedLocalIceCandidates.clear()
+        canSendLocalIce = false
+        hasAppliedRemoteSdp = false
         pendingIncomingOfferSdp = ""
         mediaEngine.close()
 
@@ -1062,6 +1196,60 @@ class CallCoordinator(
         return result
     }
 
+    private fun scheduleConnectTimeoutLocked(callId: String) {
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob =
+            scope.launch {
+                delay(CONNECT_TIMEOUT_MS)
+                stateMutex.withLock {
+                    val current = _sessionState.value
+                    if (current.callId == callId && current.phase == CallPhase.CONNECTING) {
+                        sendTerminalSignalAsync(
+                            current.peerId,
+                            current.callId,
+                            P2pCallSignalType.HANGUP,
+                            current.mediaType,
+                        )
+                        finishCallLocked(current, CallEndReason.FAILED, "Connection timed out")
+                    }
+                }
+            }
+    }
+
+    private fun drainLocalIceBufferLocked(): List<BufferedIceCandidate> {
+        val snapshot = bufferedLocalIceCandidates.toList()
+        bufferedLocalIceCandidates.clear()
+        return snapshot
+    }
+
+    private suspend fun flushLocalIceCandidates(
+        peerId: String,
+        callId: String,
+        mediaType: P2pCallMediaType,
+        candidates: List<BufferedIceCandidate>,
+    ) {
+        candidates.forEach { candidate ->
+            sendMidCallSignalWithRetry(
+                peerId = peerId,
+                packet =
+                    P2pCallSignalPacket(
+                        callId = callId,
+                        type = P2pCallSignalType.ICE,
+                        mediaType = mediaType,
+                        iceCandidate = candidate.sdp,
+                        iceSdpMid = candidate.sdpMid,
+                        iceSdpMLineIndex = candidate.sdpMLineIndex,
+                        sentAt = clock(),
+                    ),
+            )
+        }
+    }
+
+    private fun preInviteCacheKey(
+        peerId: String,
+        callId: String,
+    ): String = "${peerId.trim().lowercase()}:${callId.trim()}"
+
     private fun cancelRecoveryJobsLocked() {
         reconnectTimeoutJob?.cancel()
         reconnectTimeoutJob = null
@@ -1098,6 +1286,7 @@ class CallCoordinator(
     companion object {
         const val STALE_INVITE_THRESHOLD_MS = 35_000L
         const val RING_TIMEOUT_MS = 45_000L
+        const val CONNECT_TIMEOUT_MS = 30_000L
         const val WAKE_RETRY_DELAY_MS = 2_500L
         const val RECONNECT_TIMEOUT_MS = 30_000L
         const val DISCONNECT_ICE_RESTART_DELAY_MS = 2_500L
@@ -1107,5 +1296,7 @@ class CallCoordinator(
         private const val SIGNAL_RETRY_BASE_DELAY_MS = 800L
         private const val SIGNAL_RETRY_MAX_ATTEMPTS = 3
         private const val ENDED_STATE_LINGER_MS = 2_500L
+        private const val MAX_PRE_INVITE_CALL_ENTRIES = 8
+        private const val MAX_PRE_INVITE_ICE_PER_CALL = 16
     }
 }

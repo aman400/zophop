@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.fragment.app.FragmentActivity
 import androidx.test.core.app.ApplicationProvider
@@ -27,9 +28,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.work.testing.WorkManagerTestInitHelper
 import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.core.ui.components.CredentialBottomSheet
+import dev.zophop.data.AppSettings
+import dev.zophop.data.DatabaseEncryption
+import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.ui.credentials.CredentialsScreen
+import dev.zophop.ui.p2p.P2pCallTraversalSettingsCard
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
@@ -603,5 +608,149 @@ class CredentialBiometricUnlockTest {
             activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG),
         )
         assertFalse(viewModel.uiState.value.lockCredentialsWithBiometric)
+    }
+
+    @Test
+    fun testP2pCallTraversalCard_turnPasswordEyeIconRevealsWhenLockDisabled() {
+        val secret = "turn-secret-pass-987"
+        composeTestRule.setContent {
+            P2pCallTraversalSettingsCard(
+                iceEnabled = true,
+                stunUrls = "stun:turn.example.com:3478",
+                turnUrl = "turns:turn.example.com:5349?transport=tcp",
+                turnUsername = "zophop",
+                turnPassword = secret,
+                forceRelay = false,
+                wakeNodeId = "",
+                availableNodes = emptyList(),
+                onToggleIceEnabled = {},
+                onApplyIceConfig = { _, _, _, _, _ -> },
+                onSelectWakeNodeId = {},
+                isLockEnabled = false,
+            )
+        }
+
+        composeTestRule.waitForIdle()
+        val toggleNode = composeTestRule.onNodeWithContentDescription("Toggle TURN Password Visibility")
+        toggleNode.assertIsDisplayed()
+        assertNotEquals(secret, renderedText("TURN Password"))
+
+        toggleNode.performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(secret, renderedText("TURN Password"))
+
+        toggleNode.performClick()
+        composeTestRule.waitForIdle()
+        assertNotEquals(secret, renderedText("TURN Password"))
+    }
+
+    @Test
+    fun testP2pCallTraversalCard_turnPasswordEyeIconLaunchesBiometricPromptWhenLockEnabled() {
+        val activity = composeTestRule.activity
+        configureBiometricEnvironment(isDeviceSecure = true, canAuthenticate = true)
+        val secret = "turn-secret-pass-987"
+
+        composeTestRule.setContent {
+            P2pCallTraversalSettingsCard(
+                iceEnabled = true,
+                stunUrls = "stun:turn.example.com:3478",
+                turnUrl = "turns:turn.example.com:5349?transport=tcp",
+                turnUsername = "zophop",
+                turnPassword = secret,
+                forceRelay = false,
+                wakeNodeId = "",
+                availableNodes = emptyList(),
+                onToggleIceEnabled = {},
+                onApplyIceConfig = { _, _, _, _, _ -> },
+                onSelectWakeNodeId = {},
+                isLockEnabled = true,
+            )
+        }
+
+        composeTestRule.waitForIdle()
+        assertNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
+
+        composeTestRule.onNodeWithContentDescription("Toggle TURN Password Visibility").performClick()
+        composeTestRule.waitForIdle()
+
+        assertNotEquals(secret, renderedText("TURN Password"))
+        assertNotNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun testP2pCallTraversalCard_modifyingSavedTurnCredentialsLaunchesBiometricPromptWhenLockEnabled() {
+        val activity = composeTestRule.activity
+        configureBiometricEnvironment(isDeviceSecure = true, canAuthenticate = true)
+        var applied = false
+
+        composeTestRule.setContent {
+            P2pCallTraversalSettingsCard(
+                iceEnabled = true,
+                stunUrls = "stun:turn.example.com:3478",
+                turnUrl = "turns:turn.example.com:5349?transport=tcp",
+                turnUsername = "zophop",
+                turnPassword = "saved-turn-password",
+                forceRelay = false,
+                wakeNodeId = "",
+                availableNodes = emptyList(),
+                onToggleIceEnabled = {},
+                onApplyIceConfig = { _, _, _, _, _ -> applied = true },
+                onSelectWakeNodeId = {},
+                isLockEnabled = true,
+            )
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("TURN Username").performTextReplacement("attacker")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Apply STUN/TURN Config").performClick()
+        composeTestRule.waitForIdle()
+
+        assertFalse(applied)
+        assertNotNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
+    }
+
+    @Test
+    fun testEncryptedSettingsRepository_encryptsTurnAndRelaySecretsAtRest() {
+        val repo = EncryptedSettingsRepository(application)
+        val turnUrl = "turns:turn.example.com:5349?transport=tcp"
+        val turnUser = "zophop"
+        val turnPass = "very-secret-turn-password"
+        val relayUrl = "wss://turn.example.com/p2p/v1/relay"
+        val relayToken = "relay-bearer-secret"
+
+        repo.saveSettings(
+            AppSettings(
+                p2pCallIceEnabled = true,
+                p2pCallTurnUrl = turnUrl,
+                p2pCallTurnUsername = turnUser,
+                p2pCallTurnPassword = turnPass,
+                p2pRelayEnabled = true,
+                p2pRelayUrl = relayUrl,
+                p2pRelayToken = relayToken,
+            ),
+        )
+
+        val rawPrefs = application.getSharedPreferences("zophop_encrypted_prefs", Context.MODE_PRIVATE)
+        listOf(
+            "p2p_call_turn_url" to turnUrl,
+            "p2p_call_turn_username" to turnUser,
+            "p2p_call_turn_password" to turnPass,
+            "p2p_relay_url" to relayUrl,
+            "p2p_relay_token" to relayToken,
+        ).forEach { (key, plaintext) ->
+            val stored = rawPrefs.getString(key, null).orEmpty()
+            assertTrue("Expected $key to be encrypted", DatabaseEncryption.isEncrypted(stored))
+            assertFalse("Expected $key not to contain plaintext", stored.contains(plaintext))
+        }
+
+        val loaded = repo.getSettings()
+        assertEquals(turnUrl, loaded.p2pCallTurnUrl)
+        assertEquals(turnUser, loaded.p2pCallTurnUsername)
+        assertEquals(turnPass, loaded.p2pCallTurnPassword)
+        assertEquals(relayUrl, loaded.p2pRelayUrl)
+        assertEquals(relayToken, loaded.p2pRelayToken)
     }
 }

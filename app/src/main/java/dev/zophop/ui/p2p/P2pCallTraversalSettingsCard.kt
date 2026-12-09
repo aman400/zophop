@@ -1,5 +1,6 @@
 package dev.zophop.ui.p2p
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -31,10 +33,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.data.DeliveryNode
 import dev.zophop.feature.calls.domain.IceServerConfigParser
 
@@ -53,7 +57,9 @@ fun P2pCallTraversalSettingsCard(
     onToggleIceEnabled: (Boolean) -> Unit,
     onApplyIceConfig: (stunUrls: String, turnUrl: String, username: String, password: String, forceRelay: Boolean) -> Unit,
     onSelectWakeNodeId: (String) -> Unit,
+    isLockEnabled: Boolean = false,
 ) {
+    val context = LocalContext.current
     var stunInput by remember(stunUrls) { mutableStateOf(stunUrls) }
     var turnUrlInput by remember(turnUrl) { mutableStateOf(turnUrl) }
     var turnUserInput by remember(turnUsername) { mutableStateOf(turnUsername) }
@@ -62,11 +68,14 @@ fun P2pCallTraversalSettingsCard(
 
     val validation = remember(stunInput, turnUrlInput) { IceServerConfigParser.validate(stunInput, turnUrlInput) }
     val hasTurnUri = IceServerConfigParser.parseUrlList(turnUrlInput).any(IceServerConfigParser::isValidTurnUrl)
+    val missingTurnCredentials = hasTurnUri && (turnUserInput.isBlank() || turnPassInput.isBlank())
+    val turnSecretsModified =
+        turnUrlInput.trim() != turnUrl.trim() ||
+            turnUserInput.trim() != turnUsername.trim() ||
+            turnPassInput != turnPassword
     val configDirty =
         stunInput.trim() != stunUrls.trim() ||
-            turnUrlInput.trim() != turnUrl.trim() ||
-            turnUserInput.trim() != turnUsername.trim() ||
-            turnPassInput != turnPassword ||
+            turnSecretsModified ||
             forceRelayInput != forceRelay
 
     OutlinedCard(
@@ -127,6 +136,11 @@ fun P2pCallTraversalSettingsCard(
                         onValueChange = { stunInput = it },
                         label = { Text("STUN Servers (comma-separated)") },
                         placeholder = { Text("stun:stun.l.google.com:19302") },
+                        keyboardOptions =
+                            KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                autoCorrectEnabled = false,
+                            ),
                         singleLine = false,
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth(),
@@ -135,29 +149,52 @@ fun P2pCallTraversalSettingsCard(
                         value = turnUrlInput,
                         onValueChange = { turnUrlInput = it },
                         label = { Text("Optional TURN Relay URI") },
-                        placeholder = { Text("turn:turn.example.com:3478?transport=udp") },
+                        placeholder = { Text("turns:turn.example.com:5349?transport=tcp") },
+                        keyboardOptions =
+                            KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                autoCorrectEnabled = false,
+                            ),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(
+                    OutlinedTextField(
+                        value = turnUserInput,
+                        onValueChange = { turnUserInput = it },
+                        label = { Text("TURN Username") },
+                        keyboardOptions =
+                            KeyboardOptions(
+                                keyboardType = KeyboardType.Text,
+                                autoCorrectEnabled = false,
+                            ),
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = turnUserInput,
-                            onValueChange = { turnUserInput = it },
-                            label = { Text("TURN Username") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            value = turnPassInput,
-                            onValueChange = { turnPassInput = it },
-                            label = { Text("TURN Password") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
+                    )
+                    ProtectedRelaySecretField(
+                        value = turnPassInput,
+                        onValueChange = { turnPassInput = it },
+                        label = "TURN Password",
+                        visibilityContentDescription = "Toggle TURN Password Visibility",
+                        isLockEnabled = isLockEnabled,
+                        unlockTitle = "Unlock TURN Password",
+                        unlockSubtitle = "Authenticate using biometrics or device lock to view TURN password.",
+                        modifier = Modifier.fillMaxWidth(),
+                        fieldTestTag = "p2p_turn_password_field",
+                    )
+
+                    if (missingTurnCredentials) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "TURN relay URI configured without username & password — private coturn servers require credentials.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
                     }
 
                     Row(
@@ -207,13 +244,28 @@ fun P2pCallTraversalSettingsCard(
                             OutlinedButton(
                                 enabled = validation.isValid,
                                 onClick = {
-                                    onApplyIceConfig(
-                                        stunInput,
-                                        turnUrlInput,
-                                        turnUserInput,
-                                        turnPassInput,
-                                        forceRelayInput && hasTurnUri,
-                                    )
+                                    val applyConfig = {
+                                        onApplyIceConfig(
+                                            stunInput,
+                                            turnUrlInput,
+                                            turnUserInput,
+                                            turnPassInput,
+                                            forceRelayInput && hasTurnUri,
+                                        )
+                                    }
+                                    if (isLockEnabled && turnPassword.isNotBlank() && turnSecretsModified) {
+                                        BiometricAuthHelper.requestBiometricUnlock(
+                                            context = context,
+                                            title = "Update TURN Credentials",
+                                            subtitle = "Authenticate using biometrics or device lock to update saved TURN server settings.",
+                                            onSuccess = applyConfig,
+                                            onError = { message ->
+                                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                            },
+                                        )
+                                    } else {
+                                        applyConfig()
+                                    }
                                 },
                             ) {
                                 Text("Apply STUN/TURN Config")

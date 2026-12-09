@@ -2252,9 +2252,7 @@ class P2pServiceManager
             if (inbound.topic.equals(P2pConstants.CALL_SIGNAL_TOPIC, ignoreCase = true)) {
                 val listener = inboundCallSignalListener
                 if (listener != null) {
-                    serviceScope.launch {
-                        listener(inbound)
-                    }
+                    listener(inbound)
                 }
                 return 0
             }

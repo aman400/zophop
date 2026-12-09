@@ -4,10 +4,12 @@ import android.util.Log
 import dev.zophop.domain.model.AppJson
 import dev.zophop.plugin.api.UrlSecurityValidator
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,7 +50,11 @@ class P2pRelayClient(
     private val allowLoopbackEndpoints: Boolean = false,
     private val onInboundEnvelope: suspend (P2pEnvelope) -> Boolean = { false },
 ) {
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val scopeExceptionHandler =
+        CoroutineExceptionHandler { _, throwable ->
+            Log.w(TAG, "Unhandled error in P2pRelayClient scope: ${throwable.message}", throwable)
+        }
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + scopeExceptionHandler)
     private val _state = MutableStateFlow(P2pRelayConnectionState())
     val state: StateFlow<P2pRelayConnectionState> = _state.asStateFlow()
 
@@ -56,6 +62,26 @@ class P2pRelayClient(
     private val generationCounter = AtomicLong(0L)
     private val reconnectAttempts = AtomicInteger(0)
     private val pendingAcks = ConcurrentHashMap<String, CompletableDeferred<P2pRelayFrame>>()
+    private val inboundChannel = Channel<Pair<WebSocket, P2pEnvelope>>(Channel.UNLIMITED)
+
+    init {
+        scope.launch {
+            for ((webSocket, envelope) in inboundChannel) {
+                val accepted = runCatching { onInboundEnvelope(envelope) }.getOrDefault(false)
+                if (accepted && envelope.messageId.isNotBlank()) {
+                    val ackText =
+                        AppJson.encodeToString(
+                            P2pRelayFrame(
+                                type = FRAME_ACK,
+                                ackMessageId = envelope.messageId,
+                                status = "ok",
+                            ),
+                        )
+                    runCatching { webSocket.send(ackText) }
+                }
+            }
+        }
+    }
 
     @Volatile
     private var activeWebSocket: WebSocket? = null
@@ -80,13 +106,13 @@ class P2pRelayClient(
     }
 
     private val oneShotClient: OkHttpClient by lazy {
-        OkHttpClient
-            .Builder()
+        persistentClient
+            .newBuilder()
             .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .dns(UrlSecurityValidator.createSsrfDns { false })
-            .addNetworkInterceptor(UrlSecurityValidator.createSsrfNetworkInterceptor { false })
+            .pingInterval(0L, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
             .build()
     }
 
@@ -332,21 +358,7 @@ class P2pRelayClient(
                     ) {
                         val frame = runCatching { AppJson.decodeFromString<P2pRelayFrame>(text) }.getOrNull() ?: return
                         if (frame.type.equals(FRAME_DELIVER, ignoreCase = true) && frame.envelope != null) {
-                            val inboundEnv = frame.envelope
-                            scope.launch {
-                                val accepted = runCatching { onInboundEnvelope(inboundEnv) }.getOrDefault(false)
-                                if (accepted && inboundEnv.messageId.isNotBlank()) {
-                                    val ackJson =
-                                        AppJson.encodeToString(
-                                            P2pRelayFrame(
-                                                type = FRAME_ACK,
-                                                ackMessageId = inboundEnv.messageId,
-                                                status = "ok",
-                                            ),
-                                        )
-                                    webSocket.send(ackJson)
-                                }
-                            }
+                            inboundChannel.trySend(webSocket to frame.envelope)
                             return
                         }
                         val isAckOrError =
@@ -544,21 +556,7 @@ class P2pRelayClient(
             val frame = runCatching { AppJson.decodeFromString<P2pRelayFrame>(text) }.getOrNull() ?: return
             when {
                 frame.type.equals(FRAME_DELIVER, ignoreCase = true) && frame.envelope != null -> {
-                    val envelope = frame.envelope
-                    scope.launch {
-                        val accepted = runCatching { onInboundEnvelope(envelope) }.getOrDefault(false)
-                        if (accepted && envelope.messageId.isNotBlank()) {
-                            val ackText =
-                                AppJson.encodeToString(
-                                    P2pRelayFrame(
-                                        type = FRAME_ACK,
-                                        ackMessageId = envelope.messageId,
-                                        status = "ok",
-                                    ),
-                                )
-                            webSocket.send(ackText)
-                        }
-                    }
+                    inboundChannel.trySend(webSocket to frame.envelope)
                 }
                 frame.type.equals(FRAME_ACK, ignoreCase = true) ||
                     frame.type.equals(FRAME_ERROR, ignoreCase = true) -> {

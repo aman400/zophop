@@ -3,7 +3,6 @@ package dev.zophop.ui.chats
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.LocalActivity
@@ -937,7 +936,10 @@ private fun PdfViewerFallbackCard(
             payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
                 runCatching {
                     val bytes = Base64.getDecoder().decode(b64)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    ChatMediaBitmapCache.decodeSampledBitmap(
+                        bytes,
+                        ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                    )
                 }.getOrNull()
             }
         }
@@ -1128,7 +1130,10 @@ fun ChatMultiPhotoSendSheet(
                             item.payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
                                 runCatching {
                                     val bytes = Base64.getDecoder().decode(b64)
-                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                    ChatMediaBitmapCache.decodeSampledBitmap(
+                                        bytes,
+                                        ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                                    )
                                 }.getOrNull()
                             } ?: ChatMediaBitmapCache.decodeSampledBitmap(
                                 item.mediaBytes,

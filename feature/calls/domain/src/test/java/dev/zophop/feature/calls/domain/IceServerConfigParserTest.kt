@@ -76,4 +76,17 @@ class IceServerConfigParserTest {
         assertEquals("pw1", withTurn.iceServers[1].credential)
         assertTrue(withTurn.forceRelay)
     }
+
+    @Test
+    fun callIceServer_toString_redactsCredential() {
+        val server =
+            CallIceServer(
+                urls = listOf("turns:turn.example.com:5349?transport=tcp"),
+                username = "zophop",
+                credential = "super-secret-turn-pass",
+            )
+        val rendered = server.toString()
+        assertFalse(rendered.contains("super-secret-turn-pass"))
+        assertTrue(rendered.contains("***"))
+    }
 }

@@ -21,6 +21,7 @@ import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.worker.ExecutionStepLogSync
 import dev.zophop.worker.PendingExecutionContextStore
 import dev.zophop.worker.WorkflowQueueManager
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -56,7 +57,11 @@ class SmsReceiver : BroadcastReceiver() {
         }
         Log.i("SmsReceiver", "Processing incoming SMS, body length: ${fullBody.length}")
         val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+        val exceptionHandler =
+            CoroutineExceptionHandler { _, throwable ->
+                Log.e("SmsReceiver", "Unhandled error in SmsReceiver: ${throwable.message}", throwable)
+            }
+        CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler).launch {
             try {
                 processSmsWorkflows(context, sender, fullBody)
             } catch (e: Exception) {
@@ -102,7 +107,11 @@ class SmsReceiver : BroadcastReceiver() {
 
         val appContext = context.applicationContext ?: context
         val contextStore = PendingExecutionContextStore(appContext)
-        val executionScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val executionHandler =
+            CoroutineExceptionHandler { _, throwable ->
+                Log.e("SmsReceiver", "Unhandled error executing SMS workflow: ${throwable.message}", throwable)
+            }
+        val executionScope = CoroutineScope(Dispatchers.IO + SupervisorJob() + executionHandler)
 
         val settings = settingsRepository.getSettings()
         val showWorkflowNotifications = settings.showWorkflowNotifications
@@ -190,7 +199,7 @@ class SmsReceiver : BroadcastReceiver() {
                         val result = workflowEngine.executeWorkflowWithProgress(
                             workflow = workflow,
                             context = workflowContext,
-                            appContext = context,
+                            appContext = appContext,
                             startNodeId = null,
                             onStepUpdate = { steps ->
                                 stepLogSync.onStepUpdate(steps)

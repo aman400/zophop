@@ -134,7 +134,10 @@ data class CallIceServer(
     val urls: List<String>,
     val username: String = "",
     val credential: String = "",
-)
+) {
+    override fun toString(): String =
+        "CallIceServer(urls=$urls, username=$username, credential=${if (credential.isBlank()) "<empty>" else "***"})"
+}
 
 data class CallIceConfig(
     val iceServers: List<CallIceServer> = emptyList(),

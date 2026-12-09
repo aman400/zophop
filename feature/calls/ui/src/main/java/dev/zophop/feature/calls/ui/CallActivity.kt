@@ -1,5 +1,6 @@
 package dev.zophop.feature.calls.ui
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -9,6 +10,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.core.ui.AppThemeMode
@@ -19,6 +22,7 @@ import dev.zophop.core.ui.components.UI_PREFS_NAME
 import dev.zophop.data.SettingsRepository
 import dev.zophop.feature.calls.domain.CallCoordinator
 import dev.zophop.feature.calls.domain.CallPhase
+import dev.zophop.feature.calls.engine.CallNotificationHelper
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -29,10 +33,15 @@ class CallActivity : ComponentActivity() {
     @Inject
     lateinit var settingsRepository: SettingsRepository
 
+    private var pendingAnswerAction by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         configureLockscreenFlags()
+        if (intent?.action == CallNotificationHelper.ACTION_CALL_ANSWER) {
+            pendingAnswerAction = true
+        }
 
         val settings = settingsRepository.getSettings()
         val themeMode = AppThemeMode.fromId(settings.themeMode)
@@ -46,7 +55,25 @@ class CallActivity : ComponentActivity() {
                     callCoordinator.refreshAudioRoutes()
                 }
 
+            LaunchedEffect(pendingAnswerAction, sessionState.phase, permissionController.hasMicrophonePermission) {
+                if (pendingAnswerAction) {
+                    if (sessionState.phase == CallPhase.INCOMING_RINGING) {
+                        pendingAnswerAction = false
+                        if (permissionController.hasMicrophonePermission) {
+                            callCoordinator.acceptIncomingCall()
+                        } else {
+                            permissionController.requestMicrophone {
+                                callCoordinator.acceptIncomingCall()
+                            }
+                        }
+                    } else if (!sessionState.isCallInProgress) {
+                        pendingAnswerAction = false
+                    }
+                }
+            }
+
             LaunchedEffect(Unit) {
+                if (pendingAnswerAction) return@LaunchedEffect
                 val callPrefs = getSharedPreferences(CALL_PREFS_NAME, MODE_PRIVATE)
                 val uiPrefs = getSharedPreferences(UI_PREFS_NAME, MODE_PRIVATE)
                 val hasPromptedBluetooth = callPrefs.getBoolean(KEY_PROMPTED_BLUETOOTH, false)
@@ -120,6 +147,14 @@ class CallActivity : ComponentActivity() {
                     onSelectAudioDevice = { device -> callCoordinator.selectAudioDevice(device) },
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == CallNotificationHelper.ACTION_CALL_ANSWER) {
+            pendingAnswerAction = true
         }
     }
 

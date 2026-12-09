@@ -15,6 +15,7 @@ import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.plugin.api.ExecutionLogFormatter
 import dev.zophop.plugin.api.NodeExecutionResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -147,7 +148,11 @@ open class WorkflowEngine(
     private val credentialRepository: CredentialRepository? = null,
     private val executorFactory: NodeExecutorFactory = NodeExecutorFactory(credentialRepository = credentialRepository),
 ) {
-    private val countdownScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val countdownExceptionHandler =
+        CoroutineExceptionHandler { _, throwable ->
+            Log.w("WorkflowEngine", "Unhandled error in countdown scope: ${throwable.message}", throwable)
+        }
+    private val countdownScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + countdownExceptionHandler)
     private val countdownClearJobs = ConcurrentHashMap<Int, Pair<Any, Job>>()
 
     private fun cancelCountdownClearJob(notificationId: Int) {
