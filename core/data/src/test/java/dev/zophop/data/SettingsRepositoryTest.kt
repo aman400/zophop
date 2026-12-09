@@ -159,4 +159,14 @@ class SettingsRepositoryTest {
         assertEquals("legacy_1", fromLegacy.single().id)
         assertEquals("X-Test: 1\nX-Other: 2", fromLegacy.single().healthcheckHeaders)
     }
+
+    @Test
+    fun testAppSettingsCallTraversalDefaults() {
+        val defaults = AppSettings()
+        assertFalse(defaults.p2pCallIceEnabled)
+        assertEquals(AppSettings.DEFAULT_P2P_CALL_STUN_URLS, defaults.p2pCallStunUrls)
+        assertEquals("", defaults.p2pCallTurnUrl)
+        assertFalse(defaults.p2pCallForceRelay)
+        assertEquals("", defaults.p2pCallWakeNodeId)
+    }
 }

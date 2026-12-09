@@ -34,6 +34,7 @@ object P2pConstants {
     const val PAIRING_URI_HOST = "p2p"
     const val PAIRING_URI_PATH = "/pair"
     const val DIRECT_CHAT_TOPIC = "chat"
+    const val CALL_SIGNAL_TOPIC = "zophop.chat.call"
 }
 
 @Serializable

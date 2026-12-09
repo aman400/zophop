@@ -429,9 +429,13 @@ class ChatsViewModel @Inject constructor(
         }
     }
 
+    fun dispose() {
+        viewModelScope.coroutineContext.cancelChildren()
+    }
+
     @VisibleForTesting
     fun cancelViewModelScopeForTest() {
-        viewModelScope.coroutineContext.cancelChildren()
+        dispose()
     }
 
     companion object {

@@ -428,15 +428,15 @@ fun WorkflowsListScreen(
 @Composable
 fun WorkflowCardItem(
     workflow: Workflow,
-    isQueued: Boolean = false,
-    missingPluginCount: Int = 0,
     onToggle: (Boolean) -> Unit,
     onRunManual: () -> Unit,
     onEdit: () -> Unit,
     onViewLogs: () -> Unit,
-    onViewQueue: (() -> Unit)? = null,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    isQueued: Boolean = false,
+    missingPluginCount: Int = 0,
+    onViewQueue: (() -> Unit)? = null,
 ) {
     val triggerNode = workflow.nodes.firstOrNull()
     val isManual = triggerNode?.type == NodeType.MANUAL_TRIGGER

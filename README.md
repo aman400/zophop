@@ -79,6 +79,7 @@ It is engineered for personal automation, home-lab owners, and self-hosters oper
   - **[Plugin SDK Reference & Slack Plugin Tutorial](https://aman400.github.io/zophop/plugins.html)** ([docs/plugins.html](docs/plugins.html))
   - **[Signed Release, External Plugins & AAR Publishing Guide](https://aman400.github.io/zophop/releases.html)** ([docs/releases.html](docs/releases.html))
 - Offline Markdown reference mirrors: [DOCUMENTATION.md](DOCUMENTATION.md) • [RELEASE_GUIDE.md](RELEASE_GUIDE.md)
+- Self-hosted STUN/TURN call relay (`coturn` Docker Compose): [deploy/turn-relay/README.md](deploy/turn-relay/README.md)
 
 ---
 

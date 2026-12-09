@@ -53,6 +53,7 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -85,21 +86,21 @@ import dev.zophop.ui.workflows.WorkflowUiHelper
 @Composable
 fun PreconditionCardItem(
     precondition: PreconditionEntity,
-    linkedWorkflowCount: Int = 0,
-    missingPluginCount: Int = 0,
-    onTestPreconditionWithProgress: ((PreconditionEntity, (List<NodeExecutionStep>) -> Unit, (PreconditionResult) -> Unit) -> Unit)? = null,
-    onCancelTestPrecondition: ((String) -> Unit)? = null,
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    linkedWorkflowCount: Int = 0,
+    missingPluginCount: Int = 0,
+    onTestPreconditionWithProgress: ((PreconditionEntity, (List<NodeExecutionStep>) -> Unit, (PreconditionResult) -> Unit) -> Unit)? = null,
+    onCancelTestPrecondition: ((String) -> Unit)? = null,
 ) {
     var isTesting by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<PreconditionResult?>(null) }
     var testSteps by remember { mutableStateOf<List<NodeExecutionStep>>(emptyList()) }
     var showTestStepperSheet by remember { mutableStateOf(false) }
     var showCancelConfirmDialog by remember { mutableStateOf(false) }
-    var activeTestToken by remember { mutableStateOf(0L) }
+    var activeTestToken by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(isTesting) {
         if (!isTesting) {

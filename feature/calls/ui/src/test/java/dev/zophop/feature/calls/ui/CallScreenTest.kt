@@ -1,0 +1,217 @@
+package dev.zophop.feature.calls.ui
+
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import dev.zophop.feature.calls.domain.CallAudioDevice
+import dev.zophop.feature.calls.domain.CallAudioRoute
+import dev.zophop.feature.calls.domain.CallPhase
+import dev.zophop.feature.calls.domain.CallSessionState
+import dev.zophop.feature.calls.domain.CallTransportMode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class CallScreenTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun incomingCallScreen_showsAnswerAndDeclineActions() {
+        var accepted = false
+        var declined = false
+        composeRule.setContent {
+            MaterialTheme {
+                CallScreen(
+                    state =
+                        CallSessionState(
+                            callId = "call-1",
+                            peerId = "peer-1",
+                            peerName = "Alice Pixel",
+                            phase = CallPhase.INCOMING_RINGING,
+                        ),
+                    hasMicPermission = true,
+                    onRequestMicPermission = {},
+                    onAccept = { accepted = true },
+                    onDecline = { declined = true },
+                    onEndCall = {},
+                    onToggleMute = {},
+                    onSelectAudioRoute = {},
+                    onMinimize = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Alice Pixel").assertIsDisplayed()
+        composeRule.onNodeWithText("Incoming voice call").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_accept_button").performClick()
+        composeRule.onNodeWithTag("call_decline_button").performClick()
+        assertTrue(accepted)
+        assertTrue(declined)
+    }
+
+    @Test
+    fun activeCallScreen_showsMuteRouteEndAndTransportBadge() {
+        var mutedToggled = false
+        var routeChanged = false
+        var ended = false
+        composeRule.setContent {
+            MaterialTheme {
+                CallScreen(
+                    state =
+                        CallSessionState(
+                            callId = "call-2",
+                            peerId = "peer-2",
+                            peerName = "Bob Studio",
+                            phase = CallPhase.ACTIVE,
+                            connectedAtMillis = System.currentTimeMillis(),
+                            audioRoute = CallAudioRoute.EARPIECE,
+                            transportMode = CallTransportMode.DIRECT_LAN,
+                        ),
+                    hasMicPermission = true,
+                    onRequestMicPermission = {},
+                    onAccept = {},
+                    onDecline = {},
+                    onEndCall = { ended = true },
+                    onToggleMute = { mutedToggled = true },
+                    onSelectAudioRoute = { routeChanged = true },
+                    onMinimize = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("End-to-End Encrypted • Direct LAN").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_mute_button").performClick()
+        composeRule.onNodeWithTag("call_route_button").performClick()
+        composeRule.onNodeWithTag("call_end_button").performClick()
+        assertTrue(mutedToggled)
+        assertTrue(routeChanged)
+        assertTrue(ended)
+    }
+
+    @Test
+    fun activeCallBanner_showsDuringCallAndTriggersReturnAndEnd() {
+        var opened = false
+        var ended = false
+        composeRule.setContent {
+            MaterialTheme {
+                ActiveCallBanner(
+                    state =
+                        CallSessionState(
+                            callId = "call-3",
+                            peerId = "peer-3",
+                            peerName = "Carol Desk",
+                            phase = CallPhase.ACTIVE,
+                            connectedAtMillis = System.currentTimeMillis(),
+                        ),
+                    onOpenCall = { opened = true },
+                    onEndCall = { ended = true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("active_call_banner").assertIsDisplayed()
+        composeRule.onNodeWithText("Carol Desk").assertIsDisplayed()
+        composeRule.onNodeWithText("Return").performClick()
+        composeRule.onNodeWithTag("active_call_banner").assertIsDisplayed()
+        composeRule.onNodeWithText("Return").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("End active call").performClick()
+        assertTrue(opened)
+        assertTrue(ended)
+    }
+
+    @Test
+    fun audioOutputSelector_listsBluetoothDeviceSpeakerAndPhoneAndSelectsBluetooth() {
+        val btDevice = CallAudioDevice(id = "bt_7", route = CallAudioRoute.BLUETOOTH, name = "Sony WH-1000XM5")
+        val phoneDevice = CallAudioDevice(id = CallAudioDevice.ID_EARPIECE, route = CallAudioRoute.EARPIECE, name = "Phone")
+        val speakerDevice = CallAudioDevice(id = CallAudioDevice.ID_SPEAKER, route = CallAudioRoute.SPEAKER, name = "Speaker")
+        var selectedDevice: CallAudioDevice? = null
+
+        composeRule.setContent {
+            MaterialTheme {
+                CallScreen(
+                    state =
+                        CallSessionState(
+                            callId = "call-bt-1",
+                            peerId = "peer-bt",
+                            peerName = "Dave",
+                            phase = CallPhase.ACTIVE,
+                            connectedAtMillis = System.currentTimeMillis(),
+                            audioRoute = CallAudioRoute.EARPIECE,
+                            availableAudioRoutes =
+                                listOf(
+                                    CallAudioRoute.BLUETOOTH,
+                                    CallAudioRoute.EARPIECE,
+                                    CallAudioRoute.SPEAKER,
+                                ),
+                            activeAudioDeviceId = phoneDevice.id,
+                            activeAudioDeviceName = phoneDevice.name,
+                            availableAudioDevices = listOf(btDevice, phoneDevice, speakerDevice),
+                        ),
+                    hasMicPermission = true,
+                    onRequestMicPermission = {},
+                    onAccept = {},
+                    onDecline = {},
+                    onEndCall = {},
+                    onToggleMute = {},
+                    onSelectAudioRoute = {},
+                    onMinimize = {},
+                    onSelectAudioDevice = { selectedDevice = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("call_route_button").performClick()
+        composeRule.onNodeWithTag("audio_output_sheet").assertIsDisplayed()
+        composeRule.onNodeWithText("Sony WH-1000XM5").assertIsDisplayed()
+        composeRule.onNodeWithText("Phone earpiece").assertIsDisplayed()
+        composeRule.onNodeWithText("Phone speaker").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("audio_device_bt_7").performClick()
+        assertEquals(btDevice, selectedDevice)
+    }
+
+    @Test
+    fun audioOutputSelector_whenBluetoothPermissionMissing_triggersPermissionRequest() {
+        var requestedBt = false
+        composeRule.setContent {
+            MaterialTheme {
+                CallScreen(
+                    state =
+                        CallSessionState(
+                            callId = "call-bt-perm",
+                            peerId = "peer-bt",
+                            peerName = "Eve",
+                            phase = CallPhase.ACTIVE,
+                            connectedAtMillis = System.currentTimeMillis(),
+                        ),
+                    hasMicPermission = true,
+                    onRequestMicPermission = {},
+                    onAccept = {},
+                    onDecline = {},
+                    onEndCall = {},
+                    onToggleMute = {},
+                    onSelectAudioRoute = {},
+                    onMinimize = {},
+                    hasBluetoothPermission = false,
+                    onRequestBluetoothPermission = { requestedBt = true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("call_route_button").performClick()
+        composeRule.onNodeWithTag("audio_output_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("audio_grant_bluetooth_row").assertIsDisplayed().performClick()
+        assertTrue(requestedBt)
+    }
+}

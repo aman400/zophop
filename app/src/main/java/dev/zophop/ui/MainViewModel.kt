@@ -134,6 +134,13 @@ data class MainUiState(
     val p2pChatMaxAutoRetries: Int = 5,
     val p2pChatRetryIntervalSeconds: Int = 15,
     val p2pChatQueueTimeoutMinutes: Int = 60,
+    val p2pCallIceEnabled: Boolean = false,
+    val p2pCallStunUrls: String = AppSettings.DEFAULT_P2P_CALL_STUN_URLS,
+    val p2pCallTurnUrl: String = "",
+    val p2pCallTurnUsername: String = "",
+    val p2pCallTurnPassword: String = "",
+    val p2pCallForceRelay: Boolean = false,
+    val p2pCallWakeNodeId: String = "",
     val isRegexValid: Boolean = true,
     val isUrlValid: Boolean = true,
     val retryingMessageId: String? = null,
@@ -582,6 +589,13 @@ class MainViewModel @Inject constructor(
                 p2pChatMaxAutoRetries = s.p2pChatMaxAutoRetries,
                 p2pChatRetryIntervalSeconds = s.p2pChatRetryIntervalSeconds,
                 p2pChatQueueTimeoutMinutes = s.p2pChatQueueTimeoutMinutes,
+                p2pCallIceEnabled = s.p2pCallIceEnabled,
+                p2pCallStunUrls = s.p2pCallStunUrls,
+                p2pCallTurnUrl = s.p2pCallTurnUrl,
+                p2pCallTurnUsername = s.p2pCallTurnUsername,
+                p2pCallTurnPassword = s.p2pCallTurnPassword,
+                p2pCallForceRelay = s.p2pCallForceRelay,
+                p2pCallWakeNodeId = s.p2pCallWakeNodeId,
                 isRegexValid = SmsFilter.isValidRegex(s.keywordRegex),
                 isUrlValid = true,
                 isBatteryOptimized = checkBatteryOptimizedInternal(),
@@ -754,6 +768,34 @@ class MainViewModel @Inject constructor(
                 p2pChatRetryIntervalSeconds = retryIntervalSeconds.coerceIn(5, 3600),
                 p2pChatQueueTimeoutMinutes = queueTimeoutMinutes.coerceIn(1, 10080),
             )
+        saveCurrentSettings()
+    }
+
+    fun updateP2pCallIceEnabled(enabled: Boolean) {
+        _uiState.value = _uiState.value.copy(p2pCallIceEnabled = enabled)
+        saveCurrentSettings()
+    }
+
+    fun updateP2pCallIceServers(
+        stunUrls: String,
+        turnUrl: String,
+        turnUsername: String,
+        turnPassword: String,
+        forceRelay: Boolean,
+    ) {
+        _uiState.value =
+            _uiState.value.copy(
+                p2pCallStunUrls = stunUrls.trim(),
+                p2pCallTurnUrl = turnUrl.trim(),
+                p2pCallTurnUsername = turnUsername.trim(),
+                p2pCallTurnPassword = turnPassword,
+                p2pCallForceRelay = forceRelay && turnUrl.isNotBlank(),
+            )
+        saveCurrentSettings()
+    }
+
+    fun updateP2pCallWakeNodeId(nodeId: String) {
+        _uiState.value = _uiState.value.copy(p2pCallWakeNodeId = nodeId.trim())
         saveCurrentSettings()
     }
 
@@ -1955,6 +1997,13 @@ class MainViewModel @Inject constructor(
                 p2pChatMaxAutoRetries = current.p2pChatMaxAutoRetries,
                 p2pChatRetryIntervalSeconds = current.p2pChatRetryIntervalSeconds,
                 p2pChatQueueTimeoutMinutes = current.p2pChatQueueTimeoutMinutes,
+                p2pCallIceEnabled = current.p2pCallIceEnabled,
+                p2pCallStunUrls = current.p2pCallStunUrls,
+                p2pCallTurnUrl = current.p2pCallTurnUrl,
+                p2pCallTurnUsername = current.p2pCallTurnUsername,
+                p2pCallTurnPassword = current.p2pCallTurnPassword,
+                p2pCallForceRelay = current.p2pCallForceRelay,
+                p2pCallWakeNodeId = current.p2pCallWakeNodeId,
             )
         settingsRepo.saveSettings(settings)
     }

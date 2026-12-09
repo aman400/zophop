@@ -1,0 +1,59 @@
+package dev.zophop.feature.calls.engine
+
+import android.content.Context
+import android.content.Intent
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.zophop.feature.calls.domain.CallEndReason
+import dev.zophop.feature.calls.domain.CallSessionState
+import dev.zophop.feature.calls.domain.CallUiNotifier
+import javax.inject.Inject
+import javax.inject.Singleton
+
+interface CallScreenLauncher {
+    fun createLaunchIntent(context: Context): Intent
+
+    fun launchCallScreen(context: Context)
+}
+
+@Singleton
+class AndroidCallNotifier
+    @Inject
+    constructor(
+        @ApplicationContext private val context: Context,
+        private val callScreenLauncher: CallScreenLauncher,
+    ) : CallUiNotifier {
+        private val appContext = context.applicationContext ?: context
+
+        override fun onIncomingCallRinging(state: CallSessionState) {
+            val launchIntent = callScreenLauncher.createLaunchIntent(appContext)
+            CallNotificationHelper.postIncomingNotification(appContext, state, launchIntent)
+            CallNotificationHelper.startRinging(appContext)
+            runCatching {
+                callScreenLauncher.launchCallScreen(appContext)
+            }
+        }
+
+        override fun onOutgoingOrActiveCallUpdated(state: CallSessionState) {
+            CallNotificationHelper.stopRinging(appContext)
+            CallNotificationHelper.cancelIncomingNotification(appContext)
+            CallForegroundService.startOrUpdate(
+                context = appContext,
+                peerName = state.peerName,
+                statusText = CallNotificationHelper.statusLabelForState(state),
+                isMuted = state.isMuted,
+            )
+        }
+
+        override fun onCallEnded(state: CallSessionState) {
+            CallNotificationHelper.stopRinging(appContext)
+            CallNotificationHelper.cancelIncomingNotification(appContext)
+            CallForegroundService.stop(appContext)
+            if (state.endReason == CallEndReason.MISSED && !state.isOutgoing) {
+                CallNotificationHelper.postMissedCallNotification(appContext, state)
+            }
+        }
+
+        override fun openCallScreen() {
+            callScreenLauncher.launchCallScreen(appContext)
+        }
+    }

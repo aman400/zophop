@@ -69,12 +69,12 @@ import dev.zophop.domain.model.NodeType
 @Composable
 fun WorkflowExecutionCard(
     log: WorkflowExecutionLogEntity,
+    modifier: Modifier = Modifier,
     isInitiallyExpanded: Boolean = false,
     workflowName: String? = null,
     onRetryWorkflowFromFailedNode: ((failedNodeId: String) -> Unit)? = null,
     onCancelQueuedExecution: (() -> Unit)? = null,
     onDeleteExecution: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val use24Hour = rememberUse24HourTime()

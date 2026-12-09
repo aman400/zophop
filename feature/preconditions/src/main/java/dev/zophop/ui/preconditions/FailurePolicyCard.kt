@@ -39,11 +39,11 @@ fun FailurePolicyCard(
     onMaxRetriesChanged: (String) -> Unit,
     retryIntervalSeconds: String,
     onRetryIntervalSecondsChanged: (String) -> Unit,
+    modifier: Modifier = Modifier,
     retryStrategy: String = "FIXED",
     onRetryStrategyChanged: (String) -> Unit = {},
     queueTimeoutMinutes: String = "10",
     onQueueTimeoutMinutesChanged: (String) -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     OutlinedCard(
         modifier = modifier.fillMaxWidth(),

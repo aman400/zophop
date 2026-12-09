@@ -1,5 +1,6 @@
 package dev.zophop.ui.workflows
 
+import android.annotation.SuppressLint
 import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
@@ -25,10 +26,10 @@ import kotlinx.coroutines.withContext
 fun PluginIcon(
     packageName: String?,
     iconResName: String?,
+    modifier: Modifier = Modifier,
     fallbackVector: ImageVector = Icons.Default.Extension,
     tint: Color = MaterialTheme.colorScheme.primary,
     size: Dp = 24.dp,
-    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
 
@@ -41,6 +42,9 @@ fun PluginIcon(
             withContext(Dispatchers.IO) {
                 try {
                     val appResources = context.packageManager.getResourcesForApplication(packageName)
+
+                    // External plugin APK icon resource names are provided dynamically via plugin manifests.
+                    @SuppressLint("DiscouragedApi")
                     val resId = appResources.getIdentifier(iconResName, "drawable", packageName)
                     if (resId != 0) {
                         androidx.core.content.res.ResourcesCompat

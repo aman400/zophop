@@ -46,3 +46,10 @@ google-services.json
 
 # Android Profiling
 *.hprof
+
+# Self-hosted TURN relay local config, credentials & ACME TLS state
+deploy/turn-relay/.env
+deploy/turn-relay/turnserver.conf
+deploy/turn-relay/caddy_data/
+deploy/turn-relay/caddy_config/
+

@@ -54,6 +54,10 @@ import kotlin.time.Duration.Companion.seconds
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [33], application = TestApp::class)
 class CredentialBiometricUnlockTest {
+    private companion object {
+        const val BIOMETRIC_FRAGMENT_TAG = "androidx.biometric.internal.BiometricFragment"
+    }
+
     @get:Rule
     val composeTestRule = createAndroidComposeRule<FragmentActivity>()
 
@@ -148,7 +152,7 @@ class CredentialBiometricUnlockTest {
 
         assertTrue(succeeded)
         assertNull(errorMsg)
-        assertNull(activity.supportFragmentManager.findFragmentByTag("androidx.biometric.BiometricFragment"))
+        assertNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
     }
 
     @Test
@@ -190,7 +194,7 @@ class CredentialBiometricUnlockTest {
 
         assertFalse(succeeded)
         assertNotNull(errorMsg)
-        assertNull(activity.supportFragmentManager.findFragmentByTag("androidx.biometric.BiometricFragment"))
+        assertNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
     }
 
     @Test
@@ -210,7 +214,7 @@ class CredentialBiometricUnlockTest {
         )
 
         assertNull(errorMsg)
-        assertNotNull(activity.supportFragmentManager.findFragmentByTag("androidx.biometric.BiometricFragment"))
+        assertNotNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
     }
 
     @Test
@@ -275,14 +279,14 @@ class CredentialBiometricUnlockTest {
         }
 
         composeTestRule.waitForIdle()
-        assertNull(activity.supportFragmentManager.findFragmentByTag("androidx.biometric.BiometricFragment"))
+        assertNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
 
         composeTestRule.onNodeWithContentDescription("Toggle Password Visibility").performClick()
         composeTestRule.waitForIdle()
 
         assertNull(ShadowToast.getTextOfLatestToast())
         val biometricFragment =
-            activity.supportFragmentManager.findFragmentByTag("androidx.biometric.BiometricFragment")
+            activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG)
         assertNotNull(
             "Expected BiometricPrompt fragment to be attached from inside CredentialBottomSheet Dialog",
             biometricFragment,
@@ -350,7 +354,7 @@ class CredentialBiometricUnlockTest {
         }
 
         composeTestRule.waitForIdle()
-        assertNull(activity.supportFragmentManager.findFragmentByTag("androidx.biometric.BiometricFragment"))
+        assertNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
 
         val viewSecretNode = composeTestRule.onNodeWithContentDescription("View secret value")
         viewSecretNode.performScrollTo()
@@ -363,7 +367,7 @@ class CredentialBiometricUnlockTest {
         assertNull(ShadowToast.getTextOfLatestToast())
         composeTestRule.onNodeWithContentDescription("Hide secret value").assertDoesNotExist()
         val biometricFragment =
-            activity.supportFragmentManager.findFragmentByTag("androidx.biometric.BiometricFragment")
+            activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG)
         assertNotNull(
             "Expected BiometricPrompt fragment to be attached for HEADER_SET eye icon",
             biometricFragment,
@@ -519,14 +523,14 @@ class CredentialBiometricUnlockTest {
             composeTestRule.waitForIdle()
 
             composeTestRule.onNodeWithText("Edit Credential").assertIsDisplayed()
-            assertNull(activity.supportFragmentManager.findFragmentByTag("androidx.biometric.BiometricFragment"))
+            assertNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
 
             composeTestRule.onNodeWithContentDescription("Toggle Password Visibility").performClick()
             composeTestRule.waitForIdle()
 
             assertNull(ShadowToast.getTextOfLatestToast())
             assertNotNull(
-                activity.supportFragmentManager.findFragmentByTag("androidx.biometric.BiometricFragment"),
+                activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG),
             )
             assertNotEquals("prod-secret-token", renderedText("Token / API Key"))
         } finally {
@@ -550,14 +554,14 @@ class CredentialBiometricUnlockTest {
         }
 
         composeTestRule.waitForIdle()
-        assertNull(activity.supportFragmentManager.findFragmentByTag("androidx.biometric.BiometricFragment"))
+        assertNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
 
         composeTestRule.onNodeWithText("Enable Biometric Lock").performClick()
         composeTestRule.waitForIdle()
 
         assertNull(ShadowToast.getTextOfLatestToast())
         assertNotNull(
-            activity.supportFragmentManager.findFragmentByTag("androidx.biometric.BiometricFragment"),
+            activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG),
         )
         assertFalse(viewModel.uiState.value.lockCredentialsWithBiometric)
     }
@@ -585,7 +589,7 @@ class CredentialBiometricUnlockTest {
             .onAllNodes(hasScrollToIndexAction())[0]
             .performScrollToNode(hasText("Lock Credentials with Device Lock"))
         composeTestRule.waitForIdle()
-        assertNull(activity.supportFragmentManager.findFragmentByTag("androidx.biometric.BiometricFragment"))
+        assertNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
 
         composeTestRule
             .onNode(
@@ -596,7 +600,7 @@ class CredentialBiometricUnlockTest {
 
         assertNull(ShadowToast.getTextOfLatestToast())
         assertNotNull(
-            activity.supportFragmentManager.findFragmentByTag("androidx.biometric.BiometricFragment"),
+            activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG),
         )
         assertFalse(viewModel.uiState.value.lockCredentialsWithBiometric)
     }

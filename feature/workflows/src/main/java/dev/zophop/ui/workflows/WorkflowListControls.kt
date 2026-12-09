@@ -175,11 +175,11 @@ fun WorkflowFilterStrip(
     availableTriggerTypes: List<String>,
     onTriggerFilterChange: (String?) -> Unit,
     sortOption: WorkflowSortOption,
-    onSortOptionChange: ((WorkflowSortOption) -> Unit)? = null,
     showQueuedChip: Boolean,
     hasActiveControls: Boolean,
     onResetFilters: () -> Unit,
     modifier: Modifier = Modifier,
+    onSortOptionChange: ((WorkflowSortOption) -> Unit)? = null,
 ) {
     var showSortDropdown by remember { mutableStateOf(false) }
 

@@ -1,0 +1,117 @@
+# ZopHop Self-Hosted STUN/TURN Relay Server (coturn) with Caddy Auto-TLS
+# Tuned for low-resource servers (1 GB RAM / 1 vCPU).
+#
+# Quick start:
+#   cp .env.example .env
+#   cp turnserver.conf.example turnserver.conf
+#   # Edit TURN_DOMAIN in .env and realm / external-ip / user in turnserver.conf
+#   docker compose up -d
+
+services:
+  # 1. Obtains and auto-renews Let's Encrypt TLS certs for TURN_DOMAIN
+  caddy:
+    image: caddy:2-alpine
+    container_name: caddy
+    restart: unless-stopped
+    mem_limit: 96m
+    cpus: "0.25"
+    environment:
+      TURN_DOMAIN: ${TURN_DOMAIN:-}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+      TZ: ${TZ:-UTC}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./conf:/etc/caddy/
+      - ./caddy_data:/data
+      - ./caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+  # 2. Syncs Caddy's TLS cert/key via cron and restarts coturn via docker.sock on renewal
+  cert-sync:
+    image: docker:cli
+    container_name: cert-sync
+    restart: unless-stopped
+    mem_limit: 64m
+    cpus: "0.10"
+    depends_on:
+      - caddy
+    environment:
+      TURN_DOMAIN: ${TURN_DOMAIN:-}
+      COTURN_CONTAINER: coturn
+      CERT_SYNC_CRON: ${CERT_SYNC_CRON:-0 */6 * * *}
+      CERT_OUT_DIR: /turn-certs
+      DOCKER_TLS_CERTDIR: ""
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./caddy_data:/caddy_data:ro
+      - ./cert-sync.sh:/usr/local/bin/cert-sync.sh:ro
+      - turn_certs:/turn-certs
+      - /var/run/docker.sock:/var/run/docker.sock
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        printf 'TURN_DOMAIN=%s\nCOTURN_CONTAINER=%s\nCERT_OUT_DIR=%s\n' "$$TURN_DOMAIN" "$$COTURN_CONTAINER" "$$CERT_OUT_DIR" > /etc/cert-sync.env
+        printf '%s /bin/sh /usr/local/bin/cert-sync.sh --restart\n' "$$CERT_SYNC_CRON" > /etc/crontabs/root
+        if ! /bin/sh /usr/local/bin/cert-sync.sh; then
+          echo "[cert-sync] Waiting in background for Caddy certificate (TURN_DOMAIN=$${TURN_DOMAIN:-<auto-detect>})..."
+          (
+            tries=0
+            until /bin/sh /usr/local/bin/cert-sync.sh --restart; do
+              tries=$$((tries + 1))
+              if [ $$((tries % 6)) -eq 0 ]; then
+                echo "[cert-sync] Still waiting for Caddy cert in /caddy_data/caddy/certificates (present: $$(ls -1 /caddy_data/caddy 2>/dev/null | tr '\n' ' ')) — check 'docker compose logs caddy'"
+              fi
+              sleep 5
+            done
+          ) &
+        fi
+        echo "[cert-sync] Starting crond with schedule: $$CERT_SYNC_CRON"
+        exec crond -f -l 8
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -x crond >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 2s
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+
+  # 3. STUN / TURN / TURNS Media Relay for WebRTC P2P Voice Calls
+  coturn:
+    image: coturn/coturn:alpine
+    container_name: coturn
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: "0.65"
+    read_only: true
+    depends_on:
+      - caddy
+      - cert-sync
+    tmpfs:
+      - /var/tmp
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "5349:5349/tcp"
+      - "49152-49251:49152-49251/udp"
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+      - turn_certs:/certs:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+volumes:
+  turn_certs:

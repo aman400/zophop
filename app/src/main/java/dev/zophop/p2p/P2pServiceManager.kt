@@ -192,6 +192,13 @@ class P2pServiceManager
 
         private var activeServerIdentity: P2pIdentity? = null
 
+        @Volatile
+        private var inboundCallSignalListener: (suspend (P2pInboundMessage) -> Unit)? = null
+
+        fun setInboundCallSignalListener(listener: (suspend (P2pInboundMessage) -> Unit)?) {
+            inboundCallSignalListener = listener
+        }
+
         init {
             P2pNetworkUtils.registerContext(appContext)
             observeTrustedMdnsEndpointUpdates()
@@ -1252,6 +1259,56 @@ class P2pServiceManager
                 }
             }
 
+        suspend fun getLocalPeerId(): String =
+            withContext(Dispatchers.IO) {
+                P2pIdentityStore.ensureLocalIdentity(credentialRepository).peerId
+            }
+
+        suspend fun resolvePeerDisplayName(
+            peerId: String,
+            fallbackName: String = "",
+        ): String =
+            withContext(Dispatchers.IO) {
+                val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
+                peer?.name?.ifBlank { peer.deviceName }
+                    ?: fallbackName.ifBlank { "Peer ${peerId.take(6)}" }
+            }
+
+        suspend fun sendCallSignalToPeer(
+            peerId: String,
+            body: String,
+        ): Result<String> =
+            withContext(Dispatchers.IO) {
+                val peer =
+                    P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
+                        ?: return@withContext Result.failure(IllegalArgumentException("Unknown peer: $peerId"))
+                val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
+                val liveExtras = resolveTrustedMdnsEndpoints(peer)
+                val outcome =
+                    p2pClient.sendMessage(
+                        P2pMessageSendRequest(
+                            peer = peer,
+                            localIdentity = localIdentity,
+                            topic = P2pConstants.CALL_SIGNAL_TOPIC,
+                            body = body,
+                            messageId = java.util.UUID.randomUUID().toString(),
+                            transport = "AUTO",
+                            encryptPayload = true,
+                            requireVpn = false,
+                            extraEndpoints = liveExtras,
+                            localVpnEndpoint = localEndpoints.vpnEndpoint,
+                            localLanEndpoint = localEndpoints.lanEndpoint,
+                            timeoutSeconds = 6L,
+                        ),
+                    )
+                if (outcome.isSuccess) {
+                    Result.success(outcome.endpointUsed)
+                } else {
+                    Result.failure(IOException(outcome.errorReason.ifBlank { "Failed to send call signal" }))
+                }
+            }
+
         suspend fun updatePeerDeliveryPolicy(
             peerId: String,
             requireVpnOverride: Boolean?,
@@ -2033,6 +2090,15 @@ class P2pServiceManager
 
         @androidx.annotation.VisibleForTesting
         internal suspend fun handleInboundMessage(inbound: P2pInboundMessage): Int {
+            if (inbound.topic.equals(P2pConstants.CALL_SIGNAL_TOPIC, ignoreCase = true)) {
+                val listener = inboundCallSignalListener
+                if (listener != null) {
+                    serviceScope.launch {
+                        listener(inbound)
+                    }
+                }
+                return 0
+            }
             val decoded = ChatRichContentCodec.decodeWireBody(inbound.body)
             val messageDecoded =
                 when {

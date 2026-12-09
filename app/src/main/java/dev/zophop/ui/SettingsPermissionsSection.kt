@@ -61,6 +61,8 @@ fun SettingsPermissionsSection(
     onRequestIgnoreBatteryOptimizations: () -> Unit,
     discoveredPlugins: List<ExternalPluginServiceInfo>,
     modifier: Modifier = Modifier,
+    hasMicrophonePermission: Boolean = true,
+    onRequestMicrophonePermission: () -> Unit = {},
 ) {
     val context = LocalContext.current
 
@@ -133,11 +135,19 @@ fun SettingsPermissionsSection(
                 onGrantClick = onRequestPhoneStatePermission,
             )
 
+            // Microphone Permission Row (Voice Calls)
+            PermissionStatusRow(
+                title = "Microphone (Voice Calls)",
+                subtitle = "Required to place and answer end-to-end encrypted P2P voice calls",
+                isGranted = hasMicrophonePermission,
+                onGrantClick = onRequestMicrophonePermission,
+            )
+
             // Bluetooth Connect Permission Row (Android 12+ / API 31+)
             if (Build.VERSION.SDK_INT >= 31) {
                 PermissionStatusRow(
                     title = "Bluetooth Devices",
-                    subtitle = "Required by Bluetooth Check nodes to inspect connection and bonded devices",
+                    subtitle = "Required by Bluetooth Check nodes and voice call headset routing",
                     isGranted = hasBluetoothPermission,
                     onGrantClick = onRequestBluetoothPermission,
                 )
@@ -147,7 +157,7 @@ fun SettingsPermissionsSection(
             if (Build.VERSION.SDK_INT >= 33) {
                 PermissionStatusRow(
                     title = "Show Notifications",
-                    subtitle = "Required by Send Notification Action nodes and live workflow alerts",
+                    subtitle = "Required by workflow alerts, chat messages, and incoming P2P calls",
                     isGranted = hasNotificationPermission,
                     onGrantClick = onRequestNotificationPermission,
                 )

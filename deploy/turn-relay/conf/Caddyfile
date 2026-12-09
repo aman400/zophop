@@ -1,0 +1,10 @@
+# Optional global email for Let's Encrypt expiry notices (uncomment or set in Caddyfile if desired):
+# {
+# 	email admin@yourdomain.com
+# }
+
+# Serves a minimal endpoint on 80/443 so Caddy can obtain and auto-renew
+# the Let's Encrypt TLS certificate for TURN_DOMAIN (set in .env, or replace {$TURN_DOMAIN} directly).
+{$TURN_DOMAIN} {
+	respond "ZopHop TURN TLS active" 200
+}

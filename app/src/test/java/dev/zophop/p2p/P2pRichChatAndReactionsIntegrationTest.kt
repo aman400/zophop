@@ -22,16 +22,23 @@ import dev.zophop.data.RoomWorkflowRepository
 import dev.zophop.data.SettingsRepository
 import dev.zophop.domain.engine.PreconditionEvaluator
 import dev.zophop.domain.engine.WorkflowEngine
+import dev.zophop.feature.calls.domain.CallSignalCodec
+import dev.zophop.feature.calls.domain.P2pCallMediaType
+import dev.zophop.feature.calls.domain.P2pCallSignalPacket
+import dev.zophop.feature.calls.domain.P2pCallSignalType
 import dev.zophop.plugin.p2p.P2pClient
 import dev.zophop.plugin.p2p.P2pConstants
 import dev.zophop.plugin.p2p.P2pCrypto
 import dev.zophop.plugin.p2p.P2pIdentityStore
+import dev.zophop.plugin.p2p.P2pInboundMessage
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.plugin.p2p.P2pTlsServer
 import dev.zophop.ui.TestApp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -752,4 +759,49 @@ class P2pRichChatAndReactionsIntegrationTest {
 
         ChatMediaStore.clearAllMedia(application)
     }
+
+    @Test
+    fun p2pCallSignal_routesEncryptedOverTopicWithoutStoringChatMessage() =
+        runBlocking {
+            val chatRepoA = RoomChatRepository(dbA.chatDao())
+            val chatRepoB = RoomChatRepository(dbB.chatDao())
+            val (pairA, pairB) = setupPairedManagers(chatRepoA, chatRepoB)
+            val (managerA, bOnA) = pairA
+            val (managerB, aOnB) = pairB
+
+            val receivedSignal = CompletableDeferred<P2pInboundMessage>()
+            managerB.setInboundCallSignalListener { inbound ->
+                if (!receivedSignal.isCompleted) {
+                    receivedSignal.complete(inbound)
+                }
+            }
+
+            val signalPacket =
+                P2pCallSignalPacket(
+                    callId = "call-tls-test-1",
+                    type = P2pCallSignalType.INVITE,
+                    mediaType = P2pCallMediaType.AUDIO,
+                    sdp = "v=0\r\no=- 12345 2 IN IP4 127.0.0.1\r\n",
+                    sentAt = System.currentTimeMillis(),
+                )
+            val sendResult =
+                managerA.sendCallSignalToPeer(
+                    peerId = bOnA.peerId,
+                    body = CallSignalCodec.encode(signalPacket),
+                )
+            assertTrue("Call signal send failed: ${sendResult.exceptionOrNull()}", sendResult.isSuccess)
+
+            val inbound = withTimeout(5_000L) { receivedSignal.await() }
+            assertEquals(P2pConstants.CALL_SIGNAL_TOPIC, inbound.topic)
+            assertEquals(aOnB.peerId, inbound.peerId)
+            val decoded = CallSignalCodec.decode(inbound.body)
+            assertNotNull(decoded)
+            assertEquals("call-tls-test-1", decoded?.callId)
+            assertEquals(P2pCallSignalType.INVITE, decoded?.type)
+            assertEquals(P2pCallMediaType.AUDIO, decoded?.mediaType)
+
+            // Verify ephemeral signaling never pollutes either peer's chat history
+            assertTrue(chatRepoA.getMessagesForChatFlow("phone b").first().isEmpty())
+            assertTrue(chatRepoB.getMessagesForChatFlow("phone a").first().isEmpty())
+        }
 }

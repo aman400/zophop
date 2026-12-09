@@ -1,6 +1,7 @@
 package dev.zophop.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -89,6 +90,8 @@ import dev.zophop.core.ui.resolveUse24HourTime
 import dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo
 import dev.zophop.feature.backup.ExportBackupDialog
 import dev.zophop.feature.backup.ImportBackupDialog
+import dev.zophop.feature.calls.ui.rememberCallPermissionController
+import dev.zophop.ui.p2p.P2pCallTraversalSettingsCard
 import dev.zophop.ui.p2p.P2pListenerSettingsCard
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
 import kotlinx.coroutines.launch
@@ -133,6 +136,7 @@ fun SettingsScreen(
     val preconditions by viewModel.preconditions.collectAsState()
 
     val permissionsState = rememberSettingsPermissions(context)
+    val callPermissionController = rememberCallPermissionController()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -217,11 +221,17 @@ fun SettingsScreen(
             "P2P Device Listener",
             "peer mTLS port network mode endpoint pairing rotate tls key certificate chat vpn healthcheck precondition retry",
         )
+    val showP2pCallTraversal =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "P2P Voice Calls STUN TURN Wake",
+            "voice call stun turn relay ice nat traversal wake ping ntfy gotify",
+        )
     val showPermissions =
         matchesSettingsQuery(
             trimmedQuery,
             "App Permissions",
-            "Receive SMS Send SMS Location GPS Phone State SIM Bluetooth Devices Show Notifications Read App Notifications Battery Keep App Running Optimization $pluginKeywords",
+            "Receive SMS Send SMS Location GPS Phone State SIM Microphone Voice Calls Audio Bluetooth Devices Show Notifications Read App Notifications Battery Keep App Running Optimization $pluginKeywords",
         )
     val showBackup =
         matchesSettingsQuery(
@@ -250,6 +260,7 @@ fun SettingsScreen(
             showVaultLock ||
             showConcurrency ||
             showP2pListener ||
+            showP2pCallTraversal ||
             showPermissions ||
             showBackup ||
             showInstalledPlugins ||
@@ -397,6 +408,27 @@ fun SettingsScreen(
                 }
             }
 
+            if (showP2pCallTraversal) {
+                item(key = "settings_p2p_call_traversal") {
+                    P2pCallTraversalSettingsCard(
+                        iceEnabled = uiState.p2pCallIceEnabled,
+                        stunUrls = uiState.p2pCallStunUrls,
+                        turnUrl = uiState.p2pCallTurnUrl,
+                        turnUsername = uiState.p2pCallTurnUsername,
+                        turnPassword = uiState.p2pCallTurnPassword,
+                        forceRelay = uiState.p2pCallForceRelay,
+                        wakeNodeId = uiState.p2pCallWakeNodeId,
+                        availableNodes = uiState.nodes,
+                        onToggleIceEnabled = { viewModel.updateP2pCallIceEnabled(it) },
+                        onApplyIceConfig = { stun, turn, user, pass, forceRelay ->
+                            viewModel.updateP2pCallIceServers(stun, turn, user, pass, forceRelay)
+                            Toast.makeText(context, "Updated voice call STUN/TURN config", Toast.LENGTH_SHORT).show()
+                        },
+                        onSelectWakeNodeId = { viewModel.updateP2pCallWakeNodeId(it) },
+                    )
+                }
+            }
+
             // System Permissions & Optimization Section
             if (showPermissions) {
                 item(key = "settings_permissions") {
@@ -409,8 +441,12 @@ fun SettingsScreen(
                         onRequestLocationPermission = permissionsState.onRequestLocationPermission,
                         hasPhoneStatePermission = permissionsState.hasPhoneStatePermission,
                         onRequestPhoneStatePermission = permissionsState.onRequestPhoneStatePermission,
-                        hasBluetoothPermission = permissionsState.hasBluetoothPermission,
-                        onRequestBluetoothPermission = permissionsState.onRequestBluetoothPermission,
+                        hasBluetoothPermission = callPermissionController.hasBluetoothPermission,
+                        onRequestBluetoothPermission = {
+                            callPermissionController.requestBluetooth {
+                                permissionsState.refresh()
+                            }
+                        },
                         hasNotificationPermission = hasNotificationPermission,
                         onRequestNotificationPermission = onRequestNotificationPermission,
                         hasNotificationListenerPermission = uiState.hasNotificationListenerPermission,
@@ -423,6 +459,8 @@ fun SettingsScreen(
                         isBatteryOptimized = uiState.isBatteryOptimized,
                         onRequestIgnoreBatteryOptimizations = {
                             try {
+                                // Prompting battery exemption is essential for continuous SMS/P2P reliability.
+                                @SuppressLint("BatteryLife")
                                 val intent =
                                     Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                                         data = "package:${context.packageName}".toUri()
@@ -433,6 +471,10 @@ fun SettingsScreen(
                             }
                         },
                         discoveredPlugins = discoveredPlugins,
+                        hasMicrophonePermission = callPermissionController.hasMicrophonePermission,
+                        onRequestMicrophonePermission = {
+                            callPermissionController.requestMicrophone {}
+                        },
                     )
                 }
             }
@@ -1285,11 +1327,9 @@ private class SettingsPermissionsState(
     val hasLocationPermission: Boolean,
     val hasPhoneStatePermission: Boolean,
     val hasSendSmsPermission: Boolean,
-    val hasBluetoothPermission: Boolean,
     val onRequestLocationPermission: () -> Unit,
     val onRequestPhoneStatePermission: () -> Unit,
     val onRequestSendSmsPermission: () -> Unit,
-    val onRequestBluetoothPermission: () -> Unit,
     val refresh: () -> Unit,
 )
 
@@ -1314,16 +1354,6 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
         )
     }
 
-    var hasBluetoothPermission by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= 31) {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-            } else {
-                true
-            },
-        )
-    }
-
     fun refreshLocalPermissions() {
         hasLocationPermission =
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
@@ -1331,12 +1361,6 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
         hasPhoneStatePermission =
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
         hasSendSmsPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
-        hasBluetoothPermission =
-            if (Build.VERSION.SDK_INT >= 31) {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-            } else {
-                true
-            }
     }
 
     val locationPermissionLauncher =
@@ -1360,24 +1384,15 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
             refreshLocalPermissions()
         }
 
-    val bluetoothPermissionLauncher =
-        rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.RequestPermission(),
-        ) {
-            refreshLocalPermissions()
-        }
-
     return remember(
         hasLocationPermission,
         hasPhoneStatePermission,
         hasSendSmsPermission,
-        hasBluetoothPermission,
     ) {
         SettingsPermissionsState(
             hasLocationPermission = hasLocationPermission,
             hasPhoneStatePermission = hasPhoneStatePermission,
             hasSendSmsPermission = hasSendSmsPermission,
-            hasBluetoothPermission = hasBluetoothPermission,
             onRequestLocationPermission = {
                 locationPermissionLauncher.launch(
                     arrayOf(
@@ -1391,11 +1406,6 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
             },
             onRequestSendSmsPermission = {
                 sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
-            },
-            onRequestBluetoothPermission = {
-                if (Build.VERSION.SDK_INT >= 31) {
-                    bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                }
             },
             refresh = ::refreshLocalPermissions,
         )

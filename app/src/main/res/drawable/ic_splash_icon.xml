@@ -2,10 +2,12 @@
 <!-- 288dp canvas; artwork stays inside the 192dp circle Android 12+ uses to mask the splash icon -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
+    xmlns:tools="http://schemas.android.com/tools"
     android:width="288dp"
     android:height="288dp"
     android:viewportWidth="288"
-    android:viewportHeight="288">
+    android:viewportHeight="288"
+    tools:ignore="VectorRaster">
 
     <!-- Subtle halo ring & workflow node micro-sprites inside the 192dp safe zone -->
     <path

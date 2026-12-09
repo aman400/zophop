@@ -496,8 +496,8 @@ fun SensitiveTextField(
     onValueChange: (String) -> Unit,
     label: String,
     tooltipText: String,
-    isLockEnabled: Boolean = false,
     modifier: Modifier = Modifier,
+    isLockEnabled: Boolean = false,
 ) {
     val context = LocalContext.current
     var passwordVisible by remember { mutableStateOf(false) }

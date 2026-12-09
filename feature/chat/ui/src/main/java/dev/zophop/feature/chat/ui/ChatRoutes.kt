@@ -91,6 +91,7 @@ fun ChatDetailRoute(
     searchHighlightQuery: String = "",
     enableContextualActions: Boolean = true,
     onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
+    onStartVoiceCall: ((ConnectedChatDevice) -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val connectedChatDevices by chatsViewModel.connectedChatDevices.collectAsState()
@@ -216,6 +217,12 @@ fun ChatDetailRoute(
         onOpenDeliveryPolicy =
             if (connectedDevice != null && onOpenDeliveryPolicy != null) {
                 { onOpenDeliveryPolicy(connectedDevice) }
+            } else {
+                null
+            },
+        onStartVoiceCall =
+            if (connectedDevice != null && onStartVoiceCall != null) {
+                { onStartVoiceCall(connectedDevice) }
             } else {
                 null
             },

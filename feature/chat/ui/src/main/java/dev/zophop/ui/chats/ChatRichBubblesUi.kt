@@ -37,10 +37,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMade
+import androidx.compose.material.icons.automirrored.filled.CallMissed
+import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
@@ -651,6 +655,99 @@ internal fun ChatRichBubbleContent(
                 isDark = isDark,
                 onOpenMaps = { ChatAttachmentHelper.openLocationInMaps(context, payload) },
             )
+        ChatMessageType.CALL ->
+            ChatCallBubbleContent(
+                payload = payload,
+                fallbackBody = message.body,
+                textColor = textColor,
+                metaColor = metaColor,
+                accentColor = accentColor,
+                isOutgoing = isOutgoing,
+                isDark = isDark,
+            )
+    }
+}
+
+@Composable
+private fun ChatCallBubbleContent(
+    payload: ChatRichPayload,
+    fallbackBody: String,
+    textColor: Color,
+    metaColor: Color,
+    accentColor: Color,
+    isOutgoing: Boolean,
+    isDark: Boolean,
+) {
+    val outcome = payload.callOutcome.uppercase(Locale.ROOT)
+    val isMissedOrFailed = outcome == "MISSED" || outcome == "DECLINED" || outcome == "BUSY" || outcome == "FAILED"
+    val icon =
+        when {
+            !isOutgoing && isMissedOrFailed -> Icons.AutoMirrored.Filled.CallMissed
+            isOutgoing -> Icons.AutoMirrored.Filled.CallMade
+            outcome == "COMPLETED" || payload.callDurationSeconds > 0L -> Icons.AutoMirrored.Filled.CallReceived
+            else -> Icons.Default.Call
+        }
+    val tintColor = if (!isOutgoing && isMissedOrFailed) MaterialTheme.colorScheme.error else accentColor
+    val title =
+        when (outcome) {
+            "MISSED" -> if (isOutgoing) "Unanswered voice call" else "Missed voice call"
+            "DECLINED" -> "Declined voice call"
+            "BUSY" -> "Line busy"
+            "CANCELED" -> "Canceled voice call"
+            "FAILED" -> "Call failed"
+            else -> if (isOutgoing) "Outgoing voice call" else "Incoming voice call"
+        }
+    val subtitle =
+        if (payload.callDurationSeconds > 0L) {
+            ChatRichContentFormatter.formatCallDuration(payload.callDurationSeconds)
+        } else {
+            fallbackBody.ifBlank { "End-to-end encrypted" }
+        }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color =
+            if (isDark) {
+                MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.72f)
+            },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(tintColor.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tintColor,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = textColor,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = metaColor,
+                )
+            }
+        }
     }
 }
 

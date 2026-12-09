@@ -131,8 +131,8 @@ class SettingsScreenOverlapTest {
             .performScrollToNode(hasText("Backup & Data Management"))
         composeTestRule.waitForIdle()
 
-        val exportBtn = composeTestRule.onNodeWithText("Export", useUnmergedTree = true).bounds()
-        val importBtn = composeTestRule.onNodeWithText("Import", useUnmergedTree = true).bounds()
+        val exportBtn = composeTestRule.onNodeWithText("Export", useUnmergedTree = true).performScrollTo().bounds()
+        val importBtn = composeTestRule.onNodeWithText("Import", useUnmergedTree = true).performScrollTo().bounds()
         assertStrictlyLeftOf("exportBtn", exportBtn, "importBtn", importBtn, minGapDp = 8f)
     }
 

@@ -29,10 +29,15 @@ import dev.zophop.core.ui.AppThemePalette
 import dev.zophop.core.ui.AppTimeFormat
 import dev.zophop.core.ui.resolveDarkTheme
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
+import dev.zophop.feature.calls.domain.CallCoordinator
 import dev.zophop.feature.chat.domain.ChatsViewModel
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : FragmentActivity() {
+    @Inject
+    lateinit var callCoordinator: CallCoordinator
+
     private val viewModel: MainViewModel by viewModels()
     private val chatsViewModel: ChatsViewModel by viewModels()
 
@@ -100,6 +105,7 @@ class MainActivity : FragmentActivity() {
                     MainAppScreen(
                         viewModel = viewModel,
                         chatsViewModel = chatsViewModel,
+                        callCoordinator = callCoordinator,
                         hasSmsPermission = hasSmsPermission,
                         onRequestSmsPermission = {
                             smsPermissionLauncher.launch(Manifest.permission.RECEIVE_SMS)

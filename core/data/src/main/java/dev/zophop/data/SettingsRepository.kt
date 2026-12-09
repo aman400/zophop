@@ -43,7 +43,19 @@ data class AppSettings(
     val p2pChatMaxAutoRetries: Int = 5,
     val p2pChatRetryIntervalSeconds: Int = 15,
     val p2pChatQueueTimeoutMinutes: Int = 60,
+    val p2pCallIceEnabled: Boolean = false,
+    val p2pCallStunUrls: String = DEFAULT_P2P_CALL_STUN_URLS,
+    val p2pCallTurnUrl: String = "",
+    val p2pCallTurnUsername: String = "",
+    val p2pCallTurnPassword: String = "",
+    val p2pCallForceRelay: Boolean = false,
+    val p2pCallWakeNodeId: String = "",
 ) {
+    companion object {
+        const val DEFAULT_P2P_CALL_STUN_URLS =
+            "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302"
+    }
+
     val allowlistItems: List<String>
         get() = allowlist.split(",", "\n").map { it.trim() }.filter { it.isNotEmpty() }
 
@@ -103,6 +115,13 @@ class EncryptedSettingsRepository(
             p2pChatMaxAutoRetries = prefs.getInt(KEY_P2P_CHAT_MAX_AUTO_RETRIES, 5).coerceIn(0, 25),
             p2pChatRetryIntervalSeconds = prefs.getInt(KEY_P2P_CHAT_RETRY_INTERVAL_SECONDS, 15).coerceIn(5, 3600),
             p2pChatQueueTimeoutMinutes = prefs.getInt(KEY_P2P_CHAT_QUEUE_TIMEOUT_MINUTES, 60).coerceIn(1, 10080),
+            p2pCallIceEnabled = prefs.getBoolean(KEY_P2P_CALL_ICE_ENABLED, false),
+            p2pCallStunUrls = getNonBlankString(KEY_P2P_CALL_STUN_URLS, AppSettings.DEFAULT_P2P_CALL_STUN_URLS),
+            p2pCallTurnUrl = prefs.getString(KEY_P2P_CALL_TURN_URL, "").orEmpty(),
+            p2pCallTurnUsername = decryptPreferenceString(KEY_P2P_CALL_TURN_USERNAME, ""),
+            p2pCallTurnPassword = decryptPreferenceString(KEY_P2P_CALL_TURN_PASSWORD, ""),
+            p2pCallForceRelay = prefs.getBoolean(KEY_P2P_CALL_FORCE_RELAY, false),
+            p2pCallWakeNodeId = prefs.getString(KEY_P2P_CALL_WAKE_NODE_ID, "").orEmpty(),
         )
     }
 
@@ -198,6 +217,13 @@ class EncryptedSettingsRepository(
             putInt(KEY_P2P_CHAT_MAX_AUTO_RETRIES, settings.p2pChatMaxAutoRetries.coerceIn(0, 25))
             putInt(KEY_P2P_CHAT_RETRY_INTERVAL_SECONDS, settings.p2pChatRetryIntervalSeconds.coerceIn(5, 3600))
             putInt(KEY_P2P_CHAT_QUEUE_TIMEOUT_MINUTES, settings.p2pChatQueueTimeoutMinutes.coerceIn(1, 10080))
+            putBoolean(KEY_P2P_CALL_ICE_ENABLED, settings.p2pCallIceEnabled)
+            putString(KEY_P2P_CALL_STUN_URLS, settings.p2pCallStunUrls.trim())
+            putString(KEY_P2P_CALL_TURN_URL, settings.p2pCallTurnUrl.trim())
+            putString(KEY_P2P_CALL_TURN_USERNAME, encryptPreferenceValue(settings.p2pCallTurnUsername.trim()))
+            putString(KEY_P2P_CALL_TURN_PASSWORD, encryptPreferenceValue(settings.p2pCallTurnPassword))
+            putBoolean(KEY_P2P_CALL_FORCE_RELAY, settings.p2pCallForceRelay)
+            putString(KEY_P2P_CALL_WAKE_NODE_ID, settings.p2pCallWakeNodeId.trim())
         }
     }
 
@@ -248,6 +274,13 @@ class EncryptedSettingsRepository(
         private const val KEY_P2P_CHAT_MAX_AUTO_RETRIES = "p2p_chat_max_auto_retries"
         private const val KEY_P2P_CHAT_RETRY_INTERVAL_SECONDS = "p2p_chat_retry_interval_seconds"
         private const val KEY_P2P_CHAT_QUEUE_TIMEOUT_MINUTES = "p2p_chat_queue_timeout_minutes"
+        private const val KEY_P2P_CALL_ICE_ENABLED = "p2p_call_ice_enabled"
+        private const val KEY_P2P_CALL_STUN_URLS = "p2p_call_stun_urls"
+        private const val KEY_P2P_CALL_TURN_URL = "p2p_call_turn_url"
+        private const val KEY_P2P_CALL_TURN_USERNAME = "p2p_call_turn_username"
+        private const val KEY_P2P_CALL_TURN_PASSWORD = "p2p_call_turn_password"
+        private const val KEY_P2P_CALL_FORCE_RELAY = "p2p_call_force_relay"
+        private const val KEY_P2P_CALL_WAKE_NODE_ID = "p2p_call_wake_node_id"
 
         private fun serializeIdList(ids: List<String>): String =
             ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")

@@ -6,6 +6,7 @@ import androidx.work.Configuration
 import dagger.hilt.android.HiltAndroidApp
 import dev.zophop.data.ChatMediaStore
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
+import dev.zophop.feature.calls.domain.CallCoordinator
 import dev.zophop.network.ConnectivityMonitor
 import dev.zophop.worker.WorkflowQueueManager
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +27,9 @@ class ZopHopApplication :
 
     @Inject
     lateinit var workflowQueueManager: WorkflowQueueManager
+
+    @Inject
+    lateinit var callCoordinator: CallCoordinator
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 

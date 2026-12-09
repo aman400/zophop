@@ -136,6 +136,9 @@ dependencies {
     implementation(project(":feature:chat:domain"))
     implementation(project(":feature:chat:media"))
     implementation(project(":feature:chat:ui"))
+    implementation(project(":feature:calls:domain"))
+    implementation(project(":feature:calls:engine"))
+    implementation(project(":feature:calls:ui"))
 
     implementation(project(":plugins:call"))
     implementation(project(":plugins:sms"))

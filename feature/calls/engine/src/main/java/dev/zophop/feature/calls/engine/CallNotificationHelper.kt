@@ -1,0 +1,303 @@
+package dev.zophop.feature.calls.engine
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import dev.zophop.feature.calls.domain.CallPhase
+import dev.zophop.feature.calls.domain.CallSessionState
+
+object CallNotificationHelper {
+    const val CHANNEL_INCOMING_CALLS = "zophop_calls_incoming"
+    const val CHANNEL_ONGOING_CALLS = "zophop_calls_ongoing"
+    const val CHANNEL_MISSED_CALLS = "zophop_calls_missed"
+
+    const val INCOMING_NOTIFICATION_ID = 4201
+    const val ONGOING_NOTIFICATION_ID = 4202
+    const val MISSED_NOTIFICATION_BASE_ID = 4300
+
+    const val ACTION_CALL_ANSWER = "dev.zophop.ACTION_CALL_ANSWER"
+    const val ACTION_CALL_DECLINE = "dev.zophop.ACTION_CALL_DECLINE"
+    const val ACTION_CALL_HANGUP = "dev.zophop.ACTION_CALL_HANGUP"
+    const val ACTION_CALL_TOGGLE_MUTE = "dev.zophop.ACTION_CALL_TOGGLE_MUTE"
+
+    @Volatile
+    private var activeRingtone: Ringtone? = null
+
+    fun ensureChannels(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(CHANNEL_INCOMING_CALLS) == null) {
+            val incomingChannel =
+                NotificationChannel(
+                    CHANNEL_INCOMING_CALLS,
+                    "Incoming P2P Calls",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "Alerts for incoming encrypted P2P voice calls"
+                    setSound(null, null)
+                    enableVibration(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+            manager.createNotificationChannel(incomingChannel)
+        }
+        if (manager.getNotificationChannel(CHANNEL_ONGOING_CALLS) == null) {
+            val ongoingChannel =
+                NotificationChannel(
+                    CHANNEL_ONGOING_CALLS,
+                    "Ongoing P2P Calls",
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = "Ongoing encrypted P2P voice call controls"
+                    setSound(null, null)
+                    enableVibration(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+            manager.createNotificationChannel(ongoingChannel)
+        }
+        if (manager.getNotificationChannel(CHANNEL_MISSED_CALLS) == null) {
+            val missedChannel =
+                NotificationChannel(
+                    CHANNEL_MISSED_CALLS,
+                    "Missed P2P Calls",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = "Missed encrypted P2P voice calls"
+                }
+            manager.createNotificationChannel(missedChannel)
+        }
+    }
+
+    fun buildIncomingCallNotification(
+        context: Context,
+        state: CallSessionState,
+        fullScreenLaunchIntent: Intent?,
+    ): Notification {
+        ensureChannels(context)
+        val caller =
+            Person.Builder()
+                .setName(state.peerName.ifBlank { "ZopHop Peer" })
+                .setImportant(true)
+                .build()
+
+        val answerPendingIntent =
+            actionPendingIntent(context, ACTION_CALL_ANSWER, 101)
+        val declinePendingIntent =
+            actionPendingIntent(context, ACTION_CALL_DECLINE, 102)
+        val contentIntent =
+            fullScreenLaunchIntent?.let { intent ->
+                PendingIntent.getActivity(
+                    context,
+                    103,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
+
+        val builder =
+            NotificationCompat.Builder(context, CHANNEL_INCOMING_CALLS)
+                .setSmallIcon(android.R.drawable.sym_call_incoming)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setStyle(
+                    NotificationCompat.CallStyle.forIncomingCall(
+                        caller,
+                        declinePendingIntent,
+                        answerPendingIntent,
+                    ),
+                )
+        if (contentIntent != null) {
+            builder.setContentIntent(contentIntent)
+            builder.setFullScreenIntent(contentIntent, true)
+        }
+        return builder.build()
+    }
+
+    fun buildOngoingCallNotification(
+        context: Context,
+        peerName: String,
+        statusText: String,
+        isMuted: Boolean,
+        launchIntent: Intent?,
+    ): Notification {
+        ensureChannels(context)
+        val caller =
+            Person.Builder()
+                .setName(peerName.ifBlank { "ZopHop Peer" })
+                .setImportant(true)
+                .build()
+        val hangupPendingIntent = actionPendingIntent(context, ACTION_CALL_HANGUP, 201)
+        val mutePendingIntent = actionPendingIntent(context, ACTION_CALL_TOGGLE_MUTE, 202)
+        val contentIntent =
+            launchIntent?.let { intent ->
+                PendingIntent.getActivity(
+                    context,
+                    203,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
+
+        val builder =
+            NotificationCompat.Builder(context, CHANNEL_ONGOING_CALLS)
+                .setSmallIcon(android.R.drawable.stat_sys_phone_call)
+                .setContentTitle(peerName.ifBlank { "ZopHop Peer" })
+                .setContentText(statusText.ifBlank { "Encrypted voice call" })
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setUsesChronometer(statusText.equals("Connected", ignoreCase = true))
+                .setStyle(NotificationCompat.CallStyle.forOngoingCall(caller, hangupPendingIntent))
+                .addAction(
+                    android.R.drawable.ic_btn_speak_now,
+                    if (isMuted) "Unmute" else "Mute",
+                    mutePendingIntent,
+                )
+        if (contentIntent != null) {
+            builder.setContentIntent(contentIntent)
+        }
+        return builder.build()
+    }
+
+    fun postIncomingNotification(
+        context: Context,
+        state: CallSessionState,
+        fullScreenLaunchIntent: Intent?,
+    ) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val notification = buildIncomingCallNotification(context, state, fullScreenLaunchIntent)
+        runCatching {
+            manager.notify(INCOMING_NOTIFICATION_ID, notification)
+        }
+    }
+
+    fun cancelIncomingNotification(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.cancel(INCOMING_NOTIFICATION_ID)
+    }
+
+    fun postMissedCallNotification(
+        context: Context,
+        state: CallSessionState,
+    ) {
+        ensureChannels(context)
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+        val contentIntent =
+            launchIntent?.let { intent ->
+                PendingIntent.getActivity(
+                    context,
+                    301,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
+        val notification =
+            NotificationCompat.Builder(context, CHANNEL_MISSED_CALLS)
+                .setSmallIcon(android.R.drawable.sym_call_missed)
+                .setContentTitle("Missed voice call")
+                .setContentText(state.peerName.ifBlank { "ZopHop Peer" })
+                .setAutoCancel(true)
+                .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
+                .apply {
+                    if (contentIntent != null) {
+                        setContentIntent(contentIntent)
+                    }
+                }
+                .build()
+        val id = MISSED_NOTIFICATION_BASE_ID + (state.callId.hashCode() and 0xFF)
+        runCatching {
+            manager.notify(id, notification)
+        }
+    }
+
+    fun startRinging(context: Context) {
+        stopRinging(context)
+        runCatching {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val ringtone = RingtoneManager.getRingtone(context.applicationContext, uri)
+            if (ringtone != null) {
+                ringtone.audioAttributes =
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    ringtone.isLooping = true
+                }
+                ringtone.play()
+                activeRingtone = ringtone
+            }
+        }
+        runCatching {
+            val pattern = longArrayOf(0L, 800L, 900L)
+            val vibrator =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+                } else {
+                    @Suppress("DEPRECATION")
+                    context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                }
+            vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
+        }
+    }
+
+    fun stopRinging(context: Context) {
+        runCatching {
+            activeRingtone?.stop()
+        }
+        activeRingtone = null
+        runCatching {
+            val vibrator =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+                } else {
+                    @Suppress("DEPRECATION")
+                    context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                }
+            vibrator?.cancel()
+        }
+    }
+
+    fun statusLabelForState(state: CallSessionState): String =
+        when (state.phase) {
+            CallPhase.OUTGOING_RINGING -> state.statusDetail.ifBlank { "Ringing..." }
+            CallPhase.CONNECTING -> "Connecting..."
+            CallPhase.ACTIVE -> "Connected"
+            CallPhase.RECONNECTING -> "Reconnecting..."
+            CallPhase.INCOMING_RINGING -> "Incoming voice call"
+            else -> "Encrypted voice call"
+        }
+
+    private fun actionPendingIntent(
+        context: Context,
+        action: String,
+        requestCode: Int,
+    ): PendingIntent {
+        val intent =
+            Intent(context, CallNotificationActionReceiver::class.java).apply {
+                this.action = action
+            }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+}

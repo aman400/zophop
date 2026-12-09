@@ -17,7 +17,7 @@ import androidx.core.graphics.drawable.toBitmap
 @Composable
 fun AppIconImage(
     drawable: Drawable?,
-    modifier: Modifier = Modifier.size(24.dp),
+    modifier: Modifier = Modifier,
 ) {
     if (drawable != null) {
         val bitmap =
@@ -32,7 +32,7 @@ fun AppIconImage(
             Image(
                 bitmap = bitmap,
                 contentDescription = null,
-                modifier = modifier,
+                modifier = modifier.size(24.dp),
             )
             return
         }
@@ -41,6 +41,6 @@ fun AppIconImage(
         imageVector = Icons.Default.Apps,
         contentDescription = null,
         tint = MaterialTheme.colorScheme.primary,
-        modifier = modifier,
+        modifier = modifier.size(24.dp),
     )
 }

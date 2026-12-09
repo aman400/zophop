@@ -76,6 +76,7 @@ import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -256,6 +257,7 @@ fun ChatDetailScreen(
     onRetryAllQueued: (() -> Unit)? = null,
     onCancelQueuedMessage: ((String) -> Unit)? = null,
     onOpenDeliveryPolicy: (() -> Unit)? = null,
+    onStartVoiceCall: (() -> Unit)? = null,
     linkPreviewFetcher: (suspend (String) -> ChatLinkPreview?)? = null,
     isBubbleMode: Boolean = false,
     onBack: () -> Unit,
@@ -646,6 +648,7 @@ fun ChatDetailScreen(
                     matchingCount = matchingIndices.size,
                     onRefreshDeviceStatus = onRefreshDeviceStatus,
                     onOpenDeliveryPolicy = onOpenDeliveryPolicy,
+                    onStartVoiceCall = onStartVoiceCall,
                     onBack = onBack,
                     onDeleteChatClick = { showDeleteChatDialog = true },
                     onClearTextSelection = { textSelectionMessageId = null },
@@ -1432,6 +1435,7 @@ private fun ChatDetailScaffoldTopBar(
     matchingCount: Int,
     onRefreshDeviceStatus: (() -> Unit)?,
     onOpenDeliveryPolicy: (() -> Unit)?,
+    onStartVoiceCall: (() -> Unit)? = null,
     onBack: () -> Unit,
     onDeleteChatClick: () -> Unit,
     onClearTextSelection: () -> Unit,
@@ -1543,6 +1547,7 @@ private fun ChatDetailScaffoldTopBar(
                     isRefreshingDevice = isRefreshingDevice,
                     onRefreshDeviceStatus = onRefreshDeviceStatus,
                     onOpenDeliveryPolicy = onOpenDeliveryPolicy,
+                    onStartVoiceCall = onStartVoiceCall,
                     onOpenSearch = onOpenSearch,
                     onBack = onBack,
                     onDeleteClick = onDeleteChatClick,
@@ -2461,6 +2466,7 @@ private fun ChatDetailTopBar(
     isRefreshingDevice: Boolean,
     onRefreshDeviceStatus: (() -> Unit)?,
     onOpenDeliveryPolicy: (() -> Unit)?,
+    onStartVoiceCall: (() -> Unit)? = null,
     onOpenSearch: () -> Unit,
     onBack: () -> Unit,
     onDeleteClick: () -> Unit,
@@ -2591,6 +2597,14 @@ private fun ChatDetailTopBar(
             }
         },
         actions = {
+            if (connectedDevice != null && onStartVoiceCall != null) {
+                IconButton(onClick = onStartVoiceCall) {
+                    Icon(
+                        imageVector = Icons.Default.Call,
+                        contentDescription = "Voice call",
+                    )
+                }
+            }
             IconButton(onClick = onOpenSearch) {
                 Icon(
                     imageVector = Icons.Default.Search,

@@ -105,8 +105,8 @@ fun formatCountdownDuration(seconds: Long): String {
 @Composable
 fun NodeExecutionStepper(
     steps: List<NodeExecutionStep>,
-    onRetryFromNode: ((nodeId: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onRetryFromNode: ((nodeId: String) -> Unit)? = null,
 ) {
     var selectedStepForLog by remember { mutableStateOf<NodeExecutionStep?>(null) }
 
