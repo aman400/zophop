@@ -1,21 +1,25 @@
-# ZopHop Self-Hosted STUN/TURN Relay Server (`coturn` + Caddy TLS)
+# ZopHop Self-Hosted STUN/TURN & WSS Signaling Relay Server
 
-This directory provides a lightweight **Docker Compose** setup for running **`coturn`** as a private **STUN/TURN/TURNS relay server** for ZopHop P2P voice calls, with **`caddy`** automatically provisioning and renewing Let's Encrypt TLS certificates for `turns:5349`.
+This directory provides a lightweight **Docker Compose** setup for running:
+- **`coturn`** as a private **STUN/TURN/TURNS media relay server** for ZopHop P2P voice calls,
+- **`wss-relay`** as a tiny zero-knowledge **E2EE WebSocket signaling relay** (`/p2p/v1/relay`) behind Caddy for off-LAN / CGNAT call & chat signaling without Tailscale or 3rd-party push apps, and
+- **`caddy`** + **`cert-sync`** for automatic Let's Encrypt TLS provisioning and `coturn` certificate renewal restarts.
 
-It is tuned specifically for **1 GB RAM / 1 vCPU** servers (steady-state RSS across all 3 containers is typically **~40–60 MB**, capped at `240 MB` combined with rotated logs and a narrow UDP relay port range).
+It is tuned specifically for **1 GB RAM / 1 vCPU** servers (steady-state RSS across all 4 containers is typically **~45–70 MB**, capped at `320 MB` combined with rotated logs and a narrow UDP relay port range).
 
 ---
 
 ## How It Works
 
-1. **`caddy`** binds `80/tcp` and `443/tcp` to automatically obtain and renew a Let's Encrypt TLS certificate for `TURN_DOMAIN`.
+1. **`caddy`** binds `80/tcp` and `443/tcp` to automatically obtain and renew a Let's Encrypt TLS certificate for `TURN_DOMAIN`, and reverse-proxies `wss://TURN_DOMAIN/p2p/v1/relay` to `wss-relay:8080`.
 2. **`cert-sync`** (`docker:cli` + `crond`) copies `fullchain.pem` and `privkey.pem` with readable permissions into an internal Docker volume (`turn_certs`) as soon as Caddy issues the certificate, restarts `coturn` via `/var/run/docker.sock`, and checks on a cron schedule (`CERT_SYNC_CRON`, default every 6 hours) for renewals.
 3. **`coturn`** serves:
    - `stun:` / `turn:` on `3478` (UDP & TCP)
    - `turns:` (TURN over TLS) on `5349` (TCP)
    - Relayed RTP media on `49152–49251` (UDP)
+4. **`wss-relay`** (`FROM scratch` Go binary, `~4–8 MB` RSS) blindly routes AES-256-GCM encrypted & HMAC-signed [`P2pEnvelope`](../../plugins/p2p/src/main/java/dev/zophop/plugin/p2p/P2pModels.kt) frames between paired peers by `targetPeerId`, with a short-TTL (`120s`) in-memory buffer for peers momentarily switching networks.
 
-*(If you also want Call Wake Pings when a peer device is unreachable/asleep, you can optionally link any existing `ntfy` or `Gotify` delivery node from the Workflows tab in **Settings → P2P Voice Calls → Call Wake Ping Relay**.)*
+*(If you also want out-of-band Doze wake alerts when a peer app was force-stopped, you can optionally link any existing `ntfy` or `Gotify` delivery node from the Workflows tab in **Settings → P2P Voice Calls → Call Wake Ping Relay**.)*
 
 ---
 
@@ -74,7 +78,9 @@ cp turnserver.conf.example turnserver.conf
    ```ini
    TURN_DOMAIN=turn.yourdomain.com
    ACME_EMAIL=admin@yourdomain.com
+   RELAY_AUTH_TOKEN=your-random-shared-secret
    ```
+   *(Generate `RELAY_AUTH_TOKEN` with `openssl rand -hex 24`. Leaving it blank allows unauthenticated WebSocket relay registration.)*
 2. **Edit `turnserver.conf`:**
    - Set `realm` to match `TURN_DOMAIN` (`realm=turn.yourdomain.com`).
    - Change `user=zophop:CHANGE_THIS_TO_A_STRONG_PASSWORD` to a strong password.
@@ -86,11 +92,22 @@ cp turnserver.conf.example turnserver.conf
 
 ## Step 3: Start & Monitor
 
+`wss-relay` uses the prebuilt multi-arch image (`ghcr.io/aman400/wss-relay:latest`, `linux/amd64` & `linux/arm64`) published to GitHub Packages on every release tag, so no Go toolchain or image build is needed on your 1 GB VPS:
+
 ```bash
+docker compose pull
 docker compose up -d
 docker compose ps
 docker compose logs -f --tail=50
 ```
+
+To upgrade to a newer release later:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+*(If your GHCR package visibility is set to Private in GitHub Packages, authenticate once on your VPS with `echo "<PAT>" | docker login ghcr.io -u <github-user> --password-stdin` before pulling.)*
 
 `coturn` automatically waits for `cert-sync` to report `healthy` after Caddy finishes obtaining your Let's Encrypt certificate (usually 5–15 seconds on first boot).
 
@@ -125,6 +142,17 @@ Open **Settings → P2P Voice Calls (STUN/TURN & Wake)** on each ZopHop device:
    - Leave **OFF** for best call quality and minimal VPS bandwidth/CPU load (ZopHop tries Direct LAN → VPN → STUN first and falls back to TURN/TURNS only when needed).
    - Turn **ON** to force all audio through your VPS and mask peer IP addresses.
 7. Tap **Apply STUN/TURN Config**.
+
+### Optional: Enable the WSS Signaling Relay
+Open **Settings → WSS Signaling Relay** on each ZopHop device to reach peers across cellular CGNAT without Tailscale or 3rd-party push apps:
+
+1. Toggle **WSS Signaling Relay** **ON**.
+2. **Relay URL:**
+   ```text
+   wss://turn.yourdomain.com/p2p/v1/relay
+   ```
+3. **Relay Auth Token:** enter `RELAY_AUTH_TOKEN` from `.env` (leave blank if you did not set one).
+4. Tap **Apply Relay Config** — the card status will change to **Connected**.
 
 ---
 

@@ -168,5 +168,8 @@ class SettingsRepositoryTest {
         assertEquals("", defaults.p2pCallTurnUrl)
         assertFalse(defaults.p2pCallForceRelay)
         assertEquals("", defaults.p2pCallWakeNodeId)
+        assertFalse(defaults.p2pRelayEnabled)
+        assertEquals("", defaults.p2pRelayUrl)
+        assertEquals("", defaults.p2pRelayToken)
     }
 }

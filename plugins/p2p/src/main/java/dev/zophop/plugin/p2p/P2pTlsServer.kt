@@ -642,37 +642,52 @@ class P2pTlsServer(
         }
     }
 
+    suspend fun processExternalEnvelope(
+        envelope: P2pEnvelope,
+        expectedCanonicalPaths: List<String> = listOf(P2pConstants.PATH_RELAY_WS, P2pConstants.PATH_WS),
+    ): P2pMessageAck {
+        val identity = currentIdentity ?: P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+        return processWebSocketEnvelope(envelope, identity, expectedCanonicalPaths)
+    }
+
     private suspend fun processWebSocketTextFrame(
         text: String,
         identity: P2pIdentity,
     ): P2pMessageAck {
-        val envelope = runCatching { AppJson.decodeFromString<P2pEnvelope>(text) }.getOrNull()
-        val peer = envelope?.let { P2pIdentityStore.findPeerByPeerId(credentialRepository, it.senderPeerId) }
+        val envelope =
+            runCatching { AppJson.decodeFromString<P2pEnvelope>(text) }.getOrNull()
+                ?: return P2pMessageAck(status = "error", messageId = "", receiverPeerId = identity.peerId)
+        return processWebSocketEnvelope(envelope, identity, listOf(P2pConstants.PATH_WS))
+    }
+
+    private suspend fun processWebSocketEnvelope(
+        envelope: P2pEnvelope,
+        identity: P2pIdentity,
+        expectedCanonicalPaths: List<String>,
+    ): P2pMessageAck {
+        val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, envelope.senderPeerId)
         val isAuthorized =
-            envelope != null &&
-                peer != null &&
+            peer != null &&
                 P2pCrypto.isTimestampFresh(envelope.timestamp) &&
                 nonceCache.recordIfFresh(envelope.senderPeerId, envelope.nonce) &&
-                verifyWebSocketEnvelopeSignature(envelope, peer)
-
-        return when {
-            envelope == null ->
-                P2pMessageAck(status = "error", messageId = "", receiverPeerId = identity.peerId)
-            !isAuthorized ->
-                P2pMessageAck(status = "unauthorized", messageId = envelope.messageId, receiverPeerId = identity.peerId)
-            else -> {
-                val result = processVerifiedEnvelope(envelope, checkNotNull(peer), identity, viaWebSocket = true)
-                if (result.error != null) {
-                    P2pMessageAck(status = "error", messageId = envelope.messageId, receiverPeerId = identity.peerId)
-                } else {
-                    P2pMessageAck(
-                        status = "ok",
-                        messageId = envelope.messageId,
-                        receiverPeerId = identity.peerId,
-                        triggeredWorkflows = result.triggeredCount,
-                        serverKeyVersion = identity.keyVersion,
-                    )
+                expectedCanonicalPaths.any { path ->
+                    verifyWebSocketEnvelopeSignature(envelope, peer, path)
                 }
+
+        return if (!isAuthorized) {
+            P2pMessageAck(status = "unauthorized", messageId = envelope.messageId, receiverPeerId = identity.peerId)
+        } else {
+            val result = processVerifiedEnvelope(envelope, checkNotNull(peer), identity, viaWebSocket = true)
+            if (result.error != null) {
+                P2pMessageAck(status = "error", messageId = envelope.messageId, receiverPeerId = identity.peerId)
+            } else {
+                P2pMessageAck(
+                    status = "ok",
+                    messageId = envelope.messageId,
+                    receiverPeerId = identity.peerId,
+                    triggeredWorkflows = result.triggeredCount,
+                    serverKeyVersion = identity.keyVersion,
+                )
             }
         }
     }
@@ -680,12 +695,13 @@ class P2pTlsServer(
     private fun verifyWebSocketEnvelopeSignature(
         envelope: P2pEnvelope,
         peer: P2pPeerConfig,
+        canonicalPath: String = P2pConstants.PATH_WS,
     ): Boolean {
         val unsignedBytes = AppJson.encodeToString(envelope.copy(signature = "")).toByteArray(StandardCharsets.UTF_8)
         val canonical =
             P2pCrypto.buildCanonicalSignaturePayload(
                 method = "POST",
-                path = P2pConstants.PATH_WS,
+                path = canonicalPath,
                 peerId = envelope.senderPeerId,
                 timestamp = envelope.timestamp,
                 nonce = envelope.nonce,

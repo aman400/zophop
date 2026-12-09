@@ -21,9 +21,11 @@ object P2pConstants {
     const val HEADER_NONCE = "X-ZopHop-Nonce"
     const val HEADER_KEY_VERSION = "X-ZopHop-Key-Version"
     const val HEADER_SIGNATURE = "X-ZopHop-Signature"
+    const val HEADER_RELAY_TOKEN = "X-ZopHop-Relay-Token"
     const val PATH_HEALTH = "/p2p/v1/health"
     const val PATH_MESSAGE = "/p2p/v1/message"
     const val PATH_WS = "/p2p/v1/ws"
+    const val PATH_RELAY_WS = "/p2p/v1/relay"
     const val PATH_PAIR = "/p2p/v1/pair"
     const val PATH_HELLO = "/p2p/v1/hello"
     const val PATH_ROTATE_KEY = "/p2p/v1/rotate-key"
@@ -53,6 +55,16 @@ data class P2pEnvelope(
     val senderVpnEndpoint: String = "",
     val senderLanEndpoint: String = "",
     val senderDeviceName: String = "",
+)
+
+@Serializable
+data class P2pRelayFrame(
+    val type: String,
+    val envelope: P2pEnvelope? = null,
+    val ackMessageId: String = "",
+    val status: String = "",
+    val error: String = "",
+    val timestamp: Long = System.currentTimeMillis(),
 )
 
 @Serializable

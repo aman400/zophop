@@ -113,5 +113,35 @@ services:
         max-size: "5m"
         max-file: "2"
 
+  # 4. Tiny E2EE WebSocket Signaling Relay for Off-LAN/CGNAT Call & Chat Signaling
+  wss-relay:
+    image: ghcr.io/aman400/wss-relay:latest
+    container_name: wss-relay
+    restart: unless-stopped
+    mem_limit: 32m
+    cpus: "0.20"
+    read_only: true
+    depends_on:
+      - caddy
+    environment:
+      RELAY_LISTEN_ADDR: ":8080"
+      RELAY_PATH: "/p2p/v1/relay"
+      RELAY_AUTH_TOKEN: ${RELAY_AUTH_TOKEN:-}
+      RELAY_MAX_FRAME_BYTES: ${RELAY_MAX_FRAME_BYTES:-1048576}
+      RELAY_QUEUE_MAX_PER_PEER: ${RELAY_QUEUE_MAX_PER_PEER:-32}
+      RELAY_QUEUE_TTL_SEC: ${RELAY_QUEUE_TTL_SEC:-120}
+      TZ: ${TZ:-UTC}
+    healthcheck:
+      test: ["CMD", "/zophop-wss-relay", "-healthcheck"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "2"
+
 volumes:
   turn_certs:

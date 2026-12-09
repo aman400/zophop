@@ -94,6 +94,7 @@ import dev.zophop.feature.calls.ui.rememberCallPermissionController
 import dev.zophop.ui.p2p.P2pCallTraversalSettingsCard
 import dev.zophop.ui.p2p.P2pListenerSettingsCard
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
+import dev.zophop.ui.p2p.P2pWssRelaySettingsCard
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -221,6 +222,12 @@ fun SettingsScreen(
             "P2P Device Listener",
             "peer mTLS port network mode endpoint pairing rotate tls key certificate chat vpn healthcheck precondition retry",
         )
+    val showP2pWssRelay =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "WSS Signaling Relay",
+            "wss websocket relay signaling nat cgnat off-lan call chat wake",
+        )
     val showP2pCallTraversal =
         matchesSettingsQuery(
             trimmedQuery,
@@ -260,6 +267,7 @@ fun SettingsScreen(
             showVaultLock ||
             showConcurrency ||
             showP2pListener ||
+            showP2pWssRelay ||
             showP2pCallTraversal ||
             showPermissions ||
             showBackup ||
@@ -403,6 +411,22 @@ fun SettingsScreen(
                         onUpdateChatRetryConfig = { retries, interval, timeout ->
                             viewModel.updateP2pChatRetryConfig(retries, interval, timeout)
                             Toast.makeText(context, "Updated P2P chat retry policy", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                }
+            }
+
+            if (showP2pWssRelay) {
+                item(key = "settings_p2p_wss_relay") {
+                    P2pWssRelaySettingsCard(
+                        relayEnabled = uiState.p2pRelayEnabled,
+                        relayUrl = uiState.p2pRelayUrl,
+                        relayToken = uiState.p2pRelayToken,
+                        serverStatus = p2pServerStatus,
+                        onToggleRelayEnabled = { viewModel.updateP2pRelayEnabled(it) },
+                        onApplyRelayConfig = { url, token ->
+                            viewModel.updateP2pRelayConfig(url, token)
+                            Toast.makeText(context, "Updated WSS signaling relay config", Toast.LENGTH_SHORT).show()
                         },
                     )
                 }

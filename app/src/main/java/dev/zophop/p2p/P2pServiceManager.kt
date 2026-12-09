@@ -57,11 +57,13 @@ import dev.zophop.plugin.p2p.P2pIdentity
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pInboundMessage
 import dev.zophop.plugin.p2p.P2pMdnsManager
+import dev.zophop.plugin.p2p.P2pMessageAck
 import dev.zophop.plugin.p2p.P2pMessageSendRequest
 import dev.zophop.plugin.p2p.P2pNetworkUtils
 import dev.zophop.plugin.p2p.P2pPairingPayload
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.plugin.p2p.P2pPingPacketResult
+import dev.zophop.plugin.p2p.P2pRelayClient
 import dev.zophop.plugin.p2p.P2pTlsServer
 import dev.zophop.plugin.p2p.P2pTriggerExecutor
 import dev.zophop.service.SmsForwarderService
@@ -103,6 +105,10 @@ data class P2pServerStatus(
     val vpnEndpoint: String = "",
     val lanEndpoint: String = "",
     val lastError: String = "",
+    val relayEnabled: Boolean = false,
+    val relayConnected: Boolean = false,
+    val relayUrl: String = "",
+    val relayLastError: String = "",
 )
 
 data class ActivePairingSession(
@@ -199,9 +205,30 @@ class P2pServiceManager
             inboundCallSignalListener = listener
         }
 
+        @androidx.annotation.VisibleForTesting
+        internal var relayClient =
+            P2pRelayClient(
+                allowLoopbackEndpoints = false,
+                onInboundEnvelope = { envelope ->
+                    val ack = tlsServer.processExternalEnvelope(envelope)
+                    ack.status.equals("ok", ignoreCase = true)
+                },
+            )
+
         init {
             P2pNetworkUtils.registerContext(appContext)
             observeTrustedMdnsEndpointUpdates()
+            serviceScope.launch {
+                relayClient.state.collect { relayState ->
+                    _serverStatus.value =
+                        _serverStatus.value.copy(
+                            relayEnabled = relayState.isEnabled,
+                            relayConnected = relayState.isConnected,
+                            relayUrl = relayState.relayUrl,
+                            relayLastError = relayState.lastError,
+                        )
+                }
+            }
         }
 
         private val tlsServer =
@@ -282,7 +309,12 @@ class P2pServiceManager
 
         suspend fun shouldRunForegroundService(): Boolean {
             val settings = maybeAutoEnableForExistingPeers(settingsRepository.getSettings())
+            val relayActive =
+                settings.globalWorkflowsEnabled &&
+                    settings.p2pRelayEnabled &&
+                    settings.p2pRelayUrl.isNotBlank()
             return settings.isEnabled ||
+                relayActive ||
                 (
                     settings.globalWorkflowsEnabled &&
                         (settings.p2pServerEnabled || hasActiveP2pTriggerWorkflow())
@@ -304,6 +336,17 @@ class P2pServiceManager
                         networkMode = settings.p2pNetworkMode,
                     )
                 val endpoints = P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
+                val shouldRunRelay =
+                    settings.globalWorkflowsEnabled &&
+                        settings.p2pRelayEnabled &&
+                        settings.p2pRelayUrl.isNotBlank()
+                relayClient.configure(
+                    enabled = shouldRunRelay,
+                    rawUrl = settings.p2pRelayUrl,
+                    authToken = settings.p2pRelayToken,
+                    localPeerId = identity.peerId,
+                )
+
                 val hasPairing = activePairingSession?.let { System.currentTimeMillis() < it.expiresAtMs } == true
                 val shouldRun =
                     hasPairing ||
@@ -329,32 +372,36 @@ class P2pServiceManager
                         mdnsManager.register(identity, endpoints.vpnEndpoint, endpoints.lanEndpoint)
                         mdnsManager.ensureDiscoveryStarted(identity.peerId)
                         _serverStatus.value =
-                            P2pServerStatus(
-                                isRunning = true,
-                                port = boundPort,
-                                peerId = identity.peerId,
-                                deviceName = identity.deviceName,
-                                pinSha256 = identity.pinSha256,
-                                keyVersion = identity.keyVersion,
-                                networkMode = identity.networkMode,
-                                vpnEndpoint = endpoints.vpnEndpoint,
-                                lanEndpoint = endpoints.lanEndpoint,
+                            mergeRelayState(
+                                P2pServerStatus(
+                                    isRunning = true,
+                                    port = boundPort,
+                                    peerId = identity.peerId,
+                                    deviceName = identity.deviceName,
+                                    pinSha256 = identity.pinSha256,
+                                    keyVersion = identity.keyVersion,
+                                    networkMode = identity.networkMode,
+                                    vpnEndpoint = endpoints.vpnEndpoint,
+                                    lanEndpoint = endpoints.lanEndpoint,
+                                ),
                             )
                         scheduleHelloIfEndpointsChanged(endpoints, force = !wasRunning)
                     } catch (e: IOException) {
                         Log.w(TAG, "Failed to start P2P TLS server: ${e.message}")
                         _serverStatus.value =
-                            P2pServerStatus(
-                                isRunning = false,
-                                port = identity.listenPort,
-                                peerId = identity.peerId,
-                                deviceName = identity.deviceName,
-                                pinSha256 = identity.pinSha256,
-                                keyVersion = identity.keyVersion,
-                                networkMode = identity.networkMode,
-                                vpnEndpoint = endpoints.vpnEndpoint,
-                                lanEndpoint = endpoints.lanEndpoint,
-                                lastError = e.message ?: "Failed to bind P2P TLS port ${identity.listenPort}",
+                            mergeRelayState(
+                                P2pServerStatus(
+                                    isRunning = false,
+                                    port = identity.listenPort,
+                                    peerId = identity.peerId,
+                                    deviceName = identity.deviceName,
+                                    pinSha256 = identity.pinSha256,
+                                    keyVersion = identity.keyVersion,
+                                    networkMode = identity.networkMode,
+                                    vpnEndpoint = endpoints.vpnEndpoint,
+                                    lanEndpoint = endpoints.lanEndpoint,
+                                    lastError = e.message ?: "Failed to bind P2P TLS port ${identity.listenPort}",
+                                ),
                             )
                     }
                 } else {
@@ -384,6 +431,7 @@ class P2pServiceManager
                     mdnsManager.stopDiscovery()
                     mdnsManager.unregister()
                     tlsServer.stop()
+                    relayClient.disconnect()
                     activeServerIdentity = null
                     _serverStatus.value = _serverStatus.value.copy(isRunning = false)
                 }
@@ -399,17 +447,29 @@ class P2pServiceManager
             tlsServer.stop()
             activeServerIdentity = null
             _serverStatus.value =
-                P2pServerStatus(
-                    isRunning = false,
-                    port = identity.listenPort,
-                    peerId = identity.peerId,
-                    deviceName = identity.deviceName,
-                    pinSha256 = identity.pinSha256,
-                    keyVersion = identity.keyVersion,
-                    networkMode = identity.networkMode,
-                    vpnEndpoint = endpoints.vpnEndpoint,
-                    lanEndpoint = endpoints.lanEndpoint,
+                mergeRelayState(
+                    P2pServerStatus(
+                        isRunning = false,
+                        port = identity.listenPort,
+                        peerId = identity.peerId,
+                        deviceName = identity.deviceName,
+                        pinSha256 = identity.pinSha256,
+                        keyVersion = identity.keyVersion,
+                        networkMode = identity.networkMode,
+                        vpnEndpoint = endpoints.vpnEndpoint,
+                        lanEndpoint = endpoints.lanEndpoint,
+                    ),
                 )
+        }
+
+        private fun mergeRelayState(base: P2pServerStatus): P2pServerStatus {
+            val relayState = relayClient.state.value
+            return base.copy(
+                relayEnabled = relayState.isEnabled,
+                relayConnected = relayState.isConnected,
+                relayUrl = relayState.relayUrl,
+                relayLastError = relayState.lastError,
+            )
         }
 
         suspend fun refreshLocalEndpoints(): P2pServerStatus {
@@ -443,6 +503,7 @@ class P2pServiceManager
         suspend fun onNetworkChanged() {
             withContext(Dispatchers.IO) {
                 syncListenerState()
+                relayClient.reconnectNow()
                 val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
                 val endpoints = P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
                 announceEndpointsIfChanged(endpoints)
@@ -1253,9 +1314,31 @@ class P2pServiceManager
                         secondaryCandidateEndpoint = secondaryCandidate,
                         lastSeenAt = System.currentTimeMillis(),
                     )
-                    Result.success(outcome)
+                    return@withContext Result.success(outcome)
+                }
+
+                val relayResult =
+                    if (!requireVpn) {
+                        sendViaWssRelayIfEnabled(
+                            peer = peer,
+                            localIdentity = localIdentity,
+                            topic = topic,
+                            body = trimmedBody,
+                            messageId = messageId.ifBlank { java.util.UUID.randomUUID().toString() },
+                            localEndpoints = localEndpoints,
+                            timeoutSeconds = timeoutSec,
+                            onTransportSent = onTransportSent,
+                        )
+                    } else {
+                        null
+                    }
+                if (relayResult != null && relayResult.isSuccess) {
+                    relayResult
                 } else {
-                    Result.failure(IOException(outcome.errorReason.ifBlank { "Failed to send P2P message" }))
+                    val reason =
+                        relayResult?.exceptionOrNull()?.message
+                            ?: outcome.errorReason.ifBlank { "Failed to send P2P message" }
+                    Result.failure(IOException(reason))
                 }
             }
 
@@ -1285,6 +1368,7 @@ class P2pServiceManager
                 val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
                 val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
                 val liveExtras = resolveTrustedMdnsEndpoints(peer)
+                val msgId = java.util.UUID.randomUUID().toString()
                 val outcome =
                     p2pClient.sendMessage(
                         P2pMessageSendRequest(
@@ -1292,22 +1376,97 @@ class P2pServiceManager
                             localIdentity = localIdentity,
                             topic = P2pConstants.CALL_SIGNAL_TOPIC,
                             body = body,
-                            messageId = java.util.UUID.randomUUID().toString(),
+                            messageId = msgId,
                             transport = "AUTO",
                             encryptPayload = true,
                             requireVpn = false,
                             extraEndpoints = liveExtras,
                             localVpnEndpoint = localEndpoints.vpnEndpoint,
                             localLanEndpoint = localEndpoints.lanEndpoint,
-                            timeoutSeconds = 6L,
+                            timeoutSeconds = 4L,
                         ),
                     )
                 if (outcome.isSuccess) {
-                    Result.success(outcome.endpointUsed)
+                    return@withContext Result.success(outcome.endpointUsed)
+                }
+
+                val relayResult =
+                    sendViaWssRelayIfEnabled(
+                        peer = peer,
+                        localIdentity = localIdentity,
+                        topic = P2pConstants.CALL_SIGNAL_TOPIC,
+                        body = body,
+                        messageId = msgId,
+                        localEndpoints = localEndpoints,
+                        timeoutSeconds = 6L,
+                    )
+                if (relayResult != null && relayResult.isSuccess) {
+                    Result.success(relayResult.getOrThrow().endpointUsed)
                 } else {
-                    Result.failure(IOException(outcome.errorReason.ifBlank { "Failed to send call signal" }))
+                    val reason =
+                        relayResult?.exceptionOrNull()?.message
+                            ?: outcome.errorReason.ifBlank { "Failed to send call signal" }
+                    Result.failure(IOException(reason))
                 }
             }
+
+        @Suppress("LongParameterList")
+        private suspend fun sendViaWssRelayIfEnabled(
+            peer: P2pPeerConfig,
+            localIdentity: P2pIdentity,
+            topic: String,
+            body: String,
+            messageId: String,
+            localEndpoints: LocalNetworkEndpoints,
+            timeoutSeconds: Long,
+            onTransportSent: (() -> Unit)? = null,
+        ): Result<P2pDeliveryOutcome>? {
+            val settings = settingsRepository.getSettings()
+            return when {
+                !settings.p2pRelayEnabled || settings.p2pRelayUrl.isBlank() -> null
+                peer.peerId.isBlank() || peer.sharedSecret.isBlank() ->
+                    Result.failure(IOException("Peer credentials missing for WSS relay"))
+                else -> {
+                    val envelope =
+                        P2pClient.createSignedEncryptedEnvelope(
+                            peer = peer,
+                            localIdentity = localIdentity,
+                            messageId = messageId,
+                            topic = topic,
+                            body = body,
+                            messageTimestampMs = System.currentTimeMillis(),
+                            localVpnEndpoint = localEndpoints.vpnEndpoint,
+                            localLanEndpoint = localEndpoints.lanEndpoint,
+                            canonicalPath = P2pConstants.PATH_RELAY_WS,
+                        )
+                    val relayOutcome =
+                        relayClient.sendEnvelope(
+                            rawUrl = settings.p2pRelayUrl,
+                            authToken = settings.p2pRelayToken,
+                            localPeerId = localIdentity.peerId,
+                            envelope = envelope,
+                            timeoutSeconds = timeoutSeconds,
+                        )
+                    if (relayOutcome.isSuccess) {
+                        onTransportSent?.invoke()
+                        Result.success(
+                            P2pDeliveryOutcome(
+                                isSuccess = true,
+                                endpointUsed = relayOutcome.endpointUsed,
+                                ack =
+                                    P2pMessageAck(
+                                        status = relayOutcome.deliveryStatus.ifBlank { "ok" },
+                                        messageId = envelope.messageId,
+                                        receiverPeerId = peer.peerId,
+                                    ),
+                            ),
+                        )
+                    } else {
+                        Result.failure(IOException(relayOutcome.errorReason.ifBlank { "WSS relay delivery failed" }))
+                    }
+                }
+            }
+        }
 
         suspend fun updatePeerDeliveryPolicy(
             peerId: String,

@@ -50,6 +50,9 @@ data class AppSettings(
     val p2pCallTurnPassword: String = "",
     val p2pCallForceRelay: Boolean = false,
     val p2pCallWakeNodeId: String = "",
+    val p2pRelayEnabled: Boolean = false,
+    val p2pRelayUrl: String = "",
+    val p2pRelayToken: String = "",
 ) {
     companion object {
         const val DEFAULT_P2P_CALL_STUN_URLS =
@@ -122,6 +125,9 @@ class EncryptedSettingsRepository(
             p2pCallTurnPassword = decryptPreferenceString(KEY_P2P_CALL_TURN_PASSWORD, ""),
             p2pCallForceRelay = prefs.getBoolean(KEY_P2P_CALL_FORCE_RELAY, false),
             p2pCallWakeNodeId = prefs.getString(KEY_P2P_CALL_WAKE_NODE_ID, "").orEmpty(),
+            p2pRelayEnabled = prefs.getBoolean(KEY_P2P_RELAY_ENABLED, false),
+            p2pRelayUrl = prefs.getString(KEY_P2P_RELAY_URL, "").orEmpty(),
+            p2pRelayToken = decryptPreferenceString(KEY_P2P_RELAY_TOKEN, ""),
         )
     }
 
@@ -224,6 +230,9 @@ class EncryptedSettingsRepository(
             putString(KEY_P2P_CALL_TURN_PASSWORD, encryptPreferenceValue(settings.p2pCallTurnPassword))
             putBoolean(KEY_P2P_CALL_FORCE_RELAY, settings.p2pCallForceRelay)
             putString(KEY_P2P_CALL_WAKE_NODE_ID, settings.p2pCallWakeNodeId.trim())
+            putBoolean(KEY_P2P_RELAY_ENABLED, settings.p2pRelayEnabled)
+            putString(KEY_P2P_RELAY_URL, settings.p2pRelayUrl.trim())
+            putString(KEY_P2P_RELAY_TOKEN, encryptPreferenceValue(settings.p2pRelayToken.trim()))
         }
     }
 
@@ -281,6 +290,9 @@ class EncryptedSettingsRepository(
         private const val KEY_P2P_CALL_TURN_PASSWORD = "p2p_call_turn_password"
         private const val KEY_P2P_CALL_FORCE_RELAY = "p2p_call_force_relay"
         private const val KEY_P2P_CALL_WAKE_NODE_ID = "p2p_call_wake_node_id"
+        private const val KEY_P2P_RELAY_ENABLED = "p2p_relay_enabled"
+        private const val KEY_P2P_RELAY_URL = "p2p_relay_url"
+        private const val KEY_P2P_RELAY_TOKEN = "p2p_relay_token"
 
         private fun serializeIdList(ids: List<String>): String =
             ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")

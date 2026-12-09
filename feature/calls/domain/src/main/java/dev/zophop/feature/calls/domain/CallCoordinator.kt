@@ -1083,6 +1083,8 @@ class CallCoordinator(
     private fun deriveTransportMode(endpointHint: String): CallTransportMode? =
         when {
             endpointHint.isBlank() -> null
+            endpointHint.startsWith("wss://", ignoreCase = true) ||
+                endpointHint.startsWith("ws://", ignoreCase = true) -> CallTransportMode.RELAY
             endpointHint.contains("100.") -> CallTransportMode.VPN
             else -> CallTransportMode.DIRECT_LAN
         }

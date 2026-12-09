@@ -141,6 +141,9 @@ data class MainUiState(
     val p2pCallTurnPassword: String = "",
     val p2pCallForceRelay: Boolean = false,
     val p2pCallWakeNodeId: String = "",
+    val p2pRelayEnabled: Boolean = false,
+    val p2pRelayUrl: String = "",
+    val p2pRelayToken: String = "",
     val isRegexValid: Boolean = true,
     val isUrlValid: Boolean = true,
     val retryingMessageId: String? = null,
@@ -596,6 +599,9 @@ class MainViewModel @Inject constructor(
                 p2pCallTurnPassword = s.p2pCallTurnPassword,
                 p2pCallForceRelay = s.p2pCallForceRelay,
                 p2pCallWakeNodeId = s.p2pCallWakeNodeId,
+                p2pRelayEnabled = s.p2pRelayEnabled,
+                p2pRelayUrl = s.p2pRelayUrl,
+                p2pRelayToken = s.p2pRelayToken,
                 isRegexValid = SmsFilter.isValidRegex(s.keywordRegex),
                 isUrlValid = true,
                 isBatteryOptimized = checkBatteryOptimizedInternal(),
@@ -797,6 +803,25 @@ class MainViewModel @Inject constructor(
     fun updateP2pCallWakeNodeId(nodeId: String) {
         _uiState.value = _uiState.value.copy(p2pCallWakeNodeId = nodeId.trim())
         saveCurrentSettings()
+    }
+
+    fun updateP2pRelayEnabled(enabled: Boolean) {
+        _uiState.value = _uiState.value.copy(p2pRelayEnabled = enabled)
+        saveCurrentSettings()
+        syncP2pListenerAndService()
+    }
+
+    fun updateP2pRelayConfig(
+        relayUrl: String,
+        relayToken: String,
+    ) {
+        _uiState.value =
+            _uiState.value.copy(
+                p2pRelayUrl = relayUrl.trim(),
+                p2pRelayToken = relayToken.trim(),
+            )
+        saveCurrentSettings()
+        syncP2pListenerAndService()
     }
 
     fun triggerQueuedP2pSync() {
@@ -2004,6 +2029,9 @@ class MainViewModel @Inject constructor(
                 p2pCallTurnPassword = current.p2pCallTurnPassword,
                 p2pCallForceRelay = current.p2pCallForceRelay,
                 p2pCallWakeNodeId = current.p2pCallWakeNodeId,
+                p2pRelayEnabled = current.p2pRelayEnabled,
+                p2pRelayUrl = current.p2pRelayUrl,
+                p2pRelayToken = current.p2pRelayToken,
             )
         settingsRepo.saveSettings(settings)
     }
