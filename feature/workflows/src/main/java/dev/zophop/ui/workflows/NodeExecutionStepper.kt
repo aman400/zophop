@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.zophop.core.ui.rememberUse24HourTime
 import dev.zophop.domain.engine.NodeExecutionStep
 import dev.zophop.domain.engine.NodeStepState
 import kotlinx.coroutines.delay
@@ -329,7 +330,8 @@ private fun NodeStepTimingRow(
     retryCountdownSec: Long?,
     timeoutCountdownSec: Long?,
 ) {
-    val timeStr = WorkflowUiHelper.formatExecutionTime(step.executedAt)
+    val use24Hour = rememberUse24HourTime()
+    val timeStr = WorkflowUiHelper.formatExecutionTime(step.executedAt, use24Hour = use24Hour)
     val durationStr = WorkflowUiHelper.formatDuration(step.durationMs)
     val hasTimingInfo = timeStr.isNotBlank() || durationStr.isNotBlank()
     val hasCountdownInfo = retryCountdownSec != null || timeoutCountdownSec != null

@@ -332,7 +332,7 @@ internal class ChatLinkPreviewRepository(
     }
 }
 
-internal fun isPublicPreviewableUrl(rawUrl: String): Boolean {
+fun isPublicPreviewableUrl(rawUrl: String): Boolean {
     val httpUrl = rawUrl.trim().toHttpUrlOrNull() ?: return false
     val schemeOk = httpUrl.scheme == "http" || httpUrl.scheme == "https"
     val hasCredentials = httpUrl.username.isNotEmpty() || httpUrl.password.isNotEmpty()
@@ -429,7 +429,7 @@ private fun isPrivateOrReservedAddress(rawAddr: InetAddress): Boolean {
     return baseRestricted || protocolRestricted
 }
 
-internal fun parseLinkPreviewHtml(
+fun parseLinkPreviewHtml(
     pageUrl: String,
     html: String,
 ): ChatLinkPreview? {

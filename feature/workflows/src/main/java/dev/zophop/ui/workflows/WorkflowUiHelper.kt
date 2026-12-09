@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.ContextCompat
+import dev.zophop.core.ui.formatClockTime
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.NodeType
@@ -885,9 +886,11 @@ object WorkflowUiHelper {
         }
     }
 
-    fun formatExecutionTime(epochMillis: Long?): String {
-        if (epochMillis == null || epochMillis <= 0) return ""
-        val sdf = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
-        return sdf.format(java.util.Date(epochMillis))
+    fun formatExecutionTime(
+        epochMillis: Long?,
+        use24Hour: Boolean = false,
+    ): String {
+        if (epochMillis == null || epochMillis <= 0L) return ""
+        return formatClockTime(epochMillis = epochMillis, use24Hour = use24Hour, includeSeconds = true)
     }
 }

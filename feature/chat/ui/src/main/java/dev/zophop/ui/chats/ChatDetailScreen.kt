@@ -36,6 +36,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,6 +72,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
@@ -78,6 +81,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -87,6 +91,7 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -125,6 +130,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -135,10 +142,13 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -148,6 +158,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.zophop.core.ui.LocalAppIsDark
+import dev.zophop.core.ui.formatClockTime
+import dev.zophop.core.ui.rememberUse24HourTime
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
@@ -171,7 +183,7 @@ import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
-internal fun chatDetailResolvedColorsForTest(): Map<String, Color> {
+fun chatDetailResolvedColorsForTest(): Map<String, Color> {
     val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val palette = resolveChatWindowPalette(isDark)
     return mapOf(
@@ -272,6 +284,17 @@ fun ChatDetailScreen(
     var hasNewMessagesBelow by remember(chatId) { mutableStateOf(false) }
     var previousMessageCount by remember(chatId) { mutableIntStateOf(0) }
     var draftMessage by rememberSaveable(chatId) { mutableStateOf("") }
+    var draftFieldValue by remember(chatId) {
+        mutableStateOf(TextFieldValue(draftMessage, TextRange(draftMessage.length)))
+    }
+    LaunchedEffect(draftMessage) {
+        if (draftFieldValue.text != draftMessage) {
+            draftFieldValue = TextFieldValue(draftMessage, TextRange(draftMessage.length))
+        }
+    }
+    var isEmojiKeyboardOpen by rememberSaveable(chatId) { mutableStateOf(false) }
+    val composerFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
     var replyTargetMessage by remember(chatId) { mutableStateOf<ChatMessageEntity?>(null) }
     var lastReplyTarget by remember(chatId) { mutableStateOf<ChatMessageEntity?>(null) }
     var lastQuickBarMessage by remember(chatId) { mutableStateOf<ChatMessageEntity?>(null) }
@@ -497,6 +520,7 @@ fun ChatDetailScreen(
         hasTextSelection = textSelectionMessage != null,
         hasSelectedMessages = selectedMessages.isNotEmpty(),
         isSearchActive = isSearchInChatActive,
+        isEmojiKeyboardOpen = isEmojiKeyboardOpen,
         onClearActiveEntity = { activeEntityForAction = null },
         onClearInfoMessage = { infoMessage = null },
         onClearTextSelection = { textSelectionMessageId = null },
@@ -505,6 +529,7 @@ fun ChatDetailScreen(
             isSearchInChatActive = false
             inChatSearchQuery = ""
         },
+        onCloseEmojiKeyboard = { isEmojiKeyboardOpen = false },
         onBack = onBack,
     )
 
@@ -686,7 +711,16 @@ fun ChatDetailScreen(
                     if (replyTargetMessage != null) {
                         lastReplyTarget = replyTargetMessage
                     }
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(
+                                    WindowInsets.safeDrawing.only(
+                                        WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
+                                    ),
+                                ),
+                    ) {
                         AnimatedVisibility(
                             visible = replyTargetMessage != null,
                             enter =
@@ -710,25 +744,53 @@ fun ChatDetailScreen(
                         }
                         WhatsAppReplyComposerBar(
                             palette = palette,
-                            draftMessage = draftMessage,
-                            onDraftChange = { draftMessage = it },
+                            draftValue = draftFieldValue,
+                            onDraftValueChange = { updated ->
+                                draftFieldValue = updated
+                                draftMessage = updated.text
+                            },
+                            isEmojiKeyboardOpen = isEmojiKeyboardOpen,
+                            onToggleEmojiKeyboard = {
+                                if (isEmojiKeyboardOpen) {
+                                    isEmojiKeyboardOpen = false
+                                    composerFocusRequester.requestFocus()
+                                    keyboardController?.show()
+                                } else {
+                                    keyboardController?.hide()
+                                    isEmojiKeyboardOpen = true
+                                }
+                            },
+                            onTextFieldTapped = {
+                                if (isEmojiKeyboardOpen) {
+                                    isEmojiKeyboardOpen = false
+                                    keyboardController?.show()
+                                }
+                            },
+                            focusRequester = composerFocusRequester,
                             onAttachClick =
                                 if (onSendRichMessage != null) {
-                                    { showAttachmentPicker = true }
+                                    {
+                                        isEmojiKeyboardOpen = false
+                                        showAttachmentPicker = true
+                                    }
                                 } else {
                                     null
                                 },
                             onCameraClick =
                                 if (onSendRichMessage != null) {
-                                    { permissionController.requestCamera() }
+                                    {
+                                        isEmojiKeyboardOpen = false
+                                        permissionController.requestCamera()
+                                    }
                                 } else {
                                     null
                                 },
                             onSendClick = {
-                                val textToSend = draftMessage.trim()
+                                val textToSend = draftFieldValue.text.trim()
                                 if (textToSend.isBlank()) return@WhatsAppReplyComposerBar
                                 val replyMsg = replyTargetMessage
                                 draftMessage = ""
+                                draftFieldValue = TextFieldValue("")
                                 replyTargetMessage = null
                                 if (onSendMessageWithReply != null) {
                                     onSendMessageWithReply(textToSend, replyMsg)
@@ -737,6 +799,32 @@ fun ChatDetailScreen(
                                 }
                             },
                         )
+                        AnimatedVisibility(
+                            visible = isEmojiKeyboardOpen,
+                            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(tween(150)),
+                            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
+                        ) {
+                            WhatsAppEmojiKeyboardPanel(
+                                palette = palette,
+                                isDark = isDark,
+                                canDelete = draftFieldValue.text.isNotEmpty(),
+                                onEmojiSelected = { emoji ->
+                                    val updated = insertTextAtSelection(draftFieldValue, emoji)
+                                    draftFieldValue = updated
+                                    draftMessage = updated.text
+                                },
+                                onBackspaceClick = {
+                                    val updated = deleteGraphemeBeforeSelection(draftFieldValue)
+                                    draftFieldValue = updated
+                                    draftMessage = updated.text
+                                },
+                                onSwitchToKeyboard = {
+                                    isEmojiKeyboardOpen = false
+                                    composerFocusRequester.requestFocus()
+                                    keyboardController?.show()
+                                },
+                            )
+                        }
                     }
                 }
             },
@@ -1139,11 +1227,13 @@ private fun ChatDetailBackHandler(
     hasTextSelection: Boolean,
     hasSelectedMessages: Boolean,
     isSearchActive: Boolean,
+    isEmojiKeyboardOpen: Boolean,
     onClearActiveEntity: () -> Unit,
     onClearInfoMessage: () -> Unit,
     onClearTextSelection: () -> Unit,
     onClearSelectedMessages: () -> Unit,
     onCloseSearch: () -> Unit,
+    onCloseEmojiKeyboard: () -> Unit,
     onBack: () -> Unit,
 ) {
     val hasUiBackState =
@@ -1151,7 +1241,8 @@ private fun ChatDetailBackHandler(
             hasInfoMessage ||
             hasTextSelection ||
             hasSelectedMessages ||
-            isSearchActive
+            isSearchActive ||
+            isEmojiKeyboardOpen
     BackHandler(enabled = !isBubbleMode || hasUiBackState) {
         when {
             hasActiveEntity -> onClearActiveEntity()
@@ -1159,6 +1250,7 @@ private fun ChatDetailBackHandler(
             hasTextSelection -> onClearTextSelection()
             hasSelectedMessages -> onClearSelectedMessages()
             isSearchActive -> onCloseSearch()
+            isEmojiKeyboardOpen -> onCloseEmojiKeyboard()
             else -> onBack()
         }
     }
@@ -2578,16 +2670,30 @@ private fun ChatDetailTopBar(
     )
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun WhatsAppReplyComposerBar(
     palette: ChatWindowPalette,
-    draftMessage: String,
-    onDraftChange: (String) -> Unit,
+    draftValue: TextFieldValue,
+    onDraftValueChange: (TextFieldValue) -> Unit,
+    isEmojiKeyboardOpen: Boolean,
+    onToggleEmojiKeyboard: () -> Unit,
+    onTextFieldTapped: () -> Unit,
+    focusRequester: FocusRequester,
     onAttachClick: (() -> Unit)? = null,
     onCameraClick: (() -> Unit)? = null,
     onSendClick: () -> Unit,
 ) {
-    val hasDraft = draftMessage.isNotBlank()
+    val hasDraft = draftValue.text.isNotBlank()
+    val textFieldInteractionSource = remember { MutableInteractionSource() }
+    val latestOnTextFieldTapped by rememberUpdatedState(onTextFieldTapped)
+    LaunchedEffect(textFieldInteractionSource) {
+        textFieldInteractionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Release) {
+                latestOnTextFieldTapped()
+            }
+        }
+    }
     val sendScale by
         animateFloatAsState(
             targetValue = if (hasDraft) 1f else 0.94f,
@@ -2611,11 +2717,6 @@ private fun WhatsAppReplyComposerBar(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(
-                    WindowInsets.safeDrawing.only(
-                        WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
-                    ),
-                )
                 .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2632,9 +2733,34 @@ private fun WhatsAppReplyComposerBar(
                 verticalAlignment = Alignment.Bottom,
                 modifier = Modifier.fillMaxWidth(),
             ) {
+                IconButton(
+                    onClick = onToggleEmojiKeyboard,
+                    modifier =
+                        Modifier
+                            .padding(start = 6.dp, bottom = 8.dp)
+                            .size(40.dp),
+                ) {
+                    Icon(
+                        imageVector =
+                            if (isEmojiKeyboardOpen) {
+                                Icons.Default.Keyboard
+                            } else {
+                                Icons.Outlined.EmojiEmotions
+                            },
+                        contentDescription =
+                            if (isEmojiKeyboardOpen) {
+                                "Switch to keyboard"
+                            } else {
+                                "Open emoji picker"
+                            },
+                        tint = if (isEmojiKeyboardOpen) palette.accent else palette.incomingMeta,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
                 OutlinedTextField(
-                    value = draftMessage,
-                    onValueChange = onDraftChange,
+                    value = draftValue,
+                    onValueChange = onDraftValueChange,
+                    interactionSource = textFieldInteractionSource,
                     placeholder = {
                         Text(
                             text = "Message",
@@ -2656,7 +2782,10 @@ private fun WhatsAppReplyComposerBar(
                             focusedBorderColor = Color.Transparent,
                             unfocusedBorderColor = Color.Transparent,
                         ),
-                    modifier = Modifier.weight(1f),
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .focusRequester(focusRequester),
                 )
                 if (onAttachClick != null || onCameraClick != null) {
                     Row(
@@ -2722,6 +2851,80 @@ private fun WhatsAppReplyComposerBar(
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.Send,
                 contentDescription = "Send message",
+            )
+        }
+    }
+}
+
+@Composable
+private fun WhatsAppEmojiKeyboardPanel(
+    palette: ChatWindowPalette,
+    isDark: Boolean,
+    canDelete: Boolean,
+    onEmojiSelected: (String) -> Unit,
+    onBackspaceClick: () -> Unit,
+    onSwitchToKeyboard: () -> Unit,
+) {
+    Surface(
+        color = palette.composerFieldBg,
+        tonalElevation = 2.dp,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("chat_emoji_keyboard_panel"),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(thickness = 0.5.dp, color = palette.incomingBorder)
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Emoji",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.incomingMeta,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    IconButton(
+                        onClick = onSwitchToKeyboard,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Keyboard,
+                            contentDescription = "Open keyboard",
+                            tint = palette.incomingMeta,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onBackspaceClick,
+                        enabled = canDelete,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Backspace,
+                            contentDescription = "Delete emoji or character",
+                            tint = if (canDelete) palette.incomingText else palette.incomingMeta.copy(alpha = 0.4f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+            ChatEmojiPickerView(
+                isDark = isDark,
+                onEmojiPicked = onEmojiSelected,
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(260.dp),
             )
         }
     }
@@ -2984,7 +3187,8 @@ private fun WhatsAppPhotoAlbumBubble(
             isSearchHighlighted -> palette.accent.copy(alpha = 0.22f)
             else -> Color.Transparent
         }
-    val timeLabel = remember(anchor.timestamp) { formatMessageTime(anchor.timestamp) }
+    val use24Hour = rememberUse24HourTime()
+    val timeLabel = remember(anchor.timestamp, use24Hour) { formatMessageTime(anchor.timestamp, use24Hour) }
 
     val swipeModifier =
         if (onSwipeReply != null && !hasActiveSelection) {
@@ -3212,7 +3416,8 @@ private fun WhatsAppMessageBubble(
             detectedEntities = detectedEntities,
             linkPreviewFetcher = if (isDeleted) null else linkPreviewFetcher,
         )
-    val timeLabel = remember(message.timestamp) { formatMessageTime(message.timestamp) }
+    val use24Hour = rememberUse24HourTime()
+    val timeLabel = remember(message.timestamp, use24Hour) { formatMessageTime(message.timestamp, use24Hour) }
     val showIncomingSender =
         !isOutgoing &&
             isFirstInGroup &&
@@ -3637,6 +3842,10 @@ private fun WhatsAppBubbleContent(
         )
         renderPreviewCard()
     } else {
+        val emojiOnlyStyle =
+            remember(message.body, linkPreview) {
+                if (linkPreview == null) analyzeEmojiOnlyMessage(message.body) else null
+            }
         renderPreviewCard()
         MessageBubbleBodyText(
             body = message.body,
@@ -3646,6 +3855,7 @@ private fun WhatsAppBubbleContent(
             textColor = textColor,
             linkColor = linkColor,
             isTextSelectionActive = isTextSelectionActive,
+            emojiOnlyStyle = emojiOnlyStyle,
             onEntityClick = onEntityClick,
         )
     }
@@ -3721,6 +3931,7 @@ private fun MessageBubbleBodyText(
     textColor: Color,
     linkColor: Color,
     isTextSelectionActive: Boolean,
+    emojiOnlyStyle: EmojiOnlyStyle? = null,
     onEntityClick: (ChatDetectedEntity) -> Unit,
 ) {
     val styledBody =
@@ -3734,18 +3945,28 @@ private fun MessageBubbleBodyText(
             highlightBackground = highlightColor.copy(alpha = 0.22f),
             onEntityClick = onEntityClick,
         )
+    val baseStyle = MaterialTheme.typography.bodyMedium
+    val textStyle =
+        if (emojiOnlyStyle != null) {
+            baseStyle.copy(
+                fontSize = emojiOnlyStyle.fontSizeSp.sp,
+                lineHeight = emojiOnlyStyle.lineHeightSp.sp,
+            )
+        } else {
+            baseStyle
+        }
     if (isTextSelectionActive) {
         SelectionContainer {
             Text(
                 text = styledBody,
-                style = MaterialTheme.typography.bodyMedium,
+                style = textStyle,
                 color = textColor,
             )
         }
     } else {
         Text(
             text = styledBody,
-            style = MaterialTheme.typography.bodyMedium,
+            style = textStyle,
             color = textColor,
         )
     }
@@ -3857,10 +4078,11 @@ private fun QueuedMessageStatusRow(
     onRetry: () -> Unit,
 ) {
     val tint = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val use24Hour = rememberUse24HourTime()
     val nextRetryLabel =
-        remember(message.nextRetryAtMs) {
+        remember(message.nextRetryAtMs, use24Hour) {
             if (message.nextRetryAtMs > System.currentTimeMillis()) {
-                val timeStr = formatMessageTime(message.nextRetryAtMs)
+                val timeStr = formatMessageTime(message.nextRetryAtMs, use24Hour)
                 " (next $timeStr)"
             } else {
                 ""
@@ -3980,7 +4202,7 @@ private fun isSameCalendarDay(
         c1.get(Calendar.DAY_OF_YEAR) == c2.get(Calendar.DAY_OF_YEAR)
 }
 
-internal fun formatDateSeparator(
+fun formatDateSeparator(
     epochMillis: Long,
     nowMillis: Long = System.currentTimeMillis(),
 ): String {
@@ -4014,10 +4236,10 @@ internal fun formatDateSeparator(
     }
 }
 
-private fun formatMessageTime(epochMillis: Long): String {
-    if (epochMillis <= 0L) return ""
-    return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(epochMillis))
-}
+private fun formatMessageTime(
+    epochMillis: Long,
+    use24Hour: Boolean = false,
+): String = formatClockTime(epochMillis, use24Hour = use24Hour)
 
 private fun buildChatAliases(
     chatId: String,

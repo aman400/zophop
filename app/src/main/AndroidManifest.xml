@@ -74,15 +74,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name=".ui.chats.ChatBubbleActivity"
-            android:allowEmbedded="true"
-            android:documentLaunchMode="always"
-            android:exported="false"
-            android:resizeableActivity="true"
-            android:theme="@style/Theme.ZopHop"
-            android:windowSoftInputMode="adjustResize" />
-
         <receiver
             android:name=".receiver.SmsReceiver"
             android:permission="android.permission.BROADCAST_SMS"

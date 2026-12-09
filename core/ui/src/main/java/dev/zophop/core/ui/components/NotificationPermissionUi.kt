@@ -1,4 +1,4 @@
-package dev.zophop.ui
+package dev.zophop.core.ui.components
 
 import android.Manifest
 import android.app.Activity
@@ -17,10 +17,10 @@ import androidx.compose.runtime.Composable
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
-internal const val UI_PREFS_NAME = "zophop_ui_prefs"
-internal const val KEY_NOTIF_PERMISSION_REQUESTED = "notif_permission_requested"
+const val UI_PREFS_NAME = "zophop_ui_prefs"
+const val KEY_NOTIF_PERMISSION_REQUESTED = "notif_permission_requested"
 
-internal fun shouldShowNotificationPermissionRationale(
+fun shouldShowNotificationPermissionRationale(
     context: Context,
     activity: Activity?,
     uiPrefs: SharedPreferences,
@@ -41,7 +41,7 @@ internal fun shouldShowNotificationPermissionRationale(
     return systemDisabledOnly || shouldShowSystemRationale || hasRequestedBefore
 }
 
-internal fun openAppNotificationSettings(context: Context) {
+fun openAppNotificationSettings(context: Context) {
     try {
         val intent =
             Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
@@ -61,7 +61,7 @@ internal fun openAppNotificationSettings(context: Context) {
 }
 
 @Composable
-internal fun NotificationPermissionRationaleDialog(
+fun NotificationPermissionRationaleDialog(
     message: String =
         "To display live execution alerts when background workflows run, please enable notifications and notification listener access in the app's settings.",
     onDismiss: () -> Unit,

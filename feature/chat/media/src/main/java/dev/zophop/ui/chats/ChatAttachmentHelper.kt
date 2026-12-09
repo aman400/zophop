@@ -55,62 +55,6 @@ import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlin.time.Duration.Companion.milliseconds
 
-data class PreparedMediaAttachment(
-    val payload: ChatRichPayload,
-    val mediaBytes: ByteArray,
-) {
-    override fun equals(other: Any?): Boolean =
-        this === other ||
-            (
-                other is PreparedMediaAttachment &&
-                    payload == other.payload &&
-                    mediaBytes.contentEquals(other.mediaBytes)
-            )
-
-    override fun hashCode(): Int {
-        var result = payload.hashCode()
-        result = 31 * result + mediaBytes.contentHashCode()
-        return result
-    }
-}
-
-sealed interface AttachmentPrepResult<out T> {
-    data class Success<T>(
-        val value: T,
-    ) : AttachmentPrepResult<T>
-
-    data class Failure(
-        val reason: String,
-        val isPermissionError: Boolean = false,
-    ) : AttachmentPrepResult<Nothing>
-}
-
-sealed interface SaveMediaResult {
-    data object Saved : SaveMediaResult
-
-    data class PermissionDenied(
-        val reason: String,
-    ) : SaveMediaResult
-
-    data class Failed(
-        val reason: String,
-    ) : SaveMediaResult
-}
-
-data class PdfAttachmentMetadata(
-    val pageCount: Int = 0,
-    val thumbnailBase64: String = "",
-    val width: Int = 0,
-    val height: Int = 0,
-)
-
-data class MultiplePhotosPrepResult(
-    val attachments: List<PreparedMediaAttachment>,
-    val skippedCount: Int,
-    val firstErrorReason: String = "",
-    val hasPermissionError: Boolean = false,
-)
-
 class ChatPdfViewerSession(
     private val pfd: ParcelFileDescriptor,
     private val renderer: PdfRenderer,
@@ -1044,7 +988,7 @@ object ChatAttachmentHelper {
     }
 }
 
-internal object ChatMediaBitmapCache {
+object ChatMediaBitmapCache {
     const val THUMB_MAX_DIM_PX = 512
     const val BUBBLE_MAX_DIM_PX = 960
     const val VIEWER_MAX_DIM_PX = 2048

@@ -67,13 +67,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.zophop.core.ui.formatFullDateTime
+import dev.zophop.core.ui.formatShortDateTime
+import dev.zophop.core.ui.rememberUse24HourTime
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.domain.engine.executors.ChatContextualAction
 import dev.zophop.domain.engine.executors.ChatContextualActionType
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -313,16 +313,17 @@ internal fun ChatMessageInfoDialog(
     onShare: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val use24Hour = rememberUse24HourTime()
     val entities =
         remember(message.id, message.body) {
             detectChatEntities(message.body)
         }
     val formattedTimestamp =
-        remember(message.timestamp) {
+        remember(message.timestamp, use24Hour) {
             if (message.timestamp <= 0L) {
                 "Unknown"
             } else {
-                SimpleDateFormat("MMM d, yyyy • HH:mm:ss", Locale.getDefault()).format(Date(message.timestamp))
+                formatFullDateTime(message.timestamp, use24Hour = use24Hour)
             }
         }
     val directionLabel =
@@ -332,17 +333,17 @@ internal fun ChatMessageInfoDialog(
             else -> "Incoming"
         }
     val deletedAtFormatted =
-        remember(message.isDeleted, message.deletedAt) {
+        remember(message.isDeleted, message.deletedAt, use24Hour) {
             if (message.isDeleted && message.deletedAt > 0L) {
-                SimpleDateFormat("MMM d, yyyy • HH:mm:ss", Locale.getDefault()).format(Date(message.deletedAt))
+                formatFullDateTime(message.deletedAt, use24Hour = use24Hour)
             } else {
                 ""
             }
         }
     val nextRetryFormatted =
-        remember(message.nextRetryAtMs) {
+        remember(message.nextRetryAtMs, use24Hour) {
             if (message.nextRetryAtMs > 0L) {
-                SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()).format(Date(message.nextRetryAtMs))
+                formatShortDateTime(message.nextRetryAtMs, use24Hour = use24Hour)
             } else {
                 ""
             }

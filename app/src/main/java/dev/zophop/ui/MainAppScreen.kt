@@ -64,6 +64,8 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -83,6 +85,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.zophop.core.ui.AppTimeFormat
+import dev.zophop.core.ui.LocalAppTimeFormat
 import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.core.ui.components.CancelExecutionConfirmDialog
 import dev.zophop.core.ui.components.ZopHopSpriteBackdrop
@@ -97,14 +101,14 @@ import dev.zophop.domain.model.NodeType
 import dev.zophop.domain.model.Workflow
 import dev.zophop.feature.backup.ExportBackupDialog
 import dev.zophop.feature.backup.ImportBackupDialog
-import dev.zophop.ui.chats.ChatDetailScreen
+import dev.zophop.feature.chat.domain.ChatsViewModel
+import dev.zophop.feature.chat.ui.ChatDetailRoute
+import dev.zophop.feature.chat.ui.ChatsRoute
+import dev.zophop.feature.chat.ui.NewChatDevicesRoute
 import dev.zophop.ui.chats.ChatSortDropdownMenu
 import dev.zophop.ui.chats.ChatSortOption
 import dev.zophop.ui.chats.ChatThreadFilter
-import dev.zophop.ui.chats.ChatsScreen
 import dev.zophop.ui.chats.ConnectedChatDevice
-import dev.zophop.ui.chats.NewChatDevicesScreen
-import dev.zophop.ui.chats.buildConnectedChatDevices
 import dev.zophop.ui.chats.findConnectedDeviceForChat
 import dev.zophop.ui.credentials.CredentialSortDropdownMenu
 import dev.zophop.ui.credentials.CredentialSortOption
@@ -124,7 +128,6 @@ import dev.zophop.ui.workflows.WorkflowStatusFilter
 import dev.zophop.ui.workflows.WorkflowsListScreen
 import dev.zophop.ui.workflows.formatCountdownDuration
 import dev.zophop.ui.workflows.rememberCountdownSeconds
-import kotlinx.coroutines.flow.flowOf
 
 enum class AppTab {
     WORKFLOWS,
@@ -239,7 +242,14 @@ fun MainAppScreen(
     onRequestSmsPermission: () -> Unit,
     hasNotificationPermission: Boolean,
     onRequestNotificationPermission: () -> Unit,
+    chatsViewModel: ChatsViewModel? = null,
 ) {
+    val resolvedChatsViewModel = chatsViewModel ?: remember(viewModel) { viewModel.createChatsViewModel() }
+    if (chatsViewModel == null) {
+        DisposableEffect(resolvedChatsViewModel) {
+            onDispose { resolvedChatsViewModel.cancelViewModelScopeForTest() }
+        }
+    }
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.WORKFLOWS) }
     var activeEditingWorkflow by remember { mutableStateOf<Workflow?>(null) }
     var activeLogsWorkflow by remember { mutableStateOf<Workflow?>(null) }
@@ -379,34 +389,15 @@ fun MainAppScreen(
     val workflows by viewModel.workflows.collectAsState()
     val credentials by viewModel.credentials.collectAsState()
     val preconditions by viewModel.preconditions.collectAsState()
-    val chatThreads by viewModel.chatThreads.collectAsState()
-    val unreadChatCount by viewModel.unreadChatCount.collectAsState()
-    val searchedChatMessages by
-        remember(isChatSearchActive, chatSearchQuery) {
-            if (isChatSearchActive && chatSearchQuery.isNotBlank()) {
-                viewModel.searchChatMessages(chatSearchQuery)
-            } else {
-                flowOf(emptyList())
-            }
-        }.collectAsState(initial = emptyList())
-    val discoveredMdnsPeers by viewModel.discoveredMdnsPeers.collectAsState()
-    val peerReachability by viewModel.peerReachability.collectAsState()
-    val isRefreshingConnectedDevices by viewModel.isRefreshingConnectedDevices.collectAsState()
-    val connectedChatDevices =
-        remember(credentials, discoveredMdnsPeers, peerReachability, chatThreads) {
-            buildConnectedChatDevices(
-                credentials = credentials,
-                discoveredMdnsPeers = discoveredMdnsPeers,
-                peerReachability = peerReachability,
-                chatThreads = chatThreads,
-            )
-        }
+    val chatThreads by resolvedChatsViewModel.chatThreads.collectAsState()
+    val unreadChatCount by resolvedChatsViewModel.unreadChatCount.collectAsState()
+    val connectedChatDevices by resolvedChatsViewModel.connectedChatDevices.collectAsState()
     val activeExecutionState by viewModel.activeExecutionState.collectAsState()
     val targetExecutingWorkflowId by viewModel.targetExecutingWorkflowId.collectAsState()
     val selectedChatToOpen by viewModel.selectedChatToOpen.collectAsState()
     val queuedMessages by viewModel.queuedMessages.collectAsState()
     val queuedWorkflowLogs by viewModel.queuedWorkflowLogs.collectAsState()
-    val queuedChatMessageCount by viewModel.queuedChatMessageCount.collectAsState()
+    val queuedChatMessageCount by resolvedChatsViewModel.queuedChatMessageCount.collectAsState()
     val totalQueuedCount = queuedMessages.size + queuedWorkflowLogs.size + queuedChatMessageCount
     val queuedWorkflowIds = remember(queuedWorkflowLogs) { queuedWorkflowLogs.map { it.workflowId }.toSet() }
     var showActiveExecutionSheet by remember { mutableStateOf(false) }
@@ -452,7 +443,7 @@ fun MainAppScreen(
 
     LaunchedEffect(selectedTab, showNewChatScreen, connectedChatDevices.size) {
         if ((selectedTab == AppTab.CHATS || showNewChatScreen) && connectedChatDevices.isNotEmpty()) {
-            viewModel.refreshConnectedDevicesStatus()
+            resolvedChatsViewModel.refreshConnectedDevicesStatus()
         }
     }
 
@@ -542,508 +533,388 @@ fun MainAppScreen(
         settingsSearchQuery = ""
     }
 
-    AnimatedContent(
-        targetState = currentDestination,
-        transitionSpec = {
-            if (targetState is MainScreenDestination.MainTabs) {
-                // Popping back to tabs: Slide out to right
-                (fadeIn(animationSpec = tween(220)) + slideInHorizontally(animationSpec = tween(220)) { -it / 3 }) togetherWith
-                    (fadeOut(animationSpec = tween(180)) + slideOutHorizontally(animationSpec = tween(180)) { it })
-            } else {
-                // Pushing new screen: Slide in from right
-                (fadeIn(animationSpec = tween(220)) + slideInHorizontally(animationSpec = tween(220)) { it }) togetherWith
-                    (fadeOut(animationSpec = tween(180)) + slideOutHorizontally(animationSpec = tween(180)) { -it / 3 })
-            }
-        },
-        label = "ScreenDestinationTransition",
-    ) { destination ->
-        when (destination) {
-            is MainScreenDestination.EditWorkflow -> {
-                WorkflowEditorScreen(
-                    workflow = destination.workflow,
-                    credentials = credentials,
-                    vaultPreconditions = preconditions,
-                    hasNotificationListenerPermission = uiState.hasNotificationListenerPermission,
-                    hasPostNotificationsPermission = hasNotificationPermission,
-                    hasSmsPermission = hasSmsPermission,
-                    isLockEnabled = uiState.lockCredentialsWithBiometric,
-                    onBack = { activeEditingWorkflow = null },
-                    onSaveWorkflow = { updated ->
-                        viewModel.saveWorkflow(updated)
-                        activeEditingWorkflow = null
-                    },
-                    onTestRunWorkflow = { wf, callback ->
-                        viewModel.testRunWorkflow(wf, callback)
-                    },
-                    onTestRunWorkflowWithProgress = { wf, onProgress, onResult ->
-                        viewModel.testRunWorkflowWithProgress(wf, onProgress, onResult)
-                    },
-                    onCancelWorkflowExecution = { id ->
-                        viewModel.cancelWorkflowExecution(id)
-                    },
-                    onSaveCredential = { newCred ->
-                        viewModel.saveCredential(newCred)
-                    },
-                    onRequestCreatePrecondition = { onCreated ->
-                        activeCreatePreconditionCallback = onCreated
-                    },
-                )
-            }
-            is MainScreenDestination.ViewLogs -> {
-                WorkflowLogsBottomSheet(
-                    workflow = destination.workflow,
-                    logsFlow = viewModel.getLogsForWorkflow(destination.workflow.id),
-                    onClearLogs = { viewModel.clearLogsForWorkflow(destination.workflow.id) },
-                    onDeleteExecutionLog = { id -> viewModel.deleteExecutionLog(id) },
-                    onRetryWorkflowFromFailedNode = { wf, failedNodeId, originalLogId, onProgress, onResult ->
-                        viewModel.retryWorkflowFromFailedNode(wf, failedNodeId, originalLogId, onProgress, onResult)
-                    },
-                    queuedMessages = queuedMessages,
-                    onRetryQueuedWorkflow = { log -> viewModel.retryQueuedWorkflow(log) },
-                    onCancelQueuedWorkflowLog = { id -> viewModel.cancelQueuedWorkflowExecution(id) },
-                    onRetryQueuedMessage = { id -> viewModel.retryMessage(id) { _, _ -> } },
-                    onCancelQueuedMessage = { id -> viewModel.deleteQueuedMessage(id) },
-                    onProcessQueueNow = { viewModel.processQueueNow() },
-                    initialTab = destination.initialTab,
-                    onDismiss = { activeLogsWorkflow = null },
-                )
-            }
-            is MainScreenDestination.EditPrecondition -> {
-                PreconditionEditorScreen(
-                    precondition = destination.precondition,
-                    credentials = credentials,
-                    isLockEnabled = uiState.lockCredentialsWithBiometric,
-                    onTestPreconditionWithProgress = { entity, onProgress, onResult ->
-                        viewModel.testPreconditionWithProgress(entity, onProgress, onResult)
-                    },
-                    onCancelTestPrecondition = { id ->
-                        viewModel.cancelPreconditionTest(id)
-                    },
-                    onDismiss = {
-                        showAddPreconditionScreen = false
-                        activeEditingPrecondition = null
-                    },
-                    onSave = { entity ->
-                        viewModel.savePrecondition(entity)
-                        showAddPreconditionScreen = false
-                        activeEditingPrecondition = null
-                    },
-                )
-            }
-            is MainScreenDestination.NewChat -> {
-                NewChatDevicesScreen(
-                    devices = connectedChatDevices,
-                    isRefreshing = isRefreshingConnectedDevices,
-                    onRefresh = { viewModel.refreshConnectedDevicesStatus() },
-                    onSelectDevice = { device ->
-                        showNewChatScreen = false
-                        viewModel.markChatAsRead(device.chatId)
-                        activeChatThread = ChatOpenTarget(device.chatId, device.displayName)
-                    },
-                    onBack = { showNewChatScreen = false },
-                )
-            }
-            is MainScreenDestination.ViewChat -> {
-                val connectedDevice =
-                    remember(destination.chatId, destination.chatTitle, connectedChatDevices) {
-                        findConnectedDeviceForChat(destination.chatId, destination.chatTitle, connectedChatDevices)
-                    }
-                val effectiveChatId = connectedDevice?.chatId ?: destination.chatId
-                val effectiveChatTitle =
-                    connectedDevice?.displayName?.ifBlank { destination.chatTitle } ?: destination.chatTitle
-                val chatMessages by
-                    remember(effectiveChatId) {
-                        viewModel.getChatMessages(effectiveChatId)
-                    }.collectAsState(initial = emptyList())
-                val chatReactions by
-                    remember(effectiveChatId) {
-                        viewModel.getChatReactions(effectiveChatId)
-                    }.collectAsState(initial = emptyList())
-                val externalReplyVersion by viewModel.externalReplyTargetsVersion.collectAsState()
-                val canReplyExternal =
-                    remember(effectiveChatId, effectiveChatTitle, chatMessages, externalReplyVersion, connectedDevice) {
-                        connectedDevice == null &&
-                            viewModel.hasExternalReplyTarget(
-                                chatId = effectiveChatId,
-                                chatTitle = effectiveChatTitle,
-                                messages = chatMessages,
-                            )
-                    }
-                val rawAliases =
-                    remember(destination.chatId, destination.chatTitle) {
-                        setOf(destination.chatId, destination.chatTitle)
-                            .filter { it.isNotBlank() }
-                            .toSet()
-                    }
-                var showPeerPolicyDialog by remember { mutableStateOf(false) }
-                val chatContext = LocalContext.current
-                ChatDetailScreen(
-                    chatId = effectiveChatId,
-                    chatTitle = effectiveChatTitle,
-                    messages = chatMessages,
-                    connectedDevice = connectedDevice,
-                    extraAliases = rawAliases,
-                    targetMessageId = destination.targetMessageId,
-                    searchHighlightQuery = destination.highlightQuery,
-                    isRefreshingDevice = isRefreshingConnectedDevices,
-                    enableContextualActions = uiState.enableSmartChatActions,
-                    reactions = chatReactions,
-                    onRefreshDeviceStatus = { viewModel.refreshConnectedDevicesStatus() },
-                    onSendMessage =
-                        if (canReplyExternal) {
-                            { text ->
-                                viewModel.sendExternalNotificationReply(
-                                    chatId = effectiveChatId,
-                                    chatTitle = effectiveChatTitle,
-                                    messages = chatMessages,
-                                    body = text,
-                                )
-                            }
-                        } else {
-                            null
+    CompositionLocalProvider(
+        LocalAppTimeFormat provides AppTimeFormat.fromId(uiState.timeFormat),
+    ) {
+        AnimatedContent(
+            targetState = currentDestination,
+            transitionSpec = {
+                if (targetState is MainScreenDestination.MainTabs) {
+                    // Popping back to tabs: Slide out to right
+                    (fadeIn(animationSpec = tween(220)) + slideInHorizontally(animationSpec = tween(220)) { -it / 3 }) togetherWith
+                        (fadeOut(animationSpec = tween(180)) + slideOutHorizontally(animationSpec = tween(180)) { it })
+                } else {
+                    // Pushing new screen: Slide in from right
+                    (fadeIn(animationSpec = tween(220)) + slideInHorizontally(animationSpec = tween(220)) { it }) togetherWith
+                        (fadeOut(animationSpec = tween(180)) + slideOutHorizontally(animationSpec = tween(180)) { -it / 3 })
+                }
+            },
+            label = "ScreenDestinationTransition",
+        ) { destination ->
+            when (destination) {
+                is MainScreenDestination.EditWorkflow -> {
+                    WorkflowEditorScreen(
+                        workflow = destination.workflow,
+                        credentials = credentials,
+                        vaultPreconditions = preconditions,
+                        hasNotificationListenerPermission = uiState.hasNotificationListenerPermission,
+                        hasPostNotificationsPermission = hasNotificationPermission,
+                        hasSmsPermission = hasSmsPermission,
+                        isLockEnabled = uiState.lockCredentialsWithBiometric,
+                        onBack = { activeEditingWorkflow = null },
+                        onSaveWorkflow = { updated ->
+                            viewModel.saveWorkflow(updated)
+                            activeEditingWorkflow = null
                         },
-                    onSendMessageWithReply =
-                        if (connectedDevice != null) {
-                            { text, replyTo ->
-                                viewModel.sendDirectChatMessageToPeer(
-                                    peer = connectedDevice.peer,
-                                    chatId = effectiveChatId,
-                                    chatTitle = effectiveChatTitle,
-                                    body = text,
-                                    replyTo = replyTo,
-                                )
-                            }
-                        } else {
-                            null
+                        onTestRunWorkflow = { wf, callback ->
+                            viewModel.testRunWorkflow(wf, callback)
                         },
-                    onSendRichMessage =
-                        if (connectedDevice != null) {
-                            { messageType, body, payload, mediaBytes, replyTo ->
-                                viewModel.sendRichChatMessageToPeer(
-                                    peer = connectedDevice.peer,
-                                    chatId = effectiveChatId,
-                                    chatTitle = effectiveChatTitle,
-                                    messageType = messageType,
-                                    body = body,
-                                    payload = payload,
-                                    mediaBytes = mediaBytes,
-                                    replyTo = replyTo,
-                                )
-                            }
-                        } else {
-                            null
+                        onTestRunWorkflowWithProgress = { wf, onProgress, onResult ->
+                            viewModel.testRunWorkflowWithProgress(wf, onProgress, onResult)
                         },
-                    onSendMultiPhotos =
-                        if (connectedDevice != null) {
-                            { attachments, caption, replyTo ->
-                                viewModel.sendPhotoAlbumToPeer(
-                                    peer = connectedDevice.peer,
-                                    chatId = effectiveChatId,
-                                    chatTitle = effectiveChatTitle,
-                                    attachments = attachments,
-                                    caption = caption,
-                                    replyTo = replyTo,
-                                )
-                            }
-                        } else {
-                            null
+                        onCancelWorkflowExecution = { id ->
+                            viewModel.cancelWorkflowExecution(id)
                         },
-                    onToggleReaction =
-                        if (connectedDevice != null) {
-                            { message, emoji ->
-                                viewModel.toggleChatMessageReaction(
-                                    message = message,
-                                    emoji = emoji,
-                                    targetPeerId = connectedDevice.peer.peerId,
-                                )
-                            }
-                        } else {
-                            null
+                        onSaveCredential = { newCred ->
+                            viewModel.saveCredential(newCred)
                         },
-                    onRetryMessage = { msgId -> viewModel.retryChatMessage(msgId) },
-                    onRetryAllQueued = { viewModel.retryQueuedChatMessages(effectiveChatId) },
-                    onCancelQueuedMessage = { msgId -> viewModel.cancelQueuedChatMessage(msgId) },
-                    onOpenDeliveryPolicy =
-                        if (connectedDevice != null) {
-                            {
-                                if (uiState.lockCredentialsWithBiometric) {
-                                    BiometricAuthHelper.requestBiometricUnlock(
-                                        context = chatContext,
-                                        title = "Unlock Queue & Precondition Rules",
-                                        subtitle = "Authenticate to view or modify queue & precondition rules for ${connectedDevice.displayName}.",
-                                        onSuccess = { showPeerPolicyDialog = true },
-                                        onError = { message ->
-                                            Toast.makeText(chatContext, message, Toast.LENGTH_SHORT).show()
-                                        },
-                                    )
-                                } else {
-                                    showPeerPolicyDialog = true
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                    onBack = { activeChatThread = null },
-                    onMarkAsRead = { viewModel.markChatAsRead(effectiveChatId) },
-                    onDeleteMessage = { msgId -> viewModel.deleteChatMessage(msgId) },
-                    onDeleteMessageForEveryone = { msgId -> viewModel.deleteChatMessageForEveryone(msgId) },
-                    onDeleteChat = { viewModel.deleteChatThread(effectiveChatId) },
-                )
-                if (showPeerPolicyDialog && connectedDevice != null) {
-                    P2pPeerDeliveryPolicyBottomSheet(
-                        peer = connectedDevice.peer,
-                        globalRequireVpn = uiState.p2pChatRequireVpn,
-                        globalRequireHealthCheck = uiState.p2pChatRequireHealthCheck,
-                        globalPreconditionIds = uiState.p2pChatPreconditionIds,
-                        globalMaxAutoRetries = uiState.p2pChatMaxAutoRetries,
-                        availablePreconditions = preconditions,
-                        onDismiss = { showPeerPolicyDialog = false },
-                        onSave = { reqVpn, reqHealth, precIds, maxRetries ->
-                            viewModel.updatePeerDeliveryPolicy(
-                                peerId = connectedDevice.peer.peerId,
-                                requireVpnOverride = reqVpn,
-                                requireHealthCheckOverride = reqHealth,
-                                preconditionIds = precIds,
-                                maxAutoRetriesOverride = maxRetries,
-                            )
-                            showPeerPolicyDialog = false
+                        onRequestCreatePrecondition = { onCreated ->
+                            activeCreatePreconditionCallback = onCreated
                         },
                     )
                 }
-            }
-            is MainScreenDestination.MainTabs -> {
-                ZopHopSpriteBackdrop(seedKey = "tab_${selectedTab.name}") {
-                    Scaffold(
-                        containerColor = Color.Transparent,
-                        topBar = {
-                            MainTopAppBar(
-                                selectedTab = selectedTab,
-                                workflows = workflows,
-                                workflowControls = workflowControls,
-                                chatControls = chatControls,
-                                preconditionControls = preconditionControls,
-                                credentialControls = credentialControls,
-                                settingsControls = settingsControls,
-                                unreadChatCount = unreadChatCount,
-                                hasAnyChats = chatThreads.isNotEmpty(),
-                                onMarkAllChatsRead = { viewModel.markAllChatsAsRead() },
-                                onRequestClearAllChats = { showClearAllChatsDialog = true },
-                                preconditions = preconditions,
-                                credentials = credentials,
-                                isEngineEnabled = uiState.isEnabled,
-                                queuedCount = totalQueuedCount,
-                                onExportBackup = { showExportBackupDialog = true },
-                                onImportBackup = { showImportBackupDialog = true },
-                            )
+                is MainScreenDestination.ViewLogs -> {
+                    WorkflowLogsBottomSheet(
+                        workflow = destination.workflow,
+                        logsFlow = viewModel.getLogsForWorkflow(destination.workflow.id),
+                        onClearLogs = { viewModel.clearLogsForWorkflow(destination.workflow.id) },
+                        onDeleteExecutionLog = { id -> viewModel.deleteExecutionLog(id) },
+                        onRetryWorkflowFromFailedNode = { wf, failedNodeId, originalLogId, onProgress, onResult ->
+                            viewModel.retryWorkflowFromFailedNode(wf, failedNodeId, originalLogId, onProgress, onResult)
                         },
-                        bottomBar = {
-                            MainBottomNavigationBar(
-                                selectedTab = selectedTab,
-                                unreadChatCount = unreadChatCount,
-                                onTabSelected = { newTab ->
-                                    if (newTab != AppTab.CHATS) {
-                                        isChatSearchActive = false
-                                        chatSearchQuery = ""
-                                    }
-                                    if (newTab != AppTab.WORKFLOWS) {
-                                        isWorkflowSearchActive = false
-                                        workflowSearchQuery = ""
-                                    }
-                                    if (newTab != AppTab.PRECONDITIONS) {
-                                        isPreconditionSearchActive = false
-                                        preconditionSearchQuery = ""
-                                    }
-                                    if (newTab != AppTab.CREDENTIALS) {
-                                        isCredentialSearchActive = false
-                                        credentialSearchQuery = ""
-                                    }
-                                    if (newTab != AppTab.SETTINGS) {
-                                        isSettingsSearchActive = false
-                                        settingsSearchQuery = ""
-                                    }
-                                    selectedTab = newTab
-                                },
-                            )
+                        queuedMessages = queuedMessages,
+                        onRetryQueuedWorkflow = { log -> viewModel.retryQueuedWorkflow(log) },
+                        onCancelQueuedWorkflowLog = { id -> viewModel.cancelQueuedWorkflowExecution(id) },
+                        onRetryQueuedMessage = { id -> viewModel.retryMessage(id) { _, _ -> } },
+                        onCancelQueuedMessage = { id -> viewModel.deleteQueuedMessage(id) },
+                        onProcessQueueNow = { viewModel.processQueueNow() },
+                        initialTab = destination.initialTab,
+                        onDismiss = { activeLogsWorkflow = null },
+                    )
+                }
+                is MainScreenDestination.EditPrecondition -> {
+                    PreconditionEditorScreen(
+                        precondition = destination.precondition,
+                        credentials = credentials,
+                        isLockEnabled = uiState.lockCredentialsWithBiometric,
+                        onTestPreconditionWithProgress = { entity, onProgress, onResult ->
+                            viewModel.testPreconditionWithProgress(entity, onProgress, onResult)
                         },
-                        floatingActionButton = {
-                            if (selectedTab == AppTab.CHATS && !isChatSearchActive) {
-                                FloatingActionButton(
-                                    onClick = { showNewChatScreen = true },
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.Chat,
-                                        contentDescription = "New chat",
-                                    )
-                                }
-                            }
+                        onCancelTestPrecondition = { id ->
+                            viewModel.cancelPreconditionTest(id)
                         },
-                    ) { innerPadding ->
-                        Column(
-                            modifier =
-                                Modifier
-                                    .fillMaxSize()
-                                    .padding(innerPadding)
-                                    .consumeWindowInsets(innerPadding),
-                        ) {
-                            activeExecutionState?.let { activeState ->
-                                ActiveExecutionBanner(
-                                    activeState = activeState,
-                                    onViewSheet = { showActiveExecutionSheet = true },
-                                    onCancelExecution = { viewModel.cancelWorkflowExecution(activeState.workflowId) },
+                        onDismiss = {
+                            showAddPreconditionScreen = false
+                            activeEditingPrecondition = null
+                        },
+                        onSave = { entity ->
+                            viewModel.savePrecondition(entity)
+                            showAddPreconditionScreen = false
+                            activeEditingPrecondition = null
+                        },
+                    )
+                }
+                is MainScreenDestination.NewChat -> {
+                    NewChatDevicesRoute(
+                        chatsViewModel = resolvedChatsViewModel,
+                        onSelectDevice = { device ->
+                            showNewChatScreen = false
+                            activeChatThread = ChatOpenTarget(device.chatId, device.displayName)
+                        },
+                        onBack = { showNewChatScreen = false },
+                    )
+                }
+                is MainScreenDestination.ViewChat -> {
+                    var policyTargetDevice by remember { mutableStateOf<ConnectedChatDevice?>(null) }
+                    val chatContext = LocalContext.current
+                    ChatDetailRoute(
+                        chatsViewModel = resolvedChatsViewModel,
+                        chatId = destination.chatId,
+                        chatTitle = destination.chatTitle,
+                        targetMessageId = destination.targetMessageId,
+                        searchHighlightQuery = destination.highlightQuery,
+                        enableContextualActions = uiState.enableSmartChatActions,
+                        onOpenDeliveryPolicy = { device ->
+                            if (uiState.lockCredentialsWithBiometric) {
+                                BiometricAuthHelper.requestBiometricUnlock(
+                                    context = chatContext,
+                                    title = "Unlock Queue & Precondition Rules",
+                                    subtitle = "Authenticate to view or modify queue & precondition rules for ${device.displayName}.",
+                                    onSuccess = { policyTargetDevice = device },
+                                    onError = { message ->
+                                        Toast.makeText(chatContext, message, Toast.LENGTH_SHORT).show()
+                                    },
                                 )
+                            } else {
+                                policyTargetDevice = device
                             }
-
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .weight(1f),
-                            ) {
-                                MainTabContent(
+                        },
+                        onBack = { activeChatThread = null },
+                    )
+                    policyTargetDevice?.let { device ->
+                        P2pPeerDeliveryPolicyBottomSheet(
+                            peer = device.peer,
+                            globalRequireVpn = uiState.p2pChatRequireVpn,
+                            globalRequireHealthCheck = uiState.p2pChatRequireHealthCheck,
+                            globalPreconditionIds = uiState.p2pChatPreconditionIds,
+                            globalMaxAutoRetries = uiState.p2pChatMaxAutoRetries,
+                            availablePreconditions = preconditions,
+                            onDismiss = { policyTargetDevice = null },
+                            onSave = { reqVpn, reqHealth, precIds, maxRetries ->
+                                resolvedChatsViewModel.updatePeerDeliveryPolicy(
+                                    peerId = device.peer.peerId,
+                                    requireVpnOverride = reqVpn,
+                                    requireHealthCheckOverride = reqHealth,
+                                    preconditionIds = precIds,
+                                    maxAutoRetriesOverride = maxRetries,
+                                )
+                                policyTargetDevice = null
+                            },
+                        )
+                    }
+                }
+                is MainScreenDestination.MainTabs -> {
+                    ZopHopSpriteBackdrop(seedKey = "tab_${selectedTab.name}") {
+                        Scaffold(
+                            containerColor = Color.Transparent,
+                            topBar = {
+                                MainTopAppBar(
                                     selectedTab = selectedTab,
-                                    viewModel = viewModel,
                                     workflows = workflows,
                                     workflowControls = workflowControls,
                                     chatControls = chatControls,
                                     preconditionControls = preconditionControls,
                                     credentialControls = credentialControls,
                                     settingsControls = settingsControls,
-                                    chatThreads = chatThreads,
-                                    connectedChatDevices = connectedChatDevices,
-                                    searchedChatMessages = searchedChatMessages,
+                                    unreadChatCount = unreadChatCount,
+                                    hasAnyChats = chatThreads.isNotEmpty(),
+                                    onMarkAllChatsRead = { resolvedChatsViewModel.markAllChatsAsRead() },
+                                    onRequestClearAllChats = { showClearAllChatsDialog = true },
                                     preconditions = preconditions,
                                     credentials = credentials,
-                                    queuedMessages = queuedMessages,
-                                    queuedWorkflowIds = queuedWorkflowIds,
-                                    hasSmsPermission = hasSmsPermission,
-                                    onRequestSmsPermission = onRequestSmsPermission,
-                                    hasNotificationPermission = hasNotificationPermission,
-                                    onRequestNotificationPermission = onRequestNotificationPermission,
-                                    onEditWorkflow = { activeEditingWorkflow = it },
-                                    onOpenChat = { thread ->
-                                        viewModel.markChatAsRead(thread.chatId)
-                                        activeChatThread = ChatOpenTarget(thread.chatId, thread.chatTitle)
-                                    },
-                                    onOpenSearchedMessage = { msg ->
-                                        val linkedDevice =
-                                            findConnectedDeviceForChat(
-                                                msg.chatId,
-                                                msg.chatTitle,
-                                                connectedChatDevices,
-                                            )
-                                        val effectiveChatId = linkedDevice?.chatId ?: msg.chatId
-                                        val effectiveTitle =
-                                            linkedDevice?.displayName?.ifBlank { msg.chatTitle } ?: msg.chatTitle
-                                        viewModel.markChatAsRead(effectiveChatId)
-                                        activeChatThread =
-                                            ChatOpenTarget(
-                                                chatId = effectiveChatId,
-                                                chatTitle = effectiveTitle,
-                                                targetMessageId = msg.id,
-                                                highlightQuery = chatSearchQuery.trim(),
-                                            )
-                                    },
-                                    onViewLogs = {
-                                        activeLogsInitialTab = 0
-                                        activeLogsWorkflow = it
-                                    },
-                                    onViewQueue = {
-                                        activeLogsInitialTab = 1
-                                        activeLogsWorkflow = it
-                                    },
-                                    onEditPrecondition = { activeEditingPrecondition = it },
-                                    onProcessQueueNow = { viewModel.processQueueNow() },
-                                    isLockEnabled = uiState.lockCredentialsWithBiometric,
+                                    isEngineEnabled = uiState.isEnabled,
+                                    queuedCount = totalQueuedCount,
+                                    onExportBackup = { showExportBackupDialog = true },
+                                    onImportBackup = { showImportBackupDialog = true },
                                 )
+                            },
+                            bottomBar = {
+                                MainBottomNavigationBar(
+                                    selectedTab = selectedTab,
+                                    unreadChatCount = unreadChatCount,
+                                    onTabSelected = { newTab ->
+                                        if (newTab != AppTab.CHATS) {
+                                            isChatSearchActive = false
+                                            chatSearchQuery = ""
+                                        }
+                                        if (newTab != AppTab.WORKFLOWS) {
+                                            isWorkflowSearchActive = false
+                                            workflowSearchQuery = ""
+                                        }
+                                        if (newTab != AppTab.PRECONDITIONS) {
+                                            isPreconditionSearchActive = false
+                                            preconditionSearchQuery = ""
+                                        }
+                                        if (newTab != AppTab.CREDENTIALS) {
+                                            isCredentialSearchActive = false
+                                            credentialSearchQuery = ""
+                                        }
+                                        if (newTab != AppTab.SETTINGS) {
+                                            isSettingsSearchActive = false
+                                            settingsSearchQuery = ""
+                                        }
+                                        selectedTab = newTab
+                                    },
+                                )
+                            },
+                            floatingActionButton = {
+                                if (selectedTab == AppTab.CHATS && !isChatSearchActive) {
+                                    FloatingActionButton(
+                                        onClick = { showNewChatScreen = true },
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Chat,
+                                            contentDescription = "New chat",
+                                        )
+                                    }
+                                }
+                            },
+                        ) { innerPadding ->
+                            Column(
+                                modifier =
+                                    Modifier
+                                        .fillMaxSize()
+                                        .padding(innerPadding)
+                                        .consumeWindowInsets(innerPadding),
+                            ) {
+                                activeExecutionState?.let { activeState ->
+                                    ActiveExecutionBanner(
+                                        activeState = activeState,
+                                        onViewSheet = { showActiveExecutionSheet = true },
+                                        onCancelExecution = { viewModel.cancelWorkflowExecution(activeState.workflowId) },
+                                    )
+                                }
+
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f),
+                                ) {
+                                    MainTabContent(
+                                        selectedTab = selectedTab,
+                                        viewModel = viewModel,
+                                        chatsViewModel = resolvedChatsViewModel,
+                                        workflows = workflows,
+                                        workflowControls = workflowControls,
+                                        chatControls = chatControls,
+                                        preconditionControls = preconditionControls,
+                                        credentialControls = credentialControls,
+                                        settingsControls = settingsControls,
+                                        preconditions = preconditions,
+                                        credentials = credentials,
+                                        queuedMessages = queuedMessages,
+                                        queuedWorkflowIds = queuedWorkflowIds,
+                                        hasSmsPermission = hasSmsPermission,
+                                        onRequestSmsPermission = onRequestSmsPermission,
+                                        hasNotificationPermission = hasNotificationPermission,
+                                        onRequestNotificationPermission = onRequestNotificationPermission,
+                                        onEditWorkflow = { activeEditingWorkflow = it },
+                                        onOpenChat = { thread ->
+                                            resolvedChatsViewModel.markChatAsRead(thread.chatId)
+                                            activeChatThread = ChatOpenTarget(thread.chatId, thread.chatTitle)
+                                        },
+                                        onOpenSearchedMessage = { msg ->
+                                            val linkedDevice =
+                                                findConnectedDeviceForChat(
+                                                    msg.chatId,
+                                                    msg.chatTitle,
+                                                    connectedChatDevices,
+                                                )
+                                            val effectiveChatId = linkedDevice?.chatId ?: msg.chatId
+                                            val effectiveTitle =
+                                                linkedDevice?.displayName?.ifBlank { msg.chatTitle } ?: msg.chatTitle
+                                            resolvedChatsViewModel.markChatAsRead(effectiveChatId)
+                                            activeChatThread =
+                                                ChatOpenTarget(
+                                                    chatId = effectiveChatId,
+                                                    chatTitle = effectiveTitle,
+                                                    targetMessageId = msg.id,
+                                                    highlightQuery = chatSearchQuery.trim(),
+                                                )
+                                        },
+                                        onViewLogs = {
+                                            activeLogsInitialTab = 0
+                                            activeLogsWorkflow = it
+                                        },
+                                        onViewQueue = {
+                                            activeLogsInitialTab = 1
+                                            activeLogsWorkflow = it
+                                        },
+                                        onEditPrecondition = { activeEditingPrecondition = it },
+                                        onProcessQueueNow = { viewModel.processQueueNow() },
+                                        isLockEnabled = uiState.lockCredentialsWithBiometric,
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
 
-    if (showActiveExecutionSheet && activeExecutionState != null) {
-        val activeState = activeExecutionState!!
-        val wf = workflows.find { it.id == activeState.workflowId }
-        TestRunLogBottomSheet(
-            workflowName = wf?.name ?: activeState.workflowName,
-            steps = activeState.steps,
-            isTesting = activeState.isExecuting,
-            onCancelExecution = { viewModel.cancelWorkflowExecution(activeState.workflowId) },
-            onDismiss = { showActiveExecutionSheet = false },
-        )
-    }
+        if (showActiveExecutionSheet && activeExecutionState != null) {
+            val activeState = activeExecutionState!!
+            val wf = workflows.find { it.id == activeState.workflowId }
+            TestRunLogBottomSheet(
+                workflowName = wf?.name ?: activeState.workflowName,
+                steps = activeState.steps,
+                isTesting = activeState.isExecuting,
+                onCancelExecution = { viewModel.cancelWorkflowExecution(activeState.workflowId) },
+                onDismiss = { showActiveExecutionSheet = false },
+            )
+        }
 
-    if (activeCreatePreconditionCallback != null) {
-        PreconditionEditorScreen(
-            precondition = null,
-            credentials = credentials,
-            isLockEnabled = uiState.lockCredentialsWithBiometric,
-            onTestPreconditionWithProgress = { entity, onProgress, onResult ->
-                viewModel.testPreconditionWithProgress(entity, onProgress, onResult)
-            },
-            onCancelTestPrecondition = { id ->
-                viewModel.cancelPreconditionTest(id)
-            },
-            onDismiss = { activeCreatePreconditionCallback = null },
-            onSave = { newPrec ->
-                viewModel.savePrecondition(newPrec)
-                activeCreatePreconditionCallback?.invoke(newPrec)
-                activeCreatePreconditionCallback = null
-            },
-        )
-    }
+        if (activeCreatePreconditionCallback != null) {
+            PreconditionEditorScreen(
+                precondition = null,
+                credentials = credentials,
+                isLockEnabled = uiState.lockCredentialsWithBiometric,
+                onTestPreconditionWithProgress = { entity, onProgress, onResult ->
+                    viewModel.testPreconditionWithProgress(entity, onProgress, onResult)
+                },
+                onCancelTestPrecondition = { id ->
+                    viewModel.cancelPreconditionTest(id)
+                },
+                onDismiss = { activeCreatePreconditionCallback = null },
+                onSave = { newPrec ->
+                    viewModel.savePrecondition(newPrec)
+                    activeCreatePreconditionCallback?.invoke(newPrec)
+                    activeCreatePreconditionCallback = null
+                },
+            )
+        }
 
-    if (showExportBackupDialog) {
-        ExportBackupDialog(
-            backupService = viewModel.backupService,
-            isBiometricLockEnabled = uiState.lockCredentialsWithBiometric,
-            workflowsCount = workflows.size,
-            credentialsCount = credentials.size,
-            preconditionsCount = preconditions.size,
-            onDismiss = { showExportBackupDialog = false },
-        )
-    }
+        if (showExportBackupDialog) {
+            ExportBackupDialog(
+                backupService = viewModel.backupService,
+                isBiometricLockEnabled = uiState.lockCredentialsWithBiometric,
+                workflowsCount = workflows.size,
+                credentialsCount = credentials.size,
+                preconditionsCount = preconditions.size,
+                onDismiss = { showExportBackupDialog = false },
+            )
+        }
 
-    if (showImportBackupDialog) {
-        ImportBackupDialog(
-            backupService = viewModel.backupService,
-            isBiometricLockEnabled = uiState.lockCredentialsWithBiometric,
-            onDismiss = { showImportBackupDialog = false },
-        )
-    }
+        if (showImportBackupDialog) {
+            ImportBackupDialog(
+                backupService = viewModel.backupService,
+                isBiometricLockEnabled = uiState.lockCredentialsWithBiometric,
+                onDismiss = { showImportBackupDialog = false },
+            )
+        }
 
-    if (showClearAllChatsDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearAllChatsDialog = false },
-            title = { Text("Clear All Chats?") },
-            text = {
-                Text(
-                    "This will permanently delete all stored chat threads and messages.",
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.clearAllChats()
-                        isChatSearchActive = false
-                        chatSearchQuery = ""
-                        showClearAllChatsDialog = false
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                ) {
-                    Text("Clear All")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearAllChatsDialog = false }) {
-                    Text("Cancel")
-                }
-            },
-        )
+        if (showClearAllChatsDialog) {
+            AlertDialog(
+                onDismissRequest = { showClearAllChatsDialog = false },
+                title = { Text("Clear All Chats?") },
+                text = {
+                    Text(
+                        "This will permanently delete all stored chat threads and messages.",
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            resolvedChatsViewModel.clearAllChats()
+                            isChatSearchActive = false
+                            chatSearchQuery = ""
+                            showClearAllChatsDialog = false
+                        },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) {
+                        Text("Clear All")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearAllChatsDialog = false }) {
+                        Text("Cancel")
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -1868,15 +1739,13 @@ internal fun ActiveExecutionBanner(
 private fun MainTabContent(
     selectedTab: AppTab,
     viewModel: MainViewModel,
+    chatsViewModel: ChatsViewModel,
     workflows: List<Workflow>,
     workflowControls: WorkflowControlsState,
     chatControls: ChatControlsState,
     preconditionControls: PreconditionControlsState,
     credentialControls: CredentialControlsState,
     settingsControls: SettingsControlsState,
-    chatThreads: List<ChatThreadSummary>,
-    connectedChatDevices: List<ConnectedChatDevice>,
-    searchedChatMessages: List<ChatMessageEntity>,
     preconditions: List<PreconditionEntity>,
     credentials: List<Credential>,
     queuedMessages: List<MessageEntity> = emptyList(),
@@ -1931,11 +1800,9 @@ private fun MainTabContent(
             )
         }
         AppTab.CHATS -> {
-            ChatsScreen(
-                threads = chatThreads,
-                connectedDevices = connectedChatDevices,
+            ChatsRoute(
+                chatsViewModel = chatsViewModel,
                 searchQuery = if (chatControls.isSearchActive) chatControls.searchQuery else "",
-                matchingMessages = searchedChatMessages,
                 threadFilter = chatControls.threadFilter,
                 onThreadFilterChange = chatControls.onThreadFilterChange,
                 sortOption = chatControls.sortOption,
@@ -1945,7 +1812,6 @@ private fun MainTabContent(
                 onRequestNotificationPermission = onRequestNotificationPermission,
                 onOpenChat = onOpenChat,
                 onOpenSearchedMessage = onOpenSearchedMessage,
-                onDeleteChat = { chatId -> viewModel.deleteChatThread(chatId) },
             )
         }
         AppTab.PRECONDITIONS -> {

@@ -27,11 +27,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Button
@@ -41,6 +43,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -72,7 +77,15 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.zophop.BuildConfig
 import dev.zophop.core.ui.AppThemeMode
 import dev.zophop.core.ui.AppThemePalette
+import dev.zophop.core.ui.AppTimeFormat
 import dev.zophop.core.ui.components.BiometricAuthHelper
+import dev.zophop.core.ui.components.KEY_NOTIF_PERMISSION_REQUESTED
+import dev.zophop.core.ui.components.NotificationPermissionRationaleDialog
+import dev.zophop.core.ui.components.UI_PREFS_NAME
+import dev.zophop.core.ui.components.openAppNotificationSettings
+import dev.zophop.core.ui.components.shouldShowNotificationPermissionRationale
+import dev.zophop.core.ui.formatClockTime
+import dev.zophop.core.ui.resolveUse24HourTime
 import dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo
 import dev.zophop.feature.backup.ExportBackupDialog
 import dev.zophop.feature.backup.ImportBackupDialog
@@ -174,6 +187,12 @@ fun SettingsScreen(
             "Appearance & Theme",
             "dark light system palette theme color emerald ocean violet sunset rose slate",
         )
+    val showTimeFormat =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "Time Format",
+            "12-hour 24-hour system clock am pm timestamp chats logs workflows",
+        )
     val showSmartChatActions =
         matchesSettingsQuery(
             trimmedQuery,
@@ -226,6 +245,7 @@ fun SettingsScreen(
         showGlobalSwitch ||
             showExecutionAlerts ||
             showTheme ||
+            showTimeFormat ||
             showSmartChatActions ||
             showVaultLock ||
             showConcurrency ||
@@ -293,6 +313,15 @@ fun SettingsScreen(
                         onSelectMode = { mode -> viewModel.updateThemeMode(mode.id) },
                         selectedPalette = AppThemePalette.fromId(uiState.themePalette),
                         onSelectPalette = { palette -> viewModel.updateThemePalette(palette.id) },
+                    )
+                }
+            }
+
+            if (showTimeFormat) {
+                item(key = "settings_time_format") {
+                    TimeFormatSettingsCard(
+                        selectedFormat = AppTimeFormat.fromId(uiState.timeFormat),
+                        onSelectFormat = { format -> viewModel.updateTimeFormat(format.id) },
                     )
                 }
             }
@@ -656,6 +685,107 @@ private fun WorkflowExecutionAlertsCard(
                         }
                     },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimeFormatSettingsCard(
+    selectedFormat: AppTimeFormat,
+    onSelectFormat: (AppTimeFormat) -> Unit,
+) {
+    val context = LocalContext.current
+    val previewEpochMs =
+        remember {
+            java.util.Calendar
+                .getInstance()
+                .apply {
+                    set(java.util.Calendar.HOUR_OF_DAY, 14)
+                    set(java.util.Calendar.MINUTE, 30)
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }.timeInMillis
+        }
+    val use24HourPreview = resolveUse24HourTime(selectedFormat, context)
+    val previewLabel =
+        remember(use24HourPreview) {
+            formatClockTime(previewEpochMs, use24Hour = use24HourPreview)
+        }
+
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Schedule,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "Time Format",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                SettingsValueBadge(text = previewLabel)
+            }
+
+            Text(
+                text = "Choose how timestamps are displayed across chats, message details, and workflow execution logs.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                val formats = AppTimeFormat.entries
+                formats.forEachIndexed { index, format ->
+                    val isSelected = selectedFormat == format
+                    SegmentedButton(
+                        selected = isSelected,
+                        onClick = { onSelectFormat(format) },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = formats.size),
+                        modifier = Modifier.testTag("time_format_${format.id}"),
+                        icon = {
+                            SegmentedButtonDefaults.Icon(
+                                active = isSelected,
+                                activeContent = {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                inactiveContent = {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = format.label,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                    )
+                }
             }
         }
     }

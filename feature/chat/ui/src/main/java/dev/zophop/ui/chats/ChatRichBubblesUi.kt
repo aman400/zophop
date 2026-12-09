@@ -1,6 +1,7 @@
 package dev.zophop.ui.chats
 
 import android.graphics.BitmapFactory
+import android.view.ContextThemeWrapper
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -14,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +66,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,6 +85,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.emoji2.emojipicker.EmojiPickerView
+import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.data.ChatContactField
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
@@ -330,30 +336,68 @@ internal fun ChatQuickReactionBar(
     }
 }
 
+@Composable
+internal fun ChatEmojiPickerView(
+    isDark: Boolean,
+    onEmojiPicked: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    gridColumns: Int = 9,
+) {
+    val latestOnPicked by rememberUpdatedState(onEmojiPicked)
+    val themeRes =
+        if (isDark) {
+            android.R.style.Theme_Material_NoActionBar
+        } else {
+            android.R.style.Theme_Material_Light_NoActionBar
+        }
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            val themedContext = ContextThemeWrapper(ctx, themeRes)
+            EmojiPickerView(themedContext).apply {
+                emojiGridColumns = gridColumns
+                setOnEmojiPickedListener { item ->
+                    latestOnPicked(item.emoji)
+                }
+            }
+        },
+        update = { picker ->
+            if (picker.emojiGridColumns != gridColumns) {
+                picker.emojiGridColumns = gridColumns
+            }
+            picker.setOnEmojiPickedListener { item ->
+                latestOnPicked(item.emoji)
+            }
+        },
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun ChatFullEmojiPickerSheet(
     onPickEmoji: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
                 text = "React with emoji",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 2.dp),
             )
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                EXTENDED_REACTION_EMOJIS.forEach { emoji ->
+                EXTENDED_REACTION_EMOJIS.take(6).forEach { emoji ->
                     Surface(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -367,13 +411,24 @@ internal fun ChatFullEmojiPickerSheet(
                     ) {
                         Text(
                             text = emoji,
-                            fontSize = 24.sp,
-                            modifier = Modifier.padding(10.dp),
+                            fontSize = 22.sp,
+                            modifier = Modifier.padding(8.dp),
                         )
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(12.dp))
+            ChatEmojiPickerView(
+                isDark = isDark,
+                onEmojiPicked = { emoji ->
+                    onPickEmoji(emoji)
+                    onDismiss()
+                },
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(320.dp),
+            )
+            Spacer(modifier = Modifier.height(6.dp))
         }
     }
 }

@@ -57,15 +57,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.zophop.core.ui.formatShortDateTime
+import dev.zophop.core.ui.rememberUse24HourTime
 import dev.zophop.data.WorkflowExecutionLogEntity
 import dev.zophop.domain.engine.NodeExecutionStep
 import dev.zophop.domain.engine.NodeStepState
 import dev.zophop.domain.engine.markStepsAsCancelled
 import dev.zophop.domain.engine.toNodeExecutionSteps
 import dev.zophop.domain.model.NodeType
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @Composable
 fun WorkflowExecutionCard(
@@ -78,6 +77,7 @@ fun WorkflowExecutionCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val use24Hour = rememberUse24HourTime()
     var expanded by remember { mutableStateOf(isInitiallyExpanded) }
     var showCompleteReport by remember { mutableStateOf(false) }
 
@@ -193,6 +193,7 @@ fun WorkflowExecutionCard(
                                 timestamp = log.timestamp,
                                 errorReason = log.errorReason,
                                 steps = steps,
+                                use24Hour = use24Hour,
                             )
                         copyToClipboard(context, "Complete Execution Log", reportText)
                     },
@@ -339,9 +340,10 @@ private fun WorkflowExecutionCardHeader(
                 }
             }
 
+            val use24Hour = rememberUse24HourTime()
             val formattedTime =
-                remember(timestamp) {
-                    SimpleDateFormat("MMM dd, HH:mm:ss", Locale.getDefault()).format(Date(timestamp))
+                remember(timestamp, use24Hour) {
+                    formatShortDateTime(timestamp, use24Hour = use24Hour)
                 }
             Row(
                 verticalAlignment = Alignment.CenterVertically,

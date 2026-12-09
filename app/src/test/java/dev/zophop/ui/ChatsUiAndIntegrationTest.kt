@@ -49,6 +49,7 @@ import dev.zophop.core.ui.AppThemeMode
 import dev.zophop.core.ui.AppThemePalette
 import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.core.ui.ZopHopTheme
+import dev.zophop.core.ui.components.UI_PREFS_NAME
 import dev.zophop.data.AppDatabase
 import dev.zophop.data.AppSettings
 import dev.zophop.data.ChatDeliveryStatus

@@ -11,21 +11,13 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.zophop.bridge.AppChatTransportBridge
 import dev.zophop.core.ui.AppThemeMode
 import dev.zophop.core.ui.AppThemePalette
+import dev.zophop.core.ui.AppTimeFormat
 import dev.zophop.data.AppDatabase
 import dev.zophop.data.AppSettings
-import dev.zophop.data.ChatDeliveryStatus
-import dev.zophop.data.ChatDirection
-import dev.zophop.data.ChatMediaStore
-import dev.zophop.data.ChatMessageEntity
-import dev.zophop.data.ChatMessageType
-import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.ChatRepository
-import dev.zophop.data.ChatRichContentCodec
-import dev.zophop.data.ChatRichContentFormatter
-import dev.zophop.data.ChatRichPayload
-import dev.zophop.data.ChatThreadSummary
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.DefaultWorkflowInitializer
 import dev.zophop.data.DeliveryNode
@@ -51,7 +43,6 @@ import dev.zophop.domain.engine.PreconditionResult
 import dev.zophop.domain.engine.WorkflowEngine
 import dev.zophop.domain.engine.WorkflowExecutionResult
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
-import dev.zophop.domain.engine.executors.ExternalNotificationReplyRegistry
 import dev.zophop.domain.engine.markStepsAsCancelled
 import dev.zophop.domain.engine.plugin.ExternalPluginRegistry
 import dev.zophop.domain.engine.toJsonString
@@ -64,6 +55,9 @@ import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.domain.model.generateShortWorkflowId
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
+import dev.zophop.feature.chat.domain.ChatTransportBridge
+import dev.zophop.feature.chat.domain.ChatsViewModel
+import dev.zophop.feature.chat.domain.reconcilePeerChatThreads
 import dev.zophop.filter.SmsFilter
 import dev.zophop.p2p.ActivePairingSession
 import dev.zophop.p2p.P2pServerStatus
@@ -76,7 +70,6 @@ import dev.zophop.plugin.p2p.P2pIdentity
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.service.SmsForwarderService
-import dev.zophop.ui.chats.PreparedMediaAttachment
 import dev.zophop.worker.ForwardingManager
 import dev.zophop.worker.WorkflowQueueManager
 import kotlinx.coroutines.CancellationException
@@ -94,7 +87,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -131,6 +123,7 @@ data class MainUiState(
     val dismissedBiometricBanner: Boolean = false,
     val themeMode: String = AppThemeMode.SYSTEM.id,
     val themePalette: String = AppThemePalette.EMERALD_AMBER.id,
+    val timeFormat: String = AppTimeFormat.HOUR_12.id,
     val p2pServerEnabled: Boolean = false,
     val p2pListenPort: Int = P2pConstants.DEFAULT_PORT,
     val p2pNetworkMode: String = P2pConstants.MODE_VPN_AND_LAN,
@@ -172,145 +165,48 @@ class MainViewModel @Inject constructor(
     val backupBridge: dev.zophop.feature.backup.BackupBridge,
     val backupService: dev.zophop.feature.backup.BackupService,
     private val p2pServiceManager: P2pServiceManager,
+    val chatTransportBridge: ChatTransportBridge,
 ) : AndroidViewModel(application) {
+    private constructor(
+        application: Application,
+        standalone: StandaloneDependencies,
+    ) : this(
+        application = application,
+        settingsRepo = standalone.settingsRepo,
+        db = standalone.db,
+        forwardingManager = standalone.forwardingManager,
+        workflowRepository = standalone.workflowRepository,
+        credentialRepository = standalone.credentialRepository,
+        preconditionRepository = standalone.preconditionRepository,
+        chatRepository = standalone.chatRepository,
+        workflowInitializer = standalone.workflowInitializer,
+        externalPluginRegistry = standalone.externalPluginRegistry,
+        preconditionEvaluator = standalone.preconditionEvaluator,
+        workflowEngine = standalone.workflowEngine,
+        workflowQueueManager = standalone.workflowQueueManager,
+        backupBridge = standalone.backupBridge,
+        backupService = standalone.backupService,
+        p2pServiceManager = standalone.p2pServiceManager,
+        chatTransportBridge = standalone.chatTransportBridge,
+    )
+
     constructor(application: Application) : this(
         application = application,
-        settingsRepo = EncryptedSettingsRepository(application),
-        db = AppDatabase.getInstance(application),
-        forwardingManager = ForwardingManager.getInstance(application),
-        workflowRepository =
-            RoomWorkflowRepository(
-                AppDatabase.getInstance(application).workflowDao(),
-                AppDatabase.getInstance(application).preconditionDao(),
-            ),
-        credentialRepository =
-            RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
-        preconditionRepository =
-            RoomPreconditionRepository(AppDatabase.getInstance(application).preconditionDao()),
-        chatRepository =
-            RoomChatRepository(AppDatabase.getInstance(application).chatDao()),
-        workflowInitializer =
-            DefaultWorkflowInitializer(
-                RoomWorkflowRepository(
-                    AppDatabase.getInstance(application).workflowDao(),
-                    AppDatabase.getInstance(application).preconditionDao(),
-                ),
-                application,
-            ),
-        externalPluginRegistry = ExternalPluginRegistry(application),
-        preconditionEvaluator =
-            PreconditionEvaluator(
-                application,
-                credentialRepository =
-                    RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
-            ),
-        workflowEngine =
-            WorkflowEngine(
-                PreconditionEvaluator(
-                    application,
-                    credentialRepository =
-                        RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
-                ),
-                RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
-            ),
-        workflowQueueManager =
-            WorkflowQueueManager(
-                db = AppDatabase.getInstance(application),
-                workflowRepository =
-                    RoomWorkflowRepository(
-                        AppDatabase.getInstance(application).workflowDao(),
-                        AppDatabase.getInstance(application).preconditionDao(),
-                    ),
-                settingsRepository = EncryptedSettingsRepository(application),
-                workflowEngine =
-                    WorkflowEngine(
-                        PreconditionEvaluator(
-                            application,
-                            credentialRepository =
-                                RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
-                        ),
-                        RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
-                    ),
-                appContext = application,
-            ),
-        backupBridge =
-            dev.zophop.bridge.AppBackupBridge(
-                workflowRepository =
-                    RoomWorkflowRepository(
-                        AppDatabase.getInstance(application).workflowDao(),
-                        AppDatabase.getInstance(application).preconditionDao(),
-                    ),
-                credentialRepository =
-                    RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
-                preconditionRepository =
-                    RoomPreconditionRepository(AppDatabase.getInstance(application).preconditionDao()),
-                currentWorkflows = { emptyList() },
-                currentCredentials = { emptyList() },
-                currentPreconditions = { emptyList() },
-                isBiometricEnabled = { EncryptedSettingsRepository(application).getSettings().lockCredentialsWithBiometric },
-                externalPluginRegistry = ExternalPluginRegistry(application),
-            ),
-        backupService =
-            dev.zophop.feature.backup.DefaultBackupService(
-                dev.zophop.bridge.AppBackupBridge(
-                    workflowRepository =
-                        RoomWorkflowRepository(
-                            AppDatabase.getInstance(application).workflowDao(),
-                            AppDatabase.getInstance(application).preconditionDao(),
-                        ),
-                    credentialRepository =
-                        RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
-                    preconditionRepository =
-                        RoomPreconditionRepository(AppDatabase.getInstance(application).preconditionDao()),
-                    currentWorkflows = { emptyList() },
-                    currentCredentials = { emptyList() },
-                    currentPreconditions = { emptyList() },
-                    isBiometricEnabled = { EncryptedSettingsRepository(application).getSettings().lockCredentialsWithBiometric },
-                    externalPluginRegistry = ExternalPluginRegistry(application),
-                ),
-            ),
-        p2pServiceManager =
-            P2pServiceManager(
-                context = application,
-                settingsRepository = EncryptedSettingsRepository(application),
-                credentialRepository = RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
-                workflowRepository =
-                    RoomWorkflowRepository(
-                        AppDatabase.getInstance(application).workflowDao(),
-                        AppDatabase.getInstance(application).preconditionDao(),
-                    ),
-                workflowEngine =
-                    WorkflowEngine(
-                        PreconditionEvaluator(
-                            application,
-                            credentialRepository = RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
-                        ),
-                        RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
-                    ),
-                chatRepository = RoomChatRepository(AppDatabase.getInstance(application).chatDao()),
-                preconditionRepository =
-                    RoomPreconditionRepository(AppDatabase.getInstance(application).preconditionDao()),
-                preconditionEvaluator =
-                    PreconditionEvaluator(
-                        application,
-                        credentialRepository = RoomCredentialRepository(AppDatabase.getInstance(application).credentialDao()),
-                    ),
-            ),
+        standalone = createStandaloneDependencies(application),
     )
+
+    fun createChatsViewModel(): ChatsViewModel =
+        ChatsViewModel(
+            application = getApplication(),
+            chatRepository = chatRepository,
+            credentialRepository = credentialRepository,
+            settingsRepo = settingsRepo,
+            chatTransportBridge = chatTransportBridge,
+        )
 
     val p2pServerStatus: StateFlow<P2pServerStatus> = p2pServiceManager.serverStatus
     val discoveredMdnsPeers: StateFlow<List<DiscoveredMdnsPeer>> = p2pServiceManager.discoveredMdnsPeers
     val p2pPairingEvents: SharedFlow<P2pPeerConfig> = p2pServiceManager.pairingEvents
-    val queuedChatMessageCount: StateFlow<Int> =
-        chatRepository
-            .getQueuedOutgoingCountFlow()
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
-
-    private val _peerReachability = MutableStateFlow<Map<String, Boolean>>(emptyMap())
-    val peerReachability: StateFlow<Map<String, Boolean>> = _peerReachability.asStateFlow()
-
-    private val _isRefreshingConnectedDevices = MutableStateFlow(false)
-    val isRefreshingConnectedDevices: StateFlow<Boolean> = _isRefreshingConnectedDevices.asStateFlow()
 
     private val _discoveredPlugins = MutableStateFlow<List<dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo>>(emptyList())
     val discoveredPlugins: StateFlow<List<dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo>> = _discoveredPlugins.asStateFlow()
@@ -337,48 +233,8 @@ class MainViewModel @Inject constructor(
                     peers to threads.map { it.chatId }.toSet()
                 }.distinctUntilChanged()
                 .collect { (peers, _) ->
-                    reconcilePeerChatThreads(peers)
+                    reconcilePeerChatThreads(chatRepository, peers)
                 }
-        }
-    }
-
-    private suspend fun reconcilePeerChatThreads(peers: List<P2pPeerConfig>) {
-        val activePeerIds = peers.map { it.peerId }
-        val activePeerSet = activePeerIds.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
-        for (peer in peers) {
-            val displayName =
-                peer.name
-                    .ifBlank { peer.deviceName }
-                    .ifBlank { "Peer ${peer.peerId.take(6)}" }
-            val canonicalChatId = ChatNotificationHelper.normalizeChatKey(displayName)
-            val aliasKeys =
-                listOf(displayName, peer.name, peer.deviceName, peer.peerId)
-                    .filter { it.isNotBlank() }
-                    .map(ChatNotificationHelper::normalizeChatKey)
-                    .distinct()
-            val peerChatIds = chatRepository.getDistinctChatIdsForPeer(peer.peerId)
-            val matchingAliasIds = chatRepository.findExistingChatIds(aliasKeys)
-            val staleChatIds =
-                (peerChatIds + matchingAliasIds)
-                    .filter { it.isNotBlank() && it != canonicalChatId }
-                    .distinct()
-            val hasOrphanedPeersInCanonical =
-                canonicalChatId.isNotBlank() &&
-                    chatRepository.getDistinctPeerIdsInChats(listOf(canonicalChatId)).any { candidatePeerId ->
-                        val normalized = candidatePeerId.trim().lowercase()
-                        normalized.isNotBlank() &&
-                            !normalized.equals(peer.peerId.trim(), ignoreCase = true) &&
-                            normalized !in activePeerSet
-                    }
-            if (staleChatIds.isNotEmpty() || hasOrphanedPeersInCanonical) {
-                chatRepository.renamePeerChatThread(
-                    peerId = peer.peerId,
-                    oldChatIds = staleChatIds,
-                    newChatId = canonicalChatId,
-                    newChatTitle = displayName,
-                    activePeerIds = activePeerIds,
-                )
-            }
         }
     }
 
@@ -506,169 +362,6 @@ class MainViewModel @Inject constructor(
                 initialValue = emptyList(),
             )
 
-    val chatThreads: StateFlow<List<ChatThreadSummary>> =
-        chatRepository
-            .getChatThreadsFlow()
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList(),
-            )
-
-    val unreadChatCount: StateFlow<Int> =
-        chatRepository
-            .getUnreadCountFlow()
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = 0,
-            )
-
-    fun getChatMessages(chatId: String): Flow<List<ChatMessageEntity>> =
-        chatRepository.getMessagesForChatFlow(chatId)
-
-    fun getChatReactions(chatId: String): Flow<List<ChatReactionEntity>> =
-        chatRepository.getReactionsForChatFlow(chatId)
-
-    fun searchChatMessages(query: String): Flow<List<ChatMessageEntity>> =
-        if (query.isBlank()) {
-            kotlinx.coroutines.flow.flowOf(emptyList())
-        } else {
-            chatRepository.searchMessages(query)
-        }
-
-    val externalReplyTargetsVersion: StateFlow<Long> = ExternalNotificationReplyRegistry.changes
-
-    fun hasExternalReplyTarget(
-        chatId: String,
-        chatTitle: String,
-        messages: List<ChatMessageEntity>,
-        explicitKey: String = "",
-    ): Boolean =
-        ExternalNotificationReplyRegistry.findTarget(
-            explicitKey = explicitKey,
-            chatId = chatId,
-            chatTitle = chatTitle,
-            messages = messages,
-        ) != null
-
-    fun sendExternalNotificationReply(
-        chatId: String,
-        chatTitle: String,
-        messages: List<ChatMessageEntity>,
-        body: String,
-        explicitKey: String = "",
-    ) {
-        val trimmed = body.trim()
-        if (trimmed.isBlank()) return
-        val target =
-            ExternalNotificationReplyRegistry.findTarget(
-                explicitKey = explicitKey,
-                chatId = chatId,
-                chatTitle = chatTitle,
-                messages = messages,
-            ) ?: return
-        val appContext = getApplication<Application>()
-        val result = ExternalNotificationReplyRegistry.sendReply(appContext, target.key, trimmed)
-        val resolvedTitle = chatTitle.ifBlank { target.conversationTitle.ifBlank { chatId } }
-        val message =
-            ChatMessageEntity(
-                id = java.util.UUID.randomUUID().toString(),
-                chatId = chatId,
-                chatTitle = resolvedTitle,
-                sender = "You",
-                body = trimmed,
-                topic = target.packageName,
-                sourceType = "NOTIFICATION",
-                direction = ChatDirection.OUTGOING,
-                isRead = true,
-                timestamp = System.currentTimeMillis(),
-                deliveryStatus =
-                    if (result.isSuccess) ChatDeliveryStatus.SENT else ChatDeliveryStatus.FAILED,
-                errorMessage = result.exceptionOrNull()?.message.orEmpty(),
-            )
-        ChatNotificationHelper.publishConversationShortcut(appContext, chatId, resolvedTitle)
-        persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                chatRepository.saveMessageIfAbsent(message)
-                chatRepository.markChatAsRead(chatId)
-            }
-        }
-    }
-
-    fun markChatAsRead(chatId: String) {
-        ChatNotificationHelper.cancelChatNotifications(
-            context = getApplication(),
-            identifiers = collectChatNotificationAliases(chatId),
-            preserveActiveBubbles = true,
-        )
-        persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                p2pServiceManager.sendReadReceiptsForChat(chatId)
-            }
-        }
-    }
-
-    fun markAllChatsAsRead() {
-        ChatNotificationHelper.cancelAllChatNotifications(getApplication())
-        persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                chatRepository.markAllChatsAsRead()
-            }
-        }
-    }
-
-    fun deleteChatMessage(messageId: String) {
-        persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                val msg = chatRepository.getMessageById(messageId)
-                val mediaId = msg?.payloadJson?.let { ChatRichContentCodec.parsePayload(it)?.mediaId }.orEmpty()
-                if (mediaId.isNotBlank()) {
-                    ChatMediaStore.deleteMedia(getApplication(), mediaId)
-                }
-                chatRepository.deleteMessage(messageId)
-            }
-        }
-    }
-
-    fun deleteChatMessageForEveryone(messageId: String) {
-        persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                p2pServiceManager.deleteMessageForEveryone(messageId)
-            }
-        }
-    }
-
-    fun deleteChatThread(chatId: String) {
-        ChatNotificationHelper.cancelChatNotifications(
-            getApplication(),
-            collectChatNotificationAliases(chatId),
-        )
-        ChatNotificationHelper.removeConversationShortcut(getApplication(), chatId)
-        persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                val msgs = chatRepository.getMessagesForChatFlow(chatId).firstOrNull().orEmpty()
-                msgs.forEach { msg ->
-                    val mediaId = ChatRichContentCodec.parsePayload(msg.payloadJson)?.mediaId.orEmpty()
-                    if (mediaId.isNotBlank()) {
-                        ChatMediaStore.deleteMedia(getApplication(), mediaId)
-                    }
-                }
-                chatRepository.deleteChatThread(chatId)
-            }
-        }
-    }
-
-    fun clearAllChats() {
-        ChatNotificationHelper.cancelAllChatNotifications(getApplication())
-        persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                ChatMediaStore.clearAllMedia(getApplication())
-                chatRepository.clearAllChats()
-            }
-        }
-    }
-
     private fun collectChatNotificationAliases(
         chatId: String,
         extraTitle: String = "",
@@ -678,12 +371,6 @@ class MainViewModel @Inject constructor(
         return buildSet {
             add(chatId)
             if (extraTitle.isNotBlank()) add(extraTitle)
-            chatThreads.value
-                .firstOrNull { it.chatId == normalizedId }
-                ?.let { thread ->
-                    add(thread.chatId)
-                    if (thread.chatTitle.isNotBlank()) add(thread.chatTitle)
-                }
             credentials.value
                 .asSequence()
                 .filter { it.type.equals(CredentialType.P2P_PEER, ignoreCase = true) }
@@ -702,212 +389,6 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    fun refreshConnectedDevicesStatus() {
-        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
-            if (_isRefreshingConnectedDevices.value) return@launch
-            _isRefreshingConnectedDevices.value = true
-            try {
-                p2pServiceManager.startMdnsDiscovery()
-                val peers = P2pIdentityStore.getAllPeers(credentialRepository)
-                val updates = mutableMapOf<String, Boolean>()
-                for (peer in peers) {
-                    val reachable = p2pServiceManager.pingPeer(peer).isSuccess
-                    updates[peer.peerId] = reachable
-                    if (reachable) {
-                        p2pServiceManager.syncPendingChatMessages(targetPeerId = peer.peerId, ignoreBackoff = true)
-                    }
-                }
-                if (updates.isNotEmpty()) {
-                    _peerReachability.value = _peerReachability.value + updates
-                }
-            } finally {
-                _isRefreshingConnectedDevices.value = false
-            }
-        }
-    }
-
-    fun sendDirectChatMessageToPeer(
-        peer: P2pPeerConfig,
-        chatId: String,
-        chatTitle: String,
-        body: String,
-        replyTo: ChatMessageEntity? = null,
-    ) {
-        val trimmed = body.trim()
-        if (trimmed.isBlank()) return
-        val message =
-            ChatMessageEntity(
-                id = java.util.UUID.randomUUID().toString(),
-                chatId = chatId,
-                chatTitle = chatTitle,
-                sender = "You",
-                body = trimmed,
-                topic = P2pConstants.DIRECT_CHAT_TOPIC,
-                sourceType = "P2P",
-                direction = ChatDirection.OUTGOING,
-                isRead = true,
-                timestamp = System.currentTimeMillis(),
-                targetPeerId = peer.peerId,
-                deliveryStatus = ChatDeliveryStatus.PENDING,
-                replyToMessageId = replyTo?.id.orEmpty(),
-                replyToSender = replyTo?.sender?.ifBlank { chatTitle }.orEmpty(),
-                replyToPreview = replyTo?.let(ChatRichContentFormatter::formatReplyPreview).orEmpty(),
-                replyToType = replyTo?.messageType.orEmpty(),
-            )
-        ChatNotificationHelper.publishConversationShortcut(getApplication(), chatId, chatTitle)
-        persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                p2pServiceManager.enqueueAndSyncOutgoingMessage(message)
-            }
-        }
-    }
-
-    @Suppress("LongParameterList")
-    fun sendRichChatMessageToPeer(
-        peer: P2pPeerConfig,
-        chatId: String,
-        chatTitle: String,
-        messageType: String,
-        body: String,
-        payload: ChatRichPayload,
-        mediaBytes: ByteArray? = null,
-        replyTo: ChatMessageEntity? = null,
-    ) {
-        val appContext = getApplication<Application>()
-        ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
-        persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                if (mediaBytes != null && payload.mediaId.isNotBlank()) {
-                    val saved = ChatMediaStore.saveEncryptedMedia(appContext, payload.mediaId, mediaBytes)
-                    if (!saved) return@withContext
-                }
-                val message =
-                    ChatMessageEntity(
-                        id = java.util.UUID.randomUUID().toString(),
-                        chatId = chatId,
-                        chatTitle = chatTitle,
-                        sender = "You",
-                        body = body.trim(),
-                        topic = P2pConstants.DIRECT_CHAT_TOPIC,
-                        sourceType = "P2P",
-                        direction = ChatDirection.OUTGOING,
-                        isRead = true,
-                        timestamp = System.currentTimeMillis(),
-                        targetPeerId = peer.peerId,
-                        deliveryStatus = ChatDeliveryStatus.PENDING,
-                        messageType = messageType,
-                        payloadJson = ChatRichContentCodec.encodePayload(payload),
-                        replyToMessageId = replyTo?.id.orEmpty(),
-                        replyToSender = replyTo?.sender?.ifBlank { chatTitle }.orEmpty(),
-                        replyToPreview = replyTo?.let(ChatRichContentFormatter::formatReplyPreview).orEmpty(),
-                        replyToType = replyTo?.messageType.orEmpty(),
-                    )
-                p2pServiceManager.enqueueAndSyncOutgoingMessage(message)
-            }
-        }
-    }
-
-    @Suppress("LongParameterList")
-    fun sendPhotoAlbumToPeer(
-        peer: P2pPeerConfig,
-        chatId: String,
-        chatTitle: String,
-        attachments: List<PreparedMediaAttachment>,
-        caption: String,
-        replyTo: ChatMessageEntity? = null,
-    ) {
-        if (attachments.isEmpty()) return
-        val appContext = getApplication<Application>()
-        val albumId = if (attachments.size > 1) java.util.UUID.randomUUID().toString() else ""
-        val cleanCaption = caption.trim()
-        val baseTimestamp = System.currentTimeMillis()
-        ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
-        persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                attachments.forEachIndexed { idx, item ->
-                    val payloadWithAlbum =
-                        item.payload.copy(
-                            albumId = albumId,
-                            albumIndex = idx,
-                            albumTotal = attachments.size,
-                        )
-                    if (payloadWithAlbum.mediaId.isNotBlank()) {
-                        val saved =
-                            ChatMediaStore.saveEncryptedMedia(
-                                appContext,
-                                payloadWithAlbum.mediaId,
-                                item.mediaBytes,
-                            )
-                        if (!saved) return@forEachIndexed
-                    }
-                    val activeReply = if (idx == 0) replyTo else null
-                    val message =
-                        ChatMessageEntity(
-                            id = java.util.UUID.randomUUID().toString(),
-                            chatId = chatId,
-                            chatTitle = chatTitle,
-                            sender = "You",
-                            body = if (idx == 0) cleanCaption else "",
-                            topic = P2pConstants.DIRECT_CHAT_TOPIC,
-                            sourceType = "P2P",
-                            direction = ChatDirection.OUTGOING,
-                            isRead = true,
-                            timestamp = baseTimestamp + idx,
-                            targetPeerId = peer.peerId,
-                            deliveryStatus = ChatDeliveryStatus.PENDING,
-                            messageType = ChatMessageType.PHOTO,
-                            payloadJson = ChatRichContentCodec.encodePayload(payloadWithAlbum),
-                            replyToMessageId = activeReply?.id.orEmpty(),
-                            replyToSender = activeReply?.sender?.ifBlank { chatTitle }.orEmpty(),
-                            replyToPreview = activeReply?.let(ChatRichContentFormatter::formatReplyPreview).orEmpty(),
-                            replyToType = activeReply?.messageType.orEmpty(),
-                        )
-                    p2pServiceManager.enqueueAndSyncOutgoingMessage(message)
-                }
-            }
-        }
-    }
-
-    fun toggleChatMessageReaction(
-        message: ChatMessageEntity,
-        emoji: String,
-        targetPeerId: String,
-    ) {
-        persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                p2pServiceManager.toggleMessageReaction(
-                    message = message,
-                    emoji = emoji,
-                    targetPeerId = targetPeerId,
-                )
-            }
-        }
-    }
-
-    fun retryChatMessage(messageId: String) {
-        persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                p2pServiceManager.retryChatMessage(messageId)
-            }
-        }
-    }
-
-    fun retryQueuedChatMessages(chatId: String? = null) {
-        persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                p2pServiceManager.retryQueuedChatMessages(chatId)
-            }
-        }
-    }
-
-    fun cancelQueuedChatMessage(messageId: String) {
-        persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                p2pServiceManager.cancelQueuedChatMessage(messageId)
-            }
-        }
-    }
-
     fun updatePeerDeliveryPolicy(
         peerId: String,
         requireVpnOverride: Boolean?,
@@ -917,7 +398,7 @@ class MainViewModel @Inject constructor(
     ) {
         persistentMutationScope.launch {
             withContext(NonCancellable) {
-                p2pServiceManager.updatePeerDeliveryPolicy(
+                chatTransportBridge.updatePeerDeliveryPolicy(
                     peerId = peerId,
                     requireVpnOverride = requireVpnOverride,
                     requireHealthCheckOverride = requireHealthCheckOverride,
@@ -1090,6 +571,7 @@ class MainViewModel @Inject constructor(
                 dismissedBiometricBanner = s.dismissedBiometricBanner,
                 themeMode = AppThemeMode.fromId(s.themeMode).id,
                 themePalette = AppThemePalette.fromId(s.themePalette).id,
+                timeFormat = AppTimeFormat.fromId(s.timeFormat).id,
                 p2pServerEnabled = s.p2pServerEnabled,
                 p2pListenPort = s.p2pListenPort,
                 p2pNetworkMode = s.p2pNetworkMode,
@@ -1381,6 +863,12 @@ class MainViewModel @Inject constructor(
     fun updateThemePalette(palette: String) {
         val normalized = AppThemePalette.fromId(palette).id
         _uiState.value = _uiState.value.copy(themePalette = normalized)
+        saveCurrentSettings()
+    }
+
+    fun updateTimeFormat(format: String) {
+        val normalized = AppTimeFormat.fromId(format).id
+        _uiState.value = _uiState.value.copy(timeFormat = normalized)
         saveCurrentSettings()
     }
 
@@ -2456,6 +1944,7 @@ class MainViewModel @Inject constructor(
                 dismissedBiometricBanner = current.dismissedBiometricBanner,
                 themeMode = current.themeMode,
                 themePalette = current.themePalette,
+                timeFormat = current.timeFormat,
                 p2pServerEnabled = current.p2pServerEnabled,
                 p2pListenPort = current.p2pListenPort,
                 p2pNetworkMode = current.p2pNetworkMode,
@@ -2475,6 +1964,25 @@ class MainViewModel @Inject constructor(
         viewModelScope.coroutineContext.cancelChildren()
     }
 
+    private data class StandaloneDependencies(
+        val settingsRepo: SettingsRepository,
+        val db: AppDatabase,
+        val forwardingManager: ForwardingManager,
+        val workflowRepository: WorkflowRepository,
+        val credentialRepository: CredentialRepository,
+        val preconditionRepository: PreconditionRepository,
+        val chatRepository: ChatRepository,
+        val workflowInitializer: DefaultWorkflowInitializer,
+        val externalPluginRegistry: ExternalPluginRegistry,
+        val preconditionEvaluator: PreconditionEvaluator,
+        val workflowEngine: WorkflowEngine,
+        val workflowQueueManager: WorkflowQueueManager,
+        val backupBridge: dev.zophop.feature.backup.BackupBridge,
+        val backupService: dev.zophop.feature.backup.BackupService,
+        val p2pServiceManager: P2pServiceManager,
+        val chatTransportBridge: ChatTransportBridge,
+    )
+
     companion object {
         private const val TAG = "MainViewModel"
         private val backgroundExceptionHandler =
@@ -2486,10 +1994,70 @@ class MainViewModel @Inject constructor(
         private val persistentMutationScope =
             CoroutineScope(SupervisorJob() + Dispatchers.IO + backgroundExceptionHandler)
 
+        private fun createStandaloneDependencies(application: Application): StandaloneDependencies {
+            val settingsRepo = EncryptedSettingsRepository(application)
+            val db = AppDatabase.getInstance(application)
+            val workflowRepository = RoomWorkflowRepository(db.workflowDao(), db.preconditionDao())
+            val credentialRepository = RoomCredentialRepository(db.credentialDao())
+            val preconditionRepository = RoomPreconditionRepository(db.preconditionDao())
+            val chatRepository = RoomChatRepository(db.chatDao())
+            val externalPluginRegistry = ExternalPluginRegistry(application)
+            val preconditionEvaluator = PreconditionEvaluator(application, credentialRepository = credentialRepository)
+            val workflowEngine = WorkflowEngine(preconditionEvaluator, credentialRepository)
+            val backupBridge =
+                dev.zophop.bridge.AppBackupBridge(
+                    workflowRepository = workflowRepository,
+                    credentialRepository = credentialRepository,
+                    preconditionRepository = preconditionRepository,
+                    currentWorkflows = { emptyList() },
+                    currentCredentials = { emptyList() },
+                    currentPreconditions = { emptyList() },
+                    isBiometricEnabled = { settingsRepo.getSettings().lockCredentialsWithBiometric },
+                    externalPluginRegistry = externalPluginRegistry,
+                )
+            val p2pServiceManager =
+                P2pServiceManager(
+                    context = application,
+                    settingsRepository = settingsRepo,
+                    credentialRepository = credentialRepository,
+                    workflowRepository = workflowRepository,
+                    workflowEngine = workflowEngine,
+                    chatRepository = chatRepository,
+                    preconditionRepository = preconditionRepository,
+                    preconditionEvaluator = preconditionEvaluator,
+                )
+            return StandaloneDependencies(
+                settingsRepo = settingsRepo,
+                db = db,
+                forwardingManager = ForwardingManager.getInstance(application),
+                workflowRepository = workflowRepository,
+                credentialRepository = credentialRepository,
+                preconditionRepository = preconditionRepository,
+                chatRepository = chatRepository,
+                workflowInitializer = DefaultWorkflowInitializer(workflowRepository, application),
+                externalPluginRegistry = externalPluginRegistry,
+                preconditionEvaluator = preconditionEvaluator,
+                workflowEngine = workflowEngine,
+                workflowQueueManager =
+                    WorkflowQueueManager(
+                        db = db,
+                        workflowRepository = workflowRepository,
+                        settingsRepository = settingsRepo,
+                        workflowEngine = workflowEngine,
+                        appContext = application,
+                    ),
+                backupBridge = backupBridge,
+                backupService = dev.zophop.feature.backup.DefaultBackupService(backupBridge),
+                p2pServiceManager = p2pServiceManager,
+                chatTransportBridge = AppChatTransportBridge(application, credentialRepository, p2pServiceManager),
+            )
+        }
+
         @androidx.annotation.VisibleForTesting
         internal suspend fun awaitPendingMutationsForTest() {
             val children = persistentMutationScope.coroutineContext[Job]?.children?.toList().orEmpty()
             children.joinAll()
+            ChatsViewModel.awaitPendingMutationsForTest()
         }
 
         @androidx.annotation.VisibleForTesting
@@ -2497,6 +2065,7 @@ class MainViewModel @Inject constructor(
             val children = persistentMutationScope.coroutineContext[Job]?.children?.toList().orEmpty()
             children.forEach { it.cancel() }
             children.joinAll()
+            ChatsViewModel.cancelPendingMutationsForTest()
         }
     }
 }

@@ -29,6 +29,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.zophop.core.ui.AppThemeMode
 import dev.zophop.core.ui.AppThemePalette
+import dev.zophop.core.ui.AppTimeFormat
+import dev.zophop.core.ui.LocalAppTimeFormat
 import dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo
 import dev.zophop.plugin.api.NodeCategory
 import dev.zophop.plugin.api.NodePluginManifest
@@ -350,5 +352,38 @@ class SettingsScreenOverlapTest {
                 .toLong(),
             observedPrimary.value.toLong(),
         )
+    }
+
+    @Test
+    fun settingsScreen_selectingTimeFormat_updatesViewModelAndCompositionLocal() {
+        val viewModel = MainViewModel(application)
+        var observedTimeFormat = AppTimeFormat.SYSTEM
+
+        composeTestRule.setContent {
+            val uiState by viewModel.uiState.collectAsState()
+            val mode = AppThemeMode.fromId(uiState.themeMode)
+            val palette = AppThemePalette.fromId(uiState.themePalette)
+            val timeFormat = AppTimeFormat.fromId(uiState.timeFormat)
+            ZopHopTheme(themeMode = mode, themePalette = palette, timeFormat = timeFormat) {
+                observedTimeFormat = LocalAppTimeFormat.current
+                SettingsScreen(
+                    viewModel = viewModel,
+                    hasSmsPermission = true,
+                    onRequestSmsPermission = {},
+                    hasNotificationPermission = true,
+                    onRequestNotificationPermission = {},
+                )
+            }
+        }
+
+        assertEquals("12H", viewModel.uiState.value.timeFormat)
+        assertEquals(AppTimeFormat.HOUR_12, observedTimeFormat)
+
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("time_format_24H"))
+        composeTestRule.onNodeWithTag("time_format_24H").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("24H", viewModel.uiState.value.timeFormat)
+        assertEquals(AppTimeFormat.HOUR_24, observedTimeFormat)
     }
 }

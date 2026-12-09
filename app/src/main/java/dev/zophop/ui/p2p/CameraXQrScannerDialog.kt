@@ -53,8 +53,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.zophop.core.ui.components.UI_PREFS_NAME
 import dev.zophop.plugin.p2p.P2pPairingPayload
-import dev.zophop.ui.UI_PREFS_NAME
 import dev.zophop.ui.chats.ChatPermissionKind
 import dev.zophop.ui.chats.ChatPermissionRationaleDialog
 import dev.zophop.ui.chats.ChatPermissionRationaleState

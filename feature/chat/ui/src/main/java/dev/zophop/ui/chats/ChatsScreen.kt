@@ -94,17 +94,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.edit
 import dev.zophop.core.ui.LocalAppIsDark
+import dev.zophop.core.ui.components.KEY_NOTIF_PERMISSION_REQUESTED
+import dev.zophop.core.ui.components.NotificationPermissionRationaleDialog
+import dev.zophop.core.ui.components.UI_PREFS_NAME
+import dev.zophop.core.ui.components.openAppNotificationSettings
+import dev.zophop.core.ui.components.shouldShowNotificationPermissionRationale
+import dev.zophop.core.ui.formatClockTime
+import dev.zophop.core.ui.rememberUse24HourTime
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatThreadSummary
-import dev.zophop.ui.KEY_NOTIF_PERMISSION_REQUESTED
-import dev.zophop.ui.NotificationPermissionRationaleDialog
-import dev.zophop.ui.UI_PREFS_NAME
-import dev.zophop.ui.openAppNotificationSettings
-import dev.zophop.ui.shouldShowNotificationPermissionRationale
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -664,8 +666,9 @@ private fun WorkflowThreadCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val use24Hour = rememberUse24HourTime()
     val sourceVisual = remember(thread.lastSourceType) { resolveWorkflowSourceVisual(thread.lastSourceType) }
-    val timeLabel = remember(thread.lastTimestamp) { formatChatThreadTime(thread.lastTimestamp) }
+    val timeLabel = remember(thread.lastTimestamp, use24Hour) { formatChatThreadTime(thread.lastTimestamp, use24Hour) }
     val isOutgoing = thread.lastDirection == ChatDirection.OUTGOING
     val previewPrefix =
         if (!isOutgoing &&
@@ -959,8 +962,9 @@ private fun WhatsAppSearchedMessageRow(
     searchQuery: String,
     onClick: () -> Unit,
 ) {
+    val use24Hour = rememberUse24HourTime()
     val displayTitle = linkedDevice?.displayName?.ifBlank { message.chatTitle } ?: message.chatTitle
-    val timeLabel = remember(message.timestamp) { formatChatThreadTime(message.timestamp) }
+    val timeLabel = remember(message.timestamp, use24Hour) { formatChatThreadTime(message.timestamp, use24Hour) }
     val isOutgoing = message.direction == ChatDirection.OUTGOING
     val displayBody =
         remember(message.messageType, message.body, message.payloadJson) {
@@ -1093,9 +1097,10 @@ private fun WhatsAppThreadRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val use24Hour = rememberUse24HourTime()
     val displayTitle = linkedDevice?.displayName?.ifBlank { thread.chatTitle } ?: thread.chatTitle
     val initials = remember(displayTitle) { computeChatInitials(displayTitle) }
-    val timeLabel = remember(thread.lastTimestamp) { formatChatThreadTime(thread.lastTimestamp) }
+    val timeLabel = remember(thread.lastTimestamp, use24Hour) { formatChatThreadTime(thread.lastTimestamp, use24Hour) }
     val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val isOutgoing = thread.lastDirection == ChatDirection.OUTGOING
     val highlightAccent = MaterialTheme.colorScheme.primary
@@ -1528,13 +1533,19 @@ internal fun computeChatInitials(title: String): String {
     }
 }
 
-private fun formatChatThreadTime(epochMillis: Long): String {
+private fun formatChatThreadTime(
+    epochMillis: Long,
+    use24Hour: Boolean = false,
+): String {
     if (epochMillis <= 0L) return ""
     val nowCal = Calendar.getInstance()
     val msgCal = Calendar.getInstance().apply { timeInMillis = epochMillis }
     val sameDay =
         nowCal.get(Calendar.YEAR) == msgCal.get(Calendar.YEAR) &&
             nowCal.get(Calendar.DAY_OF_YEAR) == msgCal.get(Calendar.DAY_OF_YEAR)
-    val pattern = if (sameDay) "HH:mm" else "MMM d"
-    return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(epochMillis))
+    return if (sameDay) {
+        formatClockTime(epochMillis, use24Hour = use24Hour)
+    } else {
+        SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(epochMillis))
+    }
 }

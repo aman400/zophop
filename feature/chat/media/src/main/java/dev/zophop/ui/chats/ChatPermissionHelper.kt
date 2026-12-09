@@ -50,9 +50,9 @@ import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import dev.zophop.ui.UI_PREFS_NAME
+import dev.zophop.core.ui.components.UI_PREFS_NAME
 
-internal enum class ChatPermissionKind {
+enum class ChatPermissionKind {
     CAMERA,
     FILES_AND_MEDIA,
     PHOTOS,
@@ -60,13 +60,13 @@ internal enum class ChatPermissionKind {
     CONTACTS,
 }
 
-internal data class ChatPermissionRationaleState(
+data class ChatPermissionRationaleState(
     val kind: ChatPermissionKind,
     val isPermanentlyDenied: Boolean,
     val customReason: String? = null,
 )
 
-internal class ChatAttachmentPermissionController(
+class ChatAttachmentPermissionController(
     val requestCamera: () -> Unit,
     val requestLocation: () -> Unit,
     val requestContacts: () -> Unit,
@@ -78,7 +78,7 @@ internal class ChatAttachmentPermissionController(
 )
 
 @Composable
-internal fun rememberChatAttachmentPermissionController(
+fun rememberChatAttachmentPermissionController(
     onLaunchCamera: () -> Unit,
     onFetchCurrentLocation: () -> Unit,
     onLaunchContactPicker: () -> Unit,
@@ -437,25 +437,25 @@ private fun needsLegacyReadStoragePermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) !=
         PackageManager.PERMISSION_GRANTED
 
-internal fun hasCameraPermission(context: Context): Boolean =
+fun hasCameraPermission(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
         PackageManager.PERMISSION_GRANTED
 
-internal fun hasContactsPermission(context: Context): Boolean =
+fun hasContactsPermission(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
         PackageManager.PERMISSION_GRANTED
 
-internal fun chatPermissionRequestedPrefKey(kind: ChatPermissionKind): String =
+fun chatPermissionRequestedPrefKey(kind: ChatPermissionKind): String =
     "chat_perm_requested_${kind.name}"
 
-internal fun markChatPermissionRequested(
+fun markChatPermissionRequested(
     uiPrefs: SharedPreferences,
     kind: ChatPermissionKind,
 ) {
     uiPrefs.edit { putBoolean(chatPermissionRequestedPrefKey(kind), true) }
 }
 
-internal fun clearChatPermissionRequested(
+fun clearChatPermissionRequested(
     uiPrefs: SharedPreferences,
     kind: ChatPermissionKind,
 ) {
@@ -464,14 +464,14 @@ internal fun clearChatPermissionRequested(
     }
 }
 
-internal fun hasAnySystemRationale(
+fun hasAnySystemRationale(
     activity: Activity?,
     permissions: List<String>,
 ): Boolean =
     activity != null &&
         permissions.any { ActivityCompat.shouldShowRequestPermissionRationale(activity, it) }
 
-internal fun shouldShowChatPermissionRationaleBeforeRequest(
+fun shouldShowChatPermissionRationaleBeforeRequest(
     activity: Activity?,
     uiPrefs: SharedPreferences,
     kind: ChatPermissionKind,
@@ -482,7 +482,7 @@ internal fun shouldShowChatPermissionRationaleBeforeRequest(
     return systemRationale || hasRequestedBefore
 }
 
-internal fun resolveChatPermissionRejectionState(
+fun resolveChatPermissionRejectionState(
     activity: Activity?,
     uiPrefs: SharedPreferences,
     kind: ChatPermissionKind,
@@ -499,7 +499,7 @@ internal fun resolveChatPermissionRejectionState(
     )
 }
 
-internal fun openChatAppSettings(context: Context) {
+fun openChatAppSettings(context: Context) {
     val detailsIntent =
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.fromParts("package", context.packageName, null)
@@ -517,7 +517,7 @@ internal fun openChatAppSettings(context: Context) {
 }
 
 @Composable
-internal fun ChatPermissionRationaleDialog(
+fun ChatPermissionRationaleDialog(
     state: ChatPermissionRationaleState,
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit,

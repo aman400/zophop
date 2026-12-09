@@ -6,6 +6,9 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.icu.lang.UCharacter
+import android.icu.lang.UProperty
+import android.icu.text.BreakIterator
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
@@ -20,8 +23,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.core.net.toUri
 import dev.zophop.domain.engine.executors.ChatContextualAction
@@ -51,7 +56,7 @@ data class ChatDetectedEntity(
     val end: Int,
 )
 
-internal fun detectChatEntities(text: String): List<ChatDetectedEntity> {
+fun detectChatEntities(text: String): List<ChatDetectedEntity> {
     if (text.isBlank()) return emptyList()
     val detected = mutableListOf<ChatDetectedEntity>()
 
@@ -485,3 +490,155 @@ private fun launchIntentSafely(
         copyTextToClipboard(context, fallbackCopyText, failureLabel)
         false
     }
+
+private const val CODEPOINT_VARIATION_SELECTOR_16 = 0xFE0F
+private const val CODEPOINT_COMBINING_KEYCAP = 0x20E3
+private const val CODEPOINT_ZWJ = 0x200D
+private const val CODEPOINT_SMP_EMOJI_MIN = 0x1F004
+private const val CODEPOINT_SMP_EMOJI_MAX = 0x1FAFF
+private const val CODEPOINT_BMP_MISC_MIN = 0x2600
+private const val CODEPOINT_BMP_DINGBAT_MAX = 0x27BF
+private const val CODEPOINT_BMP_ARROW_STARS_MIN = 0x2B05
+private const val CODEPOINT_BMP_ARROW_STARS_MAX = 0x2B55
+private const val CODEPOINT_WATCH_MIN = 0x231A
+private const val CODEPOINT_WATCH_MAX = 0x231B
+private const val CODEPOINT_MEDIA_MIN = 0x23E9
+private const val CODEPOINT_MEDIA_MAX = 0x23FA
+private const val CODEPOINT_ASCII_NON_EMOJI_LIMIT = 0x2000
+private const val MAX_LARGE_EMOJI_COUNT = 6
+private const val EMOJI_ONE_SIZE_SP = 42f
+private const val EMOJI_ONE_LINE_SP = 48f
+private const val EMOJI_TWO_SIZE_SP = 34f
+private const val EMOJI_TWO_LINE_SP = 40f
+private const val EMOJI_THREE_SIZE_SP = 28f
+private const val EMOJI_THREE_LINE_SP = 34f
+private const val EMOJI_FEW_SIZE_SP = 22f
+private const val EMOJI_FEW_LINE_SP = 28f
+
+data class EmojiOnlyStyle(
+    val count: Int,
+    val fontSizeSp: Float,
+    val lineHeightSp: Float,
+)
+
+fun analyzeEmojiOnlyMessage(body: String): EmojiOnlyStyle? {
+    val trimmed = body.trim()
+    val emojiCount = if (trimmed.isEmpty()) 0 else countEmojiOnlyGraphemes(trimmed)
+    return when (emojiCount) {
+        1 -> EmojiOnlyStyle(emojiCount, EMOJI_ONE_SIZE_SP, EMOJI_ONE_LINE_SP)
+        2 -> EmojiOnlyStyle(emojiCount, EMOJI_TWO_SIZE_SP, EMOJI_TWO_LINE_SP)
+        3 -> EmojiOnlyStyle(emojiCount, EMOJI_THREE_SIZE_SP, EMOJI_THREE_LINE_SP)
+        in 4..MAX_LARGE_EMOJI_COUNT -> EmojiOnlyStyle(emojiCount, EMOJI_FEW_SIZE_SP, EMOJI_FEW_LINE_SP)
+        else -> null
+    }
+}
+
+private fun countEmojiOnlyGraphemes(trimmed: String): Int {
+    val iterator = BreakIterator.getCharacterInstance().apply { setText(trimmed) }
+    var start = iterator.first()
+    var end = iterator.next()
+    var emojiCount = 0
+    while (end != BreakIterator.DONE) {
+        val grapheme = trimmed.substring(start, end)
+        if (!isWhitespaceOnly(grapheme)) {
+            if (!isEmojiGrapheme(grapheme) || emojiCount >= MAX_LARGE_EMOJI_COUNT) {
+                return 0
+            }
+            emojiCount++
+        }
+        start = end
+        end = iterator.next()
+    }
+    return emojiCount
+}
+
+private fun isWhitespaceOnly(text: String): Boolean {
+    var index = 0
+    while (index < text.length) {
+        val cp = text.codePointAt(index)
+        if (!Character.isWhitespace(cp)) return false
+        index += Character.charCount(cp)
+    }
+    return true
+}
+
+private fun isEmojiGrapheme(grapheme: String): Boolean {
+    val codePoints = buildList {
+        var index = 0
+        while (index < grapheme.length) {
+            val cp = grapheme.codePointAt(index)
+            add(cp)
+            index += Character.charCount(cp)
+        }
+    }
+    if (codePoints.isEmpty()) return false
+    val hasKeycap = CODEPOINT_COMBINING_KEYCAP in codePoints
+    val hasVs16 = CODEPOINT_VARIATION_SELECTOR_16 in codePoints
+    val hasZwj = CODEPOINT_ZWJ in codePoints
+    val first = codePoints.first()
+    val isAsciiKeycapBase = first in '0'.code..'9'.code || first == '#'.code || first == '*'.code
+    return when {
+        hasKeycap -> isAsciiKeycapBase
+        isAsciiKeycapBase || first < CODEPOINT_ASCII_NON_EMOJI_LIMIT -> false
+        hasZwj -> codePoints.any(::isStandaloneEmojiCodePoint)
+        else -> isStandaloneEmojiCodePoint(first) || (hasVs16 && isEmojiWithVariationSelector(first))
+    }
+}
+
+private fun isStandaloneEmojiCodePoint(cp: Int): Boolean {
+    val inKnownRanges =
+        cp in CODEPOINT_SMP_EMOJI_MIN..CODEPOINT_SMP_EMOJI_MAX ||
+            cp in CODEPOINT_BMP_MISC_MIN..CODEPOINT_BMP_DINGBAT_MAX ||
+            cp in CODEPOINT_BMP_ARROW_STARS_MIN..CODEPOINT_BMP_ARROW_STARS_MAX ||
+            cp in CODEPOINT_WATCH_MIN..CODEPOINT_WATCH_MAX ||
+            cp in CODEPOINT_MEDIA_MIN..CODEPOINT_MEDIA_MAX
+    val icuPresentation =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            UCharacter.hasBinaryProperty(cp, UProperty.EMOJI_PRESENTATION)
+    return inKnownRanges || icuPresentation
+}
+
+private fun isEmojiWithVariationSelector(cp: Int): Boolean {
+    val icuEmoji =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            UCharacter.hasBinaryProperty(cp, UProperty.EMOJI)
+    return icuEmoji || isStandaloneEmojiCodePoint(cp)
+}
+
+fun insertTextAtSelection(
+    value: TextFieldValue,
+    insertion: String,
+): TextFieldValue {
+    val text = value.text
+    val start = value.selection.min.coerceIn(0, text.length)
+    val end = value.selection.max.coerceIn(0, text.length)
+    val updatedText = text.replaceRange(start, end, insertion)
+    val cursor = start + insertion.length
+    return TextFieldValue(
+        text = updatedText,
+        selection = TextRange(cursor),
+    )
+}
+
+fun deleteGraphemeBeforeSelection(value: TextFieldValue): TextFieldValue {
+    val text = value.text
+    val start = value.selection.min.coerceIn(0, text.length)
+    val end = value.selection.max.coerceIn(0, text.length)
+    return when {
+        text.isEmpty() -> value
+        start != end ->
+            TextFieldValue(
+                text = text.removeRange(start, end),
+                selection = TextRange(start),
+            )
+        start == 0 -> value
+        else -> {
+            val iterator = BreakIterator.getCharacterInstance().apply { setText(text) }
+            val deleteFrom = iterator.preceding(start).takeIf { it != BreakIterator.DONE } ?: (start - 1)
+            TextFieldValue(
+                text = text.removeRange(deleteFrom, start),
+                selection = TextRange(deleteFrom),
+            )
+        }
+    }
+}

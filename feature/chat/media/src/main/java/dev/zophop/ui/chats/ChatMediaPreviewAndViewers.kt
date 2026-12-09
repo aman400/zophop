@@ -105,17 +105,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import dev.zophop.core.ui.components.UI_PREFS_NAME
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
-import dev.zophop.ui.UI_PREFS_NAME
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Base64
 
 @Composable
-internal fun ChatPhotoAlbumBubbleContent(
+fun ChatPhotoAlbumBubbleContent(
     items: List<Pair<ChatMessageEntity, ChatRichPayload>>,
     textColor: Color,
     metaColor: Color,
@@ -343,7 +343,7 @@ private fun AlbumPhotoTile(
 }
 
 @Composable
-internal fun ChatPhotoViewerDialog(
+fun ChatPhotoViewerDialog(
     photos: List<Pair<ChatRichPayload, String>>,
     initialIndex: Int = 0,
     onDismiss: () -> Unit,
@@ -651,7 +651,7 @@ private fun ZoomablePhotoPage(
 }
 
 @Composable
-internal fun ChatPdfViewerDialog(
+fun ChatPdfViewerDialog(
     payload: ChatRichPayload,
     caption: String,
     onDismiss: () -> Unit,
@@ -1005,7 +1005,7 @@ private fun PdfViewerFallbackCard(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ChatMultiPhotoSendSheet(
+fun ChatMultiPhotoSendSheet(
     attachments: List<PreparedMediaAttachment>,
     onAddMore: () -> Unit,
     onRemoveAt: (Int) -> Unit,

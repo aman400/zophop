@@ -1,0 +1,228 @@
+package dev.zophop.feature.chat.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatThreadSummary
+import dev.zophop.feature.chat.domain.ChatsViewModel
+import dev.zophop.ui.chats.ChatDetailScreen
+import dev.zophop.ui.chats.ChatSortOption
+import dev.zophop.ui.chats.ChatThreadFilter
+import dev.zophop.ui.chats.ChatsScreen
+import dev.zophop.ui.chats.ConnectedChatDevice
+import dev.zophop.ui.chats.NewChatDevicesScreen
+import dev.zophop.ui.chats.findConnectedDeviceForChat
+import kotlinx.coroutines.flow.flowOf
+
+@Suppress("LongParameterList")
+@Composable
+fun ChatsRoute(
+    chatsViewModel: ChatsViewModel,
+    searchQuery: String,
+    threadFilter: ChatThreadFilter,
+    onThreadFilterChange: (ChatThreadFilter) -> Unit,
+    sortOption: ChatSortOption,
+    onSortOptionChange: (ChatSortOption) -> Unit,
+    onResetFilters: () -> Unit,
+    hasNotificationPermission: Boolean,
+    onRequestNotificationPermission: () -> Unit,
+    onOpenChat: (ChatThreadSummary) -> Unit,
+    onOpenSearchedMessage: (ChatMessageEntity) -> Unit,
+) {
+    val threads by chatsViewModel.chatThreads.collectAsState()
+    val connectedDevices by chatsViewModel.connectedChatDevices.collectAsState()
+    val matchingMessages by
+        remember(searchQuery) {
+            if (searchQuery.isNotBlank()) {
+                chatsViewModel.searchChatMessages(searchQuery)
+            } else {
+                flowOf(emptyList())
+            }
+        }.collectAsState(initial = emptyList())
+
+    ChatsScreen(
+        threads = threads,
+        connectedDevices = connectedDevices,
+        searchQuery = searchQuery,
+        matchingMessages = matchingMessages,
+        threadFilter = threadFilter,
+        onThreadFilterChange = onThreadFilterChange,
+        sortOption = sortOption,
+        onSortOptionChange = onSortOptionChange,
+        onResetFilters = onResetFilters,
+        hasNotificationPermission = hasNotificationPermission,
+        onRequestNotificationPermission = onRequestNotificationPermission,
+        onOpenChat = onOpenChat,
+        onOpenSearchedMessage = onOpenSearchedMessage,
+        onDeleteChat = { chatId -> chatsViewModel.deleteChatThread(chatId) },
+    )
+}
+
+@Composable
+fun NewChatDevicesRoute(
+    chatsViewModel: ChatsViewModel,
+    onSelectDevice: (ConnectedChatDevice) -> Unit,
+    onBack: () -> Unit,
+) {
+    val connectedDevices by chatsViewModel.connectedChatDevices.collectAsState()
+    val isRefreshing by chatsViewModel.isRefreshingConnectedDevices.collectAsState()
+
+    NewChatDevicesScreen(
+        devices = connectedDevices,
+        isRefreshing = isRefreshing,
+        onRefresh = { chatsViewModel.refreshConnectedDevicesStatus() },
+        onSelectDevice = { device ->
+            chatsViewModel.markChatAsRead(device.chatId)
+            onSelectDevice(device)
+        },
+        onBack = onBack,
+    )
+}
+
+@Suppress("LongParameterList")
+@Composable
+fun ChatDetailRoute(
+    chatsViewModel: ChatsViewModel,
+    chatId: String,
+    chatTitle: String,
+    targetMessageId: String? = null,
+    searchHighlightQuery: String = "",
+    enableContextualActions: Boolean = true,
+    onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
+    onBack: () -> Unit,
+) {
+    val connectedChatDevices by chatsViewModel.connectedChatDevices.collectAsState()
+    val isRefreshingConnectedDevices by chatsViewModel.isRefreshingConnectedDevices.collectAsState()
+    val externalReplyVersion by chatsViewModel.externalReplyTargetsVersion.collectAsState()
+
+    val connectedDevice =
+        remember(chatId, chatTitle, connectedChatDevices) {
+            findConnectedDeviceForChat(chatId, chatTitle, connectedChatDevices)
+        }
+    val effectiveChatId = connectedDevice?.chatId ?: chatId
+    val effectiveChatTitle = connectedDevice?.displayName?.ifBlank { chatTitle } ?: chatTitle
+    val chatMessages by
+        remember(effectiveChatId) {
+            chatsViewModel.getChatMessages(effectiveChatId)
+        }.collectAsState(initial = emptyList())
+    val chatReactions by
+        remember(effectiveChatId) {
+            chatsViewModel.getChatReactions(effectiveChatId)
+        }.collectAsState(initial = emptyList())
+    val canReplyExternal =
+        remember(effectiveChatId, effectiveChatTitle, chatMessages, externalReplyVersion, connectedDevice) {
+            connectedDevice == null &&
+                chatsViewModel.hasExternalReplyTarget(
+                    chatId = effectiveChatId,
+                    chatTitle = effectiveChatTitle,
+                    messages = chatMessages,
+                )
+        }
+    val rawAliases =
+        remember(chatId, chatTitle) {
+            setOf(chatId, chatTitle)
+                .filter { it.isNotBlank() }
+                .toSet()
+        }
+
+    ChatDetailScreen(
+        chatId = effectiveChatId,
+        chatTitle = effectiveChatTitle,
+        messages = chatMessages,
+        connectedDevice = connectedDevice,
+        extraAliases = rawAliases,
+        targetMessageId = targetMessageId,
+        searchHighlightQuery = searchHighlightQuery,
+        isRefreshingDevice = isRefreshingConnectedDevices,
+        enableContextualActions = enableContextualActions,
+        reactions = chatReactions,
+        onRefreshDeviceStatus = { chatsViewModel.refreshConnectedDevicesStatus() },
+        onSendMessage =
+            if (canReplyExternal) {
+                { text ->
+                    chatsViewModel.sendExternalNotificationReply(
+                        chatId = effectiveChatId,
+                        chatTitle = effectiveChatTitle,
+                        messages = chatMessages,
+                        body = text,
+                    )
+                }
+            } else {
+                null
+            },
+        onSendMessageWithReply =
+            if (connectedDevice != null) {
+                { text, replyTo ->
+                    chatsViewModel.sendDirectChatMessageToPeer(
+                        peer = connectedDevice.peer,
+                        chatId = effectiveChatId,
+                        chatTitle = effectiveChatTitle,
+                        body = text,
+                        replyTo = replyTo,
+                    )
+                }
+            } else {
+                null
+            },
+        onSendRichMessage =
+            if (connectedDevice != null) {
+                { messageType, body, payload, mediaBytes, replyTo ->
+                    chatsViewModel.sendRichChatMessageToPeer(
+                        peer = connectedDevice.peer,
+                        chatId = effectiveChatId,
+                        chatTitle = effectiveChatTitle,
+                        messageType = messageType,
+                        body = body,
+                        payload = payload,
+                        mediaBytes = mediaBytes,
+                        replyTo = replyTo,
+                    )
+                }
+            } else {
+                null
+            },
+        onSendMultiPhotos =
+            if (connectedDevice != null) {
+                { attachments, caption, replyTo ->
+                    chatsViewModel.sendPhotoAlbumToPeer(
+                        peer = connectedDevice.peer,
+                        chatId = effectiveChatId,
+                        chatTitle = effectiveChatTitle,
+                        attachments = attachments,
+                        caption = caption,
+                        replyTo = replyTo,
+                    )
+                }
+            } else {
+                null
+            },
+        onToggleReaction =
+            if (connectedDevice != null) {
+                { message, emoji ->
+                    chatsViewModel.toggleChatMessageReaction(
+                        message = message,
+                        emoji = emoji,
+                        targetPeerId = connectedDevice.peer.peerId,
+                    )
+                }
+            } else {
+                null
+            },
+        onRetryMessage = { msgId -> chatsViewModel.retryChatMessage(msgId) },
+        onRetryAllQueued = { chatsViewModel.retryQueuedChatMessages(effectiveChatId) },
+        onCancelQueuedMessage = { msgId -> chatsViewModel.cancelQueuedChatMessage(msgId) },
+        onOpenDeliveryPolicy =
+            if (connectedDevice != null && onOpenDeliveryPolicy != null) {
+                { onOpenDeliveryPolicy(connectedDevice) }
+            } else {
+                null
+            },
+        onBack = onBack,
+        onMarkAsRead = { chatsViewModel.markChatAsRead(effectiveChatId) },
+        onDeleteMessage = { msgId -> chatsViewModel.deleteChatMessage(msgId) },
+        onDeleteMessageForEveryone = { msgId -> chatsViewModel.deleteChatMessageForEveryone(msgId) },
+        onDeleteChat = { chatsViewModel.deleteChatThread(effectiveChatId) },
+    )
+}

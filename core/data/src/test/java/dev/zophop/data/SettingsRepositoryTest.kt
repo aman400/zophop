@@ -120,14 +120,17 @@ class SettingsRepositoryTest {
         val defaultSettings = AppSettings()
         assertEquals("SYSTEM", defaultSettings.themeMode)
         assertEquals("EMERALD_AMBER", defaultSettings.themePalette)
+        assertEquals("12H", defaultSettings.timeFormat)
 
         val customSettings =
             AppSettings(
                 themeMode = "DARK",
                 themePalette = "OCEAN_CYAN",
+                timeFormat = "24H",
             )
         assertEquals("DARK", customSettings.themeMode)
         assertEquals("OCEAN_CYAN", customSettings.themePalette)
+        assertEquals("24H", customSettings.timeFormat)
     }
 
     @Test

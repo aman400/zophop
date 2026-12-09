@@ -22,19 +22,22 @@ import androidx.fragment.app.FragmentActivity
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.core.ui.AppThemeMode
 import dev.zophop.core.ui.AppThemePalette
+import dev.zophop.core.ui.AppTimeFormat
+import dev.zophop.core.ui.ZopHopTheme
 import dev.zophop.core.ui.resolveDarkTheme
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
+import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
+import dev.zophop.feature.chat.domain.ChatsViewModel
+import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
 import dev.zophop.plugin.p2p.P2pIdentityStore
-import dev.zophop.ui.MainViewModel
-import dev.zophop.ui.ZopHopTheme
 
 /**
  * Embedded, resizeable activity hosted inside Android Conversation Chat Bubbles.
  */
 @AndroidEntryPoint
 class ChatBubbleActivity : FragmentActivity() {
-    private val viewModel: MainViewModel by viewModels()
+    private val viewModel: ChatsViewModel by viewModels()
 
     private var requestedChatId by mutableStateOf("")
     private var requestedChatTitle by mutableStateOf("")
@@ -58,16 +61,17 @@ class ChatBubbleActivity : FragmentActivity() {
         applyBubbleIntent(intent)
 
         setContent {
-            val uiState by viewModel.uiState.collectAsState()
+            val settings by viewModel.settings.collectAsState()
             val credentials by viewModel.credentials.collectAsState()
-            val chatThreads by viewModel.chatThreads.collectAsState()
             val discoveredMdnsPeers by viewModel.discoveredMdnsPeers.collectAsState()
             val peerReachability by viewModel.peerReachability.collectAsState()
+            val connectedChatDevices by viewModel.connectedChatDevices.collectAsState()
             val isRefreshingConnectedDevices by viewModel.isRefreshingConnectedDevices.collectAsState()
             val externalReplyVersion by viewModel.externalReplyTargetsVersion.collectAsState()
 
-            val themeMode = AppThemeMode.fromId(uiState.themeMode)
-            val themePalette = AppThemePalette.fromId(uiState.themePalette)
+            val themeMode = AppThemeMode.fromId(settings.themeMode)
+            val themePalette = AppThemePalette.fromId(settings.themePalette)
+            val timeFormat = AppTimeFormat.fromId(settings.timeFormat)
             val isDark = resolveDarkTheme(themeMode)
             val view = LocalView.current
             if (!view.isInEditMode) {
@@ -79,15 +83,6 @@ class ChatBubbleActivity : FragmentActivity() {
                 }
             }
 
-            val connectedChatDevices =
-                remember(credentials, discoveredMdnsPeers, peerReachability, chatThreads) {
-                    buildConnectedChatDevices(
-                        credentials = credentials,
-                        discoveredMdnsPeers = discoveredMdnsPeers,
-                        peerReachability = peerReachability,
-                        chatThreads = chatThreads,
-                    )
-                }
             val connectedDevice =
                 remember(requestedChatId, requestedChatTitle, requestedPeerId, connectedChatDevices) {
                     val byPeerId =
@@ -160,6 +155,7 @@ class ChatBubbleActivity : FragmentActivity() {
             ZopHopTheme(
                 themeMode = themeMode,
                 themePalette = themePalette,
+                timeFormat = timeFormat,
             ) {
                 Surface {
                     ChatDetailScreen(
@@ -169,7 +165,7 @@ class ChatBubbleActivity : FragmentActivity() {
                         connectedDevice = connectedDevice,
                         extraAliases = rawAliases,
                         isRefreshingDevice = isRefreshingConnectedDevices,
-                        enableContextualActions = uiState.enableSmartChatActions,
+                        enableContextualActions = settings.enableSmartChatActions,
                         isBubbleMode = true,
                         reactions = chatReactions,
                         onRefreshDeviceStatus = { viewModel.refreshConnectedDevicesStatus() },
@@ -264,6 +260,7 @@ class ChatBubbleActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        viewModel.refreshSettings()
         viewModel.syncP2pListenerAndService()
     }
 
@@ -299,8 +296,8 @@ class ChatBubbleActivity : FragmentActivity() {
 
     private fun resolveFallbackConnectedDevice(
         peerId: String,
-        credentials: List<dev.zophop.domain.model.Credential>,
-        discoveredMdnsPeers: List<dev.zophop.plugin.p2p.DiscoveredMdnsPeer>,
+        credentials: List<Credential>,
+        discoveredMdnsPeers: List<DiscoveredMdnsPeer>,
         peerReachability: Map<String, Boolean>,
     ): ConnectedChatDevice? {
         if (peerId.isBlank()) return null
