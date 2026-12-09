@@ -1,0 +1,18 @@
+# Optional global email for Let's Encrypt expiry notices (uncomment or set in Caddyfile if desired):
+# {
+# 	email admin@yourdomain.com
+# }
+
+# Serves a minimal endpoint on 80/443 so Caddy can obtain and auto-renew
+# the Let's Encrypt TLS certificate for TURN_DOMAIN (set in .env, or replace {$TURN_DOMAIN} directly),
+# and reverse-proxies ZopHop's encrypted WSS signaling relay on /p2p/v1/relay.
+{$TURN_DOMAIN} {
+	@relay path /p2p/v1/relay /p2p/v1/relay/*
+	handle @relay {
+		reverse_proxy wss-relay:8080
+	}
+
+	handle {
+		respond "ZopHop TURN & WSS Relay active" 200
+	}
+}

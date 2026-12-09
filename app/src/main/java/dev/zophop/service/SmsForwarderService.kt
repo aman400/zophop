@@ -18,6 +18,7 @@ import dev.zophop.R
 import dev.zophop.network.ConnectivityMonitor
 import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.ui.MainActivity
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,7 +34,11 @@ class SmsForwarderService : Service() {
     @Inject
     lateinit var p2pServiceManager: P2pServiceManager
 
-    private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val scopeExceptionHandler =
+        CoroutineExceptionHandler { _, throwable ->
+            Log.w(TAG, "Unhandled error in SmsForwarderService: ${throwable.message}", throwable)
+        }
+    private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob() + scopeExceptionHandler)
 
     override fun onCreate() {
         super.onCreate()

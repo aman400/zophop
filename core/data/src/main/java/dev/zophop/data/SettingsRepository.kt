@@ -32,6 +32,7 @@ data class AppSettings(
     val dismissedBiometricBanner: Boolean = false,
     val themeMode: String = "SYSTEM",
     val themePalette: String = "EMERALD_AMBER",
+    val timeFormat: String = "12H",
     val p2pServerEnabled: Boolean = false,
     val p2pListenPort: Int = 8443,
     val p2pNetworkMode: String = "VPN_AND_LAN",
@@ -42,7 +43,22 @@ data class AppSettings(
     val p2pChatMaxAutoRetries: Int = 5,
     val p2pChatRetryIntervalSeconds: Int = 15,
     val p2pChatQueueTimeoutMinutes: Int = 60,
+    val p2pCallIceEnabled: Boolean = false,
+    val p2pCallStunUrls: String = DEFAULT_P2P_CALL_STUN_URLS,
+    val p2pCallTurnUrl: String = "",
+    val p2pCallTurnUsername: String = "",
+    val p2pCallTurnPassword: String = "",
+    val p2pCallForceRelay: Boolean = false,
+    val p2pCallWakeNodeId: String = "",
+    val p2pRelayEnabled: Boolean = false,
+    val p2pRelayUrl: String = "",
+    val p2pRelayToken: String = "",
 ) {
+    companion object {
+        const val DEFAULT_P2P_CALL_STUN_URLS =
+            "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302"
+    }
+
     val allowlistItems: List<String>
         get() = allowlist.split(",", "\n").map { it.trim() }.filter { it.isNotEmpty() }
 
@@ -91,6 +107,7 @@ class EncryptedSettingsRepository(
             dismissedBiometricBanner = prefs.getBoolean(KEY_DISMISSED_BIOMETRIC_BANNER, false),
             themeMode = getNonBlankString(KEY_THEME_MODE, "SYSTEM"),
             themePalette = getNonBlankString(KEY_THEME_PALETTE, "EMERALD_AMBER"),
+            timeFormat = getNonBlankString(KEY_TIME_FORMAT, "12H"),
             p2pServerEnabled = prefs.getBoolean(KEY_P2P_SERVER_ENABLED, false),
             p2pListenPort = prefs.getInt(KEY_P2P_LISTEN_PORT, 8443).coerceIn(1024, 65535),
             p2pNetworkMode = getNonBlankString(KEY_P2P_NETWORK_MODE, "VPN_AND_LAN"),
@@ -101,6 +118,16 @@ class EncryptedSettingsRepository(
             p2pChatMaxAutoRetries = prefs.getInt(KEY_P2P_CHAT_MAX_AUTO_RETRIES, 5).coerceIn(0, 25),
             p2pChatRetryIntervalSeconds = prefs.getInt(KEY_P2P_CHAT_RETRY_INTERVAL_SECONDS, 15).coerceIn(5, 3600),
             p2pChatQueueTimeoutMinutes = prefs.getInt(KEY_P2P_CHAT_QUEUE_TIMEOUT_MINUTES, 60).coerceIn(1, 10080),
+            p2pCallIceEnabled = prefs.getBoolean(KEY_P2P_CALL_ICE_ENABLED, false),
+            p2pCallStunUrls = decryptPreferenceString(KEY_P2P_CALL_STUN_URLS, AppSettings.DEFAULT_P2P_CALL_STUN_URLS),
+            p2pCallTurnUrl = decryptPreferenceString(KEY_P2P_CALL_TURN_URL, ""),
+            p2pCallTurnUsername = decryptPreferenceString(KEY_P2P_CALL_TURN_USERNAME, ""),
+            p2pCallTurnPassword = decryptPreferenceString(KEY_P2P_CALL_TURN_PASSWORD, ""),
+            p2pCallForceRelay = prefs.getBoolean(KEY_P2P_CALL_FORCE_RELAY, false),
+            p2pCallWakeNodeId = decryptPreferenceString(KEY_P2P_CALL_WAKE_NODE_ID, ""),
+            p2pRelayEnabled = prefs.getBoolean(KEY_P2P_RELAY_ENABLED, false),
+            p2pRelayUrl = decryptPreferenceString(KEY_P2P_RELAY_URL, ""),
+            p2pRelayToken = decryptPreferenceString(KEY_P2P_RELAY_TOKEN, ""),
         )
     }
 
@@ -185,6 +212,7 @@ class EncryptedSettingsRepository(
             putBoolean(KEY_DISMISSED_BIOMETRIC_BANNER, settings.dismissedBiometricBanner)
             putString(KEY_THEME_MODE, settings.themeMode)
             putString(KEY_THEME_PALETTE, settings.themePalette)
+            putString(KEY_TIME_FORMAT, settings.timeFormat)
             putBoolean(KEY_P2P_SERVER_ENABLED, settings.p2pServerEnabled)
             putInt(KEY_P2P_LISTEN_PORT, settings.p2pListenPort.coerceIn(1024, 65535))
             putString(KEY_P2P_NETWORK_MODE, settings.p2pNetworkMode)
@@ -195,6 +223,16 @@ class EncryptedSettingsRepository(
             putInt(KEY_P2P_CHAT_MAX_AUTO_RETRIES, settings.p2pChatMaxAutoRetries.coerceIn(0, 25))
             putInt(KEY_P2P_CHAT_RETRY_INTERVAL_SECONDS, settings.p2pChatRetryIntervalSeconds.coerceIn(5, 3600))
             putInt(KEY_P2P_CHAT_QUEUE_TIMEOUT_MINUTES, settings.p2pChatQueueTimeoutMinutes.coerceIn(1, 10080))
+            putBoolean(KEY_P2P_CALL_ICE_ENABLED, settings.p2pCallIceEnabled)
+            putString(KEY_P2P_CALL_STUN_URLS, encryptPreferenceValue(settings.p2pCallStunUrls.trim()))
+            putString(KEY_P2P_CALL_TURN_URL, encryptPreferenceValue(settings.p2pCallTurnUrl.trim()))
+            putString(KEY_P2P_CALL_TURN_USERNAME, encryptPreferenceValue(settings.p2pCallTurnUsername.trim()))
+            putString(KEY_P2P_CALL_TURN_PASSWORD, encryptPreferenceValue(settings.p2pCallTurnPassword))
+            putBoolean(KEY_P2P_CALL_FORCE_RELAY, settings.p2pCallForceRelay)
+            putString(KEY_P2P_CALL_WAKE_NODE_ID, encryptPreferenceValue(settings.p2pCallWakeNodeId.trim()))
+            putBoolean(KEY_P2P_RELAY_ENABLED, settings.p2pRelayEnabled)
+            putString(KEY_P2P_RELAY_URL, encryptPreferenceValue(settings.p2pRelayUrl.trim()))
+            putString(KEY_P2P_RELAY_TOKEN, encryptPreferenceValue(settings.p2pRelayToken.trim()))
         }
     }
 
@@ -234,6 +272,7 @@ class EncryptedSettingsRepository(
         private const val KEY_DISMISSED_BIOMETRIC_BANNER = "dismissed_biometric_banner"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_THEME_PALETTE = "theme_palette"
+        private const val KEY_TIME_FORMAT = "time_format"
         private const val KEY_P2P_SERVER_ENABLED = "p2p_server_enabled"
         private const val KEY_P2P_LISTEN_PORT = "p2p_listen_port"
         private const val KEY_P2P_NETWORK_MODE = "p2p_network_mode"
@@ -244,6 +283,16 @@ class EncryptedSettingsRepository(
         private const val KEY_P2P_CHAT_MAX_AUTO_RETRIES = "p2p_chat_max_auto_retries"
         private const val KEY_P2P_CHAT_RETRY_INTERVAL_SECONDS = "p2p_chat_retry_interval_seconds"
         private const val KEY_P2P_CHAT_QUEUE_TIMEOUT_MINUTES = "p2p_chat_queue_timeout_minutes"
+        private const val KEY_P2P_CALL_ICE_ENABLED = "p2p_call_ice_enabled"
+        private const val KEY_P2P_CALL_STUN_URLS = "p2p_call_stun_urls"
+        private const val KEY_P2P_CALL_TURN_URL = "p2p_call_turn_url"
+        private const val KEY_P2P_CALL_TURN_USERNAME = "p2p_call_turn_username"
+        private const val KEY_P2P_CALL_TURN_PASSWORD = "p2p_call_turn_password"
+        private const val KEY_P2P_CALL_FORCE_RELAY = "p2p_call_force_relay"
+        private const val KEY_P2P_CALL_WAKE_NODE_ID = "p2p_call_wake_node_id"
+        private const val KEY_P2P_RELAY_ENABLED = "p2p_relay_enabled"
+        private const val KEY_P2P_RELAY_URL = "p2p_relay_url"
+        private const val KEY_P2P_RELAY_TOKEN = "p2p_relay_token"
 
         private fun serializeIdList(ids: List<String>): String =
             ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")

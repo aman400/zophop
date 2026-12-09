@@ -8,9 +8,13 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.zophop.bridge.AppBackupBridge
+import dev.zophop.bridge.AppCallTransportBridge
+import dev.zophop.bridge.AppChatTransportBridge
 import dev.zophop.data.MessageDao
 import dev.zophop.data.SettingsRepository
 import dev.zophop.feature.backup.BackupBridge
+import dev.zophop.feature.calls.domain.CallTransportBridge
+import dev.zophop.feature.chat.domain.ChatTransportBridge
 import dev.zophop.network.NtfyClient
 import dev.zophop.network.OkHttpNtfyClient
 import dev.zophop.network.PreCheckManager
@@ -57,4 +61,12 @@ object AppModule {
     @Provides
     @Singleton
     fun provideBackupBridge(impl: AppBackupBridge): BackupBridge = impl
+
+    @Provides
+    @Singleton
+    fun provideChatTransportBridge(impl: AppChatTransportBridge): ChatTransportBridge = impl
+
+    @Provides
+    @Singleton
+    fun provideCallTransportBridge(impl: AppCallTransportBridge): CallTransportBridge = impl
 }

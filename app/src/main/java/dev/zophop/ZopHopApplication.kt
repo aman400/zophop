@@ -1,13 +1,16 @@
 package dev.zophop
 
 import android.app.Application
+import android.util.Log
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import dagger.hilt.android.HiltAndroidApp
 import dev.zophop.data.ChatMediaStore
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
+import dev.zophop.feature.calls.domain.CallCoordinator
 import dev.zophop.network.ConnectivityMonitor
 import dev.zophop.worker.WorkflowQueueManager
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,7 +30,14 @@ class ZopHopApplication :
     @Inject
     lateinit var workflowQueueManager: WorkflowQueueManager
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Inject
+    lateinit var callCoordinator: CallCoordinator
+
+    private val appExceptionHandler =
+        CoroutineExceptionHandler { _, throwable ->
+            Log.e("ZopHopApplication", "Unhandled background initialization error: ${throwable.message}", throwable)
+        }
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + appExceptionHandler)
 
     override val workManagerConfiguration: Configuration
         get() =

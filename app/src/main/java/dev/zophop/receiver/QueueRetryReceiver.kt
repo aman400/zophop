@@ -7,6 +7,7 @@ import android.util.Log
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.worker.WorkflowQueueManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,7 +28,11 @@ class QueueRetryReceiver : BroadcastReceiver() {
     ) {
         if (intent.action != ACTION_RETRY_QUEUED_WORKFLOWS) return
         val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+        val exceptionHandler =
+            CoroutineExceptionHandler { _, throwable ->
+                Log.w(TAG, "Unhandled error in QueueRetryReceiver: ${throwable.message}", throwable)
+            }
+        CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler).launch {
             try {
                 withTimeoutOrNull(8_500.milliseconds) {
                     workflowQueueManager.processQueuedWorkflowsForReceiver()

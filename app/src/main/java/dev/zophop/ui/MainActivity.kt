@@ -26,12 +26,20 @@ import androidx.fragment.app.FragmentActivity
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.core.ui.AppThemeMode
 import dev.zophop.core.ui.AppThemePalette
+import dev.zophop.core.ui.AppTimeFormat
 import dev.zophop.core.ui.resolveDarkTheme
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
+import dev.zophop.feature.calls.domain.CallCoordinator
+import dev.zophop.feature.chat.domain.ChatsViewModel
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : FragmentActivity() {
+    @Inject
+    lateinit var callCoordinator: CallCoordinator
+
     private val viewModel: MainViewModel by viewModels()
+    private val chatsViewModel: ChatsViewModel by viewModels()
 
     private var hasSmsPermission by mutableStateOf(false)
     private var hasNotificationPermission by mutableStateOf(false)
@@ -76,6 +84,7 @@ class MainActivity : FragmentActivity() {
             val uiState by viewModel.uiState.collectAsState()
             val themeMode = AppThemeMode.fromId(uiState.themeMode)
             val themePalette = AppThemePalette.fromId(uiState.themePalette)
+            val timeFormat = AppTimeFormat.fromId(uiState.timeFormat)
             val isDark = resolveDarkTheme(themeMode)
             val view = LocalView.current
             if (!view.isInEditMode) {
@@ -90,10 +99,13 @@ class MainActivity : FragmentActivity() {
             ZopHopTheme(
                 themeMode = themeMode,
                 themePalette = themePalette,
+                timeFormat = timeFormat,
             ) {
                 Surface {
                     MainAppScreen(
                         viewModel = viewModel,
+                        chatsViewModel = chatsViewModel,
+                        callCoordinator = callCoordinator,
                         hasSmsPermission = hasSmsPermission,
                         onRequestSmsPermission = {
                             smsPermissionLauncher.launch(Manifest.permission.RECEIVE_SMS)

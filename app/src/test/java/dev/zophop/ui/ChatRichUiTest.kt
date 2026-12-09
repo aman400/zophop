@@ -2,6 +2,8 @@ package dev.zophop.ui
 
 import android.graphics.Bitmap
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
@@ -20,6 +22,9 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.zophop.core.ui.ZopHopTheme
 import dev.zophop.data.ChatContactField
@@ -38,8 +43,12 @@ import dev.zophop.ui.chats.ChatMultiPhotoSendSheet
 import dev.zophop.ui.chats.ChatsScreen
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.PreparedMediaAttachment
+import dev.zophop.ui.chats.analyzeEmojiOnlyMessage
+import dev.zophop.ui.chats.deleteGraphemeBeforeSelection
 import dev.zophop.ui.chats.formatDateSeparator
+import dev.zophop.ui.chats.insertTextAtSelection
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -865,13 +874,19 @@ class ChatRichUiTest {
             }
         }
 
-        // Top bar keeps search & overflow, while policy/delete live inside overflow menu
-        composeTestRule.onNodeWithContentDescription("Search in chat").assertIsDisplayed()
+        // Search, policy, and delete live inside overflow menu while top bar stays clean
         composeTestRule.onNodeWithContentDescription("Chat options").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Search in chat").assertDoesNotExist()
         composeTestRule.onNodeWithContentDescription("Queue & precondition rules").assertDoesNotExist()
         composeTestRule.onNodeWithContentDescription("Delete conversation").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Search in chat").assertDoesNotExist()
         composeTestRule.onNodeWithText("Queue & precondition rules").assertDoesNotExist()
         composeTestRule.onNodeWithText("Delete conversation").assertDoesNotExist()
+
+        // Open overflow -> tap Search in chat -> search bar opens cleanly
+        composeTestRule.onNodeWithContentDescription("Chat options").performClick()
+        composeTestRule.onNodeWithText("Search in chat").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithContentDescription("Close chat search").assertIsDisplayed().performClick()
 
         // Open overflow -> tap Queue & precondition rules
         composeTestRule.onNodeWithContentDescription("Chat options").performClick()
@@ -928,5 +943,168 @@ class ChatRichUiTest {
             "Expected 6-line composer height ($height6) to cap at 4-line height ($height4) and scroll vertically",
             height6 <= height4 + 1f,
         )
+    }
+
+    @Test
+    fun emojiOnlyAnalysis_scalesByCountAndHandlesZwjKeycapsAndMixedText() {
+        assertEquals(42f, analyzeEmojiOnlyMessage("❤️")?.fontSizeSp)
+        assertEquals(42f, analyzeEmojiOnlyMessage("👨‍👩‍👧‍👦")?.fontSizeSp)
+        assertEquals(42f, analyzeEmojiOnlyMessage("👍🏽")?.fontSizeSp)
+        assertEquals(42f, analyzeEmojiOnlyMessage("1️⃣")?.fontSizeSp)
+        assertEquals(34f, analyzeEmojiOnlyMessage("😂🔥")?.fontSizeSp)
+        assertEquals(34f, analyzeEmojiOnlyMessage("😂 🔥")?.fontSizeSp)
+        assertEquals(28f, analyzeEmojiOnlyMessage("👍❤️😂")?.fontSizeSp)
+        assertEquals(22f, analyzeEmojiOnlyMessage("🎉🥳🚀🔥")?.fontSizeSp)
+
+        assertNull(analyzeEmojiOnlyMessage(""))
+        assertNull(analyzeEmojiOnlyMessage("   "))
+        assertNull(analyzeEmojiOnlyMessage("123"))
+        assertNull(analyzeEmojiOnlyMessage("#1"))
+        assertNull(analyzeEmojiOnlyMessage("Hello ❤️"))
+        assertNull(analyzeEmojiOnlyMessage("😀😂😎🎉🔥🚀👍"))
+    }
+
+    @Test
+    fun emojiCursorHelpers_insertAtCursorAndDeleteFullEmojiGrapheme() {
+        val initial = TextFieldValue("Hi !", TextRange(3))
+        val inserted = insertTextAtSelection(initial, "👨‍👩‍👧‍👦")
+        assertEquals("Hi 👨‍👩‍👧‍👦!", inserted.text)
+        assertEquals(3 + "👨‍👩‍👧‍👦".length, inserted.selection.start)
+
+        val deleted = deleteGraphemeBeforeSelection(inserted)
+        assertEquals("Hi !", deleted.text)
+        assertEquals(3, deleted.selection.start)
+
+        val skinTone = TextFieldValue("👍🏽", TextRange("👍🏽".length))
+        val afterSkinToneDelete = deleteGraphemeBeforeSelection(skinTone)
+        assertEquals("", afterSkinToneDelete.text)
+    }
+
+    @Test
+    fun chatBubble_emojiOnlyMessage_rendersLargerThanRegularText() {
+        val now = 1_700_000_000_000L
+        val messages =
+            listOf(
+                ChatMessageEntity(
+                    id = "m_one_emoji",
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    sender = "Phone B",
+                    body = "❤️",
+                    direction = ChatDirection.INCOMING,
+                    timestamp = now,
+                ),
+                ChatMessageEntity(
+                    id = "m_two_emojis",
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    sender = "Phone B",
+                    body = "😂🔥",
+                    direction = ChatDirection.OUTGOING,
+                    timestamp = now + 1_000L,
+                ),
+                ChatMessageEntity(
+                    id = "m_regular_text",
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    sender = "Phone B",
+                    body = "Hello ❤️",
+                    direction = ChatDirection.INCOMING,
+                    timestamp = now + 2_000L,
+                ),
+            )
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = messages,
+                    connectedDevice = testPeer(),
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        fun fontSizeFor(text: String): Float {
+            val layouts = mutableListOf<TextLayoutResult>()
+            composeTestRule
+                .onNodeWithText(text)
+                .fetchSemanticsNode()
+                .config
+                .getOrNull(SemanticsActions.GetTextLayoutResult)
+                ?.action
+                ?.invoke(layouts)
+            return layouts.first().layoutInput.style.fontSize.value
+        }
+
+        val oneEmojiSize = fontSizeFor("❤️")
+        val twoEmojiSize = fontSizeFor("😂🔥")
+        val regularTextSize = fontSizeFor("Hello ❤️")
+
+        assertTrue("Single emoji ($oneEmojiSize) should be larger than double ($twoEmojiSize)", oneEmojiSize > twoEmojiSize)
+        assertTrue("Double emoji ($twoEmojiSize) should be larger than regular text ($regularTextSize)", twoEmojiSize > regularTextSize)
+    }
+
+    @Test
+    fun composerEmojiKeyboard_togglesPanel_supportsBackspaceAndFullReactionPicker() {
+        val messages =
+            listOf(
+                ChatMessageEntity(
+                    id = "m_react",
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    sender = "Phone B",
+                    body = "Hey there",
+                    direction = ChatDirection.INCOMING,
+                    timestamp = 1_700_000_000_000L,
+                ),
+            )
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = messages,
+                    connectedDevice = testPeer(),
+                    onSendMessage = {},
+                    onToggleReaction = { _, _ -> },
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        // Open inline WhatsApp-style emoji keyboard from composer
+        composeTestRule.onNodeWithContentDescription("Open emoji picker").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_emoji_keyboard_panel").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Switch to keyboard").assertIsDisplayed()
+
+        // Enter text with emoji and test emoji-panel backspace deletes whole emoji grapheme cleanly
+        composeTestRule.onNodeWithText("Message").performTextReplacement("Hi ❤️")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Delete emoji or character").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Hi ").assertIsDisplayed()
+
+        // Switch back to system keyboard hides the inline emoji panel
+        composeTestRule.onNodeWithContentDescription("Switch to keyboard").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_emoji_keyboard_panel").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Open emoji picker").assertIsDisplayed()
+
+        // Open "+" full emoji reaction sheet on message long press
+        composeTestRule.onNodeWithText("Hey there").performTouchInput { longClick() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("More reactions").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("React with emoji").assertIsDisplayed()
     }
 }

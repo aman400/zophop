@@ -120,14 +120,17 @@ class SettingsRepositoryTest {
         val defaultSettings = AppSettings()
         assertEquals("SYSTEM", defaultSettings.themeMode)
         assertEquals("EMERALD_AMBER", defaultSettings.themePalette)
+        assertEquals("12H", defaultSettings.timeFormat)
 
         val customSettings =
             AppSettings(
                 themeMode = "DARK",
                 themePalette = "OCEAN_CYAN",
+                timeFormat = "24H",
             )
         assertEquals("DARK", customSettings.themeMode)
         assertEquals("OCEAN_CYAN", customSettings.themePalette)
+        assertEquals("24H", customSettings.timeFormat)
     }
 
     @Test
@@ -155,5 +158,18 @@ class SettingsRepositoryTest {
         assertEquals(1, fromLegacy.size)
         assertEquals("legacy_1", fromLegacy.single().id)
         assertEquals("X-Test: 1\nX-Other: 2", fromLegacy.single().healthcheckHeaders)
+    }
+
+    @Test
+    fun testAppSettingsCallTraversalDefaults() {
+        val defaults = AppSettings()
+        assertFalse(defaults.p2pCallIceEnabled)
+        assertEquals(AppSettings.DEFAULT_P2P_CALL_STUN_URLS, defaults.p2pCallStunUrls)
+        assertEquals("", defaults.p2pCallTurnUrl)
+        assertFalse(defaults.p2pCallForceRelay)
+        assertEquals("", defaults.p2pCallWakeNodeId)
+        assertFalse(defaults.p2pRelayEnabled)
+        assertEquals("", defaults.p2pRelayUrl)
+        assertEquals("", defaults.p2pRelayToken)
     }
 }

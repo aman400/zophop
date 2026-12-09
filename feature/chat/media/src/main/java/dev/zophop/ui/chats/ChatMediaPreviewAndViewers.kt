@@ -1,0 +1,1358 @@
+package dev.zophop.ui.chats
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import dev.zophop.core.ui.components.UI_PREFS_NAME
+import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatRichContentFormatter
+import dev.zophop.data.ChatRichPayload
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Base64
+
+@Composable
+fun ChatPhotoAlbumBubbleContent(
+    items: List<Pair<ChatMessageEntity, ChatRichPayload>>,
+    textColor: Color,
+    metaColor: Color,
+    onTileClick: (Int) -> Unit,
+    onTileLongClick: (Int) -> Unit,
+) {
+    val captionText =
+        remember(items) {
+            items
+                .mapNotNull { (msg, _) -> msg.body.trim().takeIf { it.isNotBlank() } }
+                .distinct()
+                .joinToString("\n")
+        }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier.testTag("chat_photo_album_grid"),
+    ) {
+        when (items.size) {
+            2 -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    AlbumPhotoTile(
+                        payload = items[0].second,
+                        metaColor = metaColor,
+                        onClick = { onTileClick(0) },
+                        onLongClick = { onTileLongClick(0) },
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .aspectRatio(1f),
+                    )
+                    AlbumPhotoTile(
+                        payload = items[1].second,
+                        metaColor = metaColor,
+                        onClick = { onTileClick(1) },
+                        onLongClick = { onTileLongClick(1) },
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .aspectRatio(1f),
+                    )
+                }
+            }
+            3 -> {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    AlbumPhotoTile(
+                        payload = items[0].second,
+                        metaColor = metaColor,
+                        onClick = { onTileClick(0) },
+                        onLongClick = { onTileLongClick(0) },
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1.65f),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        AlbumPhotoTile(
+                            payload = items[1].second,
+                            metaColor = metaColor,
+                            onClick = { onTileClick(1) },
+                            onLongClick = { onTileLongClick(1) },
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f),
+                        )
+                        AlbumPhotoTile(
+                            payload = items[2].second,
+                            metaColor = metaColor,
+                            onClick = { onTileClick(2) },
+                            onLongClick = { onTileLongClick(2) },
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f),
+                        )
+                    }
+                }
+            }
+            else -> {
+                val extraOverlay = if (items.size > 4) "+${items.size - 3}" else ""
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        AlbumPhotoTile(
+                            payload = items[0].second,
+                            metaColor = metaColor,
+                            onClick = { onTileClick(0) },
+                            onLongClick = { onTileLongClick(0) },
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f),
+                        )
+                        AlbumPhotoTile(
+                            payload = items[1].second,
+                            metaColor = metaColor,
+                            onClick = { onTileClick(1) },
+                            onLongClick = { onTileLongClick(1) },
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        AlbumPhotoTile(
+                            payload = items[2].second,
+                            metaColor = metaColor,
+                            onClick = { onTileClick(2) },
+                            onLongClick = { onTileLongClick(2) },
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f),
+                        )
+                        AlbumPhotoTile(
+                            payload = items[3].second,
+                            metaColor = metaColor,
+                            overlayText = extraOverlay,
+                            onClick = { onTileClick(3) },
+                            onLongClick = { onTileLongClick(3) },
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f),
+                        )
+                    }
+                }
+            }
+        }
+        if (captionText.isNotBlank()) {
+            Text(
+                text = captionText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = textColor,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlbumPhotoTile(
+    payload: ChatRichPayload,
+    metaColor: Color,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    overlayText: String = "",
+) {
+    val context = LocalContext.current
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = payload.mediaId,
+        key2 = payload.thumbnailBase64,
+    ) {
+        value =
+            withContext(Dispatchers.IO) {
+                ChatMediaBitmapCache.loadPayloadBitmap(
+                    context = context,
+                    payload = payload,
+                    maxDimensionPx = ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                )
+            }
+    }
+
+    val tileDescription = payload.fileName.ifBlank { "Album photo" }
+
+    Box(
+        modifier =
+            modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .semantics { contentDescription = tileDescription }
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap!!,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Default.PhotoLibrary,
+                contentDescription = null,
+                tint = metaColor,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+
+        if (overlayText.isNotBlank()) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.56f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = overlayText,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ChatPhotoViewerDialog(
+    photos: List<Pair<ChatRichPayload, String>>,
+    initialIndex: Int = 0,
+    onDismiss: () -> Unit,
+) {
+    if (photos.isEmpty()) return
+    val context = LocalContext.current
+    val savePhotoAction =
+        rememberChatSaveMediaAction(
+            permissionKind = ChatPermissionKind.PHOTOS,
+            failureLabel = "Unable to save photo",
+        )
+    val safeInitialIndex = initialIndex.coerceIn(0, photos.lastIndex)
+    val pagerState = rememberPagerState(initialPage = safeInitialIndex) { photos.size }
+    var activeScale by remember { mutableFloatStateOf(1f) }
+    var activeOffset by remember { mutableStateOf(Offset.Zero) }
+    var showChrome by remember { mutableStateOf(true) }
+
+    LaunchedEffect(pagerState.currentPage) {
+        activeScale = 1f
+        activeOffset = Offset.Zero
+    }
+
+    val (currentPayload, currentCaption) = photos[pagerState.currentPage]
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .testTag("chat_photo_viewer_dialog"),
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = activeScale <= 1.02f,
+                modifier = Modifier.fillMaxSize(),
+            ) { pageIndex ->
+                val pagePayload = photos[pageIndex].first
+                val isCurrentPage = pageIndex == pagerState.currentPage
+                ZoomablePhotoPage(
+                    payload = pagePayload,
+                    scale = if (isCurrentPage) activeScale else 1f,
+                    offset = if (isCurrentPage) activeOffset else Offset.Zero,
+                    onTap = { showChrome = !showChrome },
+                    onScaleAndOffsetChange = { nextScale, nextOffset ->
+                        if (isCurrentPage) {
+                            activeScale = nextScale
+                            activeOffset = nextOffset
+                        }
+                    },
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showChrome,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it / 2 },
+                exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 2 },
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter),
+            ) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.56f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            IconButton(onClick = onDismiss) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close viewer",
+                                    tint = Color.White,
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text =
+                                        if (photos.size > 1) {
+                                            "${pagerState.currentPage + 1} / ${photos.size}"
+                                        } else {
+                                            currentPayload.fileName.ifBlank { "Photo" }
+                                        },
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text =
+                                        buildString {
+                                            if (photos.size > 1 && currentPayload.fileName.isNotBlank()) {
+                                                append(currentPayload.fileName)
+                                                append(" • ")
+                                            }
+                                            append(ChatRichContentFormatter.formatByteSize(currentPayload.sizeBytes))
+                                        },
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Row {
+                            IconButton(
+                                onClick = { savePhotoAction(currentPayload) },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = "Save photo",
+                                    tint = Color.White,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    ChatAttachmentHelper.shareMediaFile(
+                                        context = context,
+                                        mediaId = currentPayload.mediaId,
+                                        fileName = currentPayload.fileName,
+                                        mimeType = currentPayload.mimeType,
+                                    )
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = "Share photo",
+                                    tint = Color.White,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showChrome && (currentCaption.isNotBlank() || photos.size > 1),
+                enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
+                exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter),
+            ) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        if (currentCaption.isNotBlank()) {
+                            Text(
+                                text = currentCaption,
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (photos.size > 1) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                photos.indices.forEach { idx ->
+                                    val selected = idx == pagerState.currentPage
+                                    val dotWidth by
+                                        animateDpAsState(
+                                            targetValue = if (selected) 18.dp else 6.dp,
+                                            animationSpec = tween(200),
+                                            label = "ViewerDotWidth",
+                                        )
+                                    val dotColor by
+                                        animateColorAsState(
+                                            targetValue =
+                                                if (selected) Color.White else Color.White.copy(alpha = 0.42f),
+                                            animationSpec = tween(200),
+                                            label = "ViewerDotColor",
+                                        )
+                                    Box(
+                                        modifier =
+                                            Modifier
+                                                .height(6.dp)
+                                                .width(dotWidth)
+                                                .clip(CircleShape)
+                                                .background(dotColor),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoomablePhotoPage(
+    payload: ChatRichPayload,
+    scale: Float,
+    offset: Offset,
+    onTap: () -> Unit,
+    onScaleAndOffsetChange: (Float, Offset) -> Unit,
+) {
+    val context = LocalContext.current
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = payload.mediaId,
+        key2 = payload.thumbnailBase64,
+    ) {
+        value =
+            withContext(Dispatchers.IO) {
+                ChatMediaBitmapCache.loadPayloadBitmap(
+                    context = context,
+                    payload = payload,
+                    maxDimensionPx = ChatMediaBitmapCache.VIEWER_MAX_DIM_PX,
+                )
+            }
+    }
+
+    Box(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .pointerInput(payload.mediaId, scale) {
+                    detectTapGestures(
+                        onTap = { onTap() },
+                        onDoubleTap = {
+                            if (scale > 1.05f) {
+                                onScaleAndOffsetChange(1f, Offset.Zero)
+                            } else {
+                                onScaleAndOffsetChange(2.5f, Offset.Zero)
+                            }
+                        },
+                    )
+                }
+                .pointerInput(payload.mediaId, scale, offset) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var currentScale = scale
+                        var currentOffset = offset
+                        do {
+                            val event = awaitPointerEvent()
+                            val activePointers = event.changes.count { it.pressed }
+                            if (activePointers >= 2 || currentScale > 1.02f) {
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                val nextScale = (currentScale * zoomChange).coerceIn(1f, 4f)
+                                val nextOffset =
+                                    if (nextScale > 1.02f) {
+                                        currentOffset + panChange
+                                    } else {
+                                        Offset.Zero
+                                    }
+                                currentScale = nextScale
+                                currentOffset = nextOffset
+                                onScaleAndOffsetChange(nextScale, nextOffset)
+                                event.changes.forEach { it.consume() }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap!!,
+                contentDescription = "Full photo",
+                contentScale = ContentScale.Fit,
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offset.x,
+                            translationY = offset.y,
+                        ),
+            )
+        } else {
+            Text(
+                text = "Photo unavailable",
+                color = Color.White,
+            )
+        }
+    }
+}
+
+@Composable
+fun ChatPdfViewerDialog(
+    payload: ChatRichPayload,
+    caption: String,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val savePdfAction =
+        rememberChatSaveMediaAction(
+            permissionKind = ChatPermissionKind.FILES_AND_MEDIA,
+            failureLabel = "Unable to save PDF",
+        )
+    var session by remember(payload.mediaId) { mutableStateOf<ChatPdfViewerSession?>(null) }
+    var loadFinished by remember(payload.mediaId) { mutableStateOf(false) }
+
+    LaunchedEffect(payload.mediaId) {
+        loadFinished = false
+        val opened =
+            withContext(Dispatchers.IO) {
+                ChatAttachmentHelper.openPdfViewerSession(context, payload.mediaId)
+            }
+        session = opened
+        loadFinished = true
+    }
+
+    DisposableEffect(session) {
+        val currentSession = session
+        onDispose {
+            currentSession?.close()
+        }
+    }
+
+    val listState = rememberLazyListState()
+    val totalPages = (session?.pageCount ?: payload.pageCount).coerceAtLeast(0)
+    val currentPageNumber by remember(totalPages) {
+        derivedStateOf {
+            if (totalPages > 0) {
+                (listState.firstVisibleItemIndex + 1).coerceIn(1, totalPages)
+            } else {
+                0
+            }
+        }
+    }
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF14171A))
+                    .testTag("chat_pdf_viewer_dialog"),
+        ) {
+            Surface(
+                color = Color(0xFF1E2328),
+                tonalElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close PDF viewer",
+                            tint = Color.White,
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = payload.fileName.ifBlank { "PDF Document" },
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val subtitle =
+                            buildString {
+                                if (totalPages > 0) {
+                                    append("Page $currentPageNumber / $totalPages • ")
+                                }
+                                append(ChatRichContentFormatter.formatByteSize(payload.sizeBytes))
+                            }
+                        Text(
+                            text = subtitle,
+                            color = Color.White.copy(alpha = 0.74f),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            ChatAttachmentHelper.openFileWithSystemViewer(
+                                context = context,
+                                mediaId = payload.mediaId,
+                                fileName = payload.fileName,
+                                mimeType = payload.mimeType,
+                            )
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Open externally",
+                            tint = Color.White,
+                        )
+                    }
+                    IconButton(
+                        onClick = { savePdfAction(payload) },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Save PDF",
+                            tint = Color.White,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            ChatAttachmentHelper.shareMediaFile(
+                                context = context,
+                                mediaId = payload.mediaId,
+                                fileName = payload.fileName,
+                                mimeType = payload.mimeType,
+                            )
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Share PDF",
+                            tint = Color.White,
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .pointerInput(zoomScale) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    zoomScale = if (zoomScale > 1.05f) 1f else 1.85f
+                                },
+                            )
+                        },
+                contentAlignment = Alignment.Center,
+            ) {
+                val activeSession = session
+                when {
+                    activeSession != null && activeSession.pageCount > 0 -> {
+                        LazyColumn(
+                            state = listState,
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer(
+                                        scaleX = zoomScale,
+                                        scaleY = zoomScale,
+                                    ),
+                            contentPadding = PaddingValues(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(
+                                count = activeSession.pageCount,
+                                key = { idx -> "${payload.mediaId}_$idx" },
+                            ) { pageIndex ->
+                                PdfRenderedPageCard(
+                                    session = activeSession,
+                                    pageIndex = pageIndex,
+                                    totalPages = activeSession.pageCount,
+                                )
+                            }
+                        }
+                    }
+                    !loadFinished -> {
+                        CircularProgressIndicator(color = Color.White)
+                    }
+                    else -> {
+                        PdfViewerFallbackCard(
+                            payload = payload,
+                            onOpenExternally = {
+                                ChatAttachmentHelper.openFileWithSystemViewer(
+                                    context = context,
+                                    mediaId = payload.mediaId,
+                                    fileName = payload.fileName,
+                                    mimeType = payload.mimeType,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            if (caption.isNotBlank()) {
+                Surface(
+                    color = Color(0xFF1E2328),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = caption,
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfRenderedPageCard(
+    session: ChatPdfViewerSession,
+    pageIndex: Int,
+    totalPages: Int,
+) {
+    val pageBitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = session,
+        key2 = pageIndex,
+    ) {
+        value =
+            withContext(Dispatchers.IO) {
+                session.renderPage(pageIndex, targetWidthPx = 1080)?.asImageBitmap()
+            }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color.White,
+        shadowElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (pageBitmap != null) {
+                Image(
+                    bitmap = pageBitmap!!,
+                    contentDescription = "PDF page ${pageIndex + 1}",
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.dp)
+                }
+            }
+            Surface(
+                color = Color(0xFFF3F4F6),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Page ${pageIndex + 1} of $totalPages",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF4B5563),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfViewerFallbackCard(
+    payload: ChatRichPayload,
+    onOpenExternally: () -> Unit,
+) {
+    val thumbBitmap =
+        remember(payload.thumbnailBase64) {
+            payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
+                runCatching {
+                    val bytes = Base64.getDecoder().decode(b64)
+                    ChatMediaBitmapCache.decodeSampledBitmap(
+                        bytes,
+                        ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                    )
+                }.getOrNull()
+            }
+        }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF232930),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (thumbBitmap != null) {
+                Image(
+                    bitmap = thumbBitmap,
+                    contentDescription = "PDF page 1 thumbnail",
+                    contentScale = ContentScale.Fit,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.PictureAsPdf,
+                    contentDescription = null,
+                    tint = Color(0xFFEF4444),
+                    modifier = Modifier.size(48.dp),
+                )
+            }
+            Text(
+                text = payload.fileName.ifBlank { "PDF Document" },
+                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val meta =
+                buildString {
+                    if (payload.pageCount > 0) {
+                        append("${payload.pageCount} ${if (payload.pageCount == 1) "page" else "pages"} • ")
+                    }
+                    append(ChatRichContentFormatter.formatByteSize(payload.sizeBytes))
+                }
+            Text(
+                text = meta,
+                color = Color.White.copy(alpha = 0.72f),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(onClick = onOpenExternally) {
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Open in external app")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatMultiPhotoSendSheet(
+    attachments: List<PreparedMediaAttachment>,
+    onAddMore: () -> Unit,
+    onRemoveAt: (Int) -> Unit,
+    onSend: (caption: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (attachments.isEmpty()) return
+    var caption by remember { mutableStateOf("") }
+    val pagerState = rememberPagerState(initialPage = 0) { attachments.size }
+    val scope = rememberCoroutineScope()
+    val totalBytes = remember(attachments) { attachments.sumOf { it.payload.sizeBytes } }
+
+    LaunchedEffect(attachments.size) {
+        if (pagerState.currentPage >= attachments.size && attachments.isNotEmpty()) {
+            pagerState.scrollToPage(attachments.lastIndex)
+        }
+    }
+
+    val sheetState =
+        rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        )
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .testTag("chat_multi_photo_send_sheet"),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text =
+                        if (attachments.size == 1) {
+                            "Send Photo"
+                        } else {
+                            "Send ${attachments.size} Photos"
+                        },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (attachments.size > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Text(
+                            text = "${pagerState.currentPage + 1} / ${attachments.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            HorizontalPager(
+                state = pagerState,
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(176.dp),
+            ) { pageIndex ->
+                val item = attachments[pageIndex]
+                val previewBitmap =
+                    remember(item.payload.mediaId) {
+                        ChatMediaBitmapCache.decodeSampledBitmap(
+                            item.mediaBytes,
+                            ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
+                        )
+                    }
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (previewBitmap != null) {
+                        Image(
+                            bitmap = previewBitmap,
+                            contentDescription = "Selected photo ${pageIndex + 1}",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.PhotoLibrary,
+                            contentDescription = null,
+                            modifier = Modifier.size(36.dp),
+                        )
+                    }
+                }
+            }
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                itemsIndexed(
+                    items = attachments,
+                    key = { _, item -> item.payload.mediaId },
+                ) { idx, item ->
+                    val isActive = idx == pagerState.currentPage
+                    val thumbBitmap =
+                        remember(item.payload.mediaId) {
+                            item.payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
+                                runCatching {
+                                    val bytes = Base64.getDecoder().decode(b64)
+                                    ChatMediaBitmapCache.decodeSampledBitmap(
+                                        bytes,
+                                        ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                                    )
+                                }.getOrNull()
+                            } ?: ChatMediaBitmapCache.decodeSampledBitmap(
+                                item.mediaBytes,
+                                ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                            )
+                        }
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(
+                                    width = if (isActive) 2.dp else 0.5.dp,
+                                    color =
+                                        if (isActive) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant
+                                        },
+                                    shape = RoundedCornerShape(8.dp),
+                                )
+                                .clickable {
+                                    scope.launch { pagerState.animateScrollToPage(idx) }
+                                },
+                    ) {
+                        if (thumbBitmap != null) {
+                            Image(
+                                bitmap = thumbBitmap,
+                                contentDescription = "Thumbnail ${idx + 1}",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.65f),
+                            modifier =
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(2.dp)
+                                    .size(18.dp)
+                                    .clickable { onRemoveAt(idx) },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Remove photo ${idx + 1}",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (attachments.size < 10) {
+                    item {
+                        OutlinedButton(
+                            onClick = onAddMore,
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.height(56.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AddPhotoAlternate,
+                                contentDescription = "Add more photos",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text =
+                    "Compressed size: ${ChatRichContentFormatter.formatByteSize(totalBytes)} • End-to-end encrypted",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            OutlinedTextField(
+                value = caption,
+                onValueChange = { caption = it },
+                label = { Text("Add a caption (optional)") },
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(onClick = { onSend(caption.trim()) }) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (attachments.size > 1) "Send (${attachments.size})" else "Send")
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun rememberChatSaveMediaAction(
+    permissionKind: ChatPermissionKind,
+    failureLabel: String,
+): (ChatRichPayload) -> Unit {
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    val scope = rememberCoroutineScope()
+    val uiPrefs = remember(context) { context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE) }
+    var pendingSavePayload by remember { mutableStateOf<ChatRichPayload?>(null) }
+    var rationaleState by remember { mutableStateOf<ChatPermissionRationaleState?>(null) }
+
+    val executeSave: (ChatRichPayload) -> Unit = { target ->
+        scope.launch {
+            when (
+                val res =
+                    ChatAttachmentHelper.saveMediaToDownloadsResult(
+                        context = context,
+                        mediaId = target.mediaId,
+                        fileName = target.fileName,
+                        mimeType = target.mimeType,
+                    )
+            ) {
+                is SaveMediaResult.Saved ->
+                    Toast.makeText(context, "Saved to Downloads/ZopHop", Toast.LENGTH_SHORT).show()
+                is SaveMediaResult.PermissionDenied -> {
+                    rationaleState =
+                        ChatPermissionRationaleState(
+                            kind = permissionKind,
+                            isPermanentlyDenied = false,
+                            customReason = res.reason,
+                        )
+                }
+                is SaveMediaResult.Failed ->
+                    Toast.makeText(context, failureLabel, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val writeStorageLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val target = pendingSavePayload
+            pendingSavePayload = null
+            if (granted) {
+                clearChatPermissionRequested(uiPrefs, permissionKind)
+                rationaleState = null
+                if (target != null) {
+                    executeSave(target)
+                }
+            } else {
+                rationaleState =
+                    resolveChatPermissionRejectionState(
+                        activity = activity,
+                        uiPrefs = uiPrefs,
+                        kind = permissionKind,
+                        permissions = listOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                        customReason = "Storage permission is required to save files to Downloads.",
+                    )
+            }
+        }
+
+    rationaleState?.let { activeRationale ->
+        ChatPermissionRationaleDialog(
+            state = activeRationale,
+            onDismiss = {
+                pendingSavePayload = null
+                rationaleState = null
+            },
+            onOpenSettings = {
+                pendingSavePayload = null
+                rationaleState = null
+                openChatAppSettings(context)
+            },
+            onRetryPermission = {
+                rationaleState = null
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    markChatPermissionRequested(uiPrefs, permissionKind)
+                    writeStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else {
+                    pendingSavePayload?.let(executeSave)
+                }
+            },
+        )
+    }
+
+    return { payload ->
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingSavePayload = payload
+            if (shouldShowChatPermissionRationaleBeforeRequest(
+                    activity = activity,
+                    uiPrefs = uiPrefs,
+                    kind = permissionKind,
+                    permissions = listOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                )
+            ) {
+                rationaleState =
+                    resolveChatPermissionRejectionState(
+                        activity = activity,
+                        uiPrefs = uiPrefs,
+                        kind = permissionKind,
+                        permissions = listOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                        customReason = "Storage permission is required to save files to Downloads.",
+                    )
+            } else {
+                markChatPermissionRequested(uiPrefs, permissionKind)
+                writeStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
+        } else {
+            clearChatPermissionRequested(uiPrefs, permissionKind)
+            pendingSavePayload = payload
+            executeSave(payload)
+        }
+    }
+}

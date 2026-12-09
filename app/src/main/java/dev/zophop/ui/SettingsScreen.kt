@@ -1,6 +1,8 @@
 package dev.zophop.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -27,11 +29,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Button
@@ -41,6 +45,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -72,12 +79,23 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.zophop.BuildConfig
 import dev.zophop.core.ui.AppThemeMode
 import dev.zophop.core.ui.AppThemePalette
+import dev.zophop.core.ui.AppTimeFormat
 import dev.zophop.core.ui.components.BiometricAuthHelper
+import dev.zophop.core.ui.components.KEY_NOTIF_PERMISSION_REQUESTED
+import dev.zophop.core.ui.components.NotificationPermissionRationaleDialog
+import dev.zophop.core.ui.components.UI_PREFS_NAME
+import dev.zophop.core.ui.components.openAppNotificationSettings
+import dev.zophop.core.ui.components.shouldShowNotificationPermissionRationale
+import dev.zophop.core.ui.formatClockTime
+import dev.zophop.core.ui.resolveUse24HourTime
 import dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo
 import dev.zophop.feature.backup.ExportBackupDialog
 import dev.zophop.feature.backup.ImportBackupDialog
+import dev.zophop.feature.calls.ui.rememberCallPermissionController
+import dev.zophop.ui.p2p.P2pCallTraversalSettingsCard
 import dev.zophop.ui.p2p.P2pListenerSettingsCard
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
+import dev.zophop.ui.p2p.P2pWssRelaySettingsCard
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -120,6 +138,7 @@ fun SettingsScreen(
     val preconditions by viewModel.preconditions.collectAsState()
 
     val permissionsState = rememberSettingsPermissions(context)
+    val callPermissionController = rememberCallPermissionController()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -174,6 +193,12 @@ fun SettingsScreen(
             "Appearance & Theme",
             "dark light system palette theme color emerald ocean violet sunset rose slate",
         )
+    val showTimeFormat =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "Time Format",
+            "12-hour 24-hour system clock am pm timestamp chats logs workflows",
+        )
     val showSmartChatActions =
         matchesSettingsQuery(
             trimmedQuery,
@@ -198,11 +223,23 @@ fun SettingsScreen(
             "P2P Device Listener",
             "peer mTLS port network mode endpoint pairing rotate tls key certificate chat vpn healthcheck precondition retry",
         )
+    val showP2pWssRelay =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "WSS Signaling Relay",
+            "wss websocket relay signaling nat cgnat off-lan call chat wake",
+        )
+    val showP2pCallTraversal =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "P2P Voice Calls STUN TURN Wake",
+            "voice call stun turn relay ice nat traversal wake ping ntfy gotify",
+        )
     val showPermissions =
         matchesSettingsQuery(
             trimmedQuery,
             "App Permissions",
-            "Receive SMS Send SMS Location GPS Phone State SIM Bluetooth Devices Show Notifications Read App Notifications Battery Keep App Running Optimization $pluginKeywords",
+            "Receive SMS Send SMS Location GPS Phone State SIM Microphone Voice Calls Audio Bluetooth Devices Show Notifications Full-Screen Call Alerts Read App Notifications Battery Keep App Running Optimization $pluginKeywords",
         )
     val showBackup =
         matchesSettingsQuery(
@@ -226,10 +263,13 @@ fun SettingsScreen(
         showGlobalSwitch ||
             showExecutionAlerts ||
             showTheme ||
+            showTimeFormat ||
             showSmartChatActions ||
             showVaultLock ||
             showConcurrency ||
             showP2pListener ||
+            showP2pWssRelay ||
+            showP2pCallTraversal ||
             showPermissions ||
             showBackup ||
             showInstalledPlugins ||
@@ -293,6 +333,15 @@ fun SettingsScreen(
                         onSelectMode = { mode -> viewModel.updateThemeMode(mode.id) },
                         selectedPalette = AppThemePalette.fromId(uiState.themePalette),
                         onSelectPalette = { palette -> viewModel.updateThemePalette(palette.id) },
+                    )
+                }
+            }
+
+            if (showTimeFormat) {
+                item(key = "settings_time_format") {
+                    TimeFormatSettingsCard(
+                        selectedFormat = AppTimeFormat.fromId(uiState.timeFormat),
+                        onSelectFormat = { format -> viewModel.updateTimeFormat(format.id) },
                     )
                 }
             }
@@ -368,6 +417,45 @@ fun SettingsScreen(
                 }
             }
 
+            if (showP2pWssRelay) {
+                item(key = "settings_p2p_wss_relay") {
+                    P2pWssRelaySettingsCard(
+                        relayEnabled = uiState.p2pRelayEnabled,
+                        relayUrl = uiState.p2pRelayUrl,
+                        relayToken = uiState.p2pRelayToken,
+                        serverStatus = p2pServerStatus,
+                        onToggleRelayEnabled = { viewModel.updateP2pRelayEnabled(it) },
+                        onApplyRelayConfig = { url, token ->
+                            viewModel.updateP2pRelayConfig(url, token)
+                            Toast.makeText(context, "Updated WSS signaling relay config", Toast.LENGTH_SHORT).show()
+                        },
+                        isLockEnabled = uiState.lockCredentialsWithBiometric,
+                    )
+                }
+            }
+
+            if (showP2pCallTraversal) {
+                item(key = "settings_p2p_call_traversal") {
+                    P2pCallTraversalSettingsCard(
+                        iceEnabled = uiState.p2pCallIceEnabled,
+                        stunUrls = uiState.p2pCallStunUrls,
+                        turnUrl = uiState.p2pCallTurnUrl,
+                        turnUsername = uiState.p2pCallTurnUsername,
+                        turnPassword = uiState.p2pCallTurnPassword,
+                        forceRelay = uiState.p2pCallForceRelay,
+                        wakeNodeId = uiState.p2pCallWakeNodeId,
+                        availableNodes = uiState.nodes,
+                        onToggleIceEnabled = { viewModel.updateP2pCallIceEnabled(it) },
+                        onApplyIceConfig = { stun, turn, user, pass, forceRelay ->
+                            viewModel.updateP2pCallIceServers(stun, turn, user, pass, forceRelay)
+                            Toast.makeText(context, "Updated voice call STUN/TURN config", Toast.LENGTH_SHORT).show()
+                        },
+                        onSelectWakeNodeId = { viewModel.updateP2pCallWakeNodeId(it) },
+                        isLockEnabled = uiState.lockCredentialsWithBiometric,
+                    )
+                }
+            }
+
             // System Permissions & Optimization Section
             if (showPermissions) {
                 item(key = "settings_permissions") {
@@ -380,8 +468,12 @@ fun SettingsScreen(
                         onRequestLocationPermission = permissionsState.onRequestLocationPermission,
                         hasPhoneStatePermission = permissionsState.hasPhoneStatePermission,
                         onRequestPhoneStatePermission = permissionsState.onRequestPhoneStatePermission,
-                        hasBluetoothPermission = permissionsState.hasBluetoothPermission,
-                        onRequestBluetoothPermission = permissionsState.onRequestBluetoothPermission,
+                        hasBluetoothPermission = callPermissionController.hasBluetoothPermission,
+                        onRequestBluetoothPermission = {
+                            callPermissionController.requestBluetooth {
+                                permissionsState.refresh()
+                            }
+                        },
                         hasNotificationPermission = hasNotificationPermission,
                         onRequestNotificationPermission = onRequestNotificationPermission,
                         hasNotificationListenerPermission = uiState.hasNotificationListenerPermission,
@@ -394,6 +486,8 @@ fun SettingsScreen(
                         isBatteryOptimized = uiState.isBatteryOptimized,
                         onRequestIgnoreBatteryOptimizations = {
                             try {
+                                // Prompting battery exemption is essential for continuous SMS/P2P reliability.
+                                @SuppressLint("BatteryLife")
                                 val intent =
                                     Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                                         data = "package:${context.packageName}".toUri()
@@ -404,6 +498,12 @@ fun SettingsScreen(
                             }
                         },
                         discoveredPlugins = discoveredPlugins,
+                        hasMicrophonePermission = callPermissionController.hasMicrophonePermission,
+                        onRequestMicrophonePermission = {
+                            callPermissionController.requestMicrophone {}
+                        },
+                        hasFullScreenIntentPermission = permissionsState.hasFullScreenIntentPermission,
+                        onRequestFullScreenIntentPermission = permissionsState.onRequestFullScreenIntentPermission,
                     )
                 }
             }
@@ -656,6 +756,107 @@ private fun WorkflowExecutionAlertsCard(
                         }
                     },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimeFormatSettingsCard(
+    selectedFormat: AppTimeFormat,
+    onSelectFormat: (AppTimeFormat) -> Unit,
+) {
+    val context = LocalContext.current
+    val previewEpochMs =
+        remember {
+            java.util.Calendar
+                .getInstance()
+                .apply {
+                    set(java.util.Calendar.HOUR_OF_DAY, 14)
+                    set(java.util.Calendar.MINUTE, 30)
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }.timeInMillis
+        }
+    val use24HourPreview = resolveUse24HourTime(selectedFormat, context)
+    val previewLabel =
+        remember(use24HourPreview) {
+            formatClockTime(previewEpochMs, use24Hour = use24HourPreview)
+        }
+
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Schedule,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "Time Format",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                SettingsValueBadge(text = previewLabel)
+            }
+
+            Text(
+                text = "Choose how timestamps are displayed across chats, message details, and workflow execution logs.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                val formats = AppTimeFormat.entries
+                formats.forEachIndexed { index, format ->
+                    val isSelected = selectedFormat == format
+                    SegmentedButton(
+                        selected = isSelected,
+                        onClick = { onSelectFormat(format) },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = formats.size),
+                        modifier = Modifier.testTag("time_format_${format.id}"),
+                        icon = {
+                            SegmentedButtonDefaults.Icon(
+                                active = isSelected,
+                                activeContent = {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                inactiveContent = {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = format.label,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                    )
+                }
             }
         }
     }
@@ -1155,13 +1356,19 @@ private class SettingsPermissionsState(
     val hasLocationPermission: Boolean,
     val hasPhoneStatePermission: Boolean,
     val hasSendSmsPermission: Boolean,
-    val hasBluetoothPermission: Boolean,
+    val hasFullScreenIntentPermission: Boolean,
     val onRequestLocationPermission: () -> Unit,
     val onRequestPhoneStatePermission: () -> Unit,
     val onRequestSendSmsPermission: () -> Unit,
-    val onRequestBluetoothPermission: () -> Unit,
+    val onRequestFullScreenIntentPermission: () -> Unit,
     val refresh: () -> Unit,
 )
+
+private fun checkCanUseFullScreenIntent(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    return runCatching { manager?.canUseFullScreenIntent() != false }.getOrDefault(true)
+}
 
 @Composable
 private fun rememberSettingsPermissions(context: Context): SettingsPermissionsState {
@@ -1184,14 +1391,8 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
         )
     }
 
-    var hasBluetoothPermission by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= 31) {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-            } else {
-                true
-            },
-        )
+    var hasFullScreenIntentPermission by remember {
+        mutableStateOf(checkCanUseFullScreenIntent(context))
     }
 
     fun refreshLocalPermissions() {
@@ -1201,12 +1402,7 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
         hasPhoneStatePermission =
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
         hasSendSmsPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
-        hasBluetoothPermission =
-            if (Build.VERSION.SDK_INT >= 31) {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-            } else {
-                true
-            }
+        hasFullScreenIntentPermission = checkCanUseFullScreenIntent(context)
     }
 
     val locationPermissionLauncher =
@@ -1230,24 +1426,17 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
             refreshLocalPermissions()
         }
 
-    val bluetoothPermissionLauncher =
-        rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.RequestPermission(),
-        ) {
-            refreshLocalPermissions()
-        }
-
     return remember(
         hasLocationPermission,
         hasPhoneStatePermission,
         hasSendSmsPermission,
-        hasBluetoothPermission,
+        hasFullScreenIntentPermission,
     ) {
         SettingsPermissionsState(
             hasLocationPermission = hasLocationPermission,
             hasPhoneStatePermission = hasPhoneStatePermission,
             hasSendSmsPermission = hasSendSmsPermission,
-            hasBluetoothPermission = hasBluetoothPermission,
+            hasFullScreenIntentPermission = hasFullScreenIntentPermission,
             onRequestLocationPermission = {
                 locationPermissionLauncher.launch(
                     arrayOf(
@@ -1262,9 +1451,23 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
             onRequestSendSmsPermission = {
                 sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
             },
-            onRequestBluetoothPermission = {
-                if (Build.VERSION.SDK_INT >= 31) {
-                    bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+            onRequestFullScreenIntentPermission = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                                data = "package:${context.packageName}".toUri()
+                            },
+                        )
+                    }.onFailure {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = "package:${context.packageName}".toUri()
+                                },
+                            )
+                        }
+                    }
                 }
             },
             refresh = ::refreshLocalPermissions,

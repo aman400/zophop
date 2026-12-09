@@ -59,13 +59,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.zophop.core.ui.formatFullDateTime
+import dev.zophop.core.ui.rememberUse24HourTime
 import dev.zophop.domain.engine.NodeExecutionStep
 import dev.zophop.domain.engine.NodeStepState
 import dev.zophop.domain.model.AppJson
 import kotlinx.serialization.json.Json
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 private val PrettyLogJson =
     Json {
@@ -176,11 +175,14 @@ internal fun prettyPrintIfJson(raw: String): Pair<String, Boolean> {
     }
 }
 
-internal fun buildStepReportText(step: NodeExecutionStep): String =
+internal fun buildStepReportText(
+    step: NodeExecutionStep,
+    use24Hour: Boolean = false,
+): String =
     buildString {
         appendLine("Node: ${step.nodeName} (${WorkflowUiHelper.getNodeTitle(step.nodeType)})")
         appendLine("State: ${step.state}")
-        val timeStr = WorkflowUiHelper.formatExecutionTime(step.executedAt)
+        val timeStr = WorkflowUiHelper.formatExecutionTime(step.executedAt, use24Hour = use24Hour)
         if (timeStr.isNotBlank()) appendLine("Timestamp: $timeStr")
         val durStr = WorkflowUiHelper.formatDuration(step.durationMs)
         if (durStr.isNotBlank()) appendLine("Duration: $durStr")
@@ -191,6 +193,7 @@ internal fun buildStepReportText(step: NodeExecutionStep): String =
         }
     }.trim()
 
+@Suppress("LongParameterList")
 internal fun buildWorkflowReportText(
     workflowName: String?,
     workflowId: String,
@@ -199,6 +202,7 @@ internal fun buildWorkflowReportText(
     timestamp: Long?,
     errorReason: String?,
     steps: List<NodeExecutionStep>,
+    use24Hour: Boolean = false,
 ): String =
     buildString {
         appendLine("=== Workflow Execution Report ===")
@@ -206,7 +210,7 @@ internal fun buildWorkflowReportText(
         if (!executionId.isNullOrBlank()) appendLine("Execution ID: $executionId")
         if (!status.isNullOrBlank()) appendLine("Status: $status")
         if (timestamp != null) {
-            val formatted = SimpleDateFormat("MMM dd, yyyy HH:mm:ss", Locale.getDefault()).format(Date(timestamp))
+            val formatted = formatFullDateTime(timestamp, use24Hour = use24Hour, separator = " ")
             appendLine("Started: $formatted")
         }
         val stats = computeStepSummaryStats(steps)
@@ -217,7 +221,7 @@ internal fun buildWorkflowReportText(
         appendLine()
         steps.forEachIndexed { index, step ->
             appendLine("--- Step ${index + 1}/${steps.size} ---")
-            appendLine(buildStepReportText(step))
+            appendLine(buildStepReportText(step, use24Hour = use24Hour))
             appendLine()
         }
     }.trim()
@@ -228,6 +232,7 @@ fun CompleteExecutionLogDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val use24Hour = rememberUse24HourTime()
     var showRawMode by remember(step) { mutableStateOf(false) }
     val sections = remember(step.logMessage) { parseStructuredLogSections(step.logMessage) }
 
@@ -289,7 +294,11 @@ fun CompleteExecutionLogDialog(
                     showRawMode = showRawMode,
                     onToggleRaw = { showRawMode = it },
                     onCopyAll = {
-                        copyLogToClipboard(context, "Step Execution Log", buildStepReportText(step))
+                        copyLogToClipboard(
+                            context,
+                            "Step Execution Log",
+                            buildStepReportText(step, use24Hour = use24Hour),
+                        )
                     },
                 )
 
@@ -351,6 +360,7 @@ fun CompleteWorkflowExecutionReportDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val use24Hour = rememberUse24HourTime()
     val stats = remember(steps) { computeStepSummaryStats(steps) }
     var filterMode by remember { mutableStateOf("ALL") }
     var inspectStep by remember { mutableStateOf<NodeExecutionStep?>(null) }
@@ -417,6 +427,7 @@ fun CompleteWorkflowExecutionReportDialog(
                                         timestamp = timestamp,
                                         errorReason = errorReason,
                                         steps = steps,
+                                        use24Hour = use24Hour,
                                     )
                                 copyLogToClipboard(context, "Complete Execution Report", report)
                             },
@@ -593,7 +604,8 @@ private fun NodeStepStatusChipCompact(step: NodeExecutionStep) {
 
 @Composable
 private fun StepMetadataChips(step: NodeExecutionStep) {
-    val timeStr = WorkflowUiHelper.formatExecutionTime(step.executedAt)
+    val use24Hour = rememberUse24HourTime()
+    val timeStr = WorkflowUiHelper.formatExecutionTime(step.executedAt, use24Hour = use24Hour)
     val durationStr = WorkflowUiHelper.formatDuration(step.durationMs)
     if (timeStr.isBlank() && durationStr.isBlank() && step.retriedInExecutionId.isNullOrBlank()) return
 

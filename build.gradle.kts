@@ -128,4 +128,14 @@ subprojects {
             }
         }
     }
+
+    // Align kotlin-metadata-jvm with the Kotlin compiler version on annotation-processor classpaths
+    // so Hilt's javac processor can read Kotlin 2.5.0 metadata without throwing IllegalArgumentException.
+    val kotlinVersion = rootProject.libs.versions.kotlin.get()
+    configurations.matching {
+        it.name.contains("AnnotationProcessor", ignoreCase = true) ||
+            it.name.contains("hilt", ignoreCase = true)
+    }.configureEach {
+        resolutionStrategy.force("org.jetbrains.kotlin:kotlin-metadata-jvm:$kotlinVersion")
+    }
 }

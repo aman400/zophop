@@ -35,7 +35,9 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.Mac
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.KeyManager
@@ -355,11 +357,24 @@ object P2pCrypto {
         targetPeerId: String,
         targetPinSha256: String,
     ): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        val input = "zophop-pin-pair-v1:${shortPinCode.trim()}:${targetPeerId.trim()}:${normalizePin(targetPinSha256)}"
-        val digest = md.digest(input.toByteArray(StandardCharsets.UTF_8))
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+        val salt =
+            "zophop-pin-pair-v2:${targetPeerId.trim()}:${normalizePin(targetPinSha256)}"
+                .toByteArray(StandardCharsets.UTF_8)
+        val pinChars = shortPinCode.trim().toCharArray()
+        val spec = PBEKeySpec(pinChars, salt, PIN_PBKDF2_ITERATIONS, 256)
+        var derivedBytes: ByteArray? = null
+        return try {
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            derivedBytes = factory.generateSecret(spec).encoded
+            Base64.getUrlEncoder().withoutPadding().encodeToString(derivedBytes)
+        } finally {
+            spec.clearPassword()
+            pinChars.fill('\u0000')
+            derivedBytes?.fill(0)
+        }
     }
+
+    private const val PIN_PBKDF2_ITERATIONS = 100_000
 
     private fun deriveDomainKey(
         secret: String,
@@ -380,7 +395,7 @@ object P2pCrypto {
 
 class NonceReplayCache(
     private val ttlMs: Long = 360_000L,
-    private val maxEntries: Int = 2048,
+    private val maxEntries: Int = 16_384,
 ) {
     private val seenNonces = ConcurrentHashMap<String, Long>()
 
@@ -390,18 +405,27 @@ class NonceReplayCache(
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean {
         if (peerId.isBlank() || nonce.isBlank()) return false
-        evictExpired(nowMs)
+        evictIfNeeded(peerId, nowMs)
         val key = "$peerId:$nonce"
         val existing = seenNonces.putIfAbsent(key, nowMs)
         return existing == null
     }
 
-    private fun evictExpired(nowMs: Long) {
-        if (seenNonces.size < maxEntries / 2) {
-            seenNonces.entries.removeIf { nowMs - it.value > ttlMs }
-            return
-        }
+    private fun evictIfNeeded(
+        peerId: String,
+        nowMs: Long,
+    ) {
         seenNonces.entries.removeIf { nowMs - it.value > ttlMs }
+        val perPeerLimit = (maxEntries / 2).coerceAtLeast(1)
+        val peerPrefix = "$peerId:"
+        val peerEntries = seenNonces.entries.filter { it.key.startsWith(peerPrefix) }
+        if (peerEntries.size >= perPeerLimit) {
+            val overflow = peerEntries.size - perPeerLimit + 1
+            peerEntries
+                .sortedBy { it.value }
+                .take(overflow)
+                .forEach { seenNonces.remove(it.key) }
+        }
         if (seenNonces.size >= maxEntries) {
             val overflow = seenNonces.size - (maxEntries / 2)
             seenNonces.entries

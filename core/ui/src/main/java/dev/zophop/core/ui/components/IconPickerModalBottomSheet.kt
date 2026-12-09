@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -190,7 +191,7 @@ fun IconPickerModalBottomSheet(
     subtitle: String = "Select an icon or enter any emoji",
 ) {
     var searchQuery by remember { mutableStateOf("") }
-    var selectedCategoryIndex by remember { mutableStateOf(0) }
+    var selectedCategoryIndex by remember { mutableIntStateOf(0) }
 
     val allIcons = remember { DEFAULT_ICON_CATEGORIES.flatMap { it.items }.distinct() }
 

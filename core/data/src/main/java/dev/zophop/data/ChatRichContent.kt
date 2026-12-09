@@ -12,6 +12,7 @@ object ChatMessageType {
     const val FILE = "FILE"
     const val CONTACT = "CONTACT"
     const val LOCATION = "LOCATION"
+    const val CALL = "CALL"
 }
 
 object ChatRichLimits {
@@ -62,6 +63,10 @@ data class ChatRichPayload(
     val albumId: String = "",
     val albumIndex: Int = 0,
     val albumTotal: Int = 0,
+    val callId: String = "",
+    val callMediaType: String = "",
+    val callOutcome: String = "",
+    val callDurationSeconds: Long = 0L,
 )
 
 @Serializable
@@ -510,7 +515,40 @@ object ChatRichContentFormatter {
                         ?: "Location"
                 "📍 $place"
             }
+            ChatMessageType.CALL -> formatCallPreview(payload, trimmedBody)
             else -> trimmedBody
+        }
+    }
+
+    fun formatCallPreview(
+        payload: ChatRichPayload?,
+        fallbackBody: String = "",
+    ): String {
+        val isVideo = payload?.callMediaType?.equals("VIDEO", ignoreCase = true) == true
+        val kindLabel = if (isVideo) "Video call" else "Voice call"
+        val durationSec = payload?.callDurationSeconds ?: 0L
+        val outcome = payload?.callOutcome?.uppercase(Locale.ROOT).orEmpty()
+        return when {
+            outcome == "MISSED" -> "📞 Missed $kindLabel"
+            outcome == "DECLINED" -> "📞 Declined $kindLabel"
+            outcome == "BUSY" -> "📞 Busy $kindLabel"
+            outcome == "CANCELED" -> "📞 Canceled $kindLabel"
+            outcome == "FAILED" -> "📞 Unanswered $kindLabel"
+            durationSec > 0L -> "📞 $kindLabel • ${formatCallDuration(durationSec)}"
+            fallbackBody.isNotBlank() -> "📞 $fallbackBody"
+            else -> "📞 $kindLabel"
+        }
+    }
+
+    fun formatCallDuration(totalSeconds: Long): String {
+        val safe = totalSeconds.coerceAtLeast(0L)
+        val hours = safe / 3600L
+        val minutes = (safe % 3600L) / 60L
+        val seconds = safe % 60L
+        return when {
+            hours > 0L -> String.format(Locale.US, "%dh %02dm %02ds", hours, minutes, seconds)
+            minutes > 0L -> String.format(Locale.US, "%dm %02ds", minutes, seconds)
+            else -> "${seconds}s"
         }
     }
 

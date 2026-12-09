@@ -2,5 +2,4 @@
 <resources>
     <!-- Matches EditorDarkColorScheme.background -->
     <color name="splash_background">#FF090D16</color>
-    <color name="splash_surface">#FF111827</color>
 </resources>

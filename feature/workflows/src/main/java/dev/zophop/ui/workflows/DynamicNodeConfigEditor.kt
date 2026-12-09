@@ -30,9 +30,9 @@ fun DynamicNodeConfigEditor(
     manifest: NodePluginManifest,
     configJson: String,
     onConfigChanged: (String) -> Unit,
+    modifier: Modifier = Modifier,
     availableVariables: List<String> = emptyList(),
     isLockEnabled: Boolean = false,
-    modifier: Modifier = Modifier,
 ) {
     val currentConfig =
         remember(configJson, manifest.typeId) {

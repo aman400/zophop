@@ -1,0 +1,323 @@
+package dev.zophop.ui.chats
+
+import android.content.Intent
+import android.content.LocusId
+import android.content.pm.ApplicationInfo
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.fragment.app.FragmentActivity
+import dagger.hilt.android.AndroidEntryPoint
+import dev.zophop.core.ui.AppThemeMode
+import dev.zophop.core.ui.AppThemePalette
+import dev.zophop.core.ui.AppTimeFormat
+import dev.zophop.core.ui.ZopHopTheme
+import dev.zophop.core.ui.resolveDarkTheme
+import dev.zophop.domain.engine.executors.ChatNotificationHelper
+import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
+import dev.zophop.feature.chat.domain.ChatsViewModel
+import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
+import dev.zophop.plugin.p2p.P2pIdentityStore
+
+/**
+ * Embedded, resizeable activity hosted inside Android Conversation Chat Bubbles.
+ */
+@AndroidEntryPoint
+class ChatBubbleActivity : FragmentActivity() {
+    private val viewModel: ChatsViewModel by viewModels()
+
+    private var requestedChatId by mutableStateOf("")
+    private var requestedChatTitle by mutableStateOf("")
+    private var requestedPeerId by mutableStateOf("")
+    private var requestedExternalReplyKey by mutableStateOf("")
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        val isDebug = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!isDebug) {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE,
+            )
+        }
+
+        applyBubbleIntent(intent)
+
+        setContent {
+            val settings by viewModel.settings.collectAsState()
+            val credentials by viewModel.credentials.collectAsState()
+            val discoveredMdnsPeers by viewModel.discoveredMdnsPeers.collectAsState()
+            val peerReachability by viewModel.peerReachability.collectAsState()
+            val connectedChatDevices by viewModel.connectedChatDevices.collectAsState()
+            val isRefreshingConnectedDevices by viewModel.isRefreshingConnectedDevices.collectAsState()
+            val externalReplyVersion by viewModel.externalReplyTargetsVersion.collectAsState()
+
+            val themeMode = AppThemeMode.fromId(settings.themeMode)
+            val themePalette = AppThemePalette.fromId(settings.themePalette)
+            val timeFormat = AppTimeFormat.fromId(settings.timeFormat)
+            val isDark = resolveDarkTheme(themeMode)
+            val view = LocalView.current
+            if (!view.isInEditMode) {
+                LaunchedEffect(isDark) {
+                    WindowCompat.getInsetsController(window, view).apply {
+                        isAppearanceLightStatusBars = !isDark
+                        isAppearanceLightNavigationBars = !isDark
+                    }
+                }
+            }
+
+            val connectedDevice =
+                remember(requestedChatId, requestedChatTitle, requestedPeerId, connectedChatDevices) {
+                    val byPeerId =
+                        if (requestedPeerId.isNotBlank()) {
+                            connectedChatDevices.firstOrNull {
+                                it.peer.peerId.equals(requestedPeerId, ignoreCase = true)
+                            }
+                        } else {
+                            null
+                        }
+                    byPeerId
+                        ?: findConnectedDeviceForChat(requestedChatId, requestedChatTitle, connectedChatDevices)
+                        ?: resolveFallbackConnectedDevice(
+                            peerId = requestedPeerId,
+                            credentials = credentials,
+                            discoveredMdnsPeers = discoveredMdnsPeers,
+                            peerReachability = peerReachability,
+                        )
+                }
+
+            val effectiveChatId =
+                connectedDevice?.chatId ?: requestedChatId.ifBlank { requestedChatTitle }
+            val effectiveChatTitle =
+                connectedDevice?.displayName?.ifBlank { requestedChatTitle }
+                    ?: requestedChatTitle.ifBlank { effectiveChatId }
+            val chatMessages by
+                remember(effectiveChatId) {
+                    viewModel.getChatMessages(effectiveChatId)
+                }.collectAsState(initial = emptyList())
+
+            val canReplyExternal =
+                remember(
+                    effectiveChatId,
+                    effectiveChatTitle,
+                    chatMessages,
+                    externalReplyVersion,
+                    connectedDevice,
+                    requestedExternalReplyKey,
+                ) {
+                    connectedDevice == null &&
+                        viewModel.hasExternalReplyTarget(
+                            chatId = effectiveChatId,
+                            chatTitle = effectiveChatTitle,
+                            messages = chatMessages,
+                            explicitKey = requestedExternalReplyKey,
+                        )
+                }
+
+            LaunchedEffect(effectiveChatId) {
+                if (effectiveChatId.isNotBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setLocusContext(
+                        LocusId(ChatNotificationHelper.shortcutIdForChat(effectiveChatId)),
+                        null,
+                    )
+                }
+            }
+
+            val rawAliases =
+                remember(requestedChatId, requestedChatTitle, requestedPeerId) {
+                    setOf(requestedChatId, requestedChatTitle, requestedPeerId)
+                        .filter { it.isNotBlank() }
+                        .toSet()
+                }
+
+            val chatReactions by
+                remember(effectiveChatId) {
+                    viewModel.getChatReactions(effectiveChatId)
+                }.collectAsState(initial = emptyList())
+
+            ZopHopTheme(
+                themeMode = themeMode,
+                themePalette = themePalette,
+                timeFormat = timeFormat,
+            ) {
+                Surface {
+                    ChatDetailScreen(
+                        chatId = effectiveChatId,
+                        chatTitle = effectiveChatTitle,
+                        messages = chatMessages,
+                        connectedDevice = connectedDevice,
+                        extraAliases = rawAliases,
+                        isRefreshingDevice = isRefreshingConnectedDevices,
+                        enableContextualActions = settings.enableSmartChatActions,
+                        isBubbleMode = true,
+                        reactions = chatReactions,
+                        onRefreshDeviceStatus = { viewModel.refreshConnectedDevicesStatus() },
+                        onSendMessage =
+                            if (canReplyExternal) {
+                                { text ->
+                                    viewModel.sendExternalNotificationReply(
+                                        chatId = effectiveChatId,
+                                        chatTitle = effectiveChatTitle,
+                                        messages = chatMessages,
+                                        body = text,
+                                        explicitKey = requestedExternalReplyKey,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        onSendMessageWithReply =
+                            if (connectedDevice != null) {
+                                { text, replyTo ->
+                                    viewModel.sendDirectChatMessageToPeer(
+                                        peer = connectedDevice.peer,
+                                        chatId = effectiveChatId,
+                                        chatTitle = effectiveChatTitle,
+                                        body = text,
+                                        replyTo = replyTo,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        onSendRichMessage =
+                            if (connectedDevice != null) {
+                                { messageType, body, payload, mediaBytes, replyTo ->
+                                    viewModel.sendRichChatMessageToPeer(
+                                        peer = connectedDevice.peer,
+                                        chatId = effectiveChatId,
+                                        chatTitle = effectiveChatTitle,
+                                        messageType = messageType,
+                                        body = body,
+                                        payload = payload,
+                                        mediaBytes = mediaBytes,
+                                        replyTo = replyTo,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        onSendMultiPhotos =
+                            if (connectedDevice != null) {
+                                { attachments, caption, replyTo ->
+                                    viewModel.sendPhotoAlbumToPeer(
+                                        peer = connectedDevice.peer,
+                                        chatId = effectiveChatId,
+                                        chatTitle = effectiveChatTitle,
+                                        attachments = attachments,
+                                        caption = caption,
+                                        replyTo = replyTo,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        onToggleReaction =
+                            if (connectedDevice != null) {
+                                { message, emoji ->
+                                    viewModel.toggleChatMessageReaction(
+                                        message = message,
+                                        emoji = emoji,
+                                        targetPeerId = connectedDevice.peer.peerId,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        onRetryMessage = { msgId -> viewModel.retryChatMessage(msgId) },
+                        onRetryAllQueued = { viewModel.retryQueuedChatMessages(effectiveChatId) },
+                        onCancelQueuedMessage = { msgId -> viewModel.cancelQueuedChatMessage(msgId) },
+                        onBack = { finish() },
+                        onMarkAsRead = { viewModel.markChatAsRead(effectiveChatId) },
+                        onDeleteMessage = { msgId -> viewModel.deleteChatMessage(msgId) },
+                        onDeleteMessageForEveryone = { msgId -> viewModel.deleteChatMessageForEveryone(msgId) },
+                        onDeleteChat = {
+                            viewModel.deleteChatThread(effectiveChatId)
+                            finish()
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.refreshSettings()
+        viewModel.syncP2pListenerAndService()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyBubbleIntent(intent)
+    }
+
+    private fun applyBubbleIntent(intent: Intent?) {
+        val chatId = intent?.getStringExtra(ChatNotificationHelper.EXTRA_OPEN_CHAT_ID).orEmpty()
+        val chatTitle = intent?.getStringExtra(ChatNotificationHelper.EXTRA_OPEN_CHAT_TITLE).orEmpty()
+        val peerId = intent?.getStringExtra(ChatNotificationHelper.EXTRA_PEER_ID).orEmpty()
+        val extReplyKey =
+            intent?.getStringExtra(ChatNotificationHelper.EXTRA_EXTERNAL_REPLY_KEY).orEmpty()
+        val notifId = intent?.getIntExtra(ChatNotificationHelper.EXTRA_CHAT_NOTIFICATION_ID, -1) ?: -1
+
+        if (chatId.isNotBlank() || chatTitle.isNotBlank()) {
+            requestedChatId = chatId.ifBlank { ChatNotificationHelper.normalizeChatKey(chatTitle) }
+            requestedChatTitle = chatTitle.ifBlank { chatId }
+            requestedPeerId = peerId
+            requestedExternalReplyKey = extReplyKey
+            ChatNotificationHelper.cancelChatNotifications(
+                context = this,
+                identifiers = listOfNotNull(requestedChatId, requestedChatTitle, peerId.takeIf { it.isNotBlank() }),
+                explicitNotificationId = notifId,
+                preserveActiveBubbles = true,
+            )
+        } else if (requestedChatId.isBlank()) {
+            finish()
+        }
+    }
+
+    private fun resolveFallbackConnectedDevice(
+        peerId: String,
+        credentials: List<Credential>,
+        discoveredMdnsPeers: List<DiscoveredMdnsPeer>,
+        peerReachability: Map<String, Boolean>,
+    ): ConnectedChatDevice? {
+        if (peerId.isBlank()) return null
+        val peer =
+            credentials
+                .asSequence()
+                .filter { it.type.equals(CredentialType.P2P_PEER, ignoreCase = true) }
+                .map(P2pIdentityStore::credentialToPeer)
+                .firstOrNull { it.peerId.equals(peerId, ignoreCase = true) }
+                ?: return null
+        val displayName = peer.name.ifBlank { peer.deviceName }.ifBlank { "Peer ${peer.peerId.take(6)}" }
+        val isMdnsNearby = discoveredMdnsPeers.any { it.peerId.equals(peer.peerId, ignoreCase = true) }
+        return ConnectedChatDevice(
+            peer = peer,
+            displayName = displayName,
+            chatId = ChatNotificationHelper.normalizeChatKey(displayName),
+            isMdnsNearby = isMdnsNearby,
+            isOnline = isMdnsNearby || peerReachability[peer.peerId] == true,
+            endpointLabel = peer.primaryEndpoint.ifBlank { peer.fallbackEndpoint },
+            lastSeenAt = peer.lastSeenAt,
+        )
+    }
+}

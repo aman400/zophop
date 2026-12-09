@@ -117,3 +117,9 @@
 -dontwarn javax.naming.**
 -dontwarn com.google.zxing.**
 -dontwarn androidx.camera.**
+
+# ------------------------------------------------------------------------------
+# WebRTC & Calls
+# ------------------------------------------------------------------------------
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**

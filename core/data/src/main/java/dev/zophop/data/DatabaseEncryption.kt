@@ -136,6 +136,14 @@ object DatabaseEncryption {
             "webhook_url",
             "credential",
             "credentials",
+            "certpem",
+            "cert_pem",
+            "previouscertpem",
+            "previous_cert_pem",
+            "pinsha256",
+            "previouspinsha256",
+            "primaryendpoint",
+            "fallbackendpoint",
         )
 
     fun isSensitiveKey(key: String): Boolean {

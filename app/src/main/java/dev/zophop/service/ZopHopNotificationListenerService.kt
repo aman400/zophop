@@ -4,6 +4,7 @@ import android.app.Notification
 import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.data.SettingsRepository
 import dev.zophop.data.WorkflowExecutionLogEntity
@@ -21,6 +22,7 @@ import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.worker.ExecutionStepLogSync
 import dev.zophop.worker.PendingExecutionContextStore
 import dev.zophop.worker.WorkflowQueueManager
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +44,11 @@ class ZopHopNotificationListenerService : NotificationListenerService() {
     @Inject
     lateinit var workflowEngine: WorkflowEngine
 
-    private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val scopeExceptionHandler =
+        CoroutineExceptionHandler { _, throwable ->
+            Log.w("ZopHopNotifService", "Unhandled error in NotificationListenerService: ${throwable.message}", throwable)
+        }
+    private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob() + scopeExceptionHandler)
 
     private data class NotificationData(
         val packageName: String,

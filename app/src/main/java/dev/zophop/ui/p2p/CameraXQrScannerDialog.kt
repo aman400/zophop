@@ -53,8 +53,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.zophop.core.ui.components.UI_PREFS_NAME
 import dev.zophop.plugin.p2p.P2pPairingPayload
-import dev.zophop.ui.UI_PREFS_NAME
 import dev.zophop.ui.chats.ChatPermissionKind
 import dev.zophop.ui.chats.ChatPermissionRationaleDialog
 import dev.zophop.ui.chats.ChatPermissionRationaleState
@@ -211,12 +211,15 @@ fun CameraXQrScannerSection(
     val detectedFlag = remember { AtomicBoolean(false) }
 
     DisposableEffect(lifecycleOwner, previewView) {
+        var isDisposed = false
         var boundProvider: ProcessCameraProvider? = null
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener(
             {
+                if (isDisposed) return@addListener
                 runCatching {
                     val provider = cameraProviderFuture.get()
+                    if (isDisposed || analysisExecutor.isShutdown) return@addListener
                     boundProvider = provider
                     val preview =
                         Preview.Builder().build().apply {
@@ -263,13 +266,16 @@ fun CameraXQrScannerSection(
                         analysis,
                     )
                 }.onFailure { err ->
-                    cameraError = err.message ?: "Unable to initialize camera preview"
+                    if (!isDisposed) {
+                        cameraError = err.message ?: "Unable to initialize camera preview"
+                    }
                 }
             },
             mainExecutor,
         )
 
         onDispose {
+            isDisposed = true
             runCatching { boundProvider?.unbindAll() }
             analysisExecutor.shutdown()
         }

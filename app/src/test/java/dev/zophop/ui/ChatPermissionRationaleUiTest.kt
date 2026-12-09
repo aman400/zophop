@@ -22,6 +22,7 @@ import androidx.core.app.ActivityOptionsCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.zophop.core.ui.ZopHopTheme
+import dev.zophop.core.ui.components.UI_PREFS_NAME
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.plugin.p2p.P2pPeerConfig

@@ -964,4 +964,65 @@ class P2pTlsServerAndClientIntegrationTest {
             assertFalse(legacyRes.getOrNull()?.sharedSecretRotated == true)
             assertEquals(qrSecret, P2pIdentityStore.findPeerByPeerId(repoA, idC.peerId)?.sharedSecret)
         }
+
+    @Test
+    fun testServerStartFailureOnBusyPortCleansUpAndAllowsSubsequentStart() =
+        runBlocking {
+            val repo = InMemoryCredentialRepository()
+            val identity = P2pIdentityStore.ensureLocalIdentity(repo, defaultDeviceName = "Phone Busy")
+            val server =
+                P2pTlsServer(
+                    credentialRepository = repo,
+                    onMessageReceived = { 0 },
+                    allowLoopback = true,
+                ).also { activeServers.add(it) }
+
+            val occupied = ServerSocket(0)
+            val busyPort = occupied.localPort
+            try {
+                var threw = false
+                try {
+                    server.start(identity, requestedPort = busyPort)
+                } catch (_: java.io.IOException) {
+                    threw = true
+                }
+                assertTrue("Expected bind failure on busy port $busyPort", threw)
+                assertFalse("Server should not remain marked running after failed start", server.isServerRunning())
+                assertEquals(0, server.boundPort())
+            } finally {
+                occupied.close()
+            }
+
+            val boundPort = server.start(identity, requestedPort = 0)
+            assertTrue("Expected server to recover and bind ephemeral port", boundPort > 0)
+            assertTrue(server.isServerRunning())
+        }
+
+    @Test
+    fun testServerStopClosesActiveTlsSocketPromptlyWithoutSoTimeoutStall() =
+        runBlocking {
+            val repo = InMemoryCredentialRepository()
+            val identity = P2pIdentityStore.ensureLocalIdentity(repo, defaultDeviceName = "Phone Socket")
+            val server =
+                P2pTlsServer(
+                    credentialRepository = repo,
+                    onMessageReceived = { 0 },
+                    allowLoopback = true,
+                ).also { activeServers.add(it) }
+            val port = server.start(identity, requestedPort = 0)
+
+            val (sslContext, _) =
+                P2pCrypto.createPinnedSslContext(setOf(P2pCrypto.normalizePin(identity.pinSha256)))
+            val socket = sslContext.socketFactory.createSocket("127.0.0.1", port) as javax.net.ssl.SSLSocket
+            socket.soTimeout = 3_000
+            try {
+                socket.startHandshake()
+                server.stop()
+                val nextByte = runCatching { socket.inputStream.read() }.getOrDefault(-1)
+                assertEquals(-1, nextByte)
+                assertFalse(server.isServerRunning())
+            } finally {
+                runCatching { socket.close() }
+            }
+        }
 }

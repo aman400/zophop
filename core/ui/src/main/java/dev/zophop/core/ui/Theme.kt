@@ -433,7 +433,23 @@ enum class AppThemePalette(
     }
 }
 
+enum class AppTimeFormat(
+    val id: String,
+    val label: String,
+) {
+    HOUR_12(id = "12H", label = "12-Hour"),
+    HOUR_24(id = "24H", label = "24-Hour"),
+    SYSTEM(id = "SYSTEM", label = "System"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): AppTimeFormat =
+            entries.find { it.id.equals(id, ignoreCase = true) } ?: HOUR_12
+    }
+}
+
 val LocalAppIsDark = compositionLocalOf<Boolean?> { null }
+val LocalAppTimeFormat = compositionLocalOf { AppTimeFormat.HOUR_12 }
 
 @Composable
 fun resolveDarkTheme(themeMode: AppThemeMode): Boolean =
@@ -458,12 +474,16 @@ fun resolveColorScheme(
 fun ZopHopTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     themePalette: AppThemePalette = AppThemePalette.EMERALD_AMBER,
+    timeFormat: AppTimeFormat = LocalAppTimeFormat.current,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     val colorScheme = resolveColorScheme(context = context, palette = themePalette, darkTheme = darkTheme)
 
-    CompositionLocalProvider(LocalAppIsDark provides darkTheme) {
+    CompositionLocalProvider(
+        LocalAppIsDark provides darkTheme,
+        LocalAppTimeFormat provides timeFormat,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             content = content,
@@ -475,11 +495,13 @@ fun ZopHopTheme(
 fun ZopHopTheme(
     themeMode: AppThemeMode,
     themePalette: AppThemePalette = AppThemePalette.EMERALD_AMBER,
+    timeFormat: AppTimeFormat = LocalAppTimeFormat.current,
     content: @Composable () -> Unit,
 ) {
     ZopHopTheme(
         darkTheme = resolveDarkTheme(themeMode),
         themePalette = themePalette,
+        timeFormat = timeFormat,
         content = content,
     )
 }

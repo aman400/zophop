@@ -81,4 +81,30 @@ class ThemeTest {
             )
         }
     }
+
+    @Test
+    fun timeFormatFromId_andFormatters_support12HourDefaultAnd24Hour() {
+        assertEquals(AppTimeFormat.HOUR_12, AppTimeFormat.fromId(null))
+        assertEquals(AppTimeFormat.HOUR_12, AppTimeFormat.fromId("unknown"))
+        assertEquals(AppTimeFormat.HOUR_12, AppTimeFormat.fromId("12h"))
+        assertEquals(AppTimeFormat.HOUR_24, AppTimeFormat.fromId("24H"))
+        assertEquals(AppTimeFormat.SYSTEM, AppTimeFormat.fromId("system"))
+
+        val cal =
+            java.util.Calendar.getInstance().apply {
+                set(2026, java.util.Calendar.DECEMBER, 9, 14, 5, 9)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+        val millis = cal.timeInMillis
+        val locale = java.util.Locale.US
+
+        assertEquals("2:05 PM", formatClockTime(millis, use24Hour = false, includeSeconds = false, locale = locale))
+        assertEquals("2:05:09 PM", formatClockTime(millis, use24Hour = false, includeSeconds = true, locale = locale))
+        assertEquals("14:05", formatClockTime(millis, use24Hour = true, includeSeconds = false, locale = locale))
+        assertEquals("14:05:09", formatClockTime(millis, use24Hour = true, includeSeconds = true, locale = locale))
+        assertEquals("Dec 9, 2:05:09 PM", formatShortDateTime(millis, use24Hour = false, locale = locale))
+        assertEquals("Dec 9, 14:05:09", formatShortDateTime(millis, use24Hour = true, locale = locale))
+        assertEquals("Dec 9, 2026 • 2:05:09 PM", formatFullDateTime(millis, use24Hour = false, locale = locale))
+        assertEquals("Dec 9, 2026 • 14:05:09", formatFullDateTime(millis, use24Hour = true, locale = locale))
+    }
 }

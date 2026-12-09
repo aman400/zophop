@@ -270,4 +270,51 @@ class ChatRichContentAndEncryptionTest {
         assertEquals(2, decodedAlbum.payload?.albumIndex)
         assertEquals(5, decodedAlbum.payload?.albumTotal)
     }
+
+    @Test
+    fun callFormatter_formatsOutcomesAndDurations() {
+        assertEquals("42s", ChatRichContentFormatter.formatCallDuration(42L))
+        assertEquals("3m 05s", ChatRichContentFormatter.formatCallDuration(185L))
+        assertEquals("1h 02m 09s", ChatRichContentFormatter.formatCallDuration(3729L))
+
+        val completedPayload =
+            ChatRichContentCodec.encodePayload(
+                ChatRichPayload(
+                    callId = "call-1",
+                    callMediaType = "AUDIO",
+                    callOutcome = "COMPLETED",
+                    callDurationSeconds = 185L,
+                ),
+            )
+        assertEquals(
+            "📞 Voice call • 3m 05s",
+            ChatRichContentFormatter.formatPreview(ChatMessageType.CALL, "", completedPayload),
+        )
+
+        val missedPayload =
+            ChatRichContentCodec.encodePayload(
+                ChatRichPayload(callId = "call-2", callMediaType = "AUDIO", callOutcome = "MISSED"),
+            )
+        assertEquals(
+            "📞 Missed Voice call",
+            ChatRichContentFormatter.formatPreview(ChatMessageType.CALL, "", missedPayload),
+        )
+
+        val declinedPayload =
+            ChatRichContentCodec.encodePayload(
+                ChatRichPayload(callId = "call-3", callMediaType = "VIDEO", callOutcome = "DECLINED"),
+            )
+        assertEquals(
+            "📞 Declined Video call",
+            ChatRichContentFormatter.formatPreview(ChatMessageType.CALL, "", declinedPayload),
+        )
+
+        val busyPayload =
+            ChatRichPayload(callId = "call-4", callMediaType = "AUDIO", callOutcome = "BUSY")
+        assertEquals("📞 Busy Voice call", ChatRichContentFormatter.formatCallPreview(busyPayload))
+
+        val canceledPayload =
+            ChatRichPayload(callId = "call-5", callMediaType = "AUDIO", callOutcome = "CANCELED")
+        assertEquals("📞 Canceled Voice call", ChatRichContentFormatter.formatCallPreview(canceledPayload))
+    }
 }

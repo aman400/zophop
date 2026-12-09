@@ -1,0 +1,465 @@
+package dev.zophop.feature.chat.domain
+
+import android.app.Application
+import android.util.Log
+import androidx.annotation.VisibleForTesting
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.zophop.data.AppSettings
+import dev.zophop.data.ChatMediaStore
+import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatReactionEntity
+import dev.zophop.data.ChatRepository
+import dev.zophop.data.ChatRichContentCodec
+import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatThreadSummary
+import dev.zophop.data.CredentialRepository
+import dev.zophop.data.SettingsRepository
+import dev.zophop.domain.engine.executors.ChatNotificationHelper
+import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
+import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
+import dev.zophop.plugin.p2p.P2pIdentityStore
+import dev.zophop.plugin.p2p.P2pPeerConfig
+import dev.zophop.ui.chats.ConnectedChatDevice
+import dev.zophop.ui.chats.PreparedMediaAttachment
+import dev.zophop.ui.chats.buildConnectedChatDevices
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+
+@Suppress("ktlint:standard:annotation", "LongParameterList")
+@HiltViewModel
+class ChatsViewModel @Inject constructor(
+    application: Application,
+    val chatRepository: ChatRepository,
+    val credentialRepository: CredentialRepository,
+    private val settingsRepo: SettingsRepository,
+    private val chatTransportBridge: ChatTransportBridge,
+) : AndroidViewModel(application) {
+    private val _settings = MutableStateFlow(settingsRepo.getSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    val chatThreads: StateFlow<List<ChatThreadSummary>> =
+        chatRepository
+            .getChatThreadsFlow()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList(),
+            )
+
+    val unreadChatCount: StateFlow<Int> =
+        chatRepository
+            .getUnreadCountFlow()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = 0,
+            )
+
+    val queuedChatMessageCount: StateFlow<Int> =
+        chatRepository
+            .getQueuedOutgoingCountFlow()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = 0,
+            )
+
+    val credentials: StateFlow<List<Credential>> =
+        credentialRepository
+            .getAllCredentialsFlow()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList(),
+            )
+
+    val discoveredMdnsPeers: StateFlow<List<DiscoveredMdnsPeer>> =
+        chatTransportBridge.discoveredMdnsPeers
+
+    val peerReachability: StateFlow<Map<String, Boolean>> =
+        chatTransportBridge.peerReachability
+
+    val isRefreshingConnectedDevices: StateFlow<Boolean> =
+        chatTransportBridge.isRefreshingConnectedDevices
+
+    val externalReplyTargetsVersion: StateFlow<Long> =
+        chatTransportBridge.externalReplyTargetsVersion
+
+    val connectedChatDevices: StateFlow<List<ConnectedChatDevice>> =
+        combine(
+            credentials,
+            discoveredMdnsPeers,
+            peerReachability,
+            chatThreads,
+        ) { creds, mdnsPeers, reachability, threads ->
+            buildConnectedChatDevices(
+                credentials = creds,
+                discoveredMdnsPeers = mdnsPeers,
+                peerReachability = reachability,
+                chatThreads = threads,
+            )
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList(),
+        )
+
+    fun refreshSettings() {
+        _settings.value = settingsRepo.getSettings()
+    }
+
+    fun getChatMessages(chatId: String): Flow<List<ChatMessageEntity>> =
+        chatRepository.getMessagesForChatFlow(chatId)
+
+    fun getChatReactions(chatId: String): Flow<List<ChatReactionEntity>> =
+        chatRepository.getReactionsForChatFlow(chatId)
+
+    fun searchChatMessages(query: String): Flow<List<ChatMessageEntity>> =
+        if (query.isBlank()) {
+            flowOf(emptyList())
+        } else {
+            chatRepository.searchMessages(query)
+        }
+
+    fun syncP2pListenerAndService(forceRestart: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
+            chatTransportBridge.syncListenerState(forceRestart = forceRestart)
+        }
+    }
+
+    fun refreshConnectedDevicesStatus() {
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
+            chatTransportBridge.refreshConnectedDevicesStatus()
+        }
+    }
+
+    fun hasExternalReplyTarget(
+        chatId: String,
+        chatTitle: String,
+        messages: List<ChatMessageEntity>,
+        explicitKey: String = "",
+    ): Boolean =
+        chatTransportBridge.hasExternalReplyTarget(
+            chatId = chatId,
+            chatTitle = chatTitle,
+            messages = messages,
+            explicitKey = explicitKey,
+        )
+
+    fun sendExternalNotificationReply(
+        chatId: String,
+        chatTitle: String,
+        messages: List<ChatMessageEntity>,
+        body: String,
+        explicitKey: String = "",
+    ) {
+        val message =
+            chatTransportBridge.sendExternalNotificationReply(
+                chatId = chatId,
+                chatTitle = chatTitle,
+                messages = messages,
+                body = body,
+                explicitKey = explicitKey,
+            ) ?: return
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatRepository.saveMessageIfAbsent(message)
+                chatRepository.markChatAsRead(chatId)
+            }
+        }
+    }
+
+    fun markChatAsRead(chatId: String) {
+        ChatNotificationHelper.cancelChatNotifications(
+            context = getApplication(),
+            identifiers = collectChatNotificationAliases(chatId),
+            preserveActiveBubbles = true,
+        )
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatTransportBridge.sendReadReceiptsForChat(chatId)
+            }
+        }
+    }
+
+    fun markAllChatsAsRead() {
+        ChatNotificationHelper.cancelAllChatNotifications(getApplication())
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatRepository.markAllChatsAsRead()
+            }
+        }
+    }
+
+    fun deleteChatMessage(messageId: String) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                val msg = chatRepository.getMessageById(messageId)
+                val mediaId = msg?.payloadJson?.let { ChatRichContentCodec.parsePayload(it)?.mediaId }.orEmpty()
+                if (mediaId.isNotBlank()) {
+                    ChatMediaStore.deleteMedia(getApplication(), mediaId)
+                }
+                chatRepository.deleteMessage(messageId)
+            }
+        }
+    }
+
+    fun deleteChatMessageForEveryone(messageId: String) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatTransportBridge.deleteMessageForEveryone(messageId)
+            }
+        }
+    }
+
+    fun deleteChatThread(chatId: String) {
+        ChatNotificationHelper.cancelChatNotifications(
+            getApplication(),
+            collectChatNotificationAliases(chatId),
+        )
+        ChatNotificationHelper.removeConversationShortcut(getApplication(), chatId)
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                val msgs = chatRepository.getMessagesForChatFlow(chatId).firstOrNull().orEmpty()
+                msgs.forEach { msg ->
+                    val mediaId = ChatRichContentCodec.parsePayload(msg.payloadJson)?.mediaId.orEmpty()
+                    if (mediaId.isNotBlank()) {
+                        ChatMediaStore.deleteMedia(getApplication(), mediaId)
+                    }
+                }
+                chatRepository.deleteChatThread(chatId)
+            }
+        }
+    }
+
+    fun clearAllChats() {
+        ChatNotificationHelper.cancelAllChatNotifications(getApplication())
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                ChatMediaStore.clearAllMedia(getApplication())
+                chatRepository.clearAllChats()
+            }
+        }
+    }
+
+    fun collectChatNotificationAliases(
+        chatId: String,
+        extraTitle: String = "",
+    ): Set<String> {
+        val normalizedId = ChatNotificationHelper.normalizeChatKey(chatId)
+        val normalizedExtra = ChatNotificationHelper.normalizeChatKey(extraTitle)
+        return buildSet {
+            add(chatId)
+            if (extraTitle.isNotBlank()) add(extraTitle)
+            chatThreads.value
+                .firstOrNull { it.chatId == normalizedId }
+                ?.let { thread ->
+                    add(thread.chatId)
+                    if (thread.chatTitle.isNotBlank()) add(thread.chatTitle)
+                }
+            credentials.value
+                .asSequence()
+                .filter { it.type.equals(CredentialType.P2P_PEER, ignoreCase = true) }
+                .map(P2pIdentityStore::credentialToPeer)
+                .filter { peer ->
+                    val peerKeys =
+                        listOf(peer.name, peer.deviceName, peer.peerId)
+                            .filter { it.isNotBlank() }
+                            .map(ChatNotificationHelper::normalizeChatKey)
+                    normalizedId in peerKeys || (normalizedExtra.isNotBlank() && normalizedExtra in peerKeys)
+                }.forEach { peer ->
+                    if (peer.name.isNotBlank()) add(peer.name)
+                    if (peer.deviceName.isNotBlank()) add(peer.deviceName)
+                    if (peer.peerId.isNotBlank()) add(peer.peerId)
+                }
+        }
+    }
+
+    fun sendDirectChatMessageToPeer(
+        peer: P2pPeerConfig,
+        chatId: String,
+        chatTitle: String,
+        body: String,
+        replyTo: ChatMessageEntity? = null,
+    ) {
+        if (body.trim().isBlank()) return
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatTransportBridge.sendDirectChatMessageToPeer(
+                    peer = peer,
+                    chatId = chatId,
+                    chatTitle = chatTitle,
+                    body = body,
+                    replyTo = replyTo,
+                )
+            }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    fun sendRichChatMessageToPeer(
+        peer: P2pPeerConfig,
+        chatId: String,
+        chatTitle: String,
+        messageType: String,
+        body: String,
+        payload: ChatRichPayload,
+        mediaBytes: ByteArray? = null,
+        replyTo: ChatMessageEntity? = null,
+    ) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatTransportBridge.sendRichChatMessageToPeer(
+                    peer = peer,
+                    chatId = chatId,
+                    chatTitle = chatTitle,
+                    messageType = messageType,
+                    body = body,
+                    payload = payload,
+                    mediaBytes = mediaBytes,
+                    replyTo = replyTo,
+                )
+            }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    fun sendPhotoAlbumToPeer(
+        peer: P2pPeerConfig,
+        chatId: String,
+        chatTitle: String,
+        attachments: List<PreparedMediaAttachment>,
+        caption: String,
+        replyTo: ChatMessageEntity? = null,
+    ) {
+        if (attachments.isEmpty()) return
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatTransportBridge.sendPhotoAlbumToPeer(
+                    peer = peer,
+                    chatId = chatId,
+                    chatTitle = chatTitle,
+                    attachments = attachments,
+                    caption = caption,
+                    replyTo = replyTo,
+                )
+            }
+        }
+    }
+
+    fun toggleChatMessageReaction(
+        message: ChatMessageEntity,
+        emoji: String,
+        targetPeerId: String,
+    ) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatTransportBridge.toggleChatMessageReaction(
+                    message = message,
+                    emoji = emoji,
+                    targetPeerId = targetPeerId,
+                )
+            }
+        }
+    }
+
+    fun retryChatMessage(messageId: String) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatTransportBridge.retryChatMessage(messageId)
+            }
+        }
+    }
+
+    fun retryQueuedChatMessages(chatId: String? = null) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatTransportBridge.retryQueuedChatMessages(chatId)
+            }
+        }
+    }
+
+    fun cancelQueuedChatMessage(messageId: String) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatTransportBridge.cancelQueuedChatMessage(messageId)
+            }
+        }
+    }
+
+    fun updatePeerDeliveryPolicy(
+        peerId: String,
+        requireVpnOverride: Boolean?,
+        requireHealthCheckOverride: Boolean?,
+        preconditionIds: List<String>,
+        maxAutoRetriesOverride: Int?,
+    ) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatTransportBridge.updatePeerDeliveryPolicy(
+                    peerId = peerId,
+                    requireVpnOverride = requireVpnOverride,
+                    requireHealthCheckOverride = requireHealthCheckOverride,
+                    preconditionIds = preconditionIds,
+                    maxAutoRetriesOverride = maxAutoRetriesOverride,
+                )
+            }
+        }
+    }
+
+    fun dispose() {
+        viewModelScope.coroutineContext.cancelChildren()
+    }
+
+    @VisibleForTesting
+    fun cancelViewModelScopeForTest() {
+        dispose()
+    }
+
+    companion object {
+        private const val TAG = "ChatsViewModel"
+        private val backgroundExceptionHandler =
+            CoroutineExceptionHandler { _, throwable ->
+                if (throwable !is CancellationException) {
+                    Log.e(TAG, "Unhandled background coroutine exception", throwable)
+                }
+            }
+        private val persistentMutationScope =
+            CoroutineScope(SupervisorJob() + Dispatchers.IO + backgroundExceptionHandler)
+
+        @VisibleForTesting
+        suspend fun awaitPendingMutationsForTest() {
+            val children = persistentMutationScope.coroutineContext[Job]?.children?.toList().orEmpty()
+            children.joinAll()
+        }
+
+        @VisibleForTesting
+        suspend fun cancelPendingMutationsForTest() {
+            val children = persistentMutationScope.coroutineContext[Job]?.children?.toList().orEmpty()
+            children.forEach { it.cancel() }
+            children.joinAll()
+        }
+    }
+}

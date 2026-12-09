@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.PersistableBundle
+import android.util.Log
 import android.widget.Toast
 import androidx.core.app.RemoteInput
 import dagger.hilt.EntryPoint
@@ -22,6 +23,7 @@ import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.domain.engine.executors.ChatNotifyMode
 import dev.zophop.domain.engine.executors.ExternalNotificationReplyRegistry
 import dev.zophop.p2p.P2pServiceManager
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -103,7 +105,11 @@ class ChatNotificationActionReceiver : BroadcastReceiver() {
         val chatRepository = entryPoint.chatRepository()
 
         val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+        val exceptionHandler =
+            CoroutineExceptionHandler { _, throwable ->
+                Log.w("ChatNotifActionReceiver", "Unhandled error in chat notification action: ${throwable.message}", throwable)
+            }
+        CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler).launch {
             try {
                 if (action == ChatNotificationHelper.ACTION_REPLY_CHAT && replyText.isNotBlank()) {
                     val replyMessage =

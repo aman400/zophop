@@ -133,6 +133,12 @@ dependencies {
     implementation(project(":feature:workflows"))
     implementation(project(":feature:preconditions"))
     implementation(project(":feature:backup"))
+    implementation(project(":feature:chat:domain"))
+    implementation(project(":feature:chat:media"))
+    implementation(project(":feature:chat:ui"))
+    implementation(project(":feature:calls:domain"))
+    implementation(project(":feature:calls:engine"))
+    implementation(project(":feature:calls:ui"))
 
     implementation(project(":plugins:call"))
     implementation(project(":plugins:sms"))
@@ -169,7 +175,6 @@ dependencies {
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
-    implementation(libs.androidx.exifinterface)
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)

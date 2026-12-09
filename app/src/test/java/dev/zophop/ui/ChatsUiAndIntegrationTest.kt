@@ -49,6 +49,7 @@ import dev.zophop.core.ui.AppThemeMode
 import dev.zophop.core.ui.AppThemePalette
 import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.core.ui.ZopHopTheme
+import dev.zophop.core.ui.components.UI_PREFS_NAME
 import dev.zophop.data.AppDatabase
 import dev.zophop.data.AppSettings
 import dev.zophop.data.ChatDeliveryStatus
@@ -2427,7 +2428,8 @@ class ChatsUiAndIntegrationTest {
         val shadowApp = Shadows.shadowOf(application)
 
         // In-chat search finds both matches and jumps to earlier match
-        composeTestRule.onNodeWithContentDescription("Search in chat").performClick()
+        composeTestRule.onNodeWithContentDescription("Chat options").performClick()
+        composeTestRule.onNodeWithText("Search in chat").performClick()
         composeTestRule.onNodeWithText("Search in chat").performTextInput("Canary")
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("1/2").assertIsDisplayed()
@@ -2454,7 +2456,8 @@ class ChatsUiAndIntegrationTest {
         assertEquals(Intent.ACTION_CHOOSER, shareChooser.action)
 
         // Long-press message with URL + phone -> Message info shows detected links & numbers
-        composeTestRule.onNodeWithContentDescription("Search in chat").performClick()
+        composeTestRule.onNodeWithContentDescription("Chat options").performClick()
+        composeTestRule.onNodeWithText("Search in chat").performClick()
         composeTestRule.onNodeWithText("Search in chat").performTextInput("status.zophop.dev")
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithContentDescription("Close chat search").performClick()
