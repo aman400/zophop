@@ -152,6 +152,34 @@ internal fun isWorkflowMessage(message: ChatMessageEntity): Boolean =
         message.workflowId.isNotBlank() ||
         message.workflowName.isNotBlank()
 
+private fun threadMatchesSearchQuery(
+    thread: ChatThreadSummary,
+    connectedDevices: List<ConnectedChatDevice>,
+    allThreadIds: Set<String>,
+    normalizedQuery: String,
+): Boolean {
+    val linkedDevice =
+        findConnectedDeviceForChat(
+            thread.chatId,
+            thread.chatTitle,
+            connectedDevices,
+            allThreadIds,
+        )
+    val displayTitle =
+        linkedDevice?.displayName?.ifBlank { thread.chatTitle } ?: thread.chatTitle
+    val hasVisibleSender =
+        thread.lastDirection != ChatDirection.OUTGOING &&
+            thread.lastSender.isNotBlank() &&
+            !thread.lastSender.equals(displayTitle, ignoreCase = true)
+    val hasVisibleTopic =
+        thread.lastTopic.isNotBlank() &&
+            !thread.lastTopic.equals("chat", ignoreCase = true)
+    return displayTitle.contains(normalizedQuery, ignoreCase = true) ||
+        (hasVisibleSender && thread.lastSender.contains(normalizedQuery, ignoreCase = true)) ||
+        (hasVisibleTopic && thread.lastTopic.contains(normalizedQuery, ignoreCase = true)) ||
+        thread.lastWorkflowName.contains(normalizedQuery, ignoreCase = true)
+}
+
 @Composable
 fun ChatDeliveryStatusIcon(
     status: String,
@@ -352,19 +380,12 @@ fun ChatsScreen(
                 threads
             } else {
                 threads.filter { thread ->
-                    val linkedDevice =
-                        findConnectedDeviceForChat(
-                            thread.chatId,
-                            thread.chatTitle,
-                            connectedDevices,
-                            allThreadIds,
-                        )
-                    val displayTitle =
-                        linkedDevice?.displayName?.ifBlank { thread.chatTitle } ?: thread.chatTitle
-                    displayTitle.contains(normalizedQuery, ignoreCase = true) ||
-                        thread.chatTitle.contains(normalizedQuery, ignoreCase = true) ||
-                        thread.lastSender.contains(normalizedQuery, ignoreCase = true) ||
-                        thread.lastTopic.contains(normalizedQuery, ignoreCase = true)
+                    threadMatchesSearchQuery(
+                        thread = thread,
+                        connectedDevices = connectedDevices,
+                        allThreadIds = allThreadIds,
+                        normalizedQuery = normalizedQuery,
+                    )
                 }
             }
         }

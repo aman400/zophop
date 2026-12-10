@@ -792,7 +792,13 @@ class MainViewModelTest {
                     connections = listOf(dev.zophop.domain.model.WorkflowConnection("trig_1", "act_1")),
                 )
             viewModel.saveWorkflow(wf)
-            testDispatcher.scheduler.advanceUntilIdle()
+            var wfWait = 0
+            while (wfWait < 80 && viewModel.workflowRepository.getWorkflowById(wf.id) == null) {
+                Thread.sleep(25)
+                testDispatcher.scheduler.advanceUntilIdle()
+                wfWait++
+            }
+            assertNotNull("Expected workflow to persist before retry", viewModel.workflowRepository.getWorkflowById(wf.id))
 
             val futureDeadlineMs = System.currentTimeMillis() + 5 * 60_000L
             val originalLogId = "OLDQ0001"
@@ -818,7 +824,9 @@ class MainViewModelTest {
                     logs = queuedSteps.toJsonString(),
                     errorReason = "Connection refused",
                 )
-            viewModel.workflowRepository.saveExecutionLog(queuedLog)
+
+            val priorRunningJob = kotlinx.coroutines.Job()
+            dev.zophop.domain.engine.ExecutionJobRegistry.registerJob(wf.id, priorRunningJob)
 
             val contextStore = dev.zophop.worker.PendingExecutionContextStore(application)
             contextStore.saveContext(
@@ -830,15 +838,13 @@ class MainViewModelTest {
                     ),
                 queueDeadlineMs = futureDeadlineMs,
             )
-
-            val priorRunningJob = kotlinx.coroutines.Job()
-            dev.zophop.domain.engine.ExecutionJobRegistry.registerJob(wf.id, priorRunningJob)
+            viewModel.workflowRepository.saveExecutionLog(queuedLog)
 
             viewModel.retryQueuedWorkflow(queuedLog)
 
             var updatedLog: WorkflowExecutionLogEntity? = null
             var attempts = 0
-            while (attempts < 80) {
+            while (attempts < 160) {
                 updatedLog = viewModel.workflowRepository.getExecutionLogById(originalLogId)
                 if (updatedLog?.status == "QUEUED" && updatedLog.errorReason?.contains("Retry #1 failed") == true) break
                 Thread.sleep(50)

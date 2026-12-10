@@ -3,6 +3,7 @@ package dev.zophop.feature.chat.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatThreadSummary
@@ -14,7 +15,6 @@ import dev.zophop.ui.chats.ChatsScreen
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.NewChatDevicesScreen
 import dev.zophop.ui.chats.findConnectedDeviceForChat
-import kotlinx.coroutines.flow.flowOf
 
 @Suppress("LongParameterList")
 @Composable
@@ -34,13 +34,12 @@ fun ChatsRoute(
     val threads by chatsViewModel.chatThreads.collectAsState()
     val connectedDevices by chatsViewModel.connectedChatDevices.collectAsState()
     val matchingMessages by
-        remember(searchQuery) {
+        produceState<List<ChatMessageEntity>>(initialValue = emptyList(), key1 = searchQuery) {
+            value = emptyList()
             if (searchQuery.isNotBlank()) {
-                chatsViewModel.searchChatMessages(searchQuery)
-            } else {
-                flowOf(emptyList())
+                chatsViewModel.searchChatMessages(searchQuery).collect { value = it }
             }
-        }.collectAsState(initial = emptyList())
+        }
 
     ChatsScreen(
         threads = threads,
