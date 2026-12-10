@@ -1,6 +1,6 @@
 # ZopHop — Android Automation, OTP Forwarding & Encrypted P2P Chat
 
-[![Version](https://img.shields.io/badge/Version-v3.8.1-10b981?style=flat-square)](https://github.com/aman400/zophop/releases)
+[![Version](https://img.shields.io/badge/Version-v3.8.2-10b981?style=flat-square)](https://github.com/aman400/zophop/releases)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--37)-34d399?style=flat-square)](https://developer.android.com)
 [![Tech](https://img.shields.io/badge/Kotlin-Jetpack%20Compose%20M3-f59e0b?style=flat-square)](https://kotlinlang.org)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=flat-square)](LICENSE)
@@ -29,7 +29,7 @@ Everything runs on your device—no cloud accounts, analytics, or third-party re
 
 ---
 
-## Key Features (v3.8.1)
+## Key Features (v3.8.2)
 
 ### Visual Workflows & Forwarding
 Build multi-step automation pipelines with a drag-and-connect editor and searchable node catalog:
@@ -55,7 +55,7 @@ Pair your own Android devices over Tailscale/WireGuard VPN or local Wi-Fi withou
 ### Security, Customization & Plugins
 - **Encrypted Credential Vault**: Store API tokens, passwords, and peer keys in Android KeyStore–backed storage, locked with biometrics/device PIN and protected against screenshots (`FLAG_SECURE`).
 - **Backups & Themes**: Export selective, password-encrypted `.zophop` backups, pick 12-hour or 24-hour timestamps, and choose from 7 themes including **Material You**.
-- **External Plugin SDK**: Install standalone plugin APKs (`ZopHop-Telegram-Plugin-v3.8.1.apk`, `ZopHop-SMTP-Plugin-v3.8.1.apk`) or build your own using `com.github.aman400.zophop:plugin-api:v3.8.1` via JitPack.
+- **External Plugin SDK**: Install standalone plugin APKs (`ZopHop-Telegram-Plugin-v3.8.2.apk`, `ZopHop-SMTP-Plugin-v3.8.2.apk`) or build your own using `com.github.aman400.zophop:plugin-api:v3.8.2` via JitPack.
 
 ---
 
@@ -82,19 +82,19 @@ Pair your own Android devices over Tailscale/WireGuard VPN or local Wi-Fi withou
 ```
 
 Generated outputs:
-- **Main app**: `app/build/outputs/apk/release/ZopHop-v3.8.1.apk`
-- **Telegram plugin**: `external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.8.1.apk`
-- **SMTP plugin**: `external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v3.8.1.apk`
-- **SDK AARs**: `core/plugin-api/build/outputs/aar/zophop-plugin-api-v3.8.1.aar`, `core/model/build/outputs/aar/zophop-core-model-v3.8.1.aar`
+- **Main app**: `app/build/outputs/apk/release/ZopHop-v3.8.2.apk`
+- **Telegram plugin**: `external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.8.2.apk`
+- **SMTP plugin**: `external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v3.8.2.apk`
+- **SDK AARs**: `core/plugin-api/build/outputs/aar/zophop-plugin-api-v3.8.2.aar`, `core/model/build/outputs/aar/zophop-core-model-v3.8.2.aar`
 
 ### 2. Install via ADB
 ```bash
 # Install main app and grant runtime permissions
-adb install -r -g app/build/outputs/apk/release/ZopHop-v3.8.1.apk
+adb install -r -g app/build/outputs/apk/release/ZopHop-v3.8.2.apk
 
 # Optional: install official external plugins
-adb install -r external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.8.1.apk
-adb install -r external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v3.8.1.apk
+adb install -r external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.8.2.apk
+adb install -r external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v3.8.2.apk
 ```
 
 > **Sideloading & Google Play Protect**:
