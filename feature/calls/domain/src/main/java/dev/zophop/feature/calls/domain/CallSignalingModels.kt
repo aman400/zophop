@@ -108,6 +108,8 @@ data class CallSessionState(
     val peerId: String = "",
     val peerName: String = "",
     val chatId: String = "",
+    val avatarUri: String = "",
+    val coverUri: String = "",
     val isOutgoing: Boolean = false,
     val mediaType: P2pCallMediaType = P2pCallMediaType.AUDIO,
     val phase: CallPhase = CallPhase.IDLE,

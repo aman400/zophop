@@ -317,4 +317,81 @@ class ChatRichContentAndEncryptionTest {
             ChatRichPayload(callId = "call-5", callMediaType = "AUDIO", callOutcome = "CANCELED")
         assertEquals("📞 Canceled Voice call", ChatRichContentFormatter.formatCallPreview(canceledPayload))
     }
+
+    @Test
+    fun codec_audioMessageRoundTripsWithDurationWaveformAndReply_andClampsOversizedMetadata() {
+        val rawAudio = ByteArray(16_384) { (it * 13).toByte() }
+        val waveform = listOf(12, 34, 88, 64, 20, 46, 95, 30)
+        val payload =
+            ChatRichPayload(
+                mediaId = "audio_1",
+                fileName = "voice_note.m4a",
+                mimeType = "audio/mp4",
+                sizeBytes = rawAudio.size.toLong(),
+                sha256 = ChatRichContentCodec.sha256Hex(rawAudio),
+                durationMs = 42_500L,
+                waveformSamples = waveform,
+            )
+        val msg =
+            ChatMessageEntity(
+                id = "msg_audio_1",
+                chatId = "peer_a",
+                chatTitle = "Peer A",
+                sender = "You",
+                body = "",
+                messageType = ChatMessageType.AUDIO,
+                payloadJson = ChatRichContentCodec.encodePayload(payload),
+                replyToMessageId = "orig_text",
+                replyToSender = "Peer A",
+                replyToPreview = "Hey!",
+                replyToType = ChatMessageType.TEXT,
+            )
+
+        val wire = ChatRichContentCodec.encodeOutgoingMessageWireBody(msg, rawAudio)
+        val decoded = ChatRichContentCodec.decodeWireBody(wire) as DecodedChatWire.Message
+        assertEquals(ChatMessageType.AUDIO, decoded.messageType)
+        assertEquals("voice_note.m4a", decoded.payload?.fileName)
+        assertEquals("audio/mp4", decoded.payload?.mimeType)
+        assertEquals(42_500L, decoded.payload?.durationMs)
+        assertEquals(waveform, decoded.payload?.waveformSamples)
+        assertEquals("orig_text", decoded.replyTo?.messageId)
+        assertArrayEquals(rawAudio, decoded.mediaBytes)
+
+        // Clamping of oversized durationMs & waveformSamples + SHA-256 mismatch rejection
+        val largeWaveform = (0 until 120).map { if (it % 2 == 0) 250 else -15 }.joinToString(",")
+        val validB64 = Base64.getEncoder().encodeToString(rawAudio)
+        val clampedWire =
+            ChatRichLimits.WIRE_PREFIX +
+                """{"v":1,"kind":"AUDIO","payload":{"mediaId":"a_clamp","durationMs":999999999,"waveformSamples":[$largeWaveform]},"inlineDataBase64":"$validB64"}"""
+        val decodedClamped = ChatRichContentCodec.decodeWireBody(clampedWire) as DecodedChatWire.Message
+        assertEquals(ChatRichLimits.MAX_AUDIO_DURATION_MS, decodedClamped.payload?.durationMs)
+        assertEquals(ChatRichLimits.MAX_AUDIO_WAVEFORM_SAMPLES, decodedClamped.payload?.waveformSamples?.size)
+        assertTrue(decodedClamped.payload?.waveformSamples?.all { it in 0..100 } == true)
+
+        val badShaWire =
+            ChatRichLimits.WIRE_PREFIX +
+                """{"v":1,"kind":"AUDIO","payload":{"mediaId":"a_bad","sha256":"deadbeef"},"inlineDataBase64":"$validB64"}"""
+        assertTrue(ChatRichContentCodec.decodeWireBody(badShaWire) is DecodedChatWire.Invalid)
+    }
+
+    @Test
+    fun audioFormatter_formatsPreviewsAndDurations() {
+        assertEquals("0:00", ChatRichContentFormatter.formatAudioDuration(0L))
+        assertEquals("0:42", ChatRichContentFormatter.formatAudioDuration(42_000L))
+        assertEquals("2:05", ChatRichContentFormatter.formatAudioDuration(125_000L))
+
+        assertEquals(
+            "🎤 Voice message",
+            ChatRichContentFormatter.formatPreview(ChatMessageType.AUDIO, "", ""),
+        )
+        val payloadWithDuration = ChatRichContentCodec.encodePayload(ChatRichPayload(durationMs = 42_000L))
+        assertEquals(
+            "🎤 Voice message (0:42)",
+            ChatRichContentFormatter.formatPreview(ChatMessageType.AUDIO, "", payloadWithDuration),
+        )
+        assertEquals(
+            "🎤 Voice message (0:42) • Note",
+            ChatRichContentFormatter.formatPreview(ChatMessageType.AUDIO, "Note", payloadWithDuration),
+        )
+    }
 }

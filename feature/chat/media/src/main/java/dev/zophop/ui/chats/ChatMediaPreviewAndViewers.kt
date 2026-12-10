@@ -101,6 +101,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -260,7 +261,12 @@ fun ChatPhotoAlbumBubbleContent(
         if (captionText.isNotBlank()) {
             Text(
                 text = captionText,
-                style = MaterialTheme.typography.bodyMedium,
+                style =
+                    MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 15.sp,
+                        lineHeight = 21.5.sp,
+                        letterSpacing = 0.2.sp,
+                    ),
                 color = textColor,
             )
         }
@@ -1240,7 +1246,7 @@ fun ChatMultiPhotoSendSheet(
 }
 
 @Composable
-private fun rememberChatSaveMediaAction(
+fun rememberChatSaveMediaAction(
     permissionKind: ChatPermissionKind,
     failureLabel: String,
 ): (ChatRichPayload) -> Unit {

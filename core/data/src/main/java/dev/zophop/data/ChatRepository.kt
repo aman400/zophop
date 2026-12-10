@@ -1,7 +1,9 @@
 package dev.zophop.data
 
 import android.content.Context
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 interface ChatRepository {
@@ -16,6 +18,9 @@ interface ChatRepository {
     fun getChatThreadsFlow(): Flow<List<ChatThreadSummary>>
 
     fun getMessagesForChatFlow(chatId: String): Flow<List<ChatMessageEntity>>
+
+    fun getMessagesForChatFlow(chatId: String, limit: Int): Flow<List<ChatMessageEntity>> =
+        getMessagesForChatFlow(chatId)
 
     fun searchMessages(
         query: String,
@@ -149,10 +154,17 @@ class RoomChatRepository(
         chatDao.insertMessageIfAbsent(message.encryptedForStorage()) != -1L
 
     override fun getChatThreadsFlow(): Flow<List<ChatThreadSummary>> =
-        chatDao.getChatThreadsFlow().map { list -> list.map { it.decryptedForDomain() } }
+        chatDao.getChatThreadsFlow().map { list -> list.map { it.decryptedForDomain() } }.flowOn(Dispatchers.IO)
 
     override fun getMessagesForChatFlow(chatId: String): Flow<List<ChatMessageEntity>> =
-        chatDao.getMessagesForChatFlow(chatId).map { list -> list.map { it.decryptedForDomain() } }
+        chatDao.getMessagesForChatFlow(chatId).map { list -> list.map { it.decryptedForDomain() } }.flowOn(Dispatchers.IO)
+
+    override fun getMessagesForChatFlow(chatId: String, limit: Int): Flow<List<ChatMessageEntity>> =
+        if (limit > 0) {
+            chatDao.getRecentMessagesForChatFlow(chatId, limit).map { list -> list.map { it.decryptedForDomain() } }.flowOn(Dispatchers.IO)
+        } else {
+            getMessagesForChatFlow(chatId)
+        }
 
     override fun searchMessages(
         query: String,
@@ -201,7 +213,7 @@ class RoomChatRepository(
                     searchableTerms.any { it.contains(trimmed, ignoreCase = true) }
                 }.take(limit)
                 .toList()
-        }
+        }.flowOn(Dispatchers.IO)
     }
 
     override suspend fun getMessageById(messageId: String): ChatMessageEntity? =
@@ -386,7 +398,7 @@ class RoomChatRepository(
     }
 
     override fun getReactionsForChatFlow(chatId: String): Flow<List<ChatReactionEntity>> =
-        chatDao.getReactionsForChatFlow(chatId).map { list -> list.map { it.decryptedForDomain() } }
+        chatDao.getReactionsForChatFlow(chatId).map { list -> list.map { it.decryptedForDomain() } }.flowOn(Dispatchers.IO)
 
     override suspend fun getReaction(
         messageId: String,

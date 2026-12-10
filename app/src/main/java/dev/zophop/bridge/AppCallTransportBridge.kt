@@ -82,6 +82,11 @@ class AppCallTransportBridge
             return ChatNotificationHelper.normalizeChatKey(displayName)
         }
 
+        override suspend fun resolvePeerProfileImages(peerId: String): Pair<String, String> {
+            val peer = p2pServiceManager.getPeerConfig(peerId)
+            return (peer?.avatarUri.orEmpty()) to (peer?.coverUri.orEmpty())
+        }
+
         @Suppress("LongParameterList")
         override suspend fun logCallHistoryEvent(
             peerId: String,

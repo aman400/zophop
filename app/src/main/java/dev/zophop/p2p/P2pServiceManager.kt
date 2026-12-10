@@ -1,6 +1,7 @@
 package dev.zophop.p2p
 
 import android.content.Context
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.edit
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -87,6 +88,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
@@ -726,8 +729,7 @@ class P2pServiceManager
                 }
 
                 if (handshakeResponse == null && !allowOfflineSave) {
-                    val reason = lastError?.message ?: "Peer did not respond to live pairing handshake"
-                    return@withContext Result.failure(IOException(reason))
+                    return@withContext Result.failure(IOException(mapPairingError(lastError)))
                 }
 
                 val existing =
@@ -834,7 +836,7 @@ class P2pServiceManager
                     }
                     lastError = res.exceptionOrNull()
                 }
-                val pairResp = response ?: return@withContext Result.failure(lastError ?: IOException("mDNS pairing failed"))
+                val pairResp = response ?: return@withContext Result.failure(IOException(mapPairingError(lastError)))
 
                 val existing =
                     targetCredentialId?.let { P2pIdentityStore.findPeerByCredentialId(credentialRepository, it) }
@@ -1347,6 +1349,11 @@ class P2pServiceManager
                 P2pIdentityStore.ensureLocalIdentity(credentialRepository).peerId
             }
 
+        suspend fun getPeerConfig(peerId: String): P2pPeerConfig? =
+            withContext(Dispatchers.IO) {
+                P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
+            }
+
         suspend fun resolvePeerDisplayName(
             peerId: String,
             fallbackName: String = "",
@@ -1499,9 +1506,13 @@ class P2pServiceManager
 
         suspend fun enqueueAndSyncOutgoingMessage(message: ChatMessageEntity) {
             val repo = chatRepository ?: return
-            val prepared = prepareMessageForQueue(message)
-            if (!repo.saveMessageIfAbsent(prepared)) return
+            // Instantly save to Room DB so UI Flow emits in ~1-2ms without waiting for queue/settings I/O
+            repo.saveMessageIfAbsent(message)
             serviceScope.launch {
+                val prepared = prepareMessageForQueue(message)
+                if (prepared.queueDeadlineMs != message.queueDeadlineMs || prepared.preconditionIdsJson != message.preconditionIdsJson) {
+                    repo.saveMessageIfAbsent(prepared)
+                }
                 syncPendingChatMessages(targetPeerId = prepared.targetPeerId, ignoreBackoff = true)
             }
         }
@@ -2255,9 +2266,20 @@ class P2pServiceManager
         @androidx.annotation.VisibleForTesting
         internal suspend fun handleInboundMessage(inbound: P2pInboundMessage): Int {
             if (inbound.topic.equals(P2pConstants.CALL_SIGNAL_TOPIC, ignoreCase = true)) {
-                val listener = inboundCallSignalListener
-                if (listener != null) {
-                    listener(inbound)
+                val powerManager = context.getSystemService(PowerManager::class.java)
+                val wakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ZopHop:P2pCallWakeLock")
+                wakeLock?.acquire(30_000L)
+                try {
+                    val listener = inboundCallSignalListener
+                    if (listener != null) {
+                        listener(inbound)
+                    }
+                } finally {
+                    runCatching {
+                        if (wakeLock?.isHeld == true) {
+                            wakeLock.release()
+                        }
+                    }
                 }
                 return 0
             }
@@ -2564,7 +2586,10 @@ class P2pServiceManager
 
         private fun encodeWirePayloadForMessage(message: ChatMessageEntity): String? {
             val type = message.messageType.ifBlank { ChatMessageType.TEXT }
-            val needsMedia = type == ChatMessageType.PHOTO || type == ChatMessageType.FILE
+            val needsMedia =
+                type == ChatMessageType.PHOTO ||
+                    type == ChatMessageType.FILE ||
+                    type == ChatMessageType.AUDIO
             val mediaBytes =
                 if (needsMedia) {
                     val mediaId = ChatRichContentCodec.parsePayload(message.payloadJson)?.mediaId.orEmpty()
@@ -2939,6 +2964,45 @@ class P2pServiceManager
             private const val HELLO_ANNOUNCE_COOLDOWN_MS = 15_000L
             private const val MAX_FUTURE_TIMESTAMP_SKEW_MS = 300_000L
             private const val LARGE_PAYLOAD_THRESHOLD_CHARS = 128 * 1024
+
+            private fun mapPairingError(error: Throwable?): String {
+                val msg = error?.message ?: "Peer did not respond to live pairing handshake"
+                return when {
+                    msg.contains("Connection refused", ignoreCase = true) ||
+                        msg.contains("timeout", ignoreCase = true) ||
+                        msg.contains("unreachable", ignoreCase = true) ->
+                        "Could not reach the peer device. Ensure both devices are on the same Wi-Fi or VPN, and the app is open."
+
+                    msg.contains("CertPathValidatorException", ignoreCase = true) ||
+                        msg.contains("SSLHandshakeException", ignoreCase = true) ->
+                        "Security certificate mismatch. Ensure you are scanning the correct device."
+
+                    msg.contains("Pairing timestamp expired", ignoreCase = true) ->
+                        "Device clocks are out of sync. Please check the date and time on both devices."
+
+                    msg.contains("Too many invalid PIN", ignoreCase = true) ->
+                        "Too many incorrect PIN attempts. Please generate a new pairing PIN on the peer."
+
+                    msg.contains("Incorrect pairing PIN", ignoreCase = true) ||
+                        msg.contains("Invalid pairing HMAC", ignoreCase = true) ->
+                        "Incorrect PIN or secret. Please verify the code and try again."
+
+                    msg.contains("Invalid pairing session", ignoreCase = true) ||
+                        msg.contains("No active pairing session", ignoreCase = true) ->
+                        "The pairing session has expired or is invalid. Please start over on the other device."
+
+                    msg.contains("Pairing rejected: HTTP", ignoreCase = true) -> {
+                        val jsonError = runCatching<String?> {
+                            val jsonPart = msg.substringAfter("{").let { "{$it" }
+                            val root = AppJson.parseToJsonElement(jsonPart)
+                            root.jsonObject["error"]?.jsonPrimitive?.content
+                        }.getOrNull()
+                        jsonError ?: "Pairing request was rejected by the peer device."
+                    }
+
+                    else -> msg
+                }
+            }
 
             internal fun parsePreconditionIds(raw: String): List<String> =
                 raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()

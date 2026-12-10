@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -54,6 +55,7 @@ import dev.zophop.core.ui.components.UI_PREFS_NAME
 
 enum class ChatPermissionKind {
     CAMERA,
+    MICROPHONE,
     FILES_AND_MEDIA,
     PHOTOS,
     LOCATION,
@@ -68,18 +70,22 @@ data class ChatPermissionRationaleState(
 
 class ChatAttachmentPermissionController(
     val requestCamera: () -> Unit,
+    val requestMicrophone: () -> Unit = {},
     val requestLocation: () -> Unit,
     val requestContacts: () -> Unit,
     val onCameraPermissionDenied: (String?) -> Unit,
+    val onMicrophoneAccessDenied: (String?) -> Unit = {},
     val onPhotoAccessDenied: (String?) -> Unit,
     val onFileAccessDenied: (String?) -> Unit,
     val onContactAccessDenied: (String?) -> Unit,
     val onLocationAccessDenied: (String?) -> Unit,
 )
 
+@Suppress("LongParameterList")
 @Composable
 fun rememberChatAttachmentPermissionController(
     onLaunchCamera: () -> Unit,
+    onMicrophoneGranted: () -> Unit = {},
     onFetchCurrentLocation: () -> Unit,
     onLaunchContactPicker: () -> Unit,
     onRetryPhotoPick: () -> Unit,
@@ -94,6 +100,7 @@ fun rememberChatAttachmentPermissionController(
     var pendingLegacyStorageRetryKind by remember { mutableStateOf<ChatPermissionKind?>(null) }
 
     val latestLaunchCamera by rememberUpdatedState(onLaunchCamera)
+    val latestMicrophoneGranted by rememberUpdatedState(onMicrophoneGranted)
     val latestFetchLocation by rememberUpdatedState(onFetchCurrentLocation)
     val latestLaunchContactPicker by rememberUpdatedState(onLaunchContactPicker)
     val latestRetryPhotoPick by rememberUpdatedState(onRetryPhotoPick)
@@ -119,6 +126,19 @@ fun rememberChatAttachmentPermissionController(
                     kind = ChatPermissionKind.CAMERA,
                     permissions = listOf(Manifest.permission.CAMERA),
                     onGranted = latestLaunchCamera,
+                )
+        }
+
+    val microphonePermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            rationaleState =
+                resolvePostPermissionResult(
+                    granted = granted,
+                    activity = activity,
+                    uiPrefs = uiPrefs,
+                    kind = ChatPermissionKind.MICROPHONE,
+                    permissions = listOf(Manifest.permission.RECORD_AUDIO),
+                    onGranted = latestMicrophoneGranted,
                 )
         }
 
@@ -180,6 +200,10 @@ fun rememberChatAttachmentPermissionController(
         markChatPermissionRequested(uiPrefs, ChatPermissionKind.CAMERA)
         cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
     }
+    val launchMicrophonePrompt = {
+        markChatPermissionRequested(uiPrefs, ChatPermissionKind.MICROPHONE)
+        microphonePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
     val launchLocationPrompt = {
         markChatPermissionRequested(uiPrefs, ChatPermissionKind.LOCATION)
         locationPermissionLauncher.launch(locationPermissions.toTypedArray())
@@ -225,6 +249,7 @@ fun rememberChatAttachmentPermissionController(
                     context = context,
                     kind = activeRationale.kind,
                     onLaunchCamera = launchCameraPrompt,
+                    onLaunchMicrophone = launchMicrophonePrompt,
                     onLaunchLocation = launchLocationPrompt,
                     onLaunchContacts = launchContactsPrompt,
                     onLaunchLegacyStorage = launchLegacyStoragePrompt,
@@ -248,6 +273,18 @@ fun rememberChatAttachmentPermissionController(
                     onGranted = latestLaunchCamera,
                     onShowRationale = { rationaleState = it },
                     onLaunchPrompt = launchCameraPrompt,
+                )
+            },
+            requestMicrophone = {
+                requestOrRationaleForKind(
+                    isGranted = hasMicrophonePermission(context),
+                    activity = activity,
+                    uiPrefs = uiPrefs,
+                    kind = ChatPermissionKind.MICROPHONE,
+                    permissions = listOf(Manifest.permission.RECORD_AUDIO),
+                    onGranted = latestMicrophoneGranted,
+                    onShowRationale = { rationaleState = it },
+                    onLaunchPrompt = launchMicrophonePrompt,
                 )
             },
             requestLocation = {
@@ -281,6 +318,16 @@ fun rememberChatAttachmentPermissionController(
                         uiPrefs = uiPrefs,
                         kind = ChatPermissionKind.CAMERA,
                         permissions = listOf(Manifest.permission.CAMERA),
+                        customReason = reason,
+                    )
+            },
+            onMicrophoneAccessDenied = { reason ->
+                rationaleState =
+                    resolveChatPermissionRejectionState(
+                        activity = activity,
+                        uiPrefs = uiPrefs,
+                        kind = ChatPermissionKind.MICROPHONE,
+                        permissions = listOf(Manifest.permission.RECORD_AUDIO),
                         customReason = reason,
                     )
             },
@@ -342,6 +389,7 @@ private fun ChatPermissionResumeObserver(
                     val checks =
                         listOf(
                             ChatPermissionKind.CAMERA to hasCameraPermission(context),
+                            ChatPermissionKind.MICROPHONE to hasMicrophonePermission(context),
                             ChatPermissionKind.LOCATION to ChatAttachmentHelper.hasLocationPermission(context),
                             ChatPermissionKind.CONTACTS to hasContactsPermission(context),
                         )
@@ -403,10 +451,12 @@ private fun requestOrRationaleForKind(
     }
 }
 
+@Suppress("LongParameterList")
 private fun retryChatAttachmentPermission(
     context: Context,
     kind: ChatPermissionKind,
     onLaunchCamera: () -> Unit,
+    onLaunchMicrophone: () -> Unit,
     onLaunchLocation: () -> Unit,
     onLaunchContacts: () -> Unit,
     onLaunchLegacyStorage: (ChatPermissionKind) -> Unit,
@@ -415,6 +465,7 @@ private fun retryChatAttachmentPermission(
 ) {
     when (kind) {
         ChatPermissionKind.CAMERA -> onLaunchCamera()
+        ChatPermissionKind.MICROPHONE -> onLaunchMicrophone()
         ChatPermissionKind.LOCATION -> onLaunchLocation()
         ChatPermissionKind.CONTACTS -> onLaunchContacts()
         ChatPermissionKind.PHOTOS ->
@@ -439,6 +490,10 @@ private fun needsLegacyReadStoragePermission(context: Context): Boolean =
 
 fun hasCameraPermission(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+        PackageManager.PERMISSION_GRANTED
+
+fun hasMicrophonePermission(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
         PackageManager.PERMISSION_GRANTED
 
 fun hasContactsPermission(context: Context): Boolean =
@@ -622,6 +677,17 @@ private fun resolvePermissionRationaleCopy(state: ChatPermissionRationaleState):
                         "Camera access was denied. Enable Camera permission for ZopHop in App Settings to capture photos directly in chat."
                     } else {
                         "ZopHop needs camera access to take photos and send them end-to-end encrypted in this chat."
+                    },
+            )
+        ChatPermissionKind.MICROPHONE ->
+            ChatPermissionRationaleCopy(
+                icon = Icons.Default.Mic,
+                title = "Microphone Permission Required",
+                message =
+                    if (state.isPermanentlyDenied) {
+                        "Microphone access was denied. Enable Microphone permission for ZopHop in App Settings to record voice messages."
+                    } else {
+                        "ZopHop needs microphone access to record voice messages and send them end-to-end encrypted in this chat."
                     },
             )
         ChatPermissionKind.FILES_AND_MEDIA ->

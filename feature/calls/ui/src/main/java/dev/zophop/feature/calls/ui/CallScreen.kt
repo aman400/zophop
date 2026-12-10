@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -71,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,8 +82,12 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -92,7 +98,9 @@ import dev.zophop.feature.calls.domain.CallAudioDevice
 import dev.zophop.feature.calls.domain.CallAudioRoute
 import dev.zophop.feature.calls.domain.CallPhase
 import dev.zophop.feature.calls.domain.CallSessionState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -181,8 +189,20 @@ private fun VoiceCallScreen(
     onSelectAudioDevice: (CallAudioDevice) -> Unit,
     onMinimize: () -> Unit,
 ) {
+    val context = LocalContext.current
     val durationSeconds = rememberLiveCallDurationSeconds(state)
     val isRinging = state.phase == CallPhase.INCOMING_RINGING || state.phase == CallPhase.OUTGOING_RINGING
+
+    val coverBitmap by produceState<ImageBitmap?>(initialValue = null, state.coverUri) {
+        value =
+            if (state.coverUri.isNotBlank()) {
+                withContext(Dispatchers.IO) {
+                    dev.zophop.data.PeerProfileImageStore.loadBitmap(context, state.coverUri, maxDimPx = 1080)?.asImageBitmap()
+                }
+            } else {
+                null
+            }
+    }
 
     val backgroundBrush =
         Brush.verticalGradient(
@@ -195,84 +215,105 @@ private fun VoiceCallScreen(
         )
 
     Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .background(backgroundBrush)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 16.dp),
+        modifier = Modifier.fillMaxSize(),
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        val currentCover = coverBitmap
+        if (currentCover != null) {
+            Image(
+                bitmap = currentCover,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)),
+            )
+        } else {
+            Box(
+                modifier = Modifier.fillMaxSize().background(backgroundBrush),
+            )
+        }
+
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
         ) {
-            CallTopHeader(
-                state = state,
-                onMinimize = onMinimize,
-                darkOverlayStyle = false,
-            )
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            CallAvatarWithPulse(
-                peerName = state.peerName.ifBlank { "ZopHop Peer" },
-                isPulsing = isRinging,
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Text(
-                text = state.peerName.ifBlank { "ZopHop Peer" },
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = formatCallStatusLine(state, durationSeconds),
-                style = MaterialTheme.typography.titleMedium,
-                color =
-                    if (state.phase == CallPhase.RECONNECTING) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                modifier = Modifier.testTag("call_status_label"),
-            )
-
-            AnimatedVisibility(visible = !hasMicPermission && state.isCallInProgress) {
-                PermissionWarningCard(
-                    message = "Microphone access required for voice call",
-                    onGrant = onRequestMicPermission,
-                    modifier = Modifier.padding(top = 20.dp),
-                )
-            }
-
-            Spacer(modifier = Modifier.weight(1.2f))
-
-            if (state.phase == CallPhase.INCOMING_RINGING) {
-                IncomingCallControls(
-                    isVideoCall = false,
-                    onDecline = onDecline,
-                    onAccept = onAccept,
-                )
-            } else {
-                ActiveVoiceCallControls(
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CallTopHeader(
                     state = state,
-                    hasBluetoothPermission = hasBluetoothPermission,
-                    onRequestBluetoothPermission = onRequestBluetoothPermission,
-                    onToggleMute = onToggleMute,
-                    onSelectAudioDevice = onSelectAudioDevice,
-                    onEndCall = onEndCall,
+                    onMinimize = onMinimize,
+                    darkOverlayStyle = coverBitmap != null,
                 )
-            }
 
-            Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.weight(1f))
+
+                CallAvatarWithPulse(
+                    peerName = state.peerName.ifBlank { "ZopHop Peer" },
+                    avatarUri = state.avatarUri,
+                    isPulsing = isRinging,
+                )
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                Text(
+                    text = state.peerName.ifBlank { "ZopHop Peer" },
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = formatCallStatusLine(state, durationSeconds),
+                    style = MaterialTheme.typography.titleMedium,
+                    color =
+                        if (state.phase == CallPhase.RECONNECTING) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    modifier = Modifier.testTag("call_status_label"),
+                )
+
+                AnimatedVisibility(visible = !hasMicPermission && state.isCallInProgress) {
+                    PermissionWarningCard(
+                        message = "Microphone access required for voice call",
+                        onGrant = onRequestMicPermission,
+                        modifier = Modifier.padding(top = 20.dp),
+                    )
+                }
+
+                Spacer(modifier = Modifier.weight(1.2f))
+
+                if (state.phase == CallPhase.INCOMING_RINGING) {
+                    IncomingCallControls(
+                        isVideoCall = false,
+                        onDecline = onDecline,
+                        onAccept = onAccept,
+                    )
+                } else {
+                    ActiveVoiceCallControls(
+                        state = state,
+                        hasBluetoothPermission = hasBluetoothPermission,
+                        onRequestBluetoothPermission = onRequestBluetoothPermission,
+                        onToggleMute = onToggleMute,
+                        onSelectAudioDevice = onSelectAudioDevice,
+                        onEndCall = onEndCall,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+            }
         }
     }
 }
@@ -1100,8 +1141,20 @@ private fun CallTopHeader(
 @Composable
 private fun CallAvatarWithPulse(
     peerName: String,
+    avatarUri: String = "",
     isPulsing: Boolean,
 ) {
+    val context = LocalContext.current
+    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, avatarUri) {
+        value =
+            if (avatarUri.isNotBlank()) {
+                withContext(Dispatchers.IO) {
+                    dev.zophop.data.PeerProfileImageStore.loadBitmap(context, avatarUri, maxDimPx = 256)?.asImageBitmap()
+                }
+            } else {
+                null
+            }
+    }
     val initials = remember(peerName) { computePeerInitials(peerName) }
     val pulseTransition = rememberInfiniteTransition(label = "CallRingPulse")
     val pulseScale by
@@ -1138,12 +1191,22 @@ private fun CallAvatarWithPulse(
                     .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = initials,
-                style = MaterialTheme.typography.displaySmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
+            val currentAvatar = avatarBitmap
+            if (currentAvatar != null) {
+                Image(
+                    bitmap = currentAvatar,
+                    contentDescription = peerName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text(
+                    text = initials,
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
         }
     }
 }

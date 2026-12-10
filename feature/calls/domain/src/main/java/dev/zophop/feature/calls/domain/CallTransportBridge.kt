@@ -18,6 +18,8 @@ interface CallTransportBridge {
         fallbackName: String,
     ): String
 
+    suspend fun resolvePeerProfileImages(peerId: String): Pair<String, String> = "" to ""
+
     @Suppress("LongParameterList")
     suspend fun logCallHistoryEvent(
         peerId: String,

@@ -17,6 +17,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -72,6 +73,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -79,8 +81,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -107,6 +112,9 @@ import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatThreadSummary
+import dev.zophop.data.PeerProfileImageStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -624,6 +632,7 @@ private fun ChatsThreadListContent(
         items(
             items = threads,
             key = { it.chatId },
+            contentType = { "whatsapp_thread" },
         ) { thread ->
             val linkedDevice =
                 remember(thread.chatId, connectedDevices, allThreadIds) {
@@ -1118,9 +1127,21 @@ private fun WhatsAppThreadRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val context = LocalContext.current
     val use24Hour = rememberUse24HourTime()
     val displayTitle = linkedDevice?.displayName?.ifBlank { thread.chatTitle } ?: thread.chatTitle
     val initials = remember(displayTitle) { computeChatInitials(displayTitle) }
+    val avatarUri = linkedDevice?.peer?.avatarUri.orEmpty()
+    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, avatarUri) {
+        value =
+            if (avatarUri.isNotBlank()) {
+                withContext(Dispatchers.IO) {
+                    PeerProfileImageStore.loadBitmap(context, avatarUri, maxDimPx = 128)?.asImageBitmap()
+                }
+            } else {
+                null
+            }
+    }
     val timeLabel = remember(thread.lastTimestamp, use24Hour) { formatChatThreadTime(thread.lastTimestamp, use24Hour) }
     val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val isOutgoing = thread.lastDirection == ChatDirection.OUTGOING
@@ -1168,12 +1189,22 @@ private fun WhatsAppThreadRow(
                         .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = initials,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
+                val currentAvatar = avatarBitmap
+                if (currentAvatar != null) {
+                    Image(
+                        bitmap = currentAvatar,
+                        contentDescription = displayTitle,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Text(
+                        text = initials,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
             }
             if (linkedDevice != null) {
                 val dotColor by

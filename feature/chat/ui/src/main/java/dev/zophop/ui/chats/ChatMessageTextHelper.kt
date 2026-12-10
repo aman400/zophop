@@ -25,9 +25,11 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import dev.zophop.domain.engine.executors.ChatContextualAction
 import dev.zophop.domain.engine.executors.ChatContextualActionType
@@ -179,12 +181,32 @@ internal fun buildChatMessageAnnotatedText(
     onEntityClick: (ChatDetectedEntity) -> Unit,
 ): AnnotatedString {
     val trimmedQuery = highlightQuery.trim()
-    if (entities.isEmpty() && trimmedQuery.isEmpty()) {
+    val hasCodeBlocks = body.contains('`')
+    if (entities.isEmpty() && trimmedQuery.isEmpty() && !hasCodeBlocks) {
         return AnnotatedString(body)
     }
 
     return buildAnnotatedString {
         append(body)
+
+        if (hasCodeBlocks) {
+            val codeRegex = Regex("`([^`]+)`")
+            for (match in codeRegex.findAll(body)) {
+                val start = match.range.first
+                val end = match.range.last + 1
+                addStyle(
+                    style =
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.sp,
+                            background = linkColor.copy(alpha = 0.12f),
+                        ),
+                    start = start,
+                    end = end,
+                )
+            }
+        }
 
         val linkSpanStyle =
             SpanStyle(
@@ -520,6 +542,16 @@ data class EmojiOnlyStyle(
     val fontSizeSp: Float,
     val lineHeightSp: Float,
 )
+
+private val HEART_EMOJIS = setOf(
+    "❤️", "💖", "💗", "💓", "💕", "❤️‍🔥", "❤️‍🩹", "❣", "💙", "💚", "💛", "💜", "🧡", "🖤", "🤍", "🤎", "💘", "💝", "💞"
+)
+
+fun isSingleHeartEmoji(body: String): Boolean {
+    val trimmed = body.trim()
+    val style = analyzeEmojiOnlyMessage(trimmed)
+    return style?.count == 1 && (HEART_EMOJIS.any { trimmed.contains(it) } || trimmed.startsWith("❤"))
+}
 
 fun analyzeEmojiOnlyMessage(body: String): EmojiOnlyStyle? {
     val trimmed = body.trim()

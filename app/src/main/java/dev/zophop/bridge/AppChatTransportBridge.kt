@@ -20,9 +20,13 @@ import dev.zophop.plugin.p2p.P2pConstants
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.chats.PreparedMediaAttachment
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -36,6 +40,7 @@ class AppChatTransportBridge
         private val p2pServiceManager: P2pServiceManager,
     ) : ChatTransportBridge {
         private val appContext = context.applicationContext ?: context
+        private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
         private val _peerReachability = MutableStateFlow<Map<String, Boolean>>(emptyMap())
         override val peerReachability: StateFlow<Map<String, Boolean>> = _peerReachability.asStateFlow()
@@ -111,7 +116,13 @@ class AppChatTransportBridge
                     replyToPreview = replyTo?.let(ChatRichContentFormatter::formatReplyPreview).orEmpty(),
                     replyToType = replyTo?.messageType.orEmpty(),
                 )
-            ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
+            backgroundScope.launch {
+                backgroundScope.launch {
+                    backgroundScope.launch {
+                        ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
+                    }
+                }
+            }
             p2pServiceManager.enqueueAndSyncOutgoingMessage(message)
         }
 
@@ -126,7 +137,11 @@ class AppChatTransportBridge
             mediaBytes: ByteArray?,
             replyTo: ChatMessageEntity?,
         ) {
-            ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
+            backgroundScope.launch {
+                backgroundScope.launch {
+                    ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
+                }
+            }
             if (mediaBytes != null && payload.mediaId.isNotBlank()) {
                 val saved = ChatMediaStore.saveEncryptedMedia(appContext, payload.mediaId, mediaBytes)
                 if (!saved) return
@@ -168,7 +183,11 @@ class AppChatTransportBridge
             val albumId = if (attachments.size > 1) UUID.randomUUID().toString() else ""
             val cleanCaption = caption.trim()
             val baseTimestamp = System.currentTimeMillis()
-            ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
+            backgroundScope.launch {
+                backgroundScope.launch {
+                    ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
+                }
+            }
             attachments.forEachIndexed { idx, item ->
                 val payloadWithAlbum =
                     item.payload.copy(
@@ -284,7 +303,9 @@ class AppChatTransportBridge
             return target?.let {
                 val result = ExternalNotificationReplyRegistry.sendReply(appContext, it.key, trimmed)
                 val resolvedTitle = chatTitle.ifBlank { it.conversationTitle.ifBlank { chatId } }
-                ChatNotificationHelper.publishConversationShortcut(appContext, chatId, resolvedTitle)
+                backgroundScope.launch {
+                    ChatNotificationHelper.publishConversationShortcut(appContext, chatId, resolvedTitle)
+                }
                 ChatMessageEntity(
                     id = UUID.randomUUID().toString(),
                     chatId = chatId,
