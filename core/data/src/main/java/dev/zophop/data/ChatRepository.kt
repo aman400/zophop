@@ -173,8 +173,32 @@ class RoomChatRepository(
                         } else {
                             ""
                         }
-                    listOf(msg.body, msg.sender, msg.chatTitle, msg.topic, msg.payloadJson, richPreview)
-                        .any { it.contains(trimmed, ignoreCase = true) }
+                    val visibleTopic =
+                        if (msg.topic.equals("chat", ignoreCase = true) ||
+                            msg.topic.equals(ChatRichLimits.REACTION_TOPIC, ignoreCase = true) ||
+                            msg.topic.equals(ChatRichLimits.DELETE_TOPIC, ignoreCase = true)
+                        ) {
+                            ""
+                        } else {
+                            msg.topic
+                        }
+                    val visibleSender =
+                        if (msg.direction == ChatDirection.OUTGOING && msg.sender.equals("You", ignoreCase = true)) {
+                            ""
+                        } else {
+                            msg.sender
+                        }
+                    val searchableTerms =
+                        buildList {
+                            add(msg.body)
+                            add(visibleSender)
+                            add(msg.chatTitle)
+                            add(visibleTopic)
+                            add(msg.workflowName)
+                            add(richPreview)
+                            addAll(ChatRichContentFormatter.extractSearchableFields(msg.payloadJson))
+                        }
+                    searchableTerms.any { it.contains(trimmed, ignoreCase = true) }
                 }.take(limit)
                 .toList()
         }
