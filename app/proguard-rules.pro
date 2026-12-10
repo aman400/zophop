@@ -87,8 +87,8 @@
 -keep class dev.zophop.domain.engine.NodeExecutionStep$** { *; }
 -keep class dev.zophop.domain.engine.NodeStepState { *; }
 
-# Keep AndroidX / kotlinx.serialization generated serializers
--keepattributes *Annotation*, InnerClasses
+# Keep AndroidX / kotlinx.serialization generated serializers & reflection signatures
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -119,7 +119,20 @@
 -dontwarn androidx.camera.**
 
 # ------------------------------------------------------------------------------
-# WebRTC & Calls
+# WebRTC, Call Engine, Telecom & Audio/Video Call Libraries
 # ------------------------------------------------------------------------------
+# Preserve native WebRTC JNI dispatches and SurfaceViewRenderer reflection
 -keep class org.webrtc.** { *; }
+-keepclassmembers class org.webrtc.** { *; }
 -dontwarn org.webrtc.**
+
+# Preserve ZopHop WebRTC call engine implementation, signaling, and call plugins
+-keep class dev.zophop.feature.calls.engine.** { *; }
+-keepclassmembers class dev.zophop.feature.calls.engine.** { *; }
+-keep class dev.zophop.feature.calls.domain.** { *; }
+-keepclassmembers class dev.zophop.feature.calls.domain.** { *; }
+-keep class dev.zophop.plugin.call.** { *; }
+
+# Core Telecom integration
+-keep class androidx.core.telecom.** { *; }
+-dontwarn androidx.core.telecom.**

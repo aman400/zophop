@@ -80,6 +80,9 @@ import dev.zophop.core.ui.formatShortDateTime
 import dev.zophop.core.ui.rememberUse24HourTime
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatMessageType
+import dev.zophop.data.ChatRichContentCodec
+import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.domain.engine.executors.ChatContextualAction
 import dev.zophop.domain.engine.executors.ChatContextualActionType
 import kotlinx.coroutines.flow.first
@@ -429,6 +432,26 @@ internal fun ChatMessageInfoDialog(
                         value = message.errorMessage,
                     )
                 }
+                if (message.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)) {
+                    ChatRichContentCodec.parsePayload(message.payloadJson)?.let { audioPayload ->
+                        MessageInfoDetailRow(
+                            label = "Duration",
+                            value = ChatRichContentFormatter.formatAudioDuration(audioPayload.durationMs),
+                        )
+                        if (audioPayload.sizeBytes > 0L) {
+                            MessageInfoDetailRow(
+                                label = "Audio size",
+                                value = ChatRichContentFormatter.formatByteSize(audioPayload.sizeBytes),
+                            )
+                        }
+                        if (audioPayload.mimeType.isNotBlank()) {
+                            MessageInfoDetailRow(
+                                label = "Format",
+                                value = audioPayload.mimeType,
+                            )
+                        }
+                    }
+                }
 
                 if (!message.isDeleted && entities.isNotEmpty()) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
@@ -452,19 +475,21 @@ internal fun ChatMessageInfoDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        TextButton(
-                            onClick = {
-                                onDismiss()
-                                onSelectText()
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.SelectAll,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(" Select", maxLines = 1)
+                        if (message.body.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    onDismiss()
+                                    onSelectText()
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SelectAll,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(" Select", maxLines = 1)
+                            }
                         }
                         TextButton(
                             onClick = {

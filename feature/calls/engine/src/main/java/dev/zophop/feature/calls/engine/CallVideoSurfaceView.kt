@@ -54,7 +54,7 @@ class CallVideoSurfaceView(
                     eglContext,
                     object : RendererCommon.RendererEvents {
                         override fun onFirstFrameRendered() {
-                            post { onFirstFrameRendered() }
+                            post { this@CallVideoSurfaceView.onFirstFrameRendered() }
                         }
 
                         override fun onFrameResolutionChanged(

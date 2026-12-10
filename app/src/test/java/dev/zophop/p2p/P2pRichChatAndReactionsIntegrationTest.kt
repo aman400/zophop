@@ -804,4 +804,60 @@ class P2pRichChatAndReactionsIntegrationTest {
             assertTrue(chatRepoA.getMessagesForChatFlow("phone b").first().isEmpty())
             assertTrue(chatRepoB.getMessagesForChatFlow("phone a").first().isEmpty())
         }
+
+    @Test
+    fun audioVoiceMessage_syncsOverTlsAndPersistsEncryptedMediaWithWaveformAndDuration() =
+        runBlocking {
+            val chatRepoA = RoomChatRepository(dbA.chatDao())
+            val chatRepoB = RoomChatRepository(dbB.chatDao())
+            val (pairA, _) = setupPairedManagers(chatRepoA, chatRepoB)
+            val (managerA, bOnA) = pairA
+
+            val audioBytes = ByteArray(24_576) { (it * 11 + 3).toByte() }
+            val audioMediaId = "voice_tls_1"
+            val waveform = listOf(14, 42, 78, 56, 31, 64, 89, 22)
+            assertTrue(ChatMediaStore.saveEncryptedMedia(application, audioMediaId, audioBytes))
+
+            val payload =
+                ChatRichPayload(
+                    mediaId = audioMediaId,
+                    fileName = "voice_1.m4a",
+                    mimeType = "audio/mp4",
+                    sizeBytes = audioBytes.size.toLong(),
+                    sha256 = ChatRichContentCodec.sha256Hex(audioBytes),
+                    durationMs = 15_300L,
+                    waveformSamples = waveform,
+                )
+            val audioMsg =
+                ChatMessageEntity(
+                    id = "msg_voice_1",
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    sender = "You",
+                    body = "",
+                    topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                    sourceType = "P2P",
+                    direction = ChatDirection.OUTGOING,
+                    deliveryStatus = ChatDeliveryStatus.QUEUED,
+                    isRead = true,
+                    timestamp = System.currentTimeMillis(),
+                    targetPeerId = bOnA.peerId,
+                    messageType = ChatMessageType.AUDIO,
+                    payloadJson = ChatRichContentCodec.encodePayload(payload),
+                )
+            chatRepoA.saveMessage(audioMsg)
+            managerA.syncPendingChatMessages(targetPeerId = bOnA.peerId, ignoreBackoff = true)
+
+            val syncedOnA = chatRepoA.getMessageById("msg_voice_1")!!
+            assertEquals(ChatDeliveryStatus.DELIVERED, syncedOnA.deliveryStatus)
+
+            val receivedOnB = chatRepoB.getMessageById("msg_voice_1")!!
+            assertEquals(ChatMessageType.AUDIO, receivedOnB.messageType)
+            assertFalse(receivedOnB.payloadJson.contains("inlineDataBase64"))
+            val parsedOnB = ChatRichContentCodec.parsePayload(receivedOnB.payloadJson)!!
+            assertEquals(15_300L, parsedOnB.durationMs)
+            assertEquals(waveform, parsedOnB.waveformSamples)
+            assertEquals("audio/mp4", parsedOnB.mimeType)
+            assertArrayEquals(audioBytes, ChatMediaStore.readDecryptedMedia(application, audioMediaId))
+        }
 }

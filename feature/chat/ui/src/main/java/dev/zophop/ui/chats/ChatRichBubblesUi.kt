@@ -3,6 +3,7 @@ package dev.zophop.ui.chats
 import android.view.ContextThemeWrapper
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -48,11 +49,15 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,6 +70,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -461,6 +467,17 @@ internal fun ChatReactionChipsRow(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         grouped.forEach { (emoji, list) ->
+            val scaleAnim = remember(emoji) { Animatable(0.4f) }
+            LaunchedEffect(emoji) {
+                scaleAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec =
+                        spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                )
+            }
             val hasSelf = list.any { it.reactorPeerId == ChatRichLimits.LOCAL_SELF_REACTOR_ID }
             val chipBg by
                 animateColorAsState(
@@ -492,6 +509,10 @@ internal fun ChatReactionChipsRow(
                 modifier =
                     Modifier
                         .padding(end = 4.dp)
+                        .graphicsLayer {
+                            scaleX = scaleAnim.value
+                            scaleY = scaleAnim.value
+                        }
                         .clip(RoundedCornerShape(14.dp))
                         .combinedClickable(
                             onClick = { onToggleReaction(emoji) },
@@ -598,8 +619,12 @@ internal fun ChatRichBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
+    audioPlaybackState: AudioPlaybackState = AudioPlaybackState(),
     onOpenPhotoViewer: () -> Unit,
     onOpenPdfViewer: () -> Unit = {},
+    onToggleAudioPlay: (ChatRichPayload) -> Unit = {},
+    onSeekAudio: (Float) -> Unit = {},
+    onCycleAudioSpeed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     when (message.messageType.uppercase(Locale.ROOT)) {
@@ -633,6 +658,19 @@ internal fun ChatRichBubbleContent(
                     }
                 },
             )
+        ChatMessageType.AUDIO ->
+            ChatAudioBubbleContent(
+                payload = payload,
+                playbackState = audioPlaybackState,
+                textColor = textColor,
+                metaColor = metaColor,
+                accentColor = accentColor,
+                isOutgoing = isOutgoing,
+                isDark = isDark,
+                onTogglePlay = { onToggleAudioPlay(payload) },
+                onSeekFraction = onSeekAudio,
+                onCycleSpeed = onCycleAudioSpeed,
+            )
         ChatMessageType.CONTACT ->
             ChatContactBubbleContent(
                 payload = payload,
@@ -664,6 +702,160 @@ internal fun ChatRichBubbleContent(
                 isOutgoing = isOutgoing,
                 isDark = isDark,
             )
+    }
+}
+
+@Composable
+internal fun ChatAudioBubbleContent(
+    payload: ChatRichPayload,
+    playbackState: AudioPlaybackState,
+    textColor: Color,
+    metaColor: Color,
+    accentColor: Color,
+    isOutgoing: Boolean,
+    isDark: Boolean,
+    onTogglePlay: () -> Unit,
+    onSeekFraction: (Float) -> Unit,
+    onCycleSpeed: () -> Unit,
+) {
+    val isActive = payload.mediaId.isNotBlank() && playbackState.activeMediaId == payload.mediaId
+    val isPlaying = isActive && playbackState.isPlaying
+    val isLoading = isActive && playbackState.isLoading
+    val effectiveDurationMs =
+        when {
+            isActive && playbackState.durationMs > 0L -> playbackState.durationMs
+            payload.durationMs > 0L -> payload.durationMs
+            else -> 0L
+        }
+    val progressFraction =
+        if (isActive && effectiveDurationMs > 0L) {
+            (playbackState.positionMs.toFloat() / effectiveDurationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+    val timeText =
+        if (isActive && (isPlaying || playbackState.positionMs > 0L)) {
+            ChatAudioPlayerController.formatPlaybackClock(playbackState.positionMs)
+        } else {
+            ChatAudioPlayerController.formatPlaybackClock(effectiveDurationMs)
+        }
+    val cardBg =
+        if (isOutgoing) {
+            MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.24f else 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = cardBg,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("chat_audio_bubble_${payload.mediaId}"),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = accentColor.copy(alpha = 0.16f),
+                modifier =
+                    Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = payload.mediaId.isNotBlank(), onClick = onTogglePlay)
+                        .testTag("audio_bubble_play_${payload.mediaId}"),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = accentColor,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause voice message" else "Play voice message",
+                            tint = accentColor,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                ChatVoiceWaveformBars(
+                    samples = payload.waveformSamples,
+                    progressFraction = progressFraction,
+                    activeColor = accentColor,
+                    inactiveColor = metaColor.copy(alpha = 0.30f),
+                    onSeekFraction = if (isActive && effectiveDurationMs > 0L) onSeekFraction else null,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(26.dp),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = timeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = textColor.copy(alpha = 0.85f),
+                    )
+                    if (payload.sizeBytes > 0L && !isActive) {
+                        Text(
+                            text = ChatRichContentFormatter.formatByteSize(payload.sizeBytes),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = metaColor,
+                        )
+                    }
+                }
+            }
+
+            if (isActive) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = accentColor.copy(alpha = 0.16f),
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onCycleSpeed)
+                            .testTag("audio_bubble_speed_${payload.mediaId}"),
+                ) {
+                    Text(
+                        text = ChatAudioPlayerController.formatSpeedLabel(playbackState.speed),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = accentColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            } else {
+                Icon(
+                    imageVector = Icons.Default.Mic,
+                    contentDescription = "Voice message",
+                    tint = accentColor.copy(alpha = 0.78f),
+                    modifier =
+                        Modifier
+                            .padding(end = 2.dp)
+                            .size(18.dp),
+                )
+            }
+        }
     }
 }
 

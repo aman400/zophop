@@ -344,4 +344,6 @@ data class P2pPeerConfig(
     val requireHealthCheckOverride: Boolean? = null,
     val preconditionIds: List<String> = emptyList(),
     val maxAutoRetriesOverride: Int? = null,
+    val avatarUri: String = "",
+    val coverUri: String = "",
 )

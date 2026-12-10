@@ -353,6 +353,12 @@ fun SettingsScreen(
                         onCheckedChange = { viewModel.toggleSmartChatActions(it) },
                     )
                 }
+                item(key = "settings_in_chat_sounds") {
+                    InChatSoundsCard(
+                        checked = uiState.enableInChatSounds,
+                        onCheckedChange = { viewModel.toggleInChatSounds(it) },
+                    )
+                }
             }
 
             if (showVaultLock) {
@@ -910,6 +916,62 @@ private fun SmartChatActionsCard(
                 }
                 Switch(
                     modifier = Modifier.testTag("smart_chat_actions_switch"),
+                    checked = checked,
+                    onCheckedChange = onCheckedChange,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InChatSoundsCard(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Notifications,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "In-Chat Sound Effects",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Message Audio Feedback",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Play subtle sounds when sending and receiving messages inside an active chat",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    modifier = Modifier.testTag("in_chat_sounds_switch"),
                     checked = checked,
                     onCheckedChange = onCheckedChange,
                 )

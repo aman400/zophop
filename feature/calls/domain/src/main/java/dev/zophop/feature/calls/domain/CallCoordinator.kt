@@ -298,6 +298,7 @@ class CallCoordinator(
                     val resolvedName = transportBridge.resolvePeerDisplayName(cleanPeerId, peerName)
                     val resolvedChatId =
                         chatId.ifBlank { transportBridge.resolveChatIdForPeer(cleanPeerId, resolvedName) }
+                    val (avatarUri, coverUri) = transportBridge.resolvePeerProfileImages(cleanPeerId)
                     val isVideo = mediaType == P2pCallMediaType.VIDEO
                     val initialLocalVideoEnabled = isVideo && transportBridge.isCameraPermissionGranted()
                     val initial =
@@ -306,6 +307,8 @@ class CallCoordinator(
                             peerId = cleanPeerId,
                             peerName = resolvedName,
                             chatId = resolvedChatId,
+                            avatarUri = avatarUri,
+                            coverUri = coverUri,
                             isOutgoing = true,
                             mediaType = mediaType,
                             phase = CallPhase.OUTGOING_RINGING,
@@ -815,12 +818,13 @@ class CallCoordinator(
         }
 
         val current = _sessionState.value
+        val (avatarUri, coverUri) = transportBridge.resolvePeerProfileImages(senderPeerId)
         if (current.isCallInProgress) {
-            handleConcurrentInviteLocked(current, senderPeerId, resolvedName, resolvedChatId, packet)
+            handleConcurrentInviteLocked(current, senderPeerId, resolvedName, resolvedChatId, avatarUri, coverUri, packet)
             return
         }
 
-        acceptAsIncomingRingLocked(senderPeerId, resolvedName, resolvedChatId, packet)
+        acceptAsIncomingRingLocked(senderPeerId, resolvedName, resolvedChatId, avatarUri, coverUri, packet)
     }
 
     private suspend fun handleConcurrentInviteLocked(
@@ -828,6 +832,8 @@ class CallCoordinator(
         senderPeerId: String,
         resolvedName: String,
         resolvedChatId: String,
+        avatarUri: String,
+        coverUri: String,
         packet: P2pCallSignalPacket,
     ) {
         val isGlare =
@@ -848,13 +854,15 @@ class CallCoordinator(
         connectTimeoutJob?.cancel()
         connectTimeoutJob = null
         mediaEngine.close()
-        acceptAsIncomingRingLocked(senderPeerId, resolvedName, resolvedChatId, packet)
+        acceptAsIncomingRingLocked(senderPeerId, resolvedName, resolvedChatId, avatarUri, coverUri, packet)
     }
 
     private fun acceptAsIncomingRingLocked(
         senderPeerId: String,
         resolvedName: String,
         resolvedChatId: String,
+        avatarUri: String,
+        coverUri: String,
         packet: P2pCallSignalPacket,
     ) {
         endedResetJob?.cancel()
@@ -879,6 +887,8 @@ class CallCoordinator(
                 peerId = senderPeerId,
                 peerName = resolvedName,
                 chatId = resolvedChatId,
+                avatarUri = avatarUri,
+                coverUri = coverUri,
                 isOutgoing = false,
                 mediaType = packet.mediaType,
                 phase = CallPhase.INCOMING_RINGING,
