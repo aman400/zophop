@@ -2564,7 +2564,10 @@ class P2pServiceManager
 
         private fun encodeWirePayloadForMessage(message: ChatMessageEntity): String? {
             val type = message.messageType.ifBlank { ChatMessageType.TEXT }
-            val needsMedia = type == ChatMessageType.PHOTO || type == ChatMessageType.FILE
+            val needsMedia =
+                type == ChatMessageType.PHOTO ||
+                    type == ChatMessageType.FILE ||
+                    type == ChatMessageType.AUDIO
             val mediaBytes =
                 if (needsMedia) {
                     val mediaId = ChatRichContentCodec.parsePayload(message.payloadJson)?.mediaId.orEmpty()

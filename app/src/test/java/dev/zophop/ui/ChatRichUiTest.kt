@@ -38,8 +38,14 @@ import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatThreadSummary
 import dev.zophop.plugin.p2p.P2pPeerConfig
+import dev.zophop.ui.chats.AudioPlaybackState
+import dev.zophop.ui.chats.AudioRecordingSnapshot
 import dev.zophop.ui.chats.ChatDetailScreen
 import dev.zophop.ui.chats.ChatMultiPhotoSendSheet
+import dev.zophop.ui.chats.ChatPermissionKind
+import dev.zophop.ui.chats.ChatPermissionRationaleDialog
+import dev.zophop.ui.chats.ChatPermissionRationaleState
+import dev.zophop.ui.chats.ChatVoiceLockedComposerBar
 import dev.zophop.ui.chats.ChatsScreen
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.PreparedMediaAttachment
@@ -1106,5 +1112,180 @@ class ChatRichUiTest {
         composeTestRule.onNodeWithContentDescription("More reactions").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("React with emoji").assertIsDisplayed()
+    }
+
+    @Test
+    fun composer_blankDraftShowsMicButton_andTypingMorphsToSendButton() {
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = emptyList(),
+                    connectedDevice = testPeer(),
+                    onSendMessage = {},
+                    onSendRichMessage = { _, _, _, _, _ -> },
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("chat_mic_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chat_send_button").assertDoesNotExist()
+
+        composeTestRule.onNodeWithText("Message").performTextInput("Voice or text?")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_send_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chat_mic_button").assertDoesNotExist()
+    }
+
+    @Test
+    fun audioBubble_rendersDurationAndWaveform_andMessageInfoShowsAudioMetadata() {
+        val audioMsg =
+            ChatMessageEntity(
+                id = "m_audio_ui",
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                sender = "Phone B",
+                body = "",
+                direction = ChatDirection.INCOMING,
+                timestamp = 1_700_000_000_000L,
+                messageType = ChatMessageType.AUDIO,
+                payloadJson =
+                    ChatRichContentCodec.encodePayload(
+                        ChatRichPayload(
+                            mediaId = "aud_ui_1",
+                            fileName = "voice_note.m4a",
+                            mimeType = "audio/mp4",
+                            sizeBytes = 18_432L,
+                            durationMs = 42_000L,
+                            waveformSamples = listOf(16, 48, 82, 36, 60, 28, 74, 40),
+                        ),
+                    ),
+            )
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = listOf(audioMsg),
+                    connectedDevice = testPeer(),
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("chat_audio_bubble_aud_ui_1", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("audio_bubble_play_aud_ui_1").assertIsDisplayed()
+        composeTestRule.onNodeWithText("0:42").assertIsDisplayed()
+
+        // Long-press audio bubble: Save to Downloads is visible, Copy text is hidden
+        composeTestRule.onNodeWithTag("chat_audio_bubble_aud_ui_1", useUnmergedTree = true).performTouchInput {
+            longClick()
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Copy message").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Save to Downloads").assertIsDisplayed()
+
+        // Open Message info via More message actions -> verify audio metadata & hidden text Select button
+        composeTestRule.onNodeWithContentDescription("More message actions").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Message info").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Message info").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Duration").assertIsDisplayed()
+        composeTestRule.onAllNodesWithText("0:42").onFirst().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Audio size").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Format").assertIsDisplayed()
+        composeTestRule.onNodeWithText("audio/mp4").assertIsDisplayed()
+        composeTestRule.onNodeWithText(" Select").assertDoesNotExist()
+    }
+
+    @Test
+    fun voiceLockedComposerBar_rendersDraftControlsAndTriggersCallbacks() {
+        val snapshotState =
+            mutableStateOf(
+                AudioRecordingSnapshot(
+                    isRecording = true,
+                    isPaused = false,
+                    elapsedMs = 15_000L,
+                    liveAmplitudes = listOf(22, 48, 75, 38, 62),
+                ),
+            )
+        var pausedToggled = 0
+        var previewToggled = 0
+        var deleted = 0
+        var sent = 0
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatVoiceLockedComposerBar(
+                    snapshot = snapshotState.value,
+                    playbackState = AudioPlaybackState(),
+                    hasPausedPreview = true,
+                    onDeleteRecording = { deleted++ },
+                    onTogglePauseResume = { pausedToggled++ },
+                    onToggleDraftPreview = { previewToggled++ },
+                    onSeekDraftPreview = {},
+                    onSendRecording = { sent++ },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("chat_voice_locked_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithText("0:15").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("voice_locked_preview_play").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("voice_locked_pause_resume").performClick()
+        assertEquals(1, pausedToggled)
+
+        // Transition to paused state -> draft preview play control appears
+        snapshotState.value = snapshotState.value.copy(isPaused = true)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("voice_locked_preview_play").assertIsDisplayed().performClick()
+        assertEquals(1, previewToggled)
+
+        composeTestRule.onNodeWithTag("voice_locked_delete").performClick()
+        assertEquals(1, deleted)
+
+        composeTestRule.onNodeWithTag("voice_locked_send").performClick()
+        assertEquals(1, sent)
+    }
+
+    @Test
+    fun microphonePermissionRationale_displaysMicrophoneTitleAndSettingsAction() {
+        var openedSettings = false
+        var dismissed = false
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatPermissionRationaleDialog(
+                    state =
+                        ChatPermissionRationaleState(
+                            kind = ChatPermissionKind.MICROPHONE,
+                            isPermanentlyDenied = true,
+                        ),
+                    onDismiss = { dismissed = true },
+                    onOpenSettings = { openedSettings = true },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("chat_permission_rationale_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Microphone Permission Required").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Open Settings").performClick()
+        assertTrue(openedSettings)
+
+        composeTestRule.onNodeWithText("Cancel").performClick()
+        assertTrue(dismissed)
     }
 }

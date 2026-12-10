@@ -1240,7 +1240,7 @@ fun ChatMultiPhotoSendSheet(
 }
 
 @Composable
-private fun rememberChatSaveMediaAction(
+fun rememberChatSaveMediaAction(
     permissionKind: ChatPermissionKind,
     failureLabel: String,
 ): (ChatRichPayload) -> Unit {

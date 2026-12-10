@@ -10,6 +10,7 @@ object ChatMessageType {
     const val TEXT = "TEXT"
     const val PHOTO = "PHOTO"
     const val FILE = "FILE"
+    const val AUDIO = "AUDIO"
     const val CONTACT = "CONTACT"
     const val LOCATION = "LOCATION"
     const val CALL = "CALL"
@@ -17,6 +18,9 @@ object ChatMessageType {
 
 object ChatRichLimits {
     const val MAX_ATTACHMENT_BYTES = 1_572_864 // 1.5 MiB initial limit
+    const val MAX_AUDIO_ATTACHMENT_BYTES = 720_000 // ~703 KB keeps Base64 + JSON within 1 MiB WSS relay frames
+    const val MAX_AUDIO_DURATION_MS = 10L * 60L * 1000L
+    const val MAX_AUDIO_WAVEFORM_SAMPLES = 64
     const val MAX_INLINE_TRANSFER_BYTES = MAX_ATTACHMENT_BYTES
     const val MAX_THUMBNAIL_BYTES = 24 * 1024
     const val MAX_CAPTION_LENGTH = 4096
@@ -67,6 +71,8 @@ data class ChatRichPayload(
     val callMediaType: String = "",
     val callOutcome: String = "",
     val callDurationSeconds: Long = 0L,
+    val durationMs: Long = 0L,
+    val waveformSamples: List<Int> = emptyList(),
 )
 
 @Serializable
@@ -282,7 +288,8 @@ object ChatRichContentCodec {
                     replyTo = cleanReply,
                     mediaBytes = null,
                 )
-            ChatMessageType.PHOTO, ChatMessageType.FILE -> decodeMediaPacket(kind, packet, cleanText, cleanReply)
+            ChatMessageType.PHOTO, ChatMessageType.FILE, ChatMessageType.AUDIO ->
+                decodeMediaPacket(kind, packet, cleanText, cleanReply)
             ChatMessageType.CONTACT -> decodeContactPacket(packet, cleanText, cleanReply)
             ChatMessageType.LOCATION -> decodeLocationPacket(packet, cleanText, cleanReply)
             else ->
@@ -313,8 +320,18 @@ object ChatRichContentCodec {
                     rawPayload.thumbnailBase64.takeIf { thumb ->
                         thumb.isNotBlank() && ((thumb.length * 3) / 4) <= ChatRichLimits.MAX_THUMBNAIL_BYTES
                     }.orEmpty()
-                val fallbackName = if (kind == ChatMessageType.PHOTO) "photo.jpg" else "file.bin"
-                val fallbackMime = if (kind == ChatMessageType.PHOTO) "image/jpeg" else "application/octet-stream"
+                val fallbackName =
+                    when (kind) {
+                        ChatMessageType.PHOTO -> "photo.jpg"
+                        ChatMessageType.AUDIO -> "voice.m4a"
+                        else -> "file.bin"
+                    }
+                val fallbackMime =
+                    when (kind) {
+                        ChatMessageType.PHOTO -> "image/jpeg"
+                        ChatMessageType.AUDIO -> "audio/mp4"
+                        else -> "application/octet-stream"
+                    }
                 val cleanPayload =
                     rawPayload.copy(
                         mediaId = sanitizeMediaId(rawPayload.mediaId),
@@ -329,6 +346,11 @@ object ChatRichContentCodec {
                         albumId = rawPayload.albumId.trim().take(64),
                         albumIndex = rawPayload.albumIndex.coerceIn(0, 100),
                         albumTotal = rawPayload.albumTotal.coerceIn(0, 100),
+                        durationMs = rawPayload.durationMs.coerceIn(0L, ChatRichLimits.MAX_AUDIO_DURATION_MS),
+                        waveformSamples =
+                            rawPayload.waveformSamples
+                                .take(ChatRichLimits.MAX_AUDIO_WAVEFORM_SAMPLES)
+                                .map { it.coerceIn(0, 100) },
                     )
                 DecodedChatWire.Message(
                     messageType = kind,
@@ -501,6 +523,19 @@ object ChatRichContentFormatter {
                 val name = payload?.fileName?.ifBlank { null } ?: "File"
                 if (trimmedBody.isNotBlank()) "📎 $name • $trimmedBody" else "📎 $name"
             }
+            ChatMessageType.AUDIO -> {
+                val durationLabel =
+                    payload?.durationMs
+                        ?.takeIf { it > 0L }
+                        ?.let(::formatAudioDuration)
+                val base =
+                    if (durationLabel != null) {
+                        "🎤 Voice message ($durationLabel)"
+                    } else {
+                        "🎤 Voice message"
+                    }
+                if (trimmedBody.isNotBlank()) "$base • $trimmedBody" else base
+            }
             ChatMessageType.CONTACT -> {
                 val name = payload?.displayName?.ifBlank { null } ?: "Contact"
                 "👤 $name"
@@ -549,6 +584,18 @@ object ChatRichContentFormatter {
             hours > 0L -> String.format(Locale.US, "%dh %02dm %02ds", hours, minutes, seconds)
             minutes > 0L -> String.format(Locale.US, "%dm %02ds", minutes, seconds)
             else -> "${seconds}s"
+        }
+    }
+
+    fun formatAudioDuration(durationMs: Long): String {
+        val totalSeconds = (durationMs.coerceAtLeast(0L) + 500L) / 1000L
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%d:%02d", minutes, seconds)
         }
     }
 
