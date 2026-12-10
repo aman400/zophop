@@ -571,4 +571,21 @@ object ChatRichContentFormatter {
         latitude: Double,
         longitude: Double,
     ): String = String.format(Locale.US, "%.5f, %.5f", latitude, longitude)
+
+    fun extractSearchableFields(payloadJson: String): List<String> {
+        val payload = ChatRichContentCodec.parsePayload(payloadJson) ?: return emptyList()
+        return buildList {
+            if (payload.fileName.isNotBlank()) add(payload.fileName)
+            if (payload.displayName.isNotBlank()) add(payload.displayName)
+            if (payload.organization.isNotBlank()) add(payload.organization)
+            if (payload.label.isNotBlank()) add(payload.label)
+            if (payload.address.isNotBlank()) add(payload.address)
+            payload.phones.forEach { field ->
+                if (field.value.isNotBlank()) add(field.value)
+            }
+            payload.emails.forEach { field ->
+                if (field.value.isNotBlank()) add(field.value)
+            }
+        }
+    }
 }

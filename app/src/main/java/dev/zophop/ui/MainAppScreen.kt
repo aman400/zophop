@@ -75,6 +75,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,6 +84,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -136,6 +140,9 @@ import dev.zophop.ui.workflows.WorkflowsListScreen
 import dev.zophop.ui.workflows.formatCountdownDuration
 import dev.zophop.ui.workflows.rememberCountdownSeconds
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 
 enum class AppTab {
     WORKFLOWS,
@@ -1101,8 +1108,20 @@ internal fun NavbarSearchTopAppBar(
     extraActions: @Composable RowScope.() -> Unit = {},
 ) {
     val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val windowInfo = LocalWindowInfo.current
     LaunchedEffect(Unit) {
+        withFrameNanos { }
         focusRequester.requestFocus()
+        keyboardController?.show()
+        if (!windowInfo.isWindowFocused) {
+            withTimeoutOrNull(250.milliseconds) {
+                snapshotFlow { windowInfo.isWindowFocused }.first { it }
+            }
+            withFrameNanos { }
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
     }
     TopAppBar(
         title = {

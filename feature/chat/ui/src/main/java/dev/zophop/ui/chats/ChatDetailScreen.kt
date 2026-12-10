@@ -500,8 +500,8 @@ fun ChatDetailScreen(
             textSelectionMessageId?.let { id -> messages.firstOrNull { it.id == id } }
         }
     val matchingIndices =
-        remember(messages, inChatSearchQuery, isSearchInChatActive) {
-            computeInChatMatchingIndices(messages, inChatSearchQuery, isSearchInChatActive)
+        remember(messages, chatTitle, inChatSearchQuery, isSearchInChatActive) {
+            computeInChatMatchingIndices(messages, chatTitle, inChatSearchQuery, isSearchInChatActive)
         }
     val latestWorkflowMessage =
         remember(messages) {
@@ -532,6 +532,7 @@ fun ChatDetailScreen(
         onCloseSearch = {
             isSearchInChatActive = false
             inChatSearchQuery = ""
+            highlightedMessageId = null
         },
         onCloseEmojiKeyboard = { isEmojiKeyboardOpen = false },
         onBack = onBack,
@@ -599,13 +600,17 @@ fun ChatDetailScreen(
     }
 
     LaunchedEffect(isSearchInChatActive, inChatSearchQuery, inChatMatchCursor, matchingIndices, timelineItems) {
-        if (isSearchInChatActive && matchingIndices.isNotEmpty()) {
-            val safeIdx = inChatMatchCursor.coerceIn(0, matchingIndices.lastIndex)
-            val msgIdx = matchingIndices[safeIdx]
-            val targetId = messages[msgIdx].id
-            val timelineIdx = timelineItems.indexOfFirst { targetId in it.messageIds }.coerceAtLeast(0)
-            listState.scrollToItem(timelineIdx)
-            highlightedMessageId = targetId
+        if (isSearchInChatActive) {
+            if (matchingIndices.isNotEmpty()) {
+                val safeIdx = inChatMatchCursor.coerceIn(0, matchingIndices.lastIndex)
+                val msgIdx = matchingIndices[safeIdx]
+                val targetId = messages[msgIdx].id
+                val timelineIdx = timelineItems.indexOfFirst { targetId in it.messageIds }.coerceAtLeast(0)
+                listState.scrollToItem(timelineIdx)
+                highlightedMessageId = targetId
+            } else {
+                highlightedMessageId = null
+            }
         }
     }
 
@@ -709,6 +714,7 @@ fun ChatDetailScreen(
                     onCloseSearch = {
                         isSearchInChatActive = false
                         inChatSearchQuery = ""
+                        highlightedMessageId = null
                     },
                 )
             },
@@ -1401,6 +1407,7 @@ private fun formatMessageCopyOrShareText(message: ChatMessageEntity): String =
 
 private fun computeInChatMatchingIndices(
     messages: List<ChatMessageEntity>,
+    chatTitle: String,
     query: String,
     isSearchActive: Boolean,
 ): List<Int> {
@@ -1408,12 +1415,46 @@ private fun computeInChatMatchingIndices(
     if (!isSearchActive || q.isEmpty()) return emptyList()
     return messages.mapIndexedNotNull { idx, msg ->
         if (msg.isDeleted) return@mapIndexedNotNull null
-        val preview = ChatRichContentFormatter.formatPreview(msg.messageType, msg.body, msg.payloadJson)
-        if (
-            msg.body.contains(q, ignoreCase = true) ||
-            msg.sender.contains(q, ignoreCase = true) ||
-            preview.contains(q, ignoreCase = true)
-        ) {
+        val isWorkflow = isWorkflowMessage(msg)
+        val preview =
+            if (msg.messageType != ChatMessageType.TEXT) {
+                ChatRichContentFormatter.formatPreview(msg.messageType, msg.body, msg.payloadJson)
+            } else {
+                ""
+            }
+        val visibleSender =
+            if (msg.direction != ChatDirection.OUTGOING &&
+                msg.sender.isNotBlank() &&
+                !msg.sender.equals(chatTitle, ignoreCase = true)
+            ) {
+                msg.sender
+            } else {
+                ""
+            }
+        val visibleWorkflowTitle = if (isWorkflow) msg.workflowName else ""
+        val visibleWorkflowId =
+            if (isWorkflow) {
+                msg.executionId.ifBlank { msg.workflowId }.trim().removePrefix("#")
+            } else {
+                ""
+            }
+        val visibleTopic =
+            if (!isWorkflow && msg.topic.isNotBlank() && !msg.topic.equals("chat", ignoreCase = true)) {
+                msg.topic
+            } else {
+                ""
+            }
+        val searchableTerms =
+            buildList {
+                add(msg.body)
+                add(preview)
+                add(visibleSender)
+                add(visibleWorkflowTitle)
+                add(visibleWorkflowId)
+                add(visibleTopic)
+                addAll(ChatRichContentFormatter.extractSearchableFields(msg.payloadJson))
+            }
+        if (searchableTerms.any { it.contains(q, ignoreCase = true) }) {
             idx
         } else {
             null

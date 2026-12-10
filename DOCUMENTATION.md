@@ -66,9 +66,9 @@ ZopHop is an open-source, on-device Android automation, encrypted P2P messaging,
 | `:core:data` | Encrypted vault storage (`CredentialRepository`), Room `AppDatabase` (v11 with exported schemas, `chat_messages` rich content/call history/deletion & queue/retry fields, `ChatDao`, `ChatRepository`), `ChatMediaStore` (AES-256-GCM encrypted media + share cache TTL cleanup), `ChatRichContent`, `DefaultWorkflowInitializer`, workflow & log persistence, `SettingsRepository`. |
 | `:core:engine` | `WorkflowEngine`, `PreconditionEvaluator`, `UnifiedPluginRegistry`, `ExternalPluginExecutor`, `CurlCommandParser`, `MessageSinkExecutor`, `ChatNotificationHelper`, `ChatContextualActionEngine`, `ExternalNotificationReplyRegistry`, and core node executors. |
 | `:core:ui` | Material 3 theme engine (7 curated/dynamic palettes with complete Light & Dark `surfaceContainer*`/`outlineVariant` tokens), `AppTimeFormat` / `TimeFormatUtils` (12h/24h/System formatting), `LocalAppIsDark`, `BiometricAuthHelper`, shared UI components. |
-| `:feature:calls:domain` | P2P voice call state machine (`CallCoordinator`), signaling codec (`P2pCallSignalPacket`, `CallSignalCodec`), `IceServerConfigParser`, and transport/media contracts. |
-| `:feature:calls:engine` | WebRTC audio engine (`WebRtcCallMediaEngine`), Jetpack Telecom integration (`CallsManager`), `CallForegroundService`, `CallNotificationHelper`, and `CallNotificationActionReceiver`. |
-| `:feature:calls:ui` | Ongoing/incoming call UI (`CallActivity`, `CallScreen`), audio route switcher, and `CallPermissionHelper` (microphone & Bluetooth rationale dialogs). |
+| `:feature:calls:domain` | P2P audio & video call state machine (`CallCoordinator`), signaling codec (`P2pCallSignalPacket`, `CallSignalCodec`, `P2pCallMediaType`, `VIDEO_STATE`), `IceServerConfigParser`, and transport/media contracts. |
+| `:feature:calls:engine` | WebRTC audio & 720p30 video engine (`WebRtcCallMediaEngine`, `CallVideoSurfaceView`), Jetpack Telecom integration (`CallsManager`), `CallForegroundService` (`microphone` + `camera`), `CallNotificationHelper`, and `CallNotificationActionReceiver`. |
+| `:feature:calls:ui` | Ongoing/incoming voice & video call UI (`CallActivity`, `CallScreen` with draggable swap PiP & system Picture-in-Picture), audio route switcher, and `CallPermissionHelper` (microphone, camera & Bluetooth rationale dialogs). |
 | `:feature:chat:domain` | `ChatsViewModel`, `ChatTransportBridge`, `PeerChatReconciler`, and shared chat media/device models. |
 | `:feature:chat:media` | `ChatAttachmentHelper`, `ChatMediaPreviewAndViewers` (CameraX, gallery, GPS, contacts, in-app `PdfRenderer` & zoomable image viewer), and `ChatPermissionHelper`. |
 | `:feature:chat:ui` | `ChatRoutes`, `ChatsScreen`, `ChatDetailScreen` (emoji reactions, inline emoji keyboard, search, sticky headers), `ChatBubbleActivity`, `ChatRichBubblesUi`, `ChatLinkPreview`, and `NewChatDevicesScreen`. |
@@ -76,8 +76,8 @@ ZopHop is an open-source, on-device Android automation, encrypted P2P messaging,
 | `:feature:preconditions` | Reusable Vault Preconditions list, Chained Pipeline editor, inline testing & cancellation. |
 | `:feature:backup` | Portable JSON backup export/import, dependency resolution, and PBKDF2/AES password encryption. |
 | `:plugins:*` | Built-in SPI plugin modules (`sms`, `notification`, `ntfy`, `gotify`, `call`, `gps`, `p2p`). |
-| `:external:telegram` | Standalone external plugin APK (`ZopHop-Telegram-Plugin-v3.8.0.apk`) communicating over AIDL IPC. |
-| `:external:smtp` | Standalone external plugin APK (`ZopHop-SMTP-Plugin-v3.8.0.apk`) for STARTTLS/SMTPS/Plain email delivery over AIDL IPC. |
+| `:external:telegram` | Standalone external plugin APK (`ZopHop-Telegram-Plugin-v3.8.1.apk`) communicating over AIDL IPC. |
+| `:external:smtp` | Standalone external plugin APK (`ZopHop-SMTP-Plugin-v3.8.1.apk`) for STARTTLS/SMTPS/Plain email delivery over AIDL IPC. |
 
 ---
 
@@ -170,8 +170,8 @@ Each workflow card displays:
 | **Send SMS Action** | `dev.zophop.plugin.sms.SEND_SMS_ACTION` | Sends an outbound SMS via device SIM using recipient & body templates. | Requires `SEND_SMS` |
 | **Get Current Location** | `dev.zophop.plugin.gps.GET_LOCATION_ACTION` | Fetches GPS/Network/Passive coordinates and Google Maps URL. | `latitude`, `longitude`, `accuracy`, `maps_url` |
 | **Disconnect / Answer Call** | `dev.zophop.plugin.call.DISCONNECT_CALL_ACTION` / `ANSWER_CALL_ACTION` | Rejects or answers incoming calls paired with `CALL_TRIGGER` (Android 9.0+). | `call_status` |
-| **Telegram Notification** *(External APK)* | `dev.zophop.plugin.telegram.TELEGRAM_ACTION` | Sends formatted messages to Telegram chats/channels via `@BotFather` token (`TELEGRAM_AUTH`). | Install `ZopHop-Telegram-Plugin-v3.8.0.apk` |
-| **Send Email (SMTP)** *(External APK)* | `dev.zophop.plugin.smtp.SMTP_ACTION` | Sends plain-text or HTML emails via STARTTLS, SMTPS, or Plain SMTP (`SMTP_AUTH`). | Install `ZopHop-SMTP-Plugin-v3.8.0.apk` |
+| **Telegram Notification** *(External APK)* | `dev.zophop.plugin.telegram.TELEGRAM_ACTION` | Sends formatted messages to Telegram chats/channels via `@BotFather` token (`TELEGRAM_AUTH`). | Install `ZopHop-Telegram-Plugin-v3.8.1.apk` |
+| **Send Email (SMTP)** *(External APK)* | `dev.zophop.plugin.smtp.SMTP_ACTION` | Sends plain-text or HTML emails via STARTTLS, SMTPS, or Plain SMTP (`SMTP_AUTH`). | Install `ZopHop-SMTP-Plugin-v3.8.1.apk` |
 
 ---
 
@@ -211,7 +211,7 @@ ZopHop includes a peer-to-peer encrypted mesh transport (`:plugins:p2p`) and a W
 ### Chat Window, Conversation Bubbles, Smart Actions & External Reply Bridging
 - **Nested Workflow Inner Bubbles, Sticky Headers & Deleted Messages**: Workflow-generated messages inside a conversation render an inner card showing the source icon, workflow title, `#executionId` badge in the top-right corner, and body text. Smooth WhatsApp-style scrolling surfaces auto-dismissing relative **sticky date headers** (`Today`, `Yesterday`, date labels), **deleted message placeholders**, and a compact topbar overflow menu for Settings, Queue Rules, and Clear/Delete actions.
 - **Emoji Reactions, Inline Emoji Keyboard & Big Emojis**: Long-press any message to add/toggle quick reactions (`👍`, `❤️`, `😂`, `😮`, `😢`, `🙏`) or pick any emoji via `ChatFullEmojiPickerSheet` (`androidx.emoji2.emojipicker.EmojiPickerView`), synced across paired peers. Toggle the WhatsApp-style inline **Emoji** keyboard directly from the message composer, and send 1–6 standalone emojis for automatic large-emoji rendering (`analyzeEmojiOnlyMessage`).
-- **P2P Voice Calls & Patchy-Network Recovery (`:feature:calls:*`)**: Tap the **Voice call** icon in a P2P chat header to launch an encrypted WebRTC voice call (`CallActivity` + `CallScreen` + `CallForegroundService`). Signaling travels over ZopHop's SPKI-pinned P2P mesh (`CallCoordinator`, `AppCallTransportBridge`), integrates with Jetpack Telecom (`CallsManager` / `MANAGE_OWN_CALLS`), surfaces full-screen incoming call notifications with **Accept** / **Decline** / **Mute** / **Hang up** actions (`CallNotificationHelper`), logs `CALL` history cards back into the chat thread, supports live audio routing (`Phone`, `Speaker`, `Bluetooth`, `Wired Headset`), guards `RECORD_AUDIO` / `BLUETOOTH_CONNECT` with permission rationale dialogs (`CallPermissionHelper`), and recovers automatically across patchy networks via ICE restarts (`RECONNECT_OFFER` / `RECONNECT_ANSWER`) and endpoint refreshes with live transport badges (`Direct LAN`, `VPN`, `Direct P2P`, `Direct STUN`, `Relay`).
+- **P2P Audio & Video Calls, PiP & Patchy-Network Recovery (`:feature:calls:*`)**: Tap the **Voice call** or **Video call** icon in a P2P chat header to launch an end-to-end encrypted WebRTC call (`CallActivity` + `CallScreen` + `CallForegroundService` using Android 14+ `microphone` and `camera` foreground service types). Signaling travels over ZopHop's SPKI-pinned P2P mesh (`CallCoordinator`, `AppCallTransportBridge`), integrates with Jetpack Telecom (`CallsManager` / `MANAGE_OWN_CALLS`), surfaces full-screen incoming audio/video call notifications with **Accept** / **Decline** / **Mute** / **Hang up** actions (`CallNotificationHelper`), and logs rich audio/video `CALL` history cards back into the chat thread. Video calls support 720p30 camera capture (`WebRtcCallMediaEngine`), front/rear camera switching, camera on/off signaling (`VIDEO_STATE`), an auto-hiding HUD, a draggable tap-to-swap self-preview (`CallVideoSurfaceView`), and Android **Picture-in-Picture (PiP)** mode when minimizing or leaving the screen (automatically suspending camera capture when backgrounded outside PiP). Both call types support live audio routing (`Phone`, `Speaker`, `Bluetooth`, `Wired Headset`), guided `RECORD_AUDIO` / `CAMERA` / `BLUETOOTH_CONNECT` permission rationale dialogs (`CallPermissionHelper`), and automatic ICE restarts across patchy networks (`RECONNECT_OFFER` / `RECONNECT_ANSWER`) with live transport badges (`Direct LAN`, `VPN`, `Direct P2P`, `Direct STUN`, `Relay`).
 - **Rich Media Attachments, In-App Viewers & Permission Rationales (`ChatAttachmentHelper`, `ChatMediaStore`, `ChatPermissionHelper`)**: Capture photos via CameraX or pick multiple photos, documents/PDFs (up to 1.5 MB with `PdfRenderer` thumbnails and a dedicated in-app page-by-page PDF & zoomable photo viewer), GPS coordinates (with reverse-geocoded labels), or phone contacts. Media is compressed with EXIF orientation normalization, encrypted at rest with AES-256-GCM (`ChatMediaStore`), cached in a bounded 16 MB `LruCache` (`ChatMediaBitmapCache`) with sample-size downsampling, and exported to a temporary `FileProvider` share cache with 10-minute TTL cleanup (`cleanupStaleShareCache`). Denied Camera, Storage/Photos, Location, Contacts, or Notification permissions display clear **rationale dialogs** with direct App Settings recovery.
 - **Android Conversation Bubbles (`ChatBubbleActivity`)**: On Android 11+ (API 30+), ZopHop publishes long-lived dynamic `Conversation` shortcuts (`ShortcutInfoCompat` + `LocusIdCompat` + adaptive avatars) and attaches `BubbleMetadata` targeting the embedded, resizable `ChatBubbleActivity`. Opening a thread or sending an inline notification reply preserves active floating bubbles and suppresses duplicate alert badges (`preserveActiveBubbles = true`, `suppressBubbleNotification = true`).
 - **External App Notification Reply Bridging (`ExternalNotificationReplyRegistry`)**: `ZopHopNotificationListenerService` captures inline-reply `PendingIntent` + `RemoteInput` actions from incoming external messaging app notifications (e.g. WhatsApp, Telegram) and cleans up entries when notifications are dismissed. Users can send replies directly back through the external messaging app from ZopHop's Chat Window, Conversation Bubble, or ZopHop's own notification inline **Reply** action (`ChatNotificationActionReceiver`), recording the reply locally with `SENT`/`FAILED` status.
@@ -352,9 +352,9 @@ Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated
   - **Peer Healthcheck Before Flush** (Default: `Off`): Probes `/p2p/v1/health` once per peer batch before sending and triggers Pull-on-Ping if the peer reports queued messages.
   - **Attached Vault Preconditions**: Select reusable Vault Preconditions (e.g. VPN, Battery, HTTP Health) applied globally unless overridden per peer via **Queue Rules**.
   - **Retry & Timeout Bounds**: Configure **Max Retries** (`0–25`, default `5`), **Base Interval** (`5–3600` seconds, default `15s` with exponential backoff), and **Queue Timeout** (`1–10080` minutes, default `60m`).
-- **P2P Voice Calls — STUN/TURN & Wake (`P2pCallTraversalSettingsCard`)**:
-  - Toggle off-LAN ICE traversal (`stun:`/`stuns:` comma-separated list, optional `turn:`/`turns:` relay URI + username/password validated by `IceServerConfigParser`).
-  - Toggle **Force TURN Relay** to route all call audio through your TURN server and mask peer IP addresses.
+- **P2P Audio & Video Calls — STUN/TURN & Wake (`P2pCallTraversalSettingsCard`)**:
+  - Toggle off-LAN ICE traversal (`stun:`/`stuns:` comma-separated list, optional `turn:`/`turns:` relay URI + username/password validated by `IceServerConfigParser`) for both P2P voice and video calls.
+  - Toggle **Force TURN Relay** to route all call audio and video media through your TURN server and mask peer IP addresses.
   - Select an enabled `ntfy` or `Gotify` **Call Wake Ping Relay** node (`p2pCallWakeNodeId`) to wake a sleeping peer and retry when a direct invite fails.
 
 ### Backup & Data Management + Installed Node Plugins
@@ -365,14 +365,14 @@ Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated
 - **Selective Export & Dependency Auto-Resolution**: Choose specific workflows, and ZopHop automatically bundles referenced Vault credentials and Precondition rules (`Auto-Include Dependencies`), or optionally exports all credentials and rules.
 - **Password-Encrypted Backups**: Toggle **Encrypt Secrets with Password** to encrypt credential secrets with PBKDF2/AES so backups can be safely transferred across devices.
 - **Import Conflict Resolution**: When restoring via **Save to File**, **Copy**, or **Share**, choose between `OVERWRITE`, `KEEP_BOTH`, or `SKIP_EXISTING`.
-- **App Permissions & Plugin Discovery**: View and grant built-in permissions (`RECEIVE_SMS`, `SEND_SMS`, `ACCESS_FINE_LOCATION`, `READ_PHONE_STATE`, `BLUETOOTH_CONNECT`, `POST_NOTIFICATIONS`, Notification Listener, Battery Optimization) and inspect installed external node plugins.
+- **App Permissions & Plugin Discovery**: View and grant built-in permissions (`RECEIVE_SMS`, `SEND_SMS`, `ACCESS_FINE_LOCATION`, `READ_PHONE_STATE`, `RECORD_AUDIO`, `CAMERA` prompted on video/photo capture, `BLUETOOTH_CONNECT`, `POST_NOTIFICATIONS`, `USE_FULL_SCREEN_INTENT`, Notification Listener, Battery Optimization) and inspect installed external node plugins.
 
 ---
 
 ## 10. First-Time Setup & Self-Hosted Server Guides
 
 ### Step 1: Install Signed APKs & Starter Workflow
-1. Download `ZopHop-v3.8.0.apk` (and optionally `ZopHop-Telegram-Plugin-v3.8.0.apk` / `ZopHop-SMTP-Plugin-v3.8.0.apk`) from [GitHub Releases](https://github.com/aman400/zophop/releases).
+1. Download `ZopHop-v3.8.1.apk` (and optionally `ZopHop-Telegram-Plugin-v3.8.1.apk` / `ZopHop-SMTP-Plugin-v3.8.1.apk`) from [GitHub Releases](https://github.com/aman400/zophop/releases).
 2. Install on Android 8.0 (API 26) or higher.
    - If Google Play Protect prompts on sideloaded builds, tap **More details** → **Install anyway**.
 3. On first launch, `DefaultWorkflowInitializer` seeds a one-time **Initial Starter Workflow** (`Manual Action Trigger` → `Message Payload Formatter` → `Send System Notification`) and persists initialization in `zophop_workflow_init_prefs` so deleting it keeps it deleted permanently.
@@ -426,7 +426,7 @@ services:
 In Gotify Web UI → **Apps** → **Create Application** `ZopHop` → copy the generated `X-Gotify-Key` into ZopHop's Vault (`GOTIFY_AUTH`).
 
 #### Self-Hosted STUN / TURN / TURNS Relay (`coturn` + Caddy Auto-TLS)
-For off-LAN P2P voice calls on a low-resource **1 GB RAM / 1 vCPU** server, ZopHop ships a ready-to-run Docker Compose stack in [deploy/turn-relay/README.md](deploy/turn-relay/README.md) featuring `coturn` (`3478/udp+tcp`, `5349/tcp` TLS, `49152-49251/udp`), `caddy` for automatic Let's Encrypt certificates, and a `cert-sync` cron sidecar that copies renewed certs and restarts `coturn` via `/var/run/docker.sock`:
+For off-LAN P2P audio and video calls on a low-resource **1 GB RAM / 1 vCPU** server, ZopHop ships a ready-to-run Docker Compose stack in [deploy/turn-relay/README.md](deploy/turn-relay/README.md) featuring `coturn` (`3478/udp+tcp`, `5349/tcp` TLS, `49152-49251/udp`), `caddy` for automatic Let's Encrypt certificates, and a `cert-sync` cron sidecar that copies renewed certs and restarts `coturn` via `/var/run/docker.sock`:
 
 ```bash
 cd deploy/turn-relay
@@ -491,6 +491,6 @@ To prevent aggressive OEM task killers from delaying background receivers:
 
 ## 15. Building Custom Plugins (Plugin SDK)
 
-ZopHop distributes `com.github.aman400.zophop:plugin-api:v3.8.0` and `com.github.aman400.zophop:core-model:v3.8.0` publicly via JitPack (and as standalone `.aar` files on GitHub Releases) so anyone can create custom Trigger, Parser, Logic, or Action nodes as standalone Android APKs.
+ZopHop distributes `com.github.aman400.zophop:plugin-api:v3.8.1` and `com.github.aman400.zophop:core-model:v3.8.1` publicly via JitPack (and as standalone `.aar` files on GitHub Releases) so anyone can create custom Trigger, Parser, Logic, or Action nodes as standalone Android APKs.
 
 For full interactive documentation of all bridges (`INodePluginService.aidl`, `NodePluginModule`, `NodeExecutor`, `HttpCredentialAdapter`, `ExecutionContext`, `ExecutionLogFormatter`), models (`NodePluginManifest`, `ConfigFieldSpec`, `CredentialSpec`), caller verification, and a **complete step-by-step Slack Notification Plugin example**, open **[docs/plugins.html](docs/plugins.html)** ([Online HTML Docs](https://aman400.github.io/zophop/plugins.html)).

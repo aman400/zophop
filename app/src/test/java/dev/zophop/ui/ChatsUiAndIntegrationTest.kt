@@ -20,8 +20,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -35,6 +37,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.core.app.NotificationCompat
@@ -55,6 +58,9 @@ import dev.zophop.data.AppSettings
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatMessageType
+import dev.zophop.data.ChatRichContentCodec
+import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatThreadSummary
 import dev.zophop.data.DefaultWorkflowInitializer
 import dev.zophop.data.EncryptedSettingsRepository
@@ -3623,5 +3629,181 @@ class ChatsUiAndIntegrationTest {
 
         composeTestRule.onNodeWithText("Queued (attempt 1/5) • VPN offline", substring = true).performClick()
         assertEquals(listOf("m_queued_1"), retriedIds)
+    }
+
+    @Test
+    fun roomChatRepository_searchMessages_ignoresPayloadJsonInternalsAndDefaultP2pMetadata() =
+        runBlocking {
+            val repo = RoomChatRepository(inMemoryDb.chatDao())
+            repo.saveMessage(
+                ChatMessageEntity(
+                    id = "rich_photo_1",
+                    chatId = "pixel 9",
+                    chatTitle = "Pixel 9",
+                    sender = "You",
+                    body = "Sunset beach",
+                    topic = "chat",
+                    direction = ChatDirection.OUTGOING,
+                    messageType = ChatMessageType.PHOTO,
+                    payloadJson =
+                        ChatRichContentCodec.encodePayload(
+                            ChatRichPayload(
+                                mediaId = "media-uuid-999",
+                                fileName = "vacation_pic.jpg",
+                                mimeType = "image/jpeg",
+                                sha256 = "deadbeef12345678",
+                                thumbnailBase64 = "ZmFrZUJhc2U2NFRoaXNTaG91bGROb3RNYXRjaA==",
+                            ),
+                        ),
+                    timestamp = 1000L,
+                ),
+            )
+            repo.saveMessage(
+                ChatMessageEntity(
+                    id = "rich_call_1",
+                    chatId = "pixel 9",
+                    chatTitle = "Pixel 9",
+                    sender = "Pixel 9",
+                    body = "",
+                    topic = "chat",
+                    direction = ChatDirection.INCOMING,
+                    messageType = ChatMessageType.CALL,
+                    payloadJson =
+                        ChatRichContentCodec.encodePayload(
+                            ChatRichPayload(
+                                callId = "call-secret-123",
+                                callMediaType = "VIDEO",
+                                callOutcome = "COMPLETED",
+                                callDurationSeconds = 45L,
+                            ),
+                        ),
+                    timestamp = 2000L,
+                ),
+            )
+
+            // Non-matching queries must NOT hit internal JSON keys, Base64, hashes, "chat" topic, or default "You" sender
+            assertTrue(repo.searchMessages("thumbnailBase64").first().isEmpty())
+            assertTrue(repo.searchMessages("Base64ThisShouldNotMatch").first().isEmpty())
+            assertTrue(repo.searchMessages("deadbeef").first().isEmpty())
+            assertTrue(repo.searchMessages("media-uuid").first().isEmpty())
+            assertTrue(repo.searchMessages("call-secret").first().isEmpty())
+            assertTrue(repo.searchMessages("chat").first().isEmpty())
+            assertTrue(repo.searchMessages("you").first().isEmpty())
+            assertTrue(repo.searchMessages("zzzz_nothing_matches").first().isEmpty())
+
+            // Human-visible caption, fileName, and formatted call preview still match
+            assertEquals(listOf("rich_photo_1"), repo.searchMessages("Sunset").first().map { it.id })
+            assertEquals(listOf("rich_photo_1"), repo.searchMessages("vacation_pic.jpg").first().map { it.id })
+            assertEquals(listOf("rich_call_1"), repo.searchMessages("Video call").first().map { it.id })
+        }
+
+    @Test
+    fun chatsScreen_search_ignoresDefaultChatTopicAndOutgoingSenderAndShowsEmptyState() {
+        val thread =
+            ChatThreadSummary(
+                chatId = "pixel 9",
+                chatTitle = "Pixel 9",
+                lastSender = "You",
+                lastBody = "Hello there",
+                lastTopic = "chat",
+                lastSourceType = "P2P",
+                lastWorkflowName = "",
+                lastTimestamp = 5000L,
+                messageCount = 1,
+                unreadCount = 0,
+                lastDirection = ChatDirection.OUTGOING,
+            )
+        val searchQueryState = mutableStateOf("chat")
+
+        composeTestRule.setContent {
+            ChatsScreen(
+                threads = listOf(thread),
+                searchQuery = searchQueryState.value,
+                matchingMessages = emptyList(),
+                onOpenChat = {},
+                onDeleteChat = {},
+            )
+        }
+
+        composeTestRule.onNodeWithText("No Matching Chats or Messages").assertIsDisplayed()
+
+        searchQueryState.value = "you"
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("No Matching Chats or Messages").assertIsDisplayed()
+
+        searchQueryState.value = "Pixel"
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Chats").assertIsDisplayed()
+    }
+
+    @Test
+    fun chatDetailScreen_searchInChat_focusesInputAndHandlesNoMatchesCleanly() {
+        val messages =
+            listOf(
+                ChatMessageEntity(
+                    id = "m1",
+                    chatId = "pixel 8",
+                    chatTitle = "Pixel 8",
+                    sender = "You",
+                    body = "Lunch at noon",
+                    topic = "chat",
+                    direction = ChatDirection.OUTGOING,
+                    isRead = true,
+                    timestamp = 1000L,
+                ),
+                ChatMessageEntity(
+                    id = "m2",
+                    chatId = "pixel 8",
+                    chatTitle = "Pixel 8",
+                    sender = "Pixel 8",
+                    body = "Sounds good",
+                    topic = "chat",
+                    direction = ChatDirection.INCOMING,
+                    isRead = true,
+                    timestamp = 2000L,
+                ),
+            )
+
+        composeTestRule.setContent {
+            ChatDetailScreen(
+                chatId = "pixel 8",
+                chatTitle = "Pixel 8",
+                messages = messages,
+                onBack = {},
+                onMarkAsRead = {},
+                onDeleteMessage = {},
+                onDeleteChat = {},
+            )
+        }
+
+        composeTestRule.onNodeWithContentDescription("Chat options").performClick()
+        composeTestRule.onNodeWithText("Search in chat").performClick()
+        composeTestRule.waitForIdle()
+
+        // Search input is focused automatically when search opens
+        composeTestRule.onNode(hasSetTextAction() and hasText("Search in chat")).assertIsFocused()
+
+        // Query matching only internal "You" sender or chatTitle must return 0/0 matches
+        composeTestRule.onNodeWithText("Search in chat").performTextInput("you")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("0/0").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Next match").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Previous match").assertDoesNotExist()
+
+        composeTestRule.onNode(hasSetTextAction()).performTextClearance()
+        composeTestRule.onNode(hasSetTextAction()).performTextInput("pixel")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("0/0").assertIsDisplayed()
+
+        // Matching query shows 1/1, then adding non-matching suffix transitions cleanly back to 0/0
+        composeTestRule.onNode(hasSetTextAction()).performTextClearance()
+        composeTestRule.onNode(hasSetTextAction()).performTextInput("noon")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("1/1").assertIsDisplayed()
+
+        composeTestRule.onNode(hasSetTextAction()).performTextInput("zzz")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("0/0").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Next match").assertDoesNotExist()
     }
 }

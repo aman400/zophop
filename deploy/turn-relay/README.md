@@ -1,7 +1,7 @@
 # ZopHop Self-Hosted STUN/TURN & WSS Signaling Relay Server
 
 This directory provides a lightweight **Docker Compose** setup for running:
-- **`coturn`** as a private **STUN/TURN/TURNS media relay server** for ZopHop P2P voice calls,
+- **`coturn`** as a private **STUN/TURN/TURNS media relay server** for ZopHop P2P audio and video calls,
 - **`wss-relay`** as a tiny zero-knowledge **E2EE WebSocket signaling relay** (`/p2p/v1/relay`) behind Caddy for off-LAN / CGNAT call & chat signaling without Tailscale or 3rd-party push apps, and
 - **`caddy`** + **`cert-sync`** for automatic Let's Encrypt TLS provisioning and `coturn` certificate renewal restarts.
 
@@ -140,7 +140,7 @@ Open **Settings → P2P Voice Calls (STUN/TURN & Wake)** on each ZopHop device:
 5. **TURN Password:** the password configured in `turnserver.conf`
 6. **Force TURN Relay:**
    - Leave **OFF** for best call quality and minimal VPS bandwidth/CPU load (ZopHop tries Direct LAN → VPN → STUN first and falls back to TURN/TURNS only when needed).
-   - Turn **ON** to force all audio through your VPS and mask peer IP addresses.
+   - Turn **ON** to force all call audio and video media through your VPS and mask peer IP addresses.
 7. Tap **Apply STUN/TURN Config**.
 
 ### Optional: Enable the WSS Signaling Relay
