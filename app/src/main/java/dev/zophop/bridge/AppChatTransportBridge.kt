@@ -118,10 +118,10 @@ class AppChatTransportBridge
                 )
             backgroundScope.launch {
                 backgroundScope.launch {
-                backgroundScope.launch {
-                ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
-            }
-            }
+                    backgroundScope.launch {
+                        ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
+                    }
+                }
             }
             p2pServiceManager.enqueueAndSyncOutgoingMessage(message)
         }
@@ -139,8 +139,8 @@ class AppChatTransportBridge
         ) {
             backgroundScope.launch {
                 backgroundScope.launch {
-                ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
-            }
+                    ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
+                }
             }
             if (mediaBytes != null && payload.mediaId.isNotBlank()) {
                 val saved = ChatMediaStore.saveEncryptedMedia(appContext, payload.mediaId, mediaBytes)
@@ -185,8 +185,8 @@ class AppChatTransportBridge
             val baseTimestamp = System.currentTimeMillis()
             backgroundScope.launch {
                 backgroundScope.launch {
-                ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
-            }
+                    ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
+                }
             }
             attachments.forEachIndexed { idx, item ->
                 val payloadWithAlbum =

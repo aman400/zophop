@@ -549,9 +549,8 @@ private val HEART_EMOJIS = setOf(
 
 fun isSingleHeartEmoji(body: String): Boolean {
     val trimmed = body.trim()
-    val count = analyzeEmojiOnlyMessage(trimmed)?.count ?: return false
-    if (count != 1) return false
-    return HEART_EMOJIS.any { trimmed.contains(it) } || trimmed.startsWith("❤")
+    val style = analyzeEmojiOnlyMessage(trimmed)
+    return style?.count == 1 && (HEART_EMOJIS.any { trimmed.contains(it) } || trimmed.startsWith("❤"))
 }
 
 fun analyzeEmojiOnlyMessage(body: String): EmojiOnlyStyle? {

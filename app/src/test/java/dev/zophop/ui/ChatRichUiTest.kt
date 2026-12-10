@@ -458,6 +458,7 @@ class ChatRichUiTest {
                     sender = "Phone B",
                     body = if (idx == 0) "Mountain trip" else "",
                     direction = ChatDirection.INCOMING,
+                    isRead = true,
                     timestamp = baseTs + idx * 10L,
                     messageType = ChatMessageType.PHOTO,
                     payloadJson =
