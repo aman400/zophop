@@ -104,10 +104,12 @@ fun ChatDetailRoute(
         }
     val effectiveChatId = connectedDevice?.chatId ?: chatId
     val effectiveChatTitle = connectedDevice?.displayName?.ifBlank { chatTitle } ?: chatTitle
-    val chatMessages by
+    val chatMessagesNullable by
         remember(effectiveChatId) {
             chatsViewModel.getChatMessages(effectiveChatId)
-        }.collectAsState(initial = emptyList())
+        }.collectAsState(initial = null)
+    val isLoadingInitialMessages = chatMessagesNullable == null
+    val chatMessages = chatMessagesNullable.orEmpty()
     val chatReactions by
         remember(effectiveChatId) {
             chatsViewModel.getChatReactions(effectiveChatId)
@@ -132,6 +134,7 @@ fun ChatDetailRoute(
         chatId = effectiveChatId,
         chatTitle = effectiveChatTitle,
         messages = chatMessages,
+        isLoadingInitialMessages = isLoadingInitialMessages,
         connectedDevice = connectedDevice,
         extraAliases = rawAliases,
         targetMessageId = targetMessageId,

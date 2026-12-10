@@ -279,6 +279,7 @@ fun ChatDetailScreen(
     chatId: String,
     chatTitle: String,
     messages: List<ChatMessageEntity>,
+    isLoadingInitialMessages: Boolean = false,
     connectedDevice: ConnectedChatDevice? = null,
     extraAliases: Set<String> = emptySet(),
     targetMessageId: String? = null,
@@ -717,9 +718,6 @@ fun ChatDetailScreen(
             identifiers = chatAliases,
             preserveActiveBubbles = true,
         )
-        if (messages.any { !it.isRead }) {
-            onMarkAsRead()
-        }
         if (timelineItems.isNotEmpty()) {
             val targetIdx =
                 if (!targetMessageId.isNullOrBlank() && !scrolledToTarget) {
@@ -760,6 +758,9 @@ fun ChatDetailScreen(
                     }
                     hasNewMessagesBelow = false
                     unreadCountBelow = 0
+                    if (messages.any { !it.isRead }) {
+                        onMarkAsRead()
+                    }
                 } else {
                     hasNewMessagesBelow = true
                     unreadCountBelow++
@@ -782,6 +783,17 @@ fun ChatDetailScreen(
                     onLoadMoreOlderMessages()
                 }
             }
+    }
+
+    LaunchedEffect(listState, timelineItems.size) {
+        snapshotFlow {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            timelineItems.isNotEmpty() && lastVisible >= (timelineItems.lastIndex - 1).coerceAtLeast(0)
+        }.collect { isNearBottom ->
+            if (isNearBottom && messages.any { !it.isRead }) {
+                onMarkAsRead()
+            }
+        }
     }
 
     LaunchedEffect(isSearchInChatActive, inChatSearchQuery, inChatMatchCursor, matchingIndices, timelineItems) {
@@ -1201,9 +1213,13 @@ fun ChatDetailScreen(
                     onRetryAllQueued = onRetryAllQueued,
                     hasNewMessagesBelow = hasNewMessagesBelow,
                     unreadCountBelow = unreadCountBelow,
+                    isLoadingInitialMessages = isLoadingInitialMessages,
                     onScrollToBottom = {
                         hasNewMessagesBelow = false
                         unreadCountBelow = 0
+                        if (messages.any { !it.isRead }) {
+                            onMarkAsRead()
+                        }
                         if (timelineItems.isNotEmpty()) {
                             coroutineScope.launch {
                                 listState.animateScrollToItem(timelineItems.lastIndex)
@@ -2156,9 +2172,23 @@ private fun ChatDetailBody(
     onRetryAllQueued: (() -> Unit)? = null,
     hasNewMessagesBelow: Boolean = false,
     unreadCountBelow: Int = 0,
+    isLoadingInitialMessages: Boolean = false,
     onScrollToBottom: () -> Unit = {},
     onClearNewMessagesBelow: () -> Unit = {},
 ) {
+    if (isLoadingInitialMessages) {
+        Box(
+            modifier = Modifier.fillMaxSize().padding(innerPadding),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(
+                color = palette.accent,
+                modifier = Modifier.size(36.dp),
+            )
+        }
+        return
+    }
+
     if (messages.isEmpty()) {
         ChatEmptyStateCard(
             innerPadding = innerPadding,
@@ -4684,7 +4714,10 @@ private fun HeartbeatPulseText(
                 scaleX = heartScale.value
                 scaleY = heartScale.value
             }
-            .clickable { triggerHeartbeat() }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { triggerHeartbeat() }
 
     if (isTextSelectionActive) {
         SelectionContainer(modifier = modifier) {
@@ -4721,7 +4754,13 @@ private fun MessageBubbleBodyText(
             )
         }
 
-    val baseStyle = MaterialTheme.typography.bodyMedium
+    val baseStyle =
+        MaterialTheme.typography.bodyMedium.copy(
+            fontSize = 15.sp,
+            lineHeight = 21.5.sp,
+            letterSpacing = 0.2.sp,
+            fontFeatureSettings = "zero, cv01, cv02, cv03, cv04",
+        )
     val textStyle =
         remember(emojiOnlyStyle, baseStyle) {
             if (emojiOnlyStyle != null) {
