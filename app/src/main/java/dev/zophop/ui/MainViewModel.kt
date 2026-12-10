@@ -128,6 +128,7 @@ data class MainUiState(
     val p2pListenPort: Int = P2pConstants.DEFAULT_PORT,
     val p2pNetworkMode: String = P2pConstants.MODE_VPN_AND_LAN,
     val enableSmartChatActions: Boolean = true,
+    val enableInChatSounds: Boolean = true,
     val p2pChatRequireVpn: Boolean = false,
     val p2pChatRequireHealthCheck: Boolean = false,
     val p2pChatPreconditionIds: List<String> = emptyList(),
@@ -586,6 +587,7 @@ class MainViewModel @Inject constructor(
                 p2pListenPort = s.p2pListenPort,
                 p2pNetworkMode = s.p2pNetworkMode,
                 enableSmartChatActions = s.enableSmartChatActions,
+                enableInChatSounds = s.enableInChatSounds,
                 p2pChatRequireVpn = s.p2pChatRequireVpn,
                 p2pChatRequireHealthCheck = s.p2pChatRequireHealthCheck,
                 p2pChatPreconditionIds = s.p2pChatPreconditionIds,
@@ -720,6 +722,11 @@ class MainViewModel @Inject constructor(
 
     fun toggleSmartChatActions(enabled: Boolean) {
         _uiState.value = _uiState.value.copy(enableSmartChatActions = enabled)
+        saveCurrentSettings()
+    }
+
+    fun toggleInChatSounds(enabled: Boolean) {
+        _uiState.value = _uiState.value.copy(enableInChatSounds = enabled)
         saveCurrentSettings()
     }
 
@@ -2016,6 +2023,7 @@ class MainViewModel @Inject constructor(
                 p2pListenPort = current.p2pListenPort,
                 p2pNetworkMode = current.p2pNetworkMode,
                 enableSmartChatActions = current.enableSmartChatActions,
+                enableInChatSounds = current.enableInChatSounds,
                 p2pChatRequireVpn = current.p2pChatRequireVpn,
                 p2pChatRequireHealthCheck = current.p2pChatRequireHealthCheck,
                 p2pChatPreconditionIds = current.p2pChatPreconditionIds,

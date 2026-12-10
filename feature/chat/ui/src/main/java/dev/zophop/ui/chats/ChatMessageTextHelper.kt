@@ -521,6 +521,17 @@ data class EmojiOnlyStyle(
     val lineHeightSp: Float,
 )
 
+private val HEART_EMOJIS = setOf(
+    "❤️", "💖", "💗", "💓", "💕", "❤️‍🔥", "❤️‍🩹", "❣", "💙", "💚", "💛", "💜", "🧡", "🖤", "🤍", "🤎", "💘", "💝", "💞"
+)
+
+fun isSingleHeartEmoji(body: String): Boolean {
+    val trimmed = body.trim()
+    val count = analyzeEmojiOnlyMessage(trimmed)?.count ?: return false
+    if (count != 1) return false
+    return HEART_EMOJIS.any { trimmed.contains(it) } || trimmed.startsWith("❤")
+}
+
 fun analyzeEmojiOnlyMessage(body: String): EmojiOnlyStyle? {
     val trimmed = body.trim()
     val emojiCount = if (trimmed.isEmpty()) 0 else countEmojiOnlyGraphemes(trimmed)

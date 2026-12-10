@@ -140,6 +140,8 @@ fun ChatDetailRoute(
         enableContextualActions = enableContextualActions,
         reactions = chatReactions,
         onRefreshDeviceStatus = { chatsViewModel.refreshConnectedDevicesStatus() },
+        onUpdatePeerProfile = { chatsViewModel.updateP2pPeerConfig(it) },
+        onLoadMoreOlderMessages = { chatsViewModel.loadMoreOlderMessages(effectiveChatId) },
         onSendMessage =
             if (canReplyExternal) {
                 { text ->

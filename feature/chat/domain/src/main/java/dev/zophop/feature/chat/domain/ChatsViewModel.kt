@@ -38,6 +38,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
@@ -130,8 +132,20 @@ class ChatsViewModel @Inject constructor(
         _settings.value = settingsRepo.getSettings()
     }
 
-    fun getChatMessages(chatId: String): Flow<List<ChatMessageEntity>> =
-        chatRepository.getMessagesForChatFlow(chatId)
+    private val chatLimits = ConcurrentHashMap<String, MutableStateFlow<Int>>()
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun getChatMessages(chatId: String, initialLimit: Int = 50): Flow<List<ChatMessageEntity>> {
+        val limitFlow = chatLimits.computeIfAbsent(chatId) { MutableStateFlow(initialLimit) }
+        return limitFlow.flatMapLatest { limit ->
+            chatRepository.getMessagesForChatFlow(chatId, limit)
+        }
+    }
+
+    fun loadMoreOlderMessages(chatId: String, increment: Int = 50) {
+        val limitFlow = chatLimits[chatId] ?: return
+        limitFlow.value = limitFlow.value + increment
+    }
 
     fun getChatReactions(chatId: String): Flow<List<ChatReactionEntity>> =
         chatRepository.getReactionsForChatFlow(chatId)
@@ -405,6 +419,14 @@ class ChatsViewModel @Inject constructor(
         persistentMutationScope.launch {
             withContext(NonCancellable) {
                 chatTransportBridge.cancelQueuedChatMessage(messageId)
+            }
+        }
+    }
+
+    fun updateP2pPeerConfig(peer: P2pPeerConfig) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                credentialRepository.saveCredential(dev.zophop.plugin.p2p.P2pIdentityStore.peerToCredential(peer))
             }
         }
     }

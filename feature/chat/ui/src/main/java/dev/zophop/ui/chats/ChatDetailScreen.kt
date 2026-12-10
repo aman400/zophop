@@ -15,9 +15,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -31,8 +38,18 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import dev.zophop.data.PeerProfileImageStore
+import dev.zophop.plugin.p2p.P2pPeerConfig
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -80,15 +97,20 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Panorama
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -111,8 +133,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -124,6 +149,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -264,6 +293,7 @@ fun ChatDetailScreen(
     onSendMultiPhotos: ((attachments: List<PreparedMediaAttachment>, caption: String, replyTo: ChatMessageEntity?) -> Unit)? = null,
     onToggleReaction: ((ChatMessageEntity, String) -> Unit)? = null,
     onRetryMessage: (String) -> Unit = {},
+    onLoadMoreOlderMessages: (() -> Unit)? = null,
     onRetryAllQueued: (() -> Unit)? = null,
     onCancelQueuedMessage: ((String) -> Unit)? = null,
     onOpenDeliveryPolicy: (() -> Unit)? = null,
@@ -276,12 +306,15 @@ fun ChatDetailScreen(
     onDeleteMessage: (String) -> Unit,
     onDeleteMessageForEveryone: ((String) -> Unit)? = null,
     onDeleteChat: () -> Unit,
+    onUpdatePeerProfile: ((P2pPeerConfig) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val inChatSoundPlayer: InChatSoundPlayer = remember(context) { InChatSoundPlayer(context) }
     val coroutineScope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
+    val listState = rememberSaveable(chatId, saver = LazyListState.Saver) { LazyListState() }
     val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val palette = resolveChatWindowPalette(isDark)
+    var showPeerProfileSheet by remember { mutableStateOf(false) }
     var showDeleteChatDialog by remember { mutableStateOf(false) }
     var pendingDeleteMessages by remember { mutableStateOf<List<ChatMessageEntity>>(emptyList()) }
     var selectedMessageIds by remember { mutableStateOf(emptySet<String>()) }
@@ -295,15 +328,11 @@ fun ChatDetailScreen(
     var scrolledToTarget by remember(chatId, targetMessageId) { mutableStateOf(false) }
     var initializedScroll by remember(chatId, targetMessageId) { mutableStateOf(false) }
     var hasNewMessagesBelow by remember(chatId) { mutableStateOf(false) }
+    var unreadCountBelow by remember(chatId) { mutableIntStateOf(0) }
     var previousMessageCount by remember(chatId) { mutableIntStateOf(0) }
-    var draftMessage by rememberSaveable(chatId) { mutableStateOf("") }
-    var draftFieldValue by remember(chatId) {
-        mutableStateOf(TextFieldValue(draftMessage, TextRange(draftMessage.length)))
-    }
-    LaunchedEffect(draftMessage) {
-        if (draftFieldValue.text != draftMessage) {
-            draftFieldValue = TextFieldValue(draftMessage, TextRange(draftMessage.length))
-        }
+    var lastKnownBottomMessageId by remember(chatId) { mutableStateOf<String?>(null) }
+    var draftFieldValue by rememberSaveable(chatId, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(""))
     }
     var isEmojiKeyboardOpen by rememberSaveable(chatId) { mutableStateOf(false) }
     val composerFocusRequester = remember { FocusRequester() }
@@ -698,30 +727,61 @@ fun ChatDetailScreen(
                 } else {
                     -1
                 }
+            val currentLastMsg = messages.lastOrNull()
+            val isNewBottomMessage =
+                currentLastMsg != null &&
+                    lastKnownBottomMessageId != null &&
+                    currentLastMsg.id != lastKnownBottomMessageId
+
             if (!initializedScroll) {
+                val firstUnreadTimelineIdx = timelineItems.indexOfFirst { it is ChatTimelineItem.UnreadDivider }
                 if (targetIdx >= 0) {
                     listState.scrollToItem(targetIdx)
                     scrolledToTarget = true
                     highlightedMessageId = targetMessageId
+                } else if (firstUnreadTimelineIdx >= 0) {
+                    listState.scrollToItem(firstUnreadTimelineIdx)
                 } else if (targetMessageId.isNullOrBlank()) {
                     listState.scrollToItem(timelineItems.lastIndex)
                 }
                 initializedScroll = true
-            } else if (messages.size > previousMessageCount) {
-                val latestIsOutgoing = messages.lastOrNull()?.direction == ChatDirection.OUTGOING
+            } else if (isNewBottomMessage) {
+                val latestIsOutgoing = currentLastMsg.direction == ChatDirection.OUTGOING
                 val lastVisibleIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                val nearBottom = !listState.canScrollForward || lastVisibleIdx >= timelineItems.lastIndex - 2
+                val nearBottom = !listState.canScrollForward || lastVisibleIdx >= timelineItems.lastIndex - 3
                 val targetReady = targetMessageId.isNullOrBlank() || scrolledToTarget
                 val shouldScrollToLatest = latestIsOutgoing || (nearBottom && targetReady)
                 if (shouldScrollToLatest) {
-                    listState.animateScrollToItem(timelineItems.lastIndex)
+                    coroutineScope.launch {
+                        kotlinx.coroutines.yield()
+                        if (timelineItems.isNotEmpty()) {
+                            listState.scrollToItem(timelineItems.lastIndex)
+                        }
+                    }
                     hasNewMessagesBelow = false
+                    unreadCountBelow = 0
                 } else {
                     hasNewMessagesBelow = true
+                    unreadCountBelow++
+                }
+                if (latestIsOutgoing) {
+                    inChatSoundPlayer.playSentSound()
+                } else {
+                    inChatSoundPlayer.playReceivedSound()
                 }
             }
+            lastKnownBottomMessageId = currentLastMsg?.id
             previousMessageCount = messages.size
         }
+    }
+
+    LaunchedEffect(listState, messages.size) {
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .collect { firstIndex ->
+                if (firstIndex <= 2 && messages.isNotEmpty() && onLoadMoreOlderMessages != null) {
+                    onLoadMoreOlderMessages()
+                }
+            }
     }
 
     LaunchedEffect(isSearchInChatActive, inChatSearchQuery, inChatMatchCursor, matchingIndices, timelineItems) {
@@ -782,6 +842,7 @@ fun ChatDetailScreen(
                     onOpenDeliveryPolicy = onOpenDeliveryPolicy,
                     onStartVoiceCall = onStartVoiceCall,
                     onStartVideoCall = onStartVideoCall,
+                    onOpenPeerProfile = { showPeerProfileSheet = true },
                     onBack = onBack,
                     onDeleteChatClick = { showDeleteChatDialog = true },
                     onClearTextSelection = { textSelectionMessageId = null },
@@ -934,7 +995,6 @@ fun ChatDetailScreen(
                                     draftValue = draftFieldValue,
                                     onDraftValueChange = { updated ->
                                         draftFieldValue = updated
-                                        draftMessage = updated.text
                                     },
                                     isEmojiKeyboardOpen = isEmojiKeyboardOpen,
                                     onToggleEmojiKeyboard = {
@@ -976,7 +1036,6 @@ fun ChatDetailScreen(
                                         val textToSend = draftFieldValue.text.trim()
                                         if (textToSend.isBlank()) return@WhatsAppReplyComposerBar
                                         val replyMsg = replyTargetMessage
-                                        draftMessage = ""
                                         draftFieldValue = TextFieldValue("")
                                         replyTargetMessage = null
                                         if (onSendMessageWithReply != null) {
@@ -1049,14 +1108,10 @@ fun ChatDetailScreen(
                                 isDark = isDark,
                                 canDelete = draftFieldValue.text.isNotEmpty(),
                                 onEmojiSelected = { emoji ->
-                                    val updated = insertTextAtSelection(draftFieldValue, emoji)
-                                    draftFieldValue = updated
-                                    draftMessage = updated.text
+                                    draftFieldValue = insertTextAtSelection(draftFieldValue, emoji)
                                 },
                                 onBackspaceClick = {
-                                    val updated = deleteGraphemeBeforeSelection(draftFieldValue)
-                                    draftFieldValue = updated
-                                    draftMessage = updated.text
+                                    draftFieldValue = deleteGraphemeBeforeSelection(draftFieldValue)
                                 },
                                 onSwitchToKeyboard = {
                                     isEmojiKeyboardOpen = false
@@ -1145,8 +1200,10 @@ fun ChatDetailScreen(
                     onRetryMessage = onRetryMessage,
                     onRetryAllQueued = onRetryAllQueued,
                     hasNewMessagesBelow = hasNewMessagesBelow,
+                    unreadCountBelow = unreadCountBelow,
                     onScrollToBottom = {
                         hasNewMessagesBelow = false
+                        unreadCountBelow = 0
                         if (timelineItems.isNotEmpty()) {
                             coroutineScope.launch {
                                 listState.animateScrollToItem(timelineItems.lastIndex)
@@ -1325,6 +1382,16 @@ fun ChatDetailScreen(
             selectedMessageIds = emptySet()
         },
     )
+
+    if (showPeerProfileSheet && connectedDevice != null && onUpdatePeerProfile != null) {
+        PeerProfileSheet(
+            connectedDevice = connectedDevice,
+            onDismiss = { showPeerProfileSheet = false },
+            onUpdatePeerProfile = { updated ->
+                onUpdatePeerProfile(updated)
+            },
+        )
+    }
 }
 
 @Suppress("LongParameterList")
@@ -1721,6 +1788,7 @@ private fun ChatDetailScaffoldTopBar(
     onOpenDeliveryPolicy: (() -> Unit)?,
     onStartVoiceCall: (() -> Unit)? = null,
     onStartVideoCall: (() -> Unit)? = null,
+    onOpenPeerProfile: () -> Unit = {},
     onBack: () -> Unit,
     onDeleteChatClick: () -> Unit,
     onClearTextSelection: () -> Unit,
@@ -1810,6 +1878,7 @@ private fun ChatDetailScaffoldTopBar(
                     onOpenDeliveryPolicy = onOpenDeliveryPolicy,
                     onStartVoiceCall = onStartVoiceCall,
                     onStartVideoCall = onStartVideoCall,
+                    onOpenPeerProfile = onOpenPeerProfile,
                     onOpenSearch = onOpenSearch,
                     onBack = onBack,
                     onDeleteClick = onDeleteChatClick,
@@ -1964,6 +2033,15 @@ private sealed interface ChatTimelineItem {
         override val stableKey: String = "album_${leadMessage.id}"
         override val messageIds: Set<String> = items.mapTo(mutableSetOf()) { it.first.id }
     }
+
+    data class UnreadDivider(
+        val firstUnreadMessage: ChatMessageEntity,
+    ) : ChatTimelineItem {
+        override val stableKey: String = "unread_divider_${firstUnreadMessage.id}"
+        override val anchorMessage: ChatMessageEntity = firstUnreadMessage
+        override val leadMessage: ChatMessageEntity = firstUnreadMessage
+        override val messageIds: Set<String> = emptySet()
+    }
 }
 
 private fun canClubPhotos(
@@ -1994,6 +2072,7 @@ private fun buildChatTimelineItems(messages: List<ChatMessageEntity>): List<Chat
     if (messages.isEmpty()) return emptyList()
     val result = mutableListOf<ChatTimelineItem>()
     val pendingAlbum = mutableListOf<Pair<ChatMessageEntity, ChatRichPayload>>()
+    val firstUnreadIncoming = messages.firstOrNull { !it.isRead && it.direction == ChatDirection.INCOMING }
 
     fun flushPendingAlbum() {
         if (pendingAlbum.size >= 2) {
@@ -2005,6 +2084,10 @@ private fun buildChatTimelineItems(messages: List<ChatMessageEntity>): List<Chat
     }
 
     for (msg in messages) {
+        if (firstUnreadIncoming != null && msg.id == firstUnreadIncoming.id) {
+            flushPendingAlbum()
+            result += ChatTimelineItem.UnreadDivider(firstUnreadIncoming)
+        }
         val photoPayload =
             if (!msg.isDeleted && msg.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true)) {
                 ChatRichContentCodec.parsePayload(msg.payloadJson)
@@ -2072,6 +2155,7 @@ private fun ChatDetailBody(
     onRetryMessage: (String) -> Unit,
     onRetryAllQueued: (() -> Unit)? = null,
     hasNewMessagesBelow: Boolean = false,
+    unreadCountBelow: Int = 0,
     onScrollToBottom: () -> Unit = {},
     onClearNewMessagesBelow: () -> Unit = {},
 ) {
@@ -2158,6 +2242,7 @@ private fun ChatDetailBody(
                 itemsIndexed(
                     items = timelineItems,
                     key = { _, item -> item.stableKey },
+                    contentType = { _, item -> item::class.java.name },
                 ) { index, item ->
                     val prevLead = timelineItems.getOrNull(index - 1)?.anchorMessage
                     val leadMessage = item.leadMessage
@@ -2168,18 +2253,7 @@ private fun ChatDetailBody(
                             prevLead.direction != leadMessage.direction ||
                             !prevLead.sender.equals(leadMessage.sender, ignoreCase = true)
 
-                    Column(
-                        modifier =
-                            Modifier.animateItem(
-                                fadeInSpec = tween(160),
-                                placementSpec =
-                                    spring(
-                                        stiffness = Spring.StiffnessMediumLow,
-                                        dampingRatio = 0.85f,
-                                    ),
-                                fadeOutSpec = tween(130),
-                            ),
-                    ) {
+                    Column {
                         if (showDateHeader) {
                             ChatDateSeparator(timestamp = leadMessage.timestamp, palette = palette)
                         } else {
@@ -2236,7 +2310,7 @@ private fun ChatDetailBody(
 
             ChatScrollToBottomButton(
                 visible = showScrollToBottom,
-                hasNewMessages = hasNewMessagesBelow,
+                unreadCount = unreadCountBelow,
                 palette = palette,
                 onClick = onScrollToBottom,
                 modifier =
@@ -2302,8 +2376,11 @@ private fun ChatScrollStickyDateOverlay(
         }
     }
 
+    val isToday =
+        stickyDateTimestamp?.let { isSameCalendarDay(it, System.currentTimeMillis()) } == true
+
     ChatStickyDateHeader(
-        visible = stickyDateVisible && !hasQuickReactionBar && stickyDateTimestamp != null,
+        visible = stickyDateVisible && !hasQuickReactionBar && stickyDateTimestamp != null && !isToday,
         timestamp = stickyDateTimestamp ?: 0L,
         palette = palette,
         modifier = modifier,
@@ -2313,7 +2390,7 @@ private fun ChatScrollStickyDateOverlay(
 @Composable
 private fun ChatScrollToBottomButton(
     visible: Boolean,
-    hasNewMessages: Boolean,
+    unreadCount: Int,
     palette: ChatWindowPalette,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2338,26 +2415,43 @@ private fun ChatScrollToBottomButton(
                 border = BorderStroke(0.6.dp, palette.incomingBorder),
                 tonalElevation = 3.dp,
                 shadowElevation = 4.dp,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(42.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.KeyboardDoubleArrowDown,
                         contentDescription = "Scroll to latest message",
                         tint = palette.incomingMeta,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }
-            if (hasNewMessages) {
-                Box(
+            if (unreadCount > 0) {
+                val badgeText = if (unreadCount > 99) "99+" else "$unreadCount"
+                Surface(
+                    shape = CircleShape,
+                    color = palette.accent,
                     modifier =
                         Modifier
-                            .size(11.dp)
                             .align(Alignment.TopEnd)
-                            .clip(CircleShape)
-                            .background(palette.accent),
-                )
+                            .offset(x = 4.dp, y = (-4).dp),
+                ) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            fontSize = 10.sp,
+                        )
+                    }
+                }
             }
         }
     }
@@ -2398,6 +2492,9 @@ private fun ChatTimelineItemRow(
     onRetryMessage: (String) -> Unit,
 ) {
     when (item) {
+        is ChatTimelineItem.UnreadDivider -> {
+            UnreadMessagesDividerBanner(palette = palette)
+        }
         is ChatTimelineItem.Single -> {
             val message = item.message
             val bubbleHighlightQuery =
@@ -2776,11 +2873,24 @@ private fun ChatDetailTopBar(
     onOpenDeliveryPolicy: (() -> Unit)?,
     onStartVoiceCall: (() -> Unit)? = null,
     onStartVideoCall: (() -> Unit)? = null,
+    onOpenPeerProfile: () -> Unit = {},
     onOpenSearch: () -> Unit,
     onBack: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
+    val context = LocalContext.current
     val initials = remember(chatTitle) { computeDetailInitials(chatTitle) }
+    val avatarUri = connectedDevice?.peer?.avatarUri.orEmpty()
+    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, avatarUri) {
+        value =
+            if (avatarUri.isNotBlank()) {
+                withContext(Dispatchers.IO) {
+                    PeerProfileImageStore.loadBitmap(context, avatarUri, maxDimPx = 128)?.asImageBitmap()
+                }
+            } else {
+                null
+            }
+    }
     val workflowVisual =
         remember(connectedDevice, latestWorkflowMessage) {
             if (connectedDevice == null && latestWorkflowMessage != null) {
@@ -2795,6 +2905,7 @@ private fun ChatDetailTopBar(
     TopAppBar(
         title = {
             Row(
+                modifier = Modifier.clickable { onOpenPeerProfile() },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -2824,12 +2935,22 @@ private fun ChatDetailTopBar(
                                     .background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = initials,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
+                            val currentAvatar = avatarBitmap
+                            if (currentAvatar != null) {
+                                Image(
+                                    bitmap = currentAvatar,
+                                    contentDescription = chatTitle,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Text(
+                                    text = initials,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
                         }
                     }
                     androidx.compose.animation.AnimatedVisibility(
@@ -3304,6 +3425,46 @@ private fun ChatDetailSelectionTopBarSlot(
             },
         onDelete = { onDeleteMessages(selectedMessages.map { it.id }) },
     )
+}
+
+@Composable
+private fun UnreadMessagesDividerBanner(
+    palette: ChatWindowPalette,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp, horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = palette.accent.copy(alpha = 0.35f),
+            thickness = 1.dp,
+        )
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = palette.composerFieldBg,
+            border = BorderStroke(0.8.dp, palette.accent.copy(alpha = 0.45f)),
+            shadowElevation = 1.dp,
+        ) {
+            Text(
+                text = "UNREAD MESSAGES",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = palette.accent,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            )
+        }
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = palette.accent.copy(alpha = 0.35f),
+            thickness = 1.dp,
+        )
+    }
 }
 
 @Suppress("LongParameterList")
@@ -4488,6 +4649,53 @@ private fun resolveBubbleShape(
     }
 
 @Composable
+private fun HeartbeatPulseText(
+    styledBody: AnnotatedString,
+    textStyle: TextStyle,
+    textColor: Color,
+    isTextSelectionActive: Boolean,
+) {
+    val heartScale = remember { Animatable(1f) }
+    val coroutineScope = rememberCoroutineScope()
+    var hasAnimated by rememberSaveable(styledBody.text) { mutableStateOf(false) }
+
+    fun triggerHeartbeat() {
+        coroutineScope.launch {
+            repeat(2) {
+                heartScale.animateTo(1.22f, tween(150))
+                heartScale.animateTo(1.08f, tween(150))
+                heartScale.animateTo(1.25f, tween(150))
+                heartScale.animateTo(1.0f, tween(200))
+                delay(120)
+            }
+        }
+    }
+
+    LaunchedEffect(styledBody.text) {
+        if (!hasAnimated) {
+            hasAnimated = true
+            triggerHeartbeat()
+        }
+    }
+
+    val modifier =
+        Modifier
+            .graphicsLayer {
+                scaleX = heartScale.value
+                scaleY = heartScale.value
+            }
+            .clickable { triggerHeartbeat() }
+
+    if (isTextSelectionActive) {
+        SelectionContainer(modifier = modifier) {
+            Text(text = styledBody, style = textStyle, color = textColor)
+        }
+    } else {
+        Text(text = styledBody, style = textStyle, color = textColor, modifier = modifier)
+    }
+}
+
+@Composable
 private fun MessageBubbleBodyText(
     body: String,
     detectedEntities: List<ChatDetectedEntity>,
@@ -4500,40 +4708,106 @@ private fun MessageBubbleBodyText(
     onEntityClick: (ChatDetectedEntity) -> Unit,
 ) {
     val styledBody =
-        buildChatMessageAnnotatedText(
-            body = body,
-            entities = detectedEntities,
-            highlightQuery = highlightQuery,
-            linkColor = linkColor,
-            enableLinkClicks = !isTextSelectionActive,
-            highlightColor = highlightColor,
-            highlightBackground = highlightColor.copy(alpha = 0.22f),
-            onEntityClick = onEntityClick,
-        )
+        remember(body, detectedEntities, highlightQuery, linkColor, highlightColor, isTextSelectionActive) {
+            buildChatMessageAnnotatedText(
+                body = body,
+                entities = detectedEntities,
+                highlightQuery = highlightQuery,
+                linkColor = linkColor,
+                enableLinkClicks = !isTextSelectionActive,
+                highlightColor = highlightColor,
+                highlightBackground = highlightColor.copy(alpha = 0.22f),
+                onEntityClick = onEntityClick,
+            )
+        }
+
     val baseStyle = MaterialTheme.typography.bodyMedium
     val textStyle =
-        if (emojiOnlyStyle != null) {
-            baseStyle.copy(
-                fontSize = emojiOnlyStyle.fontSizeSp.sp,
-                lineHeight = emojiOnlyStyle.lineHeightSp.sp,
-            )
-        } else {
-            baseStyle
+        remember(emojiOnlyStyle, baseStyle) {
+            if (emojiOnlyStyle != null) {
+                baseStyle.copy(
+                    fontSize = emojiOnlyStyle.fontSizeSp.sp,
+                    lineHeight = emojiOnlyStyle.lineHeightSp.sp,
+                )
+            } else {
+                baseStyle
+            }
         }
-    if (isTextSelectionActive) {
-        SelectionContainer {
+
+    val isHeart = remember(body) { isSingleHeartEmoji(body) }
+    if (isHeart) {
+        HeartbeatPulseText(
+            styledBody = styledBody,
+            textStyle = textStyle,
+            textColor = textColor,
+            isTextSelectionActive = isTextSelectionActive,
+        )
+        return
+    }
+
+    var isExpanded by rememberSaveable(body) { mutableStateOf(false) }
+    val isLongText = remember(body) { emojiOnlyStyle == null && (body.length > 280 || body.count { it == '\n' } >= 6) }
+    val maxLinesToDisplay = if (isExpanded || emojiOnlyStyle != null || !isLongText) Int.MAX_VALUE else 7
+
+    var hasAnimatedEmoji by rememberSaveable(body) { mutableStateOf(false) }
+    val emojiScale = remember { Animatable(if (hasAnimatedEmoji) 1f else 0.35f) }
+    LaunchedEffect(body) {
+        if (emojiOnlyStyle != null && !hasAnimatedEmoji) {
+            hasAnimatedEmoji = true
+            emojiScale.animateTo(
+                targetValue = 1f,
+                animationSpec =
+                    spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessLow,
+                    ),
+            )
+        }
+    }
+
+    val textModifier =
+        if (emojiOnlyStyle != null) {
+            Modifier.graphicsLayer {
+                scaleX = emojiScale.value
+                scaleY = emojiScale.value
+            }
+        } else {
+            Modifier
+        }
+
+    Column(modifier = textModifier) {
+        if (isTextSelectionActive) {
+            SelectionContainer {
+                Text(
+                    text = styledBody,
+                    style = textStyle,
+                    color = textColor,
+                    maxLines = maxLinesToDisplay,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
             Text(
                 text = styledBody,
                 style = textStyle,
                 color = textColor,
+                maxLines = maxLinesToDisplay,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-    } else {
-        Text(
-            text = styledBody,
-            style = textStyle,
-            color = textColor,
-        )
+
+        if (isLongText) {
+            Text(
+                text = if (isExpanded) "Read less ▲" else "Read more ▼",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = linkColor,
+                modifier =
+                    Modifier
+                        .padding(top = 4.dp, bottom = 2.dp)
+                        .clickable { isExpanded = !isExpanded },
+            )
+        }
     }
 }
 
@@ -4831,3 +5105,226 @@ private fun buildChatAliases(
             if (msg.targetPeerId.isNotBlank()) add(msg.targetPeerId)
         }
     }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PeerProfileSheet(
+    connectedDevice: ConnectedChatDevice,
+    onDismiss: () -> Unit,
+    onUpdatePeerProfile: (P2pPeerConfig) -> Unit,
+) {
+    val context = LocalContext.current
+    val peer = connectedDevice.peer
+    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, peer.avatarUri) {
+        value =
+            if (peer.avatarUri.isNotBlank()) {
+                withContext(Dispatchers.IO) {
+                    PeerProfileImageStore.loadBitmap(context, peer.avatarUri, maxDimPx = 256)?.asImageBitmap()
+                }
+            } else {
+                null
+            }
+    }
+    val coverBitmap by produceState<ImageBitmap?>(initialValue = null, peer.coverUri) {
+        value =
+            if (peer.coverUri.isNotBlank()) {
+                withContext(Dispatchers.IO) {
+                    PeerProfileImageStore.loadBitmap(context, peer.coverUri, maxDimPx = 720)?.asImageBitmap()
+                }
+            } else {
+                null
+            }
+    }
+
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            val path = PeerProfileImageStore.savePeerImage(context, peer.peerId, uri, isCover = false)
+            onUpdatePeerProfile(peer.copy(avatarUri = path))
+        }
+    }
+
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            val path = PeerProfileImageStore.savePeerImage(context, peer.peerId, uri, isCover = true)
+            onUpdatePeerProfile(peer.copy(coverUri = path))
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 32.dp),
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(160.dp)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+            ) {
+                val currentCover = coverBitmap
+                if (currentCover != null) {
+                    Image(
+                        bitmap = currentCover,
+                        contentDescription = "Cover Image",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.5f)),
+                                ),
+                            ),
+                )
+                IconButton(
+                    onClick = {
+                        coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    modifier =
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CameraAlt,
+                        contentDescription = "Change Cover",
+                        tint = Color.White,
+                    )
+                }
+            }
+
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .offset(y = (-44).dp)
+                            .size(96.dp),
+                ) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(96.dp)
+                                .clip(CircleShape)
+                                .border(3.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .clickable {
+                                    avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val currentAvatar = avatarBitmap
+                        if (currentAvatar != null) {
+                            Image(
+                                bitmap = currentAvatar,
+                                contentDescription = connectedDevice.displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Text(
+                                text = computeDetailInitials(connectedDevice.displayName),
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier =
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Edit Profile Picture",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height((-32).dp))
+
+                Text(
+                    text = connectedDevice.displayName,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (peer.deviceName.isNotBlank()) {
+                    Text(
+                        text = peer.deviceName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Profile Photo")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.Panorama, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Cover Photo")
+                    }
+                }
+
+                if (peer.avatarUri.isNotBlank() || peer.coverUri.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextButton(
+                        onClick = {
+                            if (peer.avatarUri.isNotBlank()) PeerProfileImageStore.deletePeerImage(peer.avatarUri)
+                            if (peer.coverUri.isNotBlank()) PeerProfileImageStore.deletePeerImage(peer.coverUri)
+                            onUpdatePeerProfile(peer.copy(avatarUri = "", coverUri = ""))
+                        },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Remove Custom Photos")
+                    }
+                }
+            }
+        }
+    }
+}

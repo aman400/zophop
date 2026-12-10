@@ -37,6 +37,7 @@ data class AppSettings(
     val p2pListenPort: Int = 8443,
     val p2pNetworkMode: String = "VPN_AND_LAN",
     val enableSmartChatActions: Boolean = true,
+    val enableInChatSounds: Boolean = true,
     val p2pChatRequireVpn: Boolean = false,
     val p2pChatRequireHealthCheck: Boolean = false,
     val p2pChatPreconditionIds: List<String> = emptyList(),
@@ -112,6 +113,7 @@ class EncryptedSettingsRepository(
             p2pListenPort = prefs.getInt(KEY_P2P_LISTEN_PORT, 8443).coerceIn(1024, 65535),
             p2pNetworkMode = getNonBlankString(KEY_P2P_NETWORK_MODE, "VPN_AND_LAN"),
             enableSmartChatActions = prefs.getBoolean(KEY_ENABLE_SMART_CHAT_ACTIONS, true),
+            enableInChatSounds = prefs.getBoolean(KEY_ENABLE_IN_CHAT_SOUNDS, true),
             p2pChatRequireVpn = prefs.getBoolean(KEY_P2P_CHAT_REQUIRE_VPN, false),
             p2pChatRequireHealthCheck = prefs.getBoolean(KEY_P2P_CHAT_REQUIRE_HEALTH_CHECK, false),
             p2pChatPreconditionIds = deserializeIdList(prefs.getString(KEY_P2P_CHAT_PRECONDITION_IDS, "")),
@@ -217,6 +219,7 @@ class EncryptedSettingsRepository(
             putInt(KEY_P2P_LISTEN_PORT, settings.p2pListenPort.coerceIn(1024, 65535))
             putString(KEY_P2P_NETWORK_MODE, settings.p2pNetworkMode)
             putBoolean(KEY_ENABLE_SMART_CHAT_ACTIONS, settings.enableSmartChatActions)
+            putBoolean(KEY_ENABLE_IN_CHAT_SOUNDS, settings.enableInChatSounds)
             putBoolean(KEY_P2P_CHAT_REQUIRE_VPN, settings.p2pChatRequireVpn)
             putBoolean(KEY_P2P_CHAT_REQUIRE_HEALTH_CHECK, settings.p2pChatRequireHealthCheck)
             putString(KEY_P2P_CHAT_PRECONDITION_IDS, serializeIdList(settings.p2pChatPreconditionIds))
@@ -277,6 +280,7 @@ class EncryptedSettingsRepository(
         private const val KEY_P2P_LISTEN_PORT = "p2p_listen_port"
         private const val KEY_P2P_NETWORK_MODE = "p2p_network_mode"
         private const val KEY_ENABLE_SMART_CHAT_ACTIONS = "enable_smart_chat_actions"
+        private const val KEY_ENABLE_IN_CHAT_SOUNDS = "enable_in_chat_sounds"
         private const val KEY_P2P_CHAT_REQUIRE_VPN = "p2p_chat_require_vpn"
         private const val KEY_P2P_CHAT_REQUIRE_HEALTH_CHECK = "p2p_chat_require_health_check"
         private const val KEY_P2P_CHAT_PRECONDITION_IDS = "p2p_chat_precondition_ids"

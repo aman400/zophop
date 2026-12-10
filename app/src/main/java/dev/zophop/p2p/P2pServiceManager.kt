@@ -1349,6 +1349,11 @@ class P2pServiceManager
                 P2pIdentityStore.ensureLocalIdentity(credentialRepository).peerId
             }
 
+        suspend fun getPeerConfig(peerId: String): P2pPeerConfig? =
+            withContext(Dispatchers.IO) {
+                P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
+            }
+
         suspend fun resolvePeerDisplayName(
             peerId: String,
             fallbackName: String = "",
@@ -1501,9 +1506,13 @@ class P2pServiceManager
 
         suspend fun enqueueAndSyncOutgoingMessage(message: ChatMessageEntity) {
             val repo = chatRepository ?: return
-            val prepared = prepareMessageForQueue(message)
-            if (!repo.saveMessageIfAbsent(prepared)) return
+            // Instantly save to Room DB so UI Flow emits in ~1-2ms without waiting for queue/settings I/O
+            repo.saveMessageIfAbsent(message)
             serviceScope.launch {
+                val prepared = prepareMessageForQueue(message)
+                if (prepared.queueDeadlineMs != message.queueDeadlineMs || prepared.preconditionIdsJson != message.preconditionIdsJson) {
+                    repo.saveMessageIfAbsent(prepared)
+                }
                 syncPendingChatMessages(targetPeerId = prepared.targetPeerId, ignoreBackoff = true)
             }
         }
@@ -2985,7 +2994,7 @@ class P2pServiceManager
                     msg.contains("Pairing rejected: HTTP", ignoreCase = true) -> {
                         val jsonError = runCatching<String?> {
                             val jsonPart = msg.substringAfter("{").let { "{$it" }
-                            val root = dev.zophop.domain.model.AppJson.parseToJsonElement(jsonPart)
+                            val root = AppJson.parseToJsonElement(jsonPart)
                             root.jsonObject["error"]?.jsonPrimitive?.content
                         }.getOrNull()
                         jsonError ?: "Pairing request was rejected by the peer device."

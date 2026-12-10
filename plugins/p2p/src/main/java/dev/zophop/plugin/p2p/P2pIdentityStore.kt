@@ -394,6 +394,8 @@ object P2pIdentityStore {
                     .filter { it.isNotEmpty() }
                     .distinct(),
             maxAutoRetriesOverride = data["maxAutoRetriesOverride"]?.takeIf { it.isNotBlank() }?.toIntOrNull(),
+            avatarUri = data["avatarUri"].orEmpty().trim(),
+            coverUri = data["coverUri"].orEmpty().trim(),
         )
     }
 
@@ -417,6 +419,8 @@ object P2pIdentityStore {
                 "requireHealthCheckOverride" to (peer.requireHealthCheckOverride?.toString() ?: ""),
                 "preconditionIds" to peer.preconditionIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(","),
                 "maxAutoRetriesOverride" to (peer.maxAutoRetriesOverride?.toString() ?: ""),
+                "avatarUri" to peer.avatarUri,
+                "coverUri" to peer.coverUri,
             )
         return Credential(
             id = peer.credentialId.ifBlank { UUID.randomUUID().toString() },

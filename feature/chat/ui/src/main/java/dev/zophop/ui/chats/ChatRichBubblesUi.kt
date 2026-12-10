@@ -3,10 +3,13 @@ package dev.zophop.ui.chats
 import android.view.ContextThemeWrapper
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -465,6 +468,17 @@ internal fun ChatReactionChipsRow(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         grouped.forEach { (emoji, list) ->
+            val scaleAnim = remember(emoji) { Animatable(0.4f) }
+            LaunchedEffect(emoji) {
+                scaleAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec =
+                        spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                )
+            }
             val hasSelf = list.any { it.reactorPeerId == ChatRichLimits.LOCAL_SELF_REACTOR_ID }
             val chipBg by
                 animateColorAsState(
@@ -496,6 +510,10 @@ internal fun ChatReactionChipsRow(
                 modifier =
                     Modifier
                         .padding(end = 4.dp)
+                        .graphicsLayer {
+                            scaleX = scaleAnim.value
+                            scaleY = scaleAnim.value
+                        }
                         .clip(RoundedCornerShape(14.dp))
                         .combinedClickable(
                             onClick = { onToggleReaction(emoji) },

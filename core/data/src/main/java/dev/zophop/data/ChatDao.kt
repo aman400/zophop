@@ -58,6 +58,18 @@ interface ChatDao {
 
     @Query(
         """
+        SELECT * FROM (
+            SELECT * FROM chat_messages
+            WHERE chatId = :chatId
+            ORDER BY timestamp DESC
+            LIMIT :limit
+        ) ORDER BY timestamp ASC
+        """,
+    )
+    fun getRecentMessagesForChatFlow(chatId: String, limit: Int): Flow<List<ChatMessageEntity>>
+
+    @Query(
+        """
         SELECT * FROM chat_messages
         WHERE isDeleted = 0
           AND (body LIKE :likePattern ESCAPE '\'

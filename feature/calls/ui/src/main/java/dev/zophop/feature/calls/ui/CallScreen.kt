@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -42,6 +43,11 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Headset
@@ -80,6 +86,9 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -181,8 +190,20 @@ private fun VoiceCallScreen(
     onSelectAudioDevice: (CallAudioDevice) -> Unit,
     onMinimize: () -> Unit,
 ) {
+    val context = LocalContext.current
     val durationSeconds = rememberLiveCallDurationSeconds(state)
     val isRinging = state.phase == CallPhase.INCOMING_RINGING || state.phase == CallPhase.OUTGOING_RINGING
+
+    val coverBitmap by produceState<ImageBitmap?>(initialValue = null, state.coverUri) {
+        value =
+            if (state.coverUri.isNotBlank()) {
+                withContext(Dispatchers.IO) {
+                    dev.zophop.data.PeerProfileImageStore.loadBitmap(context, state.coverUri, maxDimPx = 1080)?.asImageBitmap()
+                }
+            } else {
+                null
+            }
+    }
 
     val backgroundBrush =
         Brush.verticalGradient(
@@ -195,30 +216,50 @@ private fun VoiceCallScreen(
         )
 
     Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .background(backgroundBrush)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 16.dp),
+        modifier = Modifier.fillMaxSize(),
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        val currentCover = coverBitmap
+        if (currentCover != null) {
+            Image(
+                bitmap = currentCover,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)),
+            )
+        } else {
+            Box(
+                modifier = Modifier.fillMaxSize().background(backgroundBrush),
+            )
+        }
+
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
         ) {
-            CallTopHeader(
-                state = state,
-                onMinimize = onMinimize,
-                darkOverlayStyle = false,
-            )
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CallTopHeader(
+                    state = state,
+                    onMinimize = onMinimize,
+                    darkOverlayStyle = coverBitmap != null,
+                )
 
-            Spacer(modifier = Modifier.weight(1f))
+                Spacer(modifier = Modifier.weight(1f))
 
-            CallAvatarWithPulse(
-                peerName = state.peerName.ifBlank { "ZopHop Peer" },
-                isPulsing = isRinging,
-            )
+                CallAvatarWithPulse(
+                    peerName = state.peerName.ifBlank { "ZopHop Peer" },
+                    avatarUri = state.avatarUri,
+                    isPulsing = isRinging,
+                )
 
             Spacer(modifier = Modifier.height(24.dp))
 
@@ -275,6 +316,7 @@ private fun VoiceCallScreen(
             Spacer(modifier = Modifier.height(24.dp))
         }
     }
+}
 }
 
 @Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
@@ -1100,8 +1142,20 @@ private fun CallTopHeader(
 @Composable
 private fun CallAvatarWithPulse(
     peerName: String,
+    avatarUri: String = "",
     isPulsing: Boolean,
 ) {
+    val context = LocalContext.current
+    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, avatarUri) {
+        value =
+            if (avatarUri.isNotBlank()) {
+                withContext(Dispatchers.IO) {
+                    dev.zophop.data.PeerProfileImageStore.loadBitmap(context, avatarUri, maxDimPx = 256)?.asImageBitmap()
+                }
+            } else {
+                null
+            }
+    }
     val initials = remember(peerName) { computePeerInitials(peerName) }
     val pulseTransition = rememberInfiniteTransition(label = "CallRingPulse")
     val pulseScale by
@@ -1138,12 +1192,22 @@ private fun CallAvatarWithPulse(
                     .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = initials,
-                style = MaterialTheme.typography.displaySmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
+            val currentAvatar = avatarBitmap
+            if (currentAvatar != null) {
+                Image(
+                    bitmap = currentAvatar,
+                    contentDescription = peerName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text(
+                    text = initials,
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
         }
     }
 }
