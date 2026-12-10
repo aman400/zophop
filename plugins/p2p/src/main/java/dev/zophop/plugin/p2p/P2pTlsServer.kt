@@ -451,8 +451,10 @@ class P2pTlsServer(
             when {
                 !validation.isValid || validation.sharedSecret.isBlank() ->
                     validation.errorReason.ifBlank { "Invalid pairing session" }
-                !P2pCrypto.isTimestampFresh(req.timestamp) ->
-                    "Pairing timestamp expired"
+                !P2pCrypto.isTimestampFresh(req.timestamp) -> {
+                    val skew = System.currentTimeMillis() - req.timestamp
+                    "Pairing timestamp expired (skew: ${skew}ms)"
+                }
                 !nonceCache.recordIfFresh(req.senderPeerId, req.nonce) ->
                     "Duplicate pairing nonce"
                 else -> {
