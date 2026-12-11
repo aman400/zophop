@@ -17,6 +17,7 @@ services:
     cpus: "0.25"
     environment:
       TURN_DOMAIN: ${TURN_DOMAIN:-}
+      NTFY_DOMAIN: ${NTFY_DOMAIN:-}
       ACME_EMAIL: ${ACME_EMAIL:-}
       TZ: ${TZ:-UTC}
     ports:
@@ -153,6 +154,7 @@ services:
     command:
       - serve
     environment:
+      NTFY_DOMAIN: ${NTFY_DOMAIN:-}
       TZ: ${TZ:-UTC}
     volumes:
       - ntfy_cache:/var/cache/ntfy

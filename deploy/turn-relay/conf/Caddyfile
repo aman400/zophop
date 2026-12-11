@@ -13,12 +13,10 @@
 	}
 
 	handle {
-		respond "ZopHop TURN, WSS & ntfy Relay active" 200
+		respond "ZopHop TURN & WSS Relay active" 200
 	}
 }
 
 {$NTFY_DOMAIN} {
-    handle {
-    		reverse_proxy ntfy:80
-   }
+	reverse_proxy ntfy:80
 }
