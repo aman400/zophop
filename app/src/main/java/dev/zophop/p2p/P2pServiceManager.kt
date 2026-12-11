@@ -1780,7 +1780,7 @@ class P2pServiceManager
             val isSuccess = outcome.isSuccess
             if (isSuccess) {
                 val ids = batchMessages.map { it.id }
-                repo.updateDeliveryStatusForIds(ids, ChatDeliveryStatus.SENT)
+                repo.updateDeliveryStatusForIds(ids, ChatDeliveryStatus.DELIVERED)
             }
             return isSuccess
         }

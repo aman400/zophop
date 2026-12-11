@@ -725,7 +725,7 @@ fun ChatDetailScreen(
         onMarkAsRead = onMarkAsRead,
     )
 
-    LaunchedEffect(chatId, messages.size, timelineItems.size, targetMessageId) {
+    LaunchedEffect(chatId, displayMessages.size, displayMessages.lastOrNull()?.id, timelineItems.size, targetMessageId) {
         ChatNotificationHelper.cancelChatNotifications(
             context = context,
             identifiers = chatAliases,
@@ -738,7 +738,7 @@ fun ChatDetailScreen(
                 } else {
                     -1
                 }
-            val currentLastMsg = messages.lastOrNull()
+            val currentLastMsg = displayMessages.lastOrNull()
             val isNewBottomMessage =
                 currentLastMsg != null &&
                     lastKnownBottomMessageId != null &&
