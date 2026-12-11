@@ -1,10 +1,14 @@
 package dev.zophop.feature.chat.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatThreadSummary
 import dev.zophop.feature.chat.domain.ChatsViewModel
@@ -131,10 +135,25 @@ fun ChatDetailRoute(
 
     val threads by chatsViewModel.chatThreads.collectAsState()
     val threadSummary = remember(effectiveChatId, threads) { threads.firstOrNull { it.chatId == effectiveChatId } }
+    
+    var lastLoadedCount by remember(effectiveChatId) { mutableIntStateOf(-1) }
+    var reachedLocalEnd by remember(effectiveChatId) { mutableStateOf(false) }
+
+    LaunchedEffect(chatMessages.size) {
+        if (lastLoadedCount > 0 && chatMessages.size == lastLoadedCount) {
+            reachedLocalEnd = true
+        }
+        lastLoadedCount = chatMessages.size
+    }
+
     val hasMoreHistory =
-        remember(chatMessages.size, connectedDevice, threadSummary) {
-            val totalCount = threadSummary?.messageCount ?: 0
-            chatMessages.size < totalCount
+        remember(chatMessages.size, threadSummary, reachedLocalEnd) {
+            if (reachedLocalEnd) {
+                false
+            } else {
+                val totalCount = threadSummary?.messageCount ?: 0
+                chatMessages.size < totalCount || totalCount == 0
+            }
         }
 
     val canReplyExternal =
