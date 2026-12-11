@@ -108,6 +108,7 @@ import java.util.UUID
 @Composable
 fun WorkflowsListScreen(
     workflows: List<Workflow> = emptyList(),
+    isLoading: Boolean = false,
     queuedMessages: List<MessageEntity> = emptyList(),
     queuedWorkflowIds: Set<String> = emptySet(),
     searchQuery: String = "",
@@ -218,6 +219,19 @@ fun WorkflowsListScreen(
     LaunchedEffect(pluginRefreshTick) {
         val plugins = ExternalPluginRegistry(context).discoverPlugins()
         availableExternalTypeIds = plugins.map { it.manifest.typeId }.toSet()
+    }
+
+    if (isLoading) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(36.dp),
+            )
+        }
+        return
     }
 
     Box(modifier = Modifier.fillMaxSize()) {

@@ -59,6 +59,9 @@ data class ChatMessageEntity(
     val deletedAt: Long = 0L,
     val deletedBy: String = "",
     val pendingDeleteSync: Boolean = false,
+    val isPinned: Boolean = false,
+    val pinnedAt: Long = 0L,
+    val isStarred: Boolean = false,
 )
 
 @Entity(

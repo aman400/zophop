@@ -839,8 +839,9 @@ class ChatsUiAndIntegrationTest {
         composeTestRule.onNodeWithText("Message").performTextInput("Ping from Compose")
         composeTestRule.onNodeWithContentDescription("Send message").performClick()
         assertEquals("Ping from Compose", sentText)
-        // Draft is cleared immediately upon tapping Send for instant feedback
-        composeTestRule.onNodeWithText("Ping from Compose").assertDoesNotExist()
+
+        // Draft is cleared and optimistic bubble appears
+        composeTestRule.onNodeWithText("Ping from Compose").assertIsDisplayed()
     }
 
     @Test
@@ -1740,6 +1741,10 @@ class ChatsUiAndIntegrationTest {
         }
         composeTestRule.waitForIdle()
 
+        composeTestRule
+            .onNode(hasScrollAction())
+            .performScrollToNode(hasText("Target canary alert #4"))
+
         val targetNode =
             composeTestRule
                 .onNodeWithText("Target canary alert #4")
@@ -1855,7 +1860,8 @@ class ChatsUiAndIntegrationTest {
             }
 
             composeTestRule.onNodeWithContentDescription("Search chats").performClick()
-            composeTestRule.onNodeWithText("Search chats or messages").performTextInput("canary")
+            composeTestRule.waitForIdle()
+            composeTestRule.onNode(hasSetTextAction()).performTextInput("canary")
             composeTestRule.waitUntil(timeoutMillis = 5_000L) {
                 composeTestRule
                     .onAllNodesWithText("DeployBot: Alpha canary rollout ready")
@@ -1865,13 +1871,11 @@ class ChatsUiAndIntegrationTest {
 
             composeTestRule.onNodeWithText("Messages").assertIsDisplayed()
             composeTestRule.onNodeWithText("DeployBot: Alpha canary rollout ready").performClick()
-            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
-                composeTestRule
-                    .onAllNodesWithText("Alpha canary rollout ready")
-                    .fetchSemanticsNodes()
-                    .isNotEmpty()
-            }
+            composeTestRule.waitForIdle()
 
+            composeTestRule
+                .onNode(hasScrollAction())
+                .performScrollToNode(hasText("Alpha canary rollout ready"))
             composeTestRule.onNodeWithText("Alpha canary rollout ready").assertIsDisplayed()
             viewModel.cancelViewModelScopeForTest()
             db.chatDao().clearAllChats()
@@ -2440,6 +2444,9 @@ class ChatsUiAndIntegrationTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("1/2").assertIsDisplayed()
         composeTestRule
+            .onNode(hasScrollAction())
+            .performScrollToNode(hasText("Canary deploy at https://status.zophop.dev call +1 555-010-9999"))
+        composeTestRule
             .onNodeWithText("Canary deploy at https://status.zophop.dev call +1 555-010-9999")
             .assertIsDisplayed()
 
@@ -2447,11 +2454,17 @@ class ChatsUiAndIntegrationTest {
         composeTestRule.onNodeWithContentDescription("Next match").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("2/2").assertIsDisplayed()
+        composeTestRule
+            .onNode(hasScrollAction())
+            .performScrollToNode(hasText("Canary rollback finished"))
         composeTestRule.onNodeWithText("Canary rollback finished").assertIsDisplayed()
         composeTestRule.onNodeWithContentDescription("Close chat search").performClick()
         composeTestRule.waitForIdle()
 
         // Long-press message -> Share action triggers chooser
+        composeTestRule
+            .onNode(hasScrollAction())
+            .performScrollToNode(hasText("Canary rollback finished"))
         composeTestRule.onNodeWithText("Canary rollback finished").performTouchInput { longClick() }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithContentDescription("More message actions").performClick()
@@ -2469,6 +2482,9 @@ class ChatsUiAndIntegrationTest {
         composeTestRule.onNodeWithContentDescription("Close chat search").performClick()
         composeTestRule.waitForIdle()
 
+        composeTestRule
+            .onNode(hasScrollAction())
+            .performScrollToNode(hasText("Canary deploy at https://status.zophop.dev call +1 555-010-9999"))
         composeTestRule
             .onNodeWithText("Canary deploy at https://status.zophop.dev call +1 555-010-9999")
             .performTouchInput { longClick() }

@@ -402,10 +402,19 @@ fun MainAppScreen(
         )
 
     val uiState by viewModel.uiState.collectAsState()
-    val workflows by viewModel.workflows.collectAsState()
-    val credentials by viewModel.credentials.collectAsState()
-    val preconditions by viewModel.preconditions.collectAsState()
-    val chatThreads by resolvedChatsViewModel.chatThreads.collectAsState()
+    val workflowsNullable by viewModel.workflows.collectAsState(initial = null)
+    val credentialsNullable by viewModel.credentials.collectAsState(initial = null)
+    val preconditionsNullable by viewModel.preconditions.collectAsState(initial = null)
+    val chatThreadsNullable by resolvedChatsViewModel.chatThreads.collectAsState(initial = null)
+
+    val isWorkflowsLoading = workflowsNullable == null
+    val isCredentialsLoading = credentialsNullable == null
+    val isPreconditionsLoading = preconditionsNullable == null
+
+    val workflows = workflowsNullable.orEmpty()
+    val credentials = credentialsNullable.orEmpty()
+    val preconditions = preconditionsNullable.orEmpty()
+    val chatThreads = chatThreadsNullable.orEmpty()
     val unreadChatCount by resolvedChatsViewModel.unreadChatCount.collectAsState()
     val connectedChatDevices by resolvedChatsViewModel.connectedChatDevices.collectAsState()
     val activeExecutionState by viewModel.activeExecutionState.collectAsState()
@@ -828,13 +837,16 @@ fun MainAppScreen(
                                             viewModel = viewModel,
                                             chatsViewModel = resolvedChatsViewModel,
                                             workflows = workflows,
+                                            isWorkflowsLoading = isWorkflowsLoading,
                                             workflowControls = workflowControls,
                                             chatControls = chatControls,
                                             preconditionControls = preconditionControls,
                                             credentialControls = credentialControls,
                                             settingsControls = settingsControls,
                                             preconditions = preconditions,
+                                            isPreconditionsLoading = isPreconditionsLoading,
                                             credentials = credentials,
+                                            isCredentialsLoading = isCredentialsLoading,
                                             queuedMessages = queuedMessages,
                                             queuedWorkflowIds = queuedWorkflowIds,
                                             hasSmsPermission = hasSmsPermission,
@@ -1817,13 +1829,16 @@ private fun MainTabContent(
     viewModel: MainViewModel,
     chatsViewModel: ChatsViewModel,
     workflows: List<Workflow>,
+    isWorkflowsLoading: Boolean = false,
     workflowControls: WorkflowControlsState,
     chatControls: ChatControlsState,
     preconditionControls: PreconditionControlsState,
     credentialControls: CredentialControlsState,
     settingsControls: SettingsControlsState,
     preconditions: List<PreconditionEntity>,
+    isPreconditionsLoading: Boolean = false,
     credentials: List<Credential>,
+    isCredentialsLoading: Boolean = false,
     queuedMessages: List<MessageEntity> = emptyList(),
     queuedWorkflowIds: Set<String> = emptySet(),
     hasSmsPermission: Boolean,
@@ -1843,6 +1858,7 @@ private fun MainTabContent(
         AppTab.WORKFLOWS -> {
             WorkflowsListScreen(
                 workflows = workflows,
+                isLoading = isWorkflowsLoading,
                 queuedMessages = queuedMessages,
                 queuedWorkflowIds = queuedWorkflowIds,
                 searchQuery = if (workflowControls.isSearchActive) workflowControls.searchQuery else "",
@@ -1893,6 +1909,7 @@ private fun MainTabContent(
         AppTab.PRECONDITIONS -> {
             PreconditionsScreen(
                 preconditions = preconditions,
+                isLoading = isPreconditionsLoading,
                 credentials = credentials,
                 workflows = workflows,
                 isLockEnabled = isLockEnabled,
@@ -1916,6 +1933,7 @@ private fun MainTabContent(
         AppTab.CREDENTIALS -> {
             CredentialsScreen(
                 viewModel = viewModel,
+                isLoading = isCredentialsLoading,
                 searchQuery = if (credentialControls.isSearchActive) credentialControls.searchQuery else "",
                 inUseOnly = credentialControls.inUseOnly,
                 onInUseOnlyChange = credentialControls.onInUseOnlyChange,

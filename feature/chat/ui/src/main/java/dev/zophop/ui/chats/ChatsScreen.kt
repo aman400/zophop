@@ -61,6 +61,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -256,7 +257,9 @@ fun ChatDeliveryStatusIcon(
 @Composable
 fun ChatsScreen(
     threads: List<ChatThreadSummary>,
+    isLoading: Boolean = false,
     connectedDevices: List<ConnectedChatDevice> = emptyList(),
+    remoteTypingState: Map<String, Boolean> = emptyMap(),
     searchQuery: String = "",
     matchingMessages: List<ChatMessageEntity> = emptyList(),
     threadFilter: ChatThreadFilter? = null,
@@ -288,6 +291,18 @@ fun ChatsScreen(
     onDeleteChat: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    if (isLoading) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(36.dp),
+            )
+        }
+        return
+    }
     val activity = LocalActivity.current
     val uiPrefs = remember(context) { context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE) }
     var dismissedNotificationBanner by rememberSaveable { mutableStateOf(false) }
@@ -455,6 +470,7 @@ fun ChatsScreen(
                     ChatsThreadListContent(
                         threads = filteredThreads,
                         connectedDevices = connectedDevices,
+                        remoteTypingState = remoteTypingState,
                         allThreadIds = allThreadIds,
                         showNotificationBanner = showNotificationBanner,
                         onEnableNotifications = requestEnableNotifications,
@@ -611,6 +627,7 @@ private fun ChatsThreadListContent(
     onOpenChat: (ChatThreadSummary) -> Unit,
     onLongClickThread: (ChatThreadSummary) -> Unit,
     modifier: Modifier = Modifier,
+    remoteTypingState: Map<String, Boolean> = emptyMap(),
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -643,9 +660,12 @@ private fun ChatsThreadListContent(
                         allThreadIds,
                     )
                 }
+            val peerId = linkedDevice?.peer?.peerId.orEmpty()
+            val isPeerTyping = peerId.isNotBlank() && remoteTypingState[peerId] == true
             WhatsAppThreadListItem(
                 thread = thread,
                 linkedDevice = linkedDevice,
+                isPeerTyping = isPeerTyping,
                 highlightQuery = "",
                 onClick = { onOpenChat(thread) },
                 onLongClick = { onLongClickThread(thread) },
@@ -659,6 +679,7 @@ private fun ChatsThreadListContent(
 private fun WhatsAppThreadListItem(
     thread: ChatThreadSummary,
     linkedDevice: ConnectedChatDevice?,
+    isPeerTyping: Boolean = false,
     highlightQuery: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -676,6 +697,7 @@ private fun WhatsAppThreadListItem(
             WhatsAppThreadRow(
                 thread = thread,
                 linkedDevice = linkedDevice,
+                isPeerTyping = isPeerTyping,
                 highlightQuery = highlightQuery,
                 onClick = onClick,
                 onLongClick = onLongClick,
@@ -1119,10 +1141,12 @@ private fun WhatsAppSearchedMessageRow(
     }
 }
 
+@Suppress("CyclomaticComplexMethod")
 @Composable
 private fun WhatsAppThreadRow(
     thread: ChatThreadSummary,
     linkedDevice: ConnectedChatDevice?,
+    isPeerTyping: Boolean = false,
     highlightQuery: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -1270,78 +1294,96 @@ private fun WhatsAppThreadRow(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (isOutgoing && !thread.lastIsDeleted) {
-                    ChatDeliveryStatusIcon(
-                        status = thread.lastDeliveryStatus,
-                        tintDefault = MaterialTheme.colorScheme.onSurfaceVariant,
+            if (isPeerTyping) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "typing",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontStyle = FontStyle.Italic,
+                        fontWeight = FontWeight.Medium,
+                        color = if (isDark) Color(0xFF4ADE80) else Color(0xFF25D366),
+                    )
+                    TypingDotsIndicator(
+                        dotColor = if (isDark) Color(0xFF4ADE80) else Color(0xFF25D366),
                     )
                 }
-                val formattedPreviewBody =
-                    remember(
-                        thread.lastIsDeleted,
-                        thread.lastDirection,
-                        thread.lastMessageType,
-                        thread.lastBody,
-                        thread.lastPayloadJson,
-                    ) {
-                        when {
-                            thread.lastIsDeleted ->
-                                ChatRichContentFormatter.formatDeletedPreview(isOutgoing)
-                            thread.lastMessageType != ChatMessageType.TEXT ->
-                                ChatRichContentFormatter.formatPreview(
-                                    messageType = thread.lastMessageType,
-                                    body = thread.lastBody,
-                                    payloadJson = thread.lastPayloadJson,
-                                )
-                            else -> thread.lastBody
-                        }
-                    }
-                Text(
-                    text =
-                        buildHighlightedText(
-                            text = previewPrefix + formattedPreviewBody,
-                            query = highlightQuery,
-                            highlightColor = highlightAccent,
-                            highlightBackground = highlightAccent.copy(alpha = 0.18f),
-                        ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontStyle = if (thread.lastIsDeleted) FontStyle.Italic else FontStyle.Normal,
-                    color =
-                        if (thread.unreadCount > 0 && !thread.lastIsDeleted) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                AnimatedVisibility(
-                    visible = thread.unreadCount > 0,
-                    enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(),
-                    exit = scaleOut() + fadeOut(),
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (thread.unreadCount > 99) "99+" else thread.unreadCount.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimary,
+                    if (isOutgoing && !thread.lastIsDeleted) {
+                        ChatDeliveryStatusIcon(
+                            status = thread.lastDeliveryStatus,
+                            tintDefault = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    val formattedPreviewBody =
+                        remember(
+                            thread.lastIsDeleted,
+                            thread.lastDirection,
+                            thread.lastMessageType,
+                            thread.lastBody,
+                            thread.lastPayloadJson,
+                        ) {
+                            when {
+                                thread.lastIsDeleted ->
+                                    ChatRichContentFormatter.formatDeletedPreview(isOutgoing)
+                                thread.lastMessageType != ChatMessageType.TEXT ->
+                                    ChatRichContentFormatter.formatPreview(
+                                        messageType = thread.lastMessageType,
+                                        body = thread.lastBody,
+                                        payloadJson = thread.lastPayloadJson,
+                                    )
+                                else -> thread.lastBody
+                            }
+                        }
+                    Text(
+                        text =
+                            buildHighlightedText(
+                                text = previewPrefix + formattedPreviewBody,
+                                query = highlightQuery,
+                                highlightColor = highlightAccent,
+                                highlightBackground = highlightAccent.copy(alpha = 0.18f),
+                            ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontStyle = if (thread.lastIsDeleted) FontStyle.Italic else FontStyle.Normal,
+                        color =
+                            if (thread.unreadCount > 0 && !thread.lastIsDeleted) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            AnimatedVisibility(
+                visible = thread.unreadCount > 0,
+                enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(),
+                exit = scaleOut() + fadeOut(),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (thread.unreadCount > 99) "99+" else thread.unreadCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
                 }
             }
         }

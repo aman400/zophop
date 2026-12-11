@@ -165,11 +165,13 @@ class ChatsViewModelTest {
         val peerReachabilityFlow = MutableStateFlow<Map<String, Boolean>>(emptyMap())
         val refreshingFlow = MutableStateFlow(false)
         val externalVersionFlow = MutableStateFlow(0L)
+        val remoteTypingStateFlow = MutableStateFlow<Map<String, Boolean>>(emptyMap())
 
         override val discoveredMdnsPeers: StateFlow<List<DiscoveredMdnsPeer>> = discoveredMdnsPeersFlow
         override val peerReachability: StateFlow<Map<String, Boolean>> = peerReachabilityFlow
         override val isRefreshingConnectedDevices: StateFlow<Boolean> = refreshingFlow
         override val externalReplyTargetsVersion: StateFlow<Long> = externalVersionFlow
+        override val remoteTypingState: StateFlow<Map<String, Boolean>> = remoteTypingStateFlow
 
         val sentBodies = mutableListOf<String>()
         val readReceiptChats = mutableListOf<String>()
@@ -225,6 +227,12 @@ class ChatsViewModelTest {
             message: ChatMessageEntity,
             emoji: String,
             targetPeerId: String,
+        ) = Unit
+
+        override suspend fun sendTypingSignal(
+            peer: P2pPeerConfig,
+            chatId: String,
+            isTyping: Boolean,
         ) = Unit
 
         override suspend fun retryChatMessage(messageId: String) {

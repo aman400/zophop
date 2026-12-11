@@ -18,6 +18,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -60,10 +61,11 @@ import java.util.UUID
 /**
  * Modernized Preconditions Screen.
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod", "ReturnCount")
 @Composable
 fun PreconditionsScreen(
     preconditions: List<PreconditionEntity> = emptyList(),
+    isLoading: Boolean = false,
     credentials: List<Credential> = emptyList(),
     workflows: List<Workflow> = emptyList(),
     isLockEnabled: Boolean = false,
@@ -122,6 +124,19 @@ fun PreconditionsScreen(
     LaunchedEffect(pluginRefreshTick) {
         val plugins = ExternalPluginRegistry(context).discoverPlugins()
         availableExternalTypeIds = plugins.map { it.manifest.typeId }.toSet()
+    }
+
+    if (isLoading) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(36.dp),
+            )
+        }
+        return
     }
 
     val activeCount = preconditions.count { it.isEnabled }

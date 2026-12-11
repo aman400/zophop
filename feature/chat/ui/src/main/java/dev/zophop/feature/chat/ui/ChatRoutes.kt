@@ -1,10 +1,14 @@
 package dev.zophop.feature.chat.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatThreadSummary
 import dev.zophop.feature.chat.domain.ChatsViewModel
@@ -31,7 +35,12 @@ fun ChatsRoute(
     onOpenChat: (ChatThreadSummary) -> Unit,
     onOpenSearchedMessage: (ChatMessageEntity) -> Unit,
 ) {
-    val threads by chatsViewModel.chatThreads.collectAsState()
+    val threadsNullable by
+        remember {
+            chatsViewModel.chatThreads
+        }.collectAsState(initial = null)
+    val isChatsLoading = threadsNullable == null
+    val threads = threadsNullable.orEmpty()
     val connectedDevices by chatsViewModel.connectedChatDevices.collectAsState()
     val matchingMessages by
         produceState<List<ChatMessageEntity>>(initialValue = emptyList(), key1 = searchQuery) {
@@ -43,6 +52,7 @@ fun ChatsRoute(
 
     ChatsScreen(
         threads = threads,
+        isLoading = isChatsLoading,
         connectedDevices = connectedDevices,
         searchQuery = searchQuery,
         matchingMessages = matchingMessages,
@@ -114,6 +124,38 @@ fun ChatDetailRoute(
         remember(effectiveChatId) {
             chatsViewModel.getChatReactions(effectiveChatId)
         }.collectAsState(initial = emptyList())
+    val pinnedMessage by
+        remember(effectiveChatId) {
+            chatsViewModel.getPinnedMessage(effectiveChatId)
+        }.collectAsState(initial = null)
+    val starredMessages by
+        remember(effectiveChatId) {
+            chatsViewModel.getStarredMessages(effectiveChatId)
+        }.collectAsState(initial = emptyList())
+
+    val threads by chatsViewModel.chatThreads.collectAsState()
+    val threadSummary = remember(effectiveChatId, threads) { threads.firstOrNull { it.chatId == effectiveChatId } }
+
+    var lastLoadedCount by remember(effectiveChatId) { mutableIntStateOf(-1) }
+    var reachedLocalEnd by remember(effectiveChatId) { mutableStateOf(false) }
+
+    LaunchedEffect(chatMessages) {
+        if (lastLoadedCount > 0 && chatMessages.size == lastLoadedCount) {
+            reachedLocalEnd = true
+        }
+        lastLoadedCount = chatMessages.size
+    }
+
+    val hasMoreHistory =
+        remember(chatMessages.size, threadSummary, reachedLocalEnd) {
+            if (reachedLocalEnd) {
+                false
+            } else {
+                val totalCount = threadSummary?.messageCount ?: 0
+                chatMessages.size < totalCount || totalCount == 0
+            }
+        }
+
     val canReplyExternal =
         remember(effectiveChatId, effectiveChatTitle, chatMessages, externalReplyVersion, connectedDevice) {
             connectedDevice == null &&
@@ -130,18 +172,36 @@ fun ChatDetailRoute(
                 .toSet()
         }
 
+    val remoteTypingState by chatsViewModel.remoteTypingState.collectAsState()
+    val isPeerTyping =
+        remember(connectedDevice, remoteTypingState) {
+            val peerId = connectedDevice?.peer?.peerId.orEmpty()
+            peerId.isNotBlank() && remoteTypingState[peerId] == true
+        }
+
     ChatDetailScreen(
         chatId = effectiveChatId,
         chatTitle = effectiveChatTitle,
         messages = chatMessages,
+        hasMoreHistory = hasMoreHistory,
+        pinnedMessage = pinnedMessage,
+        starredMessages = starredMessages,
         isLoadingInitialMessages = isLoadingInitialMessages,
         connectedDevice = connectedDevice,
+        isPeerTyping = isPeerTyping,
         extraAliases = rawAliases,
         targetMessageId = targetMessageId,
         searchHighlightQuery = searchHighlightQuery,
         isRefreshingDevice = isRefreshingConnectedDevices,
         enableContextualActions = enableContextualActions,
         reactions = chatReactions,
+        onTogglePin = { chatsViewModel.togglePinnedStatus(it) },
+        onToggleStar = { chatsViewModel.toggleStarredStatus(it) },
+        onSendTypingSignal = { isTyping ->
+            connectedDevice?.peer?.let { peer ->
+                chatsViewModel.sendTypingSignal(peer, effectiveChatId, isTyping)
+            }
+        },
         onRefreshDeviceStatus = { chatsViewModel.refreshConnectedDevicesStatus() },
         onUpdatePeerProfile = { chatsViewModel.updateP2pPeerConfig(it) },
         onLoadMoreOlderMessages = { chatsViewModel.loadMoreOlderMessages(effectiveChatId) },

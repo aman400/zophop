@@ -22,6 +22,16 @@ interface ChatRepository {
     fun getMessagesForChatFlow(chatId: String, limit: Int): Flow<List<ChatMessageEntity>> =
         getMessagesForChatFlow(chatId)
 
+    fun getPinnedMessageForChatFlow(chatId: String): Flow<ChatMessageEntity?> = kotlinx.coroutines.flow.flowOf(null)
+
+    fun getStarredMessagesForChatFlow(chatId: String): Flow<List<ChatMessageEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
+
+    fun getAllStarredMessagesFlow(): Flow<List<ChatMessageEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
+
+    suspend fun togglePinnedStatus(messageId: String) {}
+
+    suspend fun toggleStarredStatus(messageId: String) {}
+
     fun searchMessages(
         query: String,
         limit: Int = 100,
@@ -48,6 +58,13 @@ interface ChatRepository {
         status: String,
         errorMessage: String = "",
     ) {}
+
+    suspend fun updateDeliveryStatusForIds(
+        ids: List<String>,
+        status: String,
+    ) {}
+
+    suspend fun saveMessages(messages: List<ChatMessageEntity>) {}
 
     @Suppress("LongParameterList")
     suspend fun updateQueueState(
@@ -166,6 +183,23 @@ class RoomChatRepository(
             getMessagesForChatFlow(chatId)
         }
 
+    override fun getPinnedMessageForChatFlow(chatId: String): Flow<ChatMessageEntity?> =
+        chatDao.getPinnedMessageForChatFlow(chatId).map { it?.decryptedForDomain() }.flowOn(Dispatchers.IO)
+
+    override fun getStarredMessagesForChatFlow(chatId: String): Flow<List<ChatMessageEntity>> =
+        chatDao.getStarredMessagesForChatFlow(chatId).map { list -> list.map { it.decryptedForDomain() } }.flowOn(Dispatchers.IO)
+
+    override fun getAllStarredMessagesFlow(): Flow<List<ChatMessageEntity>> =
+        chatDao.getAllStarredMessagesFlow().map { list -> list.map { it.decryptedForDomain() } }.flowOn(Dispatchers.IO)
+
+    override suspend fun togglePinnedStatus(messageId: String) {
+        chatDao.togglePinnedStatus(messageId)
+    }
+
+    override suspend fun toggleStarredStatus(messageId: String) {
+        chatDao.toggleStarredStatus(messageId)
+    }
+
     override fun searchMessages(
         query: String,
         limit: Int,
@@ -250,6 +284,20 @@ class RoomChatRepository(
         errorMessage: String,
     ) {
         chatDao.updateDeliveryStatus(messageId, status, errorMessage)
+    }
+
+    override suspend fun updateDeliveryStatusForIds(
+        ids: List<String>,
+        status: String,
+    ) {
+        if (ids.isEmpty()) return
+        chatDao.updateDeliveryStatusForIds(ids, status)
+    }
+
+    override suspend fun saveMessages(messages: List<ChatMessageEntity>) {
+        if (messages.isEmpty()) return
+        val encryptedList = messages.map { it.encryptedForStorage() }
+        chatDao.insertMessages(encryptedList)
     }
 
     override suspend fun updateQueueState(
