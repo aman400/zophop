@@ -139,7 +139,7 @@ fun ChatDetailRoute(
     var lastLoadedCount by remember(effectiveChatId) { mutableIntStateOf(-1) }
     var reachedLocalEnd by remember(effectiveChatId) { mutableStateOf(false) }
 
-    LaunchedEffect(chatMessages.size) {
+    LaunchedEffect(chatMessages) {
         if (lastLoadedCount > 0 && chatMessages.size == lastLoadedCount) {
             reachedLocalEnd = true
         }

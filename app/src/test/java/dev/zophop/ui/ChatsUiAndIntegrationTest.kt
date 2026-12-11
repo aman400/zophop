@@ -1856,7 +1856,8 @@ class ChatsUiAndIntegrationTest {
             }
 
             composeTestRule.onNodeWithContentDescription("Search chats").performClick()
-            composeTestRule.onNodeWithText("Search chats or messages").performTextInput("canary")
+            composeTestRule.waitForIdle()
+            composeTestRule.onNode(hasSetTextAction()).performTextInput("canary")
             composeTestRule.waitUntil(timeoutMillis = 5_000L) {
                 composeTestRule
                     .onAllNodesWithText("DeployBot: Alpha canary rollout ready")

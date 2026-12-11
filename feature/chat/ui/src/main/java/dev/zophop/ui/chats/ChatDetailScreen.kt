@@ -453,7 +453,8 @@ fun ChatDetailScreen(
 
     val effectivePinnedMessage =
         remember(enhancedDisplayMessages, pinnedMessage, pendingPinnedId, pendingPinnedToggle) {
-            enhancedDisplayMessages.firstOrNull { it.isPinned && !it.isDeleted } ?: pinnedMessage
+            val pending = enhancedDisplayMessages.firstOrNull { it.id == pendingPinnedId && it.isPinned && !it.isDeleted }
+            pending ?: pinnedMessage
         }
 
     val effectiveStarredMessages =
@@ -842,11 +843,11 @@ fun ChatDetailScreen(
             if (!initializedScroll) {
                 val firstUnreadTimelineIdx = timelineItems.indexOfFirst { it is ChatTimelineItem.UnreadDivider }
                 if (targetIdx >= 0) {
-                    listState.scrollToItem(targetIdx)
+                    listState.scrollToItem(targetIdx, scrollOffset = -400)
                     scrolledToTarget = true
                     highlightedMessageId = targetMessageId
                 } else if (firstUnreadTimelineIdx >= 0) {
-                    listState.scrollToItem(firstUnreadTimelineIdx)
+                    listState.scrollToItem(firstUnreadTimelineIdx, scrollOffset = -200)
                 } else if (targetMessageId.isNullOrBlank()) {
                     listState.scrollToItem(0)
                 }
@@ -910,7 +911,7 @@ fun ChatDetailScreen(
                 val msgIdx = matchingIndices[safeIdx]
                 val targetId = messages[msgIdx].id
                 val timelineIdx = timelineItems.indexOfFirst { targetId in it.messageIds }.coerceAtLeast(0)
-                listState.scrollToItem(timelineIdx)
+                listState.scrollToItem(timelineIdx, scrollOffset = -400)
                 highlightedMessageId = targetId
             } else {
                 highlightedMessageId = null
@@ -1323,7 +1324,7 @@ fun ChatDetailScreen(
                             val targetIdx = timelineItems.indexOfFirst { quotedId in it.messageIds }
                             if (targetIdx >= 0) {
                                 coroutineScope.launch {
-                                    listState.animateScrollToItem(targetIdx)
+                                    listState.animateScrollToItem(targetIdx, scrollOffset = -400)
                                     highlightedMessageId = quotedId
                                 }
                             } else {
@@ -1562,7 +1563,7 @@ fun ChatDetailScreen(
                     val targetIdx = timelineItems.indexOfFirst { msg.id in it.messageIds }
                     if (targetIdx >= 0) {
                         coroutineScope.launch {
-                            listState.animateScrollToItem(targetIdx)
+                            listState.animateScrollToItem(targetIdx, scrollOffset = -400)
                             highlightedMessageId = msg.id
                         }
                     }
@@ -2397,16 +2398,9 @@ private fun ChatDetailBody(
         }
     }
 
-    var isFetchingOlder by remember(chatId, messages.size) { mutableStateOf(false) }
-    LaunchedEffect(messages.size) {
+    var isFetchingOlder by remember(chatId) { mutableStateOf(false) }
+    LaunchedEffect(messages) {
         isFetchingOlder = false
-    }
-
-    LaunchedEffect(isFetchingOlder) {
-        if (isFetchingOlder) {
-            delay(800L)
-            isFetchingOlder = false
-        }
     }
 
     LaunchedEffect(listState, timelineItems.size) {
@@ -2454,7 +2448,7 @@ private fun ChatDetailBody(
                     val targetIdx = timelineItems.indexOfFirst { pinnedMessage.id in it.messageIds }
                     if (targetIdx >= 0) {
                         coroutineScope.launch {
-                            listState.animateScrollToItem(targetIdx)
+                            listState.animateScrollToItem(targetIdx, scrollOffset = -400)
                             onHighlightMessage(pinnedMessage.id)
                         }
                     }
