@@ -120,6 +120,15 @@ fun ChatDetailRoute(
         remember(effectiveChatId) {
             chatsViewModel.getChatReactions(effectiveChatId)
         }.collectAsState(initial = emptyList())
+    val pinnedMessage by
+        remember(effectiveChatId) {
+            chatsViewModel.getPinnedMessage(effectiveChatId)
+        }.collectAsState(initial = null)
+    val starredMessages by
+        remember(effectiveChatId) {
+            chatsViewModel.getStarredMessages(effectiveChatId)
+        }.collectAsState(initial = emptyList())
+
     val canReplyExternal =
         remember(effectiveChatId, effectiveChatTitle, chatMessages, externalReplyVersion, connectedDevice) {
             connectedDevice == null &&
@@ -147,6 +156,8 @@ fun ChatDetailRoute(
         chatId = effectiveChatId,
         chatTitle = effectiveChatTitle,
         messages = chatMessages,
+        pinnedMessage = pinnedMessage,
+        starredMessages = starredMessages,
         isLoadingInitialMessages = isLoadingInitialMessages,
         connectedDevice = connectedDevice,
         isPeerTyping = isPeerTyping,
@@ -156,6 +167,8 @@ fun ChatDetailRoute(
         isRefreshingDevice = isRefreshingConnectedDevices,
         enableContextualActions = enableContextualActions,
         reactions = chatReactions,
+        onTogglePin = { chatsViewModel.togglePinnedStatus(it) },
+        onToggleStar = { chatsViewModel.toggleStarredStatus(it) },
         onSendTypingSignal = { isTyping ->
             connectedDevice?.peer?.let { peer ->
                 chatsViewModel.sendTypingSignal(peer, effectiveChatId, isTyping)

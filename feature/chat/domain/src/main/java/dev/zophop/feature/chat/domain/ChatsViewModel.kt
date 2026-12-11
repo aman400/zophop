@@ -163,6 +163,27 @@ class ChatsViewModel @Inject constructor(
     fun getChatReactions(chatId: String): Flow<List<ChatReactionEntity>> =
         chatRepository.getReactionsForChatFlow(chatId)
 
+    fun getPinnedMessage(chatId: String): Flow<ChatMessageEntity?> =
+        chatRepository.getPinnedMessageForChatFlow(chatId)
+
+    fun getStarredMessages(chatId: String): Flow<List<ChatMessageEntity>> =
+        chatRepository.getStarredMessagesForChatFlow(chatId)
+
+    fun getAllStarredMessages(): Flow<List<ChatMessageEntity>> =
+        chatRepository.getAllStarredMessagesFlow()
+
+    fun togglePinnedStatus(messageId: String) {
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
+            chatRepository.togglePinnedStatus(messageId)
+        }
+    }
+
+    fun toggleStarredStatus(messageId: String) {
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
+            chatRepository.toggleStarredStatus(messageId)
+        }
+    }
+
     fun searchChatMessages(query: String): Flow<List<ChatMessageEntity>> =
         if (query.isBlank()) {
             flowOf(emptyList())

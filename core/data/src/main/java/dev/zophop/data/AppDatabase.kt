@@ -321,6 +321,22 @@ val MIGRATION_10_11 =
         }
     }
 
+val MIGRATION_11_12 =
+    object : Migration(11, 12) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            val cols = queryTableColumns(db, "chat_messages")
+            if ("isPinned" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `isPinned` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("pinnedAt" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `pinnedAt` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("isStarred" !in cols) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `isStarred` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+    }
+
 val ALL_MIGRATIONS =
     arrayOf(
         MIGRATION_4_5,
@@ -330,6 +346,7 @@ val ALL_MIGRATIONS =
         MIGRATION_8_9,
         MIGRATION_9_10,
         MIGRATION_10_11,
+        MIGRATION_11_12,
     )
 
 @Database(
@@ -342,7 +359,7 @@ val ALL_MIGRATIONS =
         ChatMessageEntity::class,
         ChatReactionEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {

@@ -58,6 +58,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -68,6 +69,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -95,11 +97,14 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Block
@@ -285,6 +290,10 @@ fun ChatDetailScreen(
     onToggleReaction: ((ChatMessageEntity, String) -> Unit)? = null,
     onRetryMessage: (String) -> Unit = {},
     onLoadMoreOlderMessages: (() -> Unit)? = null,
+    pinnedMessage: ChatMessageEntity? = null,
+    starredMessages: List<ChatMessageEntity> = emptyList(),
+    onTogglePin: (String) -> Unit = {},
+    onToggleStar: (String) -> Unit = {},
     onRetryAllQueued: (() -> Unit)? = null,
     onCancelQueuedMessage: ((String) -> Unit)? = null,
     onOpenDeliveryPolicy: (() -> Unit)? = null,
@@ -306,6 +315,7 @@ fun ChatDetailScreen(
     val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val palette = resolveChatWindowPalette(isDark)
     var showPeerProfileSheet by remember { mutableStateOf(false) }
+    var showStarredSheet by remember { mutableStateOf(false) }
     var showDeleteChatDialog by remember { mutableStateOf(false) }
     var pendingDeleteMessages by remember { mutableStateOf<List<ChatMessageEntity>>(emptyList()) }
     var selectedMessageIds by remember { mutableStateOf(emptySet<String>()) }
@@ -874,6 +884,9 @@ fun ChatDetailScreen(
                     onStartVoiceCall = onStartVoiceCall,
                     onStartVideoCall = onStartVideoCall,
                     onOpenPeerProfile = { showPeerProfileSheet = true },
+                    onOpenStarredSheet = { showStarredSheet = true },
+                    onTogglePin = onTogglePin,
+                    onToggleStar = onToggleStar,
                     onBack = onBack,
                     onDeleteChatClick = { showDeleteChatDialog = true },
                     onClearTextSelection = { textSelectionMessageId = null },
@@ -1255,6 +1268,8 @@ fun ChatDetailScreen(
                     onRetryAllQueued = onRetryAllQueued,
                     unreadCountBelow = unreadCountBelow,
                     isLoadingInitialMessages = isLoadingInitialMessages,
+                    pinnedMessage = pinnedMessage,
+                    onTogglePin = onTogglePin,
                     onScrollToBottom = {
                         hasNewMessagesBelow = false
                         unreadCountBelow = 0
@@ -1450,6 +1465,24 @@ fun ChatDetailScreen(
             onUpdatePeerProfile = { updated ->
                 onUpdatePeerProfile(updated)
             },
+        )
+    }
+
+    if (showStarredSheet) {
+        StarredMessagesSheet(
+            starredMessages = starredMessages,
+            palette = palette,
+            onOpenMessage = { msg ->
+                val targetIdx = timelineItems.indexOfFirst { msg.id in it.messageIds }
+                if (targetIdx >= 0) {
+                    coroutineScope.launch {
+                        listState.animateScrollToItem(targetIdx)
+                        highlightedMessageId = msg.id
+                    }
+                }
+            },
+            onUnstar = { onToggleStar(it) },
+            onDismiss = { showStarredSheet = false },
         )
     }
 }
@@ -1850,6 +1883,9 @@ private fun ChatDetailScaffoldTopBar(
     onStartVoiceCall: (() -> Unit)? = null,
     onStartVideoCall: (() -> Unit)? = null,
     onOpenPeerProfile: () -> Unit = {},
+    onOpenStarredSheet: () -> Unit = {},
+    onTogglePin: (String) -> Unit = {},
+    onToggleStar: (String) -> Unit = {},
     onBack: () -> Unit,
     onDeleteChatClick: () -> Unit,
     onClearTextSelection: () -> Unit,
@@ -1905,6 +1941,8 @@ private fun ChatDetailScaffoldTopBar(
                         onRetryMessage = onRetryMessage,
                         onCancelQueuedMessage = onCancelQueuedMessage,
                         onDeleteMessages = onDeleteMessages,
+                        onTogglePin = onTogglePin,
+                        onToggleStar = onToggleStar,
                     )
                 }
             "search" ->
@@ -1941,6 +1979,7 @@ private fun ChatDetailScaffoldTopBar(
                     onStartVoiceCall = onStartVoiceCall,
                     onStartVideoCall = onStartVideoCall,
                     onOpenPeerProfile = onOpenPeerProfile,
+                    onOpenStarredSheet = onOpenStarredSheet,
                     onOpenSearch = onOpenSearch,
                     onBack = onBack,
                     onDeleteClick = onDeleteChatClick,
@@ -2219,6 +2258,8 @@ private fun ChatDetailBody(
     onRetryAllQueued: (() -> Unit)? = null,
     unreadCountBelow: Int = 0,
     isLoadingInitialMessages: Boolean = false,
+    pinnedMessage: ChatMessageEntity? = null,
+    onTogglePin: (String) -> Unit = {},
     onScrollToBottom: () -> Unit = {},
     onClearNewMessagesBelow: () -> Unit = {},
 ) {
@@ -2285,6 +2326,23 @@ private fun ChatDetailBody(
                 queuedMessages = queuedMessages,
                 isDark = isDark,
                 onRetryAll = onRetryAllQueued ?: { queuedMessages.forEach { onRetryMessage(it.id) } },
+            )
+        }
+
+        if (pinnedMessage != null && !pinnedMessage.isDeleted) {
+            PinnedMessageBanner(
+                pinnedMessage = pinnedMessage,
+                palette = palette,
+                onClick = {
+                    val targetIdx = timelineItems.indexOfFirst { pinnedMessage.id in it.messageIds }
+                    if (targetIdx >= 0) {
+                        coroutineScope.launch {
+                            listState.animateScrollToItem(targetIdx)
+                        }
+                    }
+                },
+                onUnpin = { onTogglePin(pinnedMessage.id) },
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
 
@@ -2444,6 +2502,169 @@ private fun ChatScrollStickyDateOverlay(
         palette = palette,
         modifier = modifier,
     )
+}
+
+@Composable
+private fun PinnedMessageBanner(
+    pinnedMessage: ChatMessageEntity,
+    palette: ChatWindowPalette,
+    onClick: () -> Unit,
+    onUnpin: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        color = palette.composerFieldBg.copy(alpha = 0.96f),
+        border = BorderStroke(0.5.dp, palette.incomingBorder.copy(alpha = 0.6f)),
+        shape = RoundedCornerShape(12.dp),
+        shadowElevation = 2.dp,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.PushPin,
+                contentDescription = "Pinned message",
+                tint = palette.accent,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Pinned Message • ${pinnedMessage.sender}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = pinnedMessage.body.ifBlank { "Media attachment" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.incomingMeta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(
+                onClick = onUnpin,
+                modifier = Modifier.size(24.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Unpin message",
+                    tint = palette.incomingMeta,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StarredMessagesSheet(
+    starredMessages: List<ChatMessageEntity>,
+    palette: ChatWindowPalette,
+    onOpenMessage: (ChatMessageEntity) -> Unit,
+    onUnstar: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Star,
+                        contentDescription = null,
+                        tint = Color(0xFFEAB308),
+                    )
+                    Text(
+                        text = "Starred Messages (${starredMessages.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(imageVector = Icons.Default.Close, contentDescription = "Close")
+                }
+            }
+
+            if (starredMessages.isEmpty()) {
+                Text(
+                    text = "No starred messages in this chat yet. Long-press a message and tap the star ⭐ icon to bookmark it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 16.dp),
+                )
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
+                ) {
+                    items(starredMessages, key = { it.id }) { msg ->
+                        Surface(
+                            onClick = {
+                                onDismiss()
+                                onOpenMessage(msg)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = msg.sender,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.accent,
+                                    )
+                                    Text(
+                                        text = msg.body.ifBlank { "Media attachment" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(onClick = { onUnstar(msg.id) }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Star,
+                                        contentDescription = "Unstar",
+                                        tint = Color(0xFFEAB308),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -2773,6 +2994,8 @@ private fun ChatSelectionTopBar(
     onRetry: () -> Unit,
     onCancelQueued: (() -> Unit)? = null,
     onDelete: () -> Unit,
+    onTogglePin: (String) -> Unit = {},
+    onToggleStar: (String) -> Unit = {},
 ) {
     val singleMessage = selectedMessages.singleOrNull()
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -2817,19 +3040,19 @@ private fun ChatSelectionTopBar(
                     )
                 }
             }
-            if (allowCopyAndShare && allowCopy) {
-                IconButton(onClick = onCopy) {
-                    Icon(
-                        imageVector = Icons.Default.ContentCopy,
-                        contentDescription = "Copy message",
-                    )
-                }
-            }
             if (onSaveMedia != null) {
                 IconButton(onClick = onSaveMedia) {
                     Icon(
                         imageVector = Icons.Default.Download,
                         contentDescription = "Save to Downloads",
+                    )
+                }
+            }
+            if (allowCopyAndShare && allowCopy) {
+                IconButton(onClick = onCopy) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = "Copy message",
                     )
                 }
             }
@@ -2849,6 +3072,36 @@ private fun ChatSelectionTopBar(
                 expanded = showOverflowMenu,
                 onDismissRequest = { showOverflowMenu = false },
             ) {
+                if (singleMessage != null && !singleMessage.isDeleted) {
+                    DropdownMenuItem(
+                        text = { Text(if (singleMessage.isPinned) "Unpin message" else "Pin message") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.PushPin,
+                                contentDescription = null,
+                                tint = if (singleMessage.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            onTogglePin(singleMessage.id)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (singleMessage.isStarred) "Unstar message" else "Star message") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (singleMessage.isStarred) Icons.Default.Star else Icons.Default.StarBorder,
+                                contentDescription = null,
+                                tint = if (singleMessage.isStarred) Color(0xFFEAB308) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            onToggleStar(singleMessage.id)
+                        },
+                    )
+                }
                 if (allowCopyAndShare) {
                     DropdownMenuItem(
                         text = { Text("Share") },
@@ -2936,6 +3189,7 @@ private fun ChatDetailTopBar(
     onStartVoiceCall: (() -> Unit)? = null,
     onStartVideoCall: (() -> Unit)? = null,
     onOpenPeerProfile: () -> Unit = {},
+    onOpenStarredSheet: () -> Unit = {},
     onOpenSearch: () -> Unit,
     onBack: () -> Unit,
     onDeleteClick: () -> Unit,
@@ -3160,6 +3414,20 @@ private fun ChatDetailTopBar(
                         onClick = {
                             showOverflowMenu = false
                             onOpenSearch()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Starred messages") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = null,
+                                tint = Color(0xFFEAB308),
+                            )
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            onOpenStarredSheet()
                         },
                     )
                     if (connectedDevice != null && onOpenDeliveryPolicy != null) {
@@ -3438,6 +3706,8 @@ private fun ChatDetailSelectionTopBarSlot(
     onRetryMessage: (String) -> Unit,
     onCancelQueuedMessage: ((String) -> Unit)?,
     onDeleteMessages: (List<String>) -> Unit,
+    onTogglePin: (String) -> Unit = {},
+    onToggleStar: (String) -> Unit = {},
 ) {
     val single = selectedMessages.singleOrNull()
     val isSingleAudio = single?.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)
@@ -3501,6 +3771,8 @@ private fun ChatDetailSelectionTopBarSlot(
                 { selectedMessages.firstOrNull()?.let { cancelFn(it.id) } }
             },
         onDelete = { onDeleteMessages(selectedMessages.map { it.id }) },
+        onTogglePin = onTogglePin,
+        onToggleStar = onToggleStar,
     )
 }
 
@@ -4110,8 +4382,8 @@ private fun WhatsAppPhotoAlbumBubble(
                             Modifier
                                 .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
                                 .offset(
-                                    x = if (isOutgoing) (-10).dp else 10.dp,
-                                    y = 8.dp,
+                                    x = if (isOutgoing) (-6).dp else 6.dp,
+                                    y = 24.dp,
                                 ),
                     ) {
                         ChatReactionChipsRow(
@@ -4125,7 +4397,7 @@ private fun WhatsAppPhotoAlbumBubble(
             }
         }
         if (reactionsForAlbum.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(24.dp))
         }
         if (failedMsgs.isNotEmpty()) {
             FailedMessageRetryRow(
@@ -4451,8 +4723,8 @@ private fun WhatsAppMessageBubble(
                             Modifier
                                 .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
                                 .offset(
-                                    x = if (isOutgoing) (-10).dp else 10.dp,
-                                    y = 8.dp,
+                                    x = if (isOutgoing) (-6).dp else 6.dp,
+                                    y = 24.dp,
                                 ),
                     ) {
                         ChatReactionChipsRow(
@@ -4467,7 +4739,7 @@ private fun WhatsAppMessageBubble(
         }
 
         if (!isDeleted && reactionsForMessage.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(24.dp))
         }
 
         if (isFailed) {
@@ -4948,6 +5220,14 @@ private fun MessageBubbleFooter(
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 10.sp,
                 color = metaColor,
+            )
+        }
+        if (message.isStarred && !message.isDeleted) {
+            Icon(
+                imageVector = Icons.Default.Star,
+                contentDescription = "Starred message",
+                tint = Color(0xFFEAB308),
+                modifier = Modifier.size(11.dp),
             )
         }
         Text(

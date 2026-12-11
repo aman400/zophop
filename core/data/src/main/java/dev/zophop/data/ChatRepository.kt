@@ -22,6 +22,16 @@ interface ChatRepository {
     fun getMessagesForChatFlow(chatId: String, limit: Int): Flow<List<ChatMessageEntity>> =
         getMessagesForChatFlow(chatId)
 
+    fun getPinnedMessageForChatFlow(chatId: String): Flow<ChatMessageEntity?> = kotlinx.coroutines.flow.flowOf(null)
+
+    fun getStarredMessagesForChatFlow(chatId: String): Flow<List<ChatMessageEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
+
+    fun getAllStarredMessagesFlow(): Flow<List<ChatMessageEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
+
+    suspend fun togglePinnedStatus(messageId: String) {}
+
+    suspend fun toggleStarredStatus(messageId: String) {}
+
     fun searchMessages(
         query: String,
         limit: Int = 100,
@@ -172,6 +182,25 @@ class RoomChatRepository(
         } else {
             getMessagesForChatFlow(chatId)
         }
+
+    override fun getPinnedMessageForChatFlow(chatId: String): Flow<ChatMessageEntity?> =
+        chatDao.getPinnedMessageForChatFlow(chatId).map { it?.decryptedForDomain() }.flowOn(Dispatchers.IO)
+
+    override fun getStarredMessagesForChatFlow(chatId: String): Flow<List<ChatMessageEntity>> =
+        chatDao.getStarredMessagesForChatFlow(chatId).map { list -> list.map { it.decryptedForDomain() } }.flowOn(Dispatchers.IO)
+
+    override fun getAllStarredMessagesFlow(): Flow<List<ChatMessageEntity>> =
+        chatDao.getAllStarredMessagesFlow().map { list -> list.map { it.decryptedForDomain() } }.flowOn(Dispatchers.IO)
+
+    override suspend fun togglePinnedStatus(messageId: String) {
+        val msg = chatDao.getMessageById(messageId) ?: return
+        chatDao.setPinnedStatus(messageId, !msg.isPinned)
+    }
+
+    override suspend fun toggleStarredStatus(messageId: String) {
+        val msg = chatDao.getMessageById(messageId) ?: return
+        chatDao.setStarredStatus(messageId, !msg.isStarred)
+    }
 
     override fun searchMessages(
         query: String,
