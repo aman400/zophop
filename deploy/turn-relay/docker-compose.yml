@@ -143,5 +143,28 @@ services:
         max-size: "2m"
         max-file: "2"
 
+  # 5. Self-Hosted Push Notification Server (ntfy) for Call Wake Pings & Workflows
+  ntfy:
+    image: binwiederhier/ntfy:v2.11.0
+    container_name: ntfy
+    restart: unless-stopped
+    mem_limit: 64m
+    cpus: "0.25"
+    command:
+      - serve
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ntfy_cache:/var/cache/ntfy
+      - ntfy_data:/etc/ntfy
+      - ./ntfy-server.yml:/etc/ntfy/server.yml:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
 volumes:
   turn_certs:
+  ntfy_cache:
+  ntfy_data:
