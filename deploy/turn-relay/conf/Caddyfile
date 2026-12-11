@@ -12,7 +12,12 @@
 		reverse_proxy wss-relay:8080
 	}
 
+	@ntfy path /ntfy /ntfy/*
+	handle @ntfy {
+		reverse_proxy ntfy:80
+	}
+
 	handle {
-		respond "ZopHop TURN & WSS Relay active" 200
+		respond "ZopHop TURN, WSS & ntfy Relay active" 200
 	}
 }
