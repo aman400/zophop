@@ -1070,6 +1070,7 @@ fun ChatDetailScreen(
                                             sender = "You",
                                             body = textToSend,
                                             direction = ChatDirection.OUTGOING,
+                                            deliveryStatus = ChatDeliveryStatus.PENDING,
                                             timestamp = System.currentTimeMillis(),
                                             isRead = true,
                                             replyToMessageId = replyMsg?.id.orEmpty(),
@@ -1080,17 +1081,14 @@ fun ChatDetailScreen(
                                         )
                                         optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
 
+                                        coroutineScope.launch {
+                                            listState.scrollToItem(0)
+                                        }
+
                                         if (onSendMessageWithReply != null) {
                                             onSendMessageWithReply(textToSend, replyMsg)
                                         } else {
                                             onSendMessage?.invoke(textToSend)
-                                        }
-
-                                        coroutineScope.launch {
-                                            kotlinx.coroutines.yield()
-                                            if (timelineItems.isNotEmpty()) {
-                                                listState.scrollToItem(0)
-                                            }
                                         }
                                     },
                                     canRecordVoice = onSendRichMessage != null,
