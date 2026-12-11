@@ -401,9 +401,58 @@ fun ChatDetailScreen(
         }
     }
 
+    var localStarredMessageIds by remember(chatId) { mutableStateOf(emptySet<String>()) }
+    var localPinnedMessageId by remember(chatId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(messages) {
+        localStarredMessageIds = messages.filter { it.isStarred }.mapTo(HashSet()) { it.id }
+        localPinnedMessageId = messages.firstOrNull { it.isPinned && !it.isDeleted }?.id
+    }
+
+    val enhancedDisplayMessages =
+        remember(displayMessages, localStarredMessageIds, localPinnedMessageId) {
+            displayMessages.map { msg ->
+                val starred = msg.id in localStarredMessageIds
+                val pinned = msg.id == localPinnedMessageId
+                if (starred != msg.isStarred || pinned != msg.isPinned) {
+                    msg.copy(isStarred = starred, isPinned = pinned)
+                } else {
+                    msg
+                }
+            }
+        }
+
+    val effectivePinnedMessage =
+        remember(enhancedDisplayMessages, pinnedMessage, localPinnedMessageId) {
+            enhancedDisplayMessages.firstOrNull { it.isPinned && !it.isDeleted } ?: pinnedMessage
+        }
+
+    val effectiveStarredMessages =
+        remember(enhancedDisplayMessages, starredMessages) {
+            (starredMessages + enhancedDisplayMessages.filter { it.isStarred }).distinctBy { it.id }
+        }
+
+    val handleToggleStar: (String) -> Unit = { msgId ->
+        val msg = messages.firstOrNull { it.id == msgId }
+        val willBeStarred = msg?.isStarred != true && msgId !in localStarredMessageIds
+        localStarredMessageIds = if (willBeStarred) localStarredMessageIds + msgId else localStarredMessageIds - msgId
+        onToggleStar(msgId)
+        Toast.makeText(context, if (willBeStarred) "Message starred" else "Message unstarred", Toast.LENGTH_SHORT).show()
+        selectedMessageIds = emptySet()
+    }
+
+    val handleTogglePin: (String) -> Unit = { msgId ->
+        val msg = messages.firstOrNull { it.id == msgId }
+        val willBePinned = msg?.isPinned != true && localPinnedMessageId != msgId
+        localPinnedMessageId = if (willBePinned) msgId else null
+        onTogglePin(msgId)
+        Toast.makeText(context, if (willBePinned) "Message pinned" else "Message unpinned", Toast.LENGTH_SHORT).show()
+        selectedMessageIds = emptySet()
+    }
+
     val timelineItems =
-        remember(displayMessages, reactions) {
-            buildChatTimelineItems(displayMessages).asReversed()
+        remember(enhancedDisplayMessages, reactions) {
+            buildChatTimelineItems(enhancedDisplayMessages).asReversed()
         }
 
     ChatVoiceLifecycleEffect(
@@ -890,8 +939,8 @@ fun ChatDetailScreen(
                         onStartVideoCall = onStartVideoCall,
                         onOpenPeerProfile = { showPeerProfileSheet = true },
                         onOpenStarredSheet = { showStarredSheet = true },
-                        onTogglePin = onTogglePin,
-                        onToggleStar = onToggleStar,
+                        onTogglePin = handleTogglePin,
+                        onToggleStar = handleToggleStar,
                         onBack = onBack,
                         onDeleteChatClick = { showDeleteChatDialog = true },
                         onClearTextSelection = { textSelectionMessageId = null },
@@ -1272,8 +1321,8 @@ fun ChatDetailScreen(
                         onRetryAllQueued = onRetryAllQueued,
                         unreadCountBelow = unreadCountBelow,
                         isLoadingInitialMessages = isLoadingInitialMessages,
-                        pinnedMessage = pinnedMessage,
-                        onTogglePin = onTogglePin,
+                        pinnedMessage = effectivePinnedMessage,
+                        onTogglePin = handleTogglePin,
                         onHighlightMessage = { highlightedMessageId = it },
                         onLoadMoreOlderMessages = onLoadMoreOlderMessages,
                         onScrollToBottom = {
@@ -1476,7 +1525,7 @@ fun ChatDetailScreen(
 
         if (showStarredSheet) {
             StarredMessagesSheet(
-                starredMessages = starredMessages,
+                starredMessages = effectiveStarredMessages,
                 palette = palette,
                 onOpenMessage = { msg ->
                     val targetIdx = timelineItems.indexOfFirst { msg.id in it.messageIds }
@@ -1487,7 +1536,7 @@ fun ChatDetailScreen(
                         }
                     }
                 },
-                onUnstar = { onToggleStar(it) },
+                onUnstar = { handleToggleStar(it) },
                 onDismiss = { showStarredSheet = false },
             )
         }
@@ -2321,10 +2370,22 @@ private fun ChatDetailBody(
         isFetchingOlder = false
     }
 
+    LaunchedEffect(isFetchingOlder) {
+        if (isFetchingOlder) {
+            delay(800L)
+            isFetchingOlder = false
+        }
+    }
+
     LaunchedEffect(listState, timelineItems.size) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .collect { lastVisible ->
-                if (timelineItems.isNotEmpty() && lastVisible >= timelineItems.lastIndex - 2 && onLoadMoreOlderMessages != null) {
+                val canLoadMoreOlder =
+                    timelineItems.isNotEmpty() &&
+                        lastVisible >= timelineItems.lastIndex - 2 &&
+                        onLoadMoreOlderMessages != null &&
+                        !isFetchingOlder
+                if (canLoadMoreOlder) {
                     isFetchingOlder = true
                     onLoadMoreOlderMessages()
                 }
