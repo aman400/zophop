@@ -170,17 +170,15 @@ interface ChatDao {
     @Query("SELECT * FROM chat_messages WHERE isStarred = 1 AND isDeleted = 0 ORDER BY timestamp DESC")
     fun getAllStarredMessagesFlow(): Flow<List<ChatMessageEntity>>
 
-    @Query("UPDATE chat_messages SET isPinned = :isPinned, pinnedAt = :pinnedAt WHERE id = :messageId")
-    suspend fun setPinnedStatus(
+    @Query("UPDATE chat_messages SET isPinned = CASE WHEN isPinned = 1 THEN 0 ELSE 1 END, pinnedAt = :now WHERE id = :messageId")
+    suspend fun togglePinnedStatus(
         messageId: String,
-        isPinned: Boolean,
-        pinnedAt: Long = System.currentTimeMillis(),
+        now: Long = System.currentTimeMillis(),
     )
 
-    @Query("UPDATE chat_messages SET isStarred = :isStarred WHERE id = :messageId")
-    suspend fun setStarredStatus(
+    @Query("UPDATE chat_messages SET isStarred = CASE WHEN isStarred = 1 THEN 0 ELSE 1 END WHERE id = :messageId")
+    suspend fun toggleStarredStatus(
         messageId: String,
-        isStarred: Boolean,
     )
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

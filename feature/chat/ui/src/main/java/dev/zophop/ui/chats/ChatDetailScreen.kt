@@ -1270,6 +1270,7 @@ fun ChatDetailScreen(
                     isLoadingInitialMessages = isLoadingInitialMessages,
                     pinnedMessage = pinnedMessage,
                     onTogglePin = onTogglePin,
+                    onHighlightMessage = { highlightedMessageId = it },
                     onScrollToBottom = {
                         hasNewMessagesBelow = false
                         unreadCountBelow = 0
@@ -2234,6 +2235,7 @@ private fun ChatDetailBody(
     selectedMessageIds: Set<String>,
     textSelectionMessageId: String?,
     highlightedMessageId: String?,
+    onHighlightMessage: (String) -> Unit = {},
     searchHighlightQuery: String,
     highlightAllMatches: Boolean = false,
     targetMessageId: String?,
@@ -2338,6 +2340,7 @@ private fun ChatDetailBody(
                     if (targetIdx >= 0) {
                         coroutineScope.launch {
                             listState.animateScrollToItem(targetIdx)
+                            onHighlightMessage(pinnedMessage.id)
                         }
                     }
                 },

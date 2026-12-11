@@ -193,13 +193,11 @@ class RoomChatRepository(
         chatDao.getAllStarredMessagesFlow().map { list -> list.map { it.decryptedForDomain() } }.flowOn(Dispatchers.IO)
 
     override suspend fun togglePinnedStatus(messageId: String) {
-        val msg = chatDao.getMessageById(messageId) ?: return
-        chatDao.setPinnedStatus(messageId, !msg.isPinned)
+        chatDao.togglePinnedStatus(messageId)
     }
 
     override suspend fun toggleStarredStatus(messageId: String) {
-        val msg = chatDao.getMessageById(messageId) ?: return
-        chatDao.setStarredStatus(messageId, !msg.isStarred)
+        chatDao.toggleStarredStatus(messageId)
     }
 
     override fun searchMessages(
