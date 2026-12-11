@@ -450,7 +450,7 @@ fun SettingsScreen(
                         turnPassword = uiState.p2pCallTurnPassword,
                         forceRelay = uiState.p2pCallForceRelay,
                         wakeNodeId = uiState.p2pCallWakeNodeId,
-                        availableNodes = uiState.nodes,
+                        credentials = credentials,
                         onToggleIceEnabled = { viewModel.updateP2pCallIceEnabled(it) },
                         onApplyIceConfig = { stun, turn, user, pass, forceRelay ->
                             viewModel.updateP2pCallIceServers(stun, turn, user, pass, forceRelay)

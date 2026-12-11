@@ -16,3 +16,7 @@
 		respond "ZopHop TURN & WSS Relay active" 200
 	}
 }
+
+{$NTFY_DOMAIN} {
+	reverse_proxy ntfy:80
+}

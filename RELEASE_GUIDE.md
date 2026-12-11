@@ -1,6 +1,6 @@
 # ZopHop Signed Release & JitPack SDK Guide
 
-<!-- APP_VERSION = "3.8.2" -->
+<!-- APP_VERSION = "3.8.3" -->
 
 This guide details how to generate signed Release APKs and Plugin SDK AARs locally, and how automated GitHub Release + JitPack distribution works via [`.github/workflows/release.yml`](.github/workflows/release.yml) and [`jitpack.yml`](jitpack.yml).
 
@@ -33,11 +33,11 @@ KEY_PASSWORD=your_password \
 The signed release binaries and AAR libraries are generated at:
 
 ```text
-app/build/outputs/apk/release/ZopHop-v3.8.2.apk
-external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.8.2.apk
-external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v3.8.2.apk
-core/plugin-api/build/outputs/aar/zophop-plugin-api-v3.8.2.aar
-core/model/build/outputs/aar/zophop-core-model-v3.8.2.aar
+app/build/outputs/apk/release/ZopHop-v3.8.3.apk
+external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.8.3.apk
+external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v3.8.3.apk
+core/plugin-api/build/outputs/aar/zophop-plugin-api-v3.8.3.aar
+core/model/build/outputs/aar/zophop-core-model-v3.8.3.aar
 ```
 
 ---
@@ -47,7 +47,7 @@ core/model/build/outputs/aar/zophop-core-model-v3.8.2.aar
 The repository includes a pre-configured release workflow in `.github/workflows/release.yml` triggered on `v*` tag pushes or manual `workflow_dispatch`.
 
 ### Step A: Configure Required Signing Secrets
-GitHub Actions requires your production keystore secrets to sign `ZopHop-v3.8.2.apk`, `ZopHop-Telegram-Plugin-v3.8.2.apk`, and `ZopHop-SMTP-Plugin-v3.8.2.apk` (the workflow refuses to publish an unsigned release if required secrets are missing). Encode `release.keystore` to Base64:
+GitHub Actions requires your production keystore secrets to sign `ZopHop-v3.8.3.apk`, `ZopHop-Telegram-Plugin-v3.8.3.apk`, and `ZopHop-SMTP-Plugin-v3.8.3.apk` (the workflow refuses to publish an unsigned release if required secrets are missing). Encode `release.keystore` to Base64:
 
 ```bash
 base64 -i release.keystore -o keystore_base64.txt
@@ -75,8 +75,8 @@ git push origin "v$VERSION"
 GitHub Actions will automatically:
 1. Validate required signing secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`).
 2. Run static checks and the full unit/integration test suite (`./gradlew ktlintCheck detekt test --stacktrace`).
-3. Build and sign the main app (`ZopHop-v3.8.2.apk`) and external plugin APKs (`ZopHop-Telegram-Plugin-v3.8.2.apk`, `ZopHop-SMTP-Plugin-v3.8.2.apk`).
-4. Build release AAR libraries (`zophop-plugin-api-v3.8.2.aar` and `zophop-core-model-v3.8.2.aar`).
+3. Build and sign the main app (`ZopHop-v3.8.3.apk`) and external plugin APKs (`ZopHop-Telegram-Plugin-v3.8.3.apk`, `ZopHop-SMTP-Plugin-v3.8.3.apk`).
+4. Build release AAR libraries (`zophop-plugin-api-v3.8.3.aar` and `zophop-core-model-v3.8.3.aar`).
 5. Create a GitHub Release and attach all `.apk` and `.aar` assets.
 6. Run [`.github/workflows/wss-relay-release.yml`](.github/workflows/wss-relay-release.yml) to test and publish the multi-arch `ghcr.io/aman400/wss-relay` container image (`:latest` and version tags) to GitHub Packages (GHCR).
 
@@ -94,7 +94,7 @@ maven { url = uri("https://jitpack.io") }
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.aman400.zophop:plugin-api:v3.8.2")
+    implementation("com.github.aman400.zophop:plugin-api:v3.8.3")
 }
 ```
 

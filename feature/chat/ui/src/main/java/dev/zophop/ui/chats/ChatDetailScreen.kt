@@ -39,7 +39,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -59,6 +58,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -69,6 +69,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -96,11 +97,14 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Block
@@ -130,9 +134,11 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -160,7 +166,6 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -211,6 +216,8 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
+
+val LocalAudioPlaybackState = compositionLocalOf { AudioPlaybackState() }
 
 @Composable
 fun chatDetailResolvedColorsForTest(): Map<String, Color> {
@@ -269,15 +276,18 @@ fun ChatDetailScreen(
     chatId: String,
     chatTitle: String,
     messages: List<ChatMessageEntity>,
+    hasMoreHistory: Boolean = true,
     isLoadingInitialMessages: Boolean = false,
     connectedDevice: ConnectedChatDevice? = null,
     extraAliases: Set<String> = emptySet(),
     targetMessageId: String? = null,
     searchHighlightQuery: String = "",
     isRefreshingDevice: Boolean = false,
+    isPeerTyping: Boolean = false,
     enableContextualActions: Boolean = true,
     reactions: List<ChatReactionEntity> = emptyList(),
     onRefreshDeviceStatus: (() -> Unit)? = null,
+    onSendTypingSignal: ((Boolean) -> Unit)? = null,
     onSendMessage: ((String) -> Unit)? = null,
     onSendMessageWithReply: ((String, ChatMessageEntity?) -> Unit)? = null,
     onSendRichMessage: ((messageType: String, body: String, payload: ChatRichPayload, mediaBytes: ByteArray?, replyTo: ChatMessageEntity?) -> Unit)? = null,
@@ -285,6 +295,10 @@ fun ChatDetailScreen(
     onToggleReaction: ((ChatMessageEntity, String) -> Unit)? = null,
     onRetryMessage: (String) -> Unit = {},
     onLoadMoreOlderMessages: (() -> Unit)? = null,
+    pinnedMessage: ChatMessageEntity? = null,
+    starredMessages: List<ChatMessageEntity> = emptyList(),
+    onTogglePin: (String) -> Unit = {},
+    onToggleStar: (String) -> Unit = {},
     onRetryAllQueued: (() -> Unit)? = null,
     onCancelQueuedMessage: ((String) -> Unit)? = null,
     onOpenDeliveryPolicy: (() -> Unit)? = null,
@@ -306,6 +320,7 @@ fun ChatDetailScreen(
     val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val palette = resolveChatWindowPalette(isDark)
     var showPeerProfileSheet by remember { mutableStateOf(false) }
+    var showStarredSheet by remember { mutableStateOf(false) }
     var showDeleteChatDialog by remember { mutableStateOf(false) }
     var pendingDeleteMessages by remember { mutableStateOf<List<ChatMessageEntity>>(emptyList()) }
     var selectedMessageIds by remember { mutableStateOf(emptySet<String>()) }
@@ -318,6 +333,37 @@ fun ChatDetailScreen(
     var highlightedMessageId by remember(chatId, targetMessageId) { mutableStateOf<String?>(null) }
     var scrolledToTarget by remember(chatId, targetMessageId) { mutableStateOf(false) }
     var initializedScroll by remember(chatId, targetMessageId) { mutableStateOf(false) }
+    var optimisticPendingMessages by remember(chatId) { mutableStateOf<List<ChatMessageEntity>>(emptyList()) }
+
+    LaunchedEffect(messages) {
+        if (optimisticPendingMessages.isNotEmpty()) {
+            val dbIds = messages.mapTo(HashSet()) { it.id }
+            val dbContentKeys = messages.mapTo(HashSet()) { "${it.direction}:${it.body.trim()}:${it.replyToMessageId}" }
+            optimisticPendingMessages = optimisticPendingMessages.filter { pending ->
+                pending.id !in dbIds && "${pending.direction}:${pending.body.trim()}:${pending.replyToMessageId}" !in dbContentKeys
+            }
+        }
+    }
+
+    val displayMessages =
+        remember(messages, optimisticPendingMessages) {
+            if (optimisticPendingMessages.isEmpty()) {
+                messages
+            } else {
+                val dbIds = messages.mapTo(HashSet()) { it.id }
+                val dbContentKeys = messages.mapTo(HashSet()) { "${it.direction}:${it.body.trim()}:${it.replyToMessageId}" }
+                val pendingNotYetInDb =
+                    optimisticPendingMessages.filter { pending ->
+                        pending.id !in dbIds &&
+                            "${pending.direction}:${pending.body.trim()}:${pending.replyToMessageId}" !in dbContentKeys
+                    }
+                if (pendingNotYetInDb.isEmpty()) {
+                    messages
+                } else {
+                    messages + pendingNotYetInDb
+                }
+            }
+        }
     var hasNewMessagesBelow by remember(chatId) { mutableStateOf(false) }
     var unreadCountBelow by remember(chatId) { mutableIntStateOf(0) }
     var previousMessageCount by remember(chatId) { mutableIntStateOf(0) }
@@ -365,6 +411,80 @@ fun ChatDetailScreen(
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
+
+    var pendingStarredToggles by remember(chatId) { mutableStateOf(emptyMap<String, Boolean>()) }
+    var pendingPinnedId by remember(chatId) { mutableStateOf<String?>(null) }
+    var pendingPinnedToggle by remember(chatId) { mutableStateOf<Boolean?>(null) }
+
+    LaunchedEffect(messages) {
+        if (pendingStarredToggles.isNotEmpty()) {
+            val confirmedIds = pendingStarredToggles.filter { (id, isStarred) ->
+                messages.any { it.id == id && it.isStarred == isStarred }
+            }.keys
+            if (confirmedIds.isNotEmpty()) {
+                pendingStarredToggles = pendingStarredToggles - confirmedIds
+            }
+        }
+        if (pendingPinnedId != null && pendingPinnedToggle != null) {
+            if (messages.any { it.id == pendingPinnedId && it.isPinned == pendingPinnedToggle }) {
+                pendingPinnedId = null
+                pendingPinnedToggle = null
+            }
+        }
+    }
+
+    val enhancedDisplayMessages =
+        remember(displayMessages, pendingStarredToggles, pendingPinnedId, pendingPinnedToggle) {
+            if (pendingStarredToggles.isEmpty() && pendingPinnedId == null) return@remember displayMessages
+            displayMessages.map { msg ->
+                val starredOverride = pendingStarredToggles[msg.id]
+                val pinnedOverride = if (msg.id == pendingPinnedId) pendingPinnedToggle else null
+
+                val finalStarred = starredOverride ?: msg.isStarred
+                val finalPinned = pinnedOverride ?: msg.isPinned
+
+                if (finalStarred != msg.isStarred || finalPinned != msg.isPinned) {
+                    msg.copy(isStarred = finalStarred, isPinned = finalPinned)
+                } else {
+                    msg
+                }
+            }
+        }
+
+    val effectivePinnedMessage =
+        remember(enhancedDisplayMessages, pinnedMessage, pendingPinnedId, pendingPinnedToggle) {
+            val pending = enhancedDisplayMessages.firstOrNull { it.id == pendingPinnedId && it.isPinned && !it.isDeleted }
+            pending ?: pinnedMessage
+        }
+
+    val effectiveStarredMessages =
+        remember(enhancedDisplayMessages, starredMessages) {
+            (starredMessages + enhancedDisplayMessages.filter { it.isStarred }).distinctBy { it.id }
+        }
+
+    val handleToggleStar: (String) -> Unit = { msgId ->
+        val msg = enhancedDisplayMessages.firstOrNull { it.id == msgId }
+        val willBeStarred = msg?.isStarred != true
+        pendingStarredToggles = pendingStarredToggles + (msgId to willBeStarred)
+        onToggleStar(msgId)
+        Toast.makeText(context, if (willBeStarred) "Message starred" else "Message unstarred", Toast.LENGTH_SHORT).show()
+        selectedMessageIds = emptySet()
+    }
+
+    val handleTogglePin: (String) -> Unit = { msgId ->
+        val msg = enhancedDisplayMessages.firstOrNull { it.id == msgId }
+        val willBePinned = msg?.isPinned != true
+        pendingPinnedId = msgId
+        pendingPinnedToggle = willBePinned
+        onTogglePin(msgId)
+        Toast.makeText(context, if (willBePinned) "Message pinned" else "Message unpinned", Toast.LENGTH_SHORT).show()
+        selectedMessageIds = emptySet()
+    }
+
+    val timelineItems =
+        remember(enhancedDisplayMessages, reactions) {
+            buildChatTimelineItems(enhancedDisplayMessages).asReversed()
+        }
 
     ChatVoiceLifecycleEffect(
         voiceRecordMode = voiceRecordMode,
@@ -450,7 +570,7 @@ fun ChatDetailScreen(
     }
 
     val canSendAnyMessage = onSendMessageWithReply != null || onSendMessage != null
-    val timelineItems = remember(messages) { buildChatTimelineItems(messages) }
+    var matchingIndices by remember(chatId, searchHighlightQuery) { mutableStateOf<List<Int>>(emptyList()) }
     val reactionsByMessageId =
         remember(reactions) {
             reactions.groupBy { it.messageId }
@@ -635,10 +755,9 @@ fun ChatDetailScreen(
         remember(textSelectionMessageId, messages) {
             textSelectionMessageId?.let { id -> messages.firstOrNull { it.id == id } }
         }
-    val matchingIndices =
-        remember(messages, chatTitle, inChatSearchQuery, isSearchInChatActive) {
-            computeInChatMatchingIndices(messages, chatTitle, inChatSearchQuery, isSearchInChatActive)
-        }
+    LaunchedEffect(displayMessages, chatTitle, inChatSearchQuery, isSearchInChatActive) {
+        matchingIndices = computeInChatMatchingIndices(displayMessages, chatTitle, inChatSearchQuery, isSearchInChatActive)
+    }
     val latestWorkflowMessage =
         remember(messages) {
             messages.lastOrNull(::isWorkflowMessage)
@@ -702,7 +821,7 @@ fun ChatDetailScreen(
         onMarkAsRead = onMarkAsRead,
     )
 
-    LaunchedEffect(chatId, messages.size, timelineItems.size, targetMessageId) {
+    LaunchedEffect(chatId, displayMessages.size, displayMessages.lastOrNull()?.id, timelineItems.size, targetMessageId) {
         ChatNotificationHelper.cancelChatNotifications(
             context = context,
             identifiers = chatAliases,
@@ -715,7 +834,7 @@ fun ChatDetailScreen(
                 } else {
                     -1
                 }
-            val currentLastMsg = messages.lastOrNull()
+            val currentLastMsg = displayMessages.lastOrNull()
             val isNewBottomMessage =
                 currentLastMsg != null &&
                     lastKnownBottomMessageId != null &&
@@ -724,26 +843,26 @@ fun ChatDetailScreen(
             if (!initializedScroll) {
                 val firstUnreadTimelineIdx = timelineItems.indexOfFirst { it is ChatTimelineItem.UnreadDivider }
                 if (targetIdx >= 0) {
-                    listState.scrollToItem(targetIdx)
+                    listState.scrollToItem(targetIdx, scrollOffset = -400)
                     scrolledToTarget = true
                     highlightedMessageId = targetMessageId
                 } else if (firstUnreadTimelineIdx >= 0) {
-                    listState.scrollToItem(firstUnreadTimelineIdx)
+                    listState.scrollToItem(firstUnreadTimelineIdx, scrollOffset = -200)
                 } else if (targetMessageId.isNullOrBlank()) {
-                    listState.scrollToItem(timelineItems.lastIndex)
+                    listState.scrollToItem(0)
                 }
                 initializedScroll = true
             } else if (isNewBottomMessage) {
                 val latestIsOutgoing = currentLastMsg.direction == ChatDirection.OUTGOING
-                val lastVisibleIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                val nearBottom = !listState.canScrollForward || lastVisibleIdx >= timelineItems.lastIndex - 3
+                val firstVisibleIdx = listState.firstVisibleItemIndex
+                val nearBottom = firstVisibleIdx <= 3
                 val targetReady = targetMessageId.isNullOrBlank() || scrolledToTarget
                 val shouldScrollToLatest = latestIsOutgoing || (nearBottom && targetReady)
                 if (shouldScrollToLatest) {
                     coroutineScope.launch {
                         kotlinx.coroutines.yield()
                         if (timelineItems.isNotEmpty()) {
-                            listState.scrollToItem(timelineItems.lastIndex)
+                            listState.scrollToItem(0)
                         }
                     }
                     hasNewMessagesBelow = false
@@ -766,19 +885,18 @@ fun ChatDetailScreen(
         }
     }
 
-    LaunchedEffect(listState, messages.size) {
-        snapshotFlow { listState.firstVisibleItemIndex }
-            .collect { firstIndex ->
-                if (firstIndex <= 2 && messages.isNotEmpty() && onLoadMoreOlderMessages != null) {
+    LaunchedEffect(listState, messages.size, timelineItems.size) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { lastVisible ->
+                if (timelineItems.isNotEmpty() && lastVisible >= timelineItems.lastIndex - 2 && onLoadMoreOlderMessages != null) {
                     onLoadMoreOlderMessages()
                 }
             }
     }
 
-    LaunchedEffect(listState, timelineItems.size) {
+    LaunchedEffect(listState) {
         snapshotFlow {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            timelineItems.isNotEmpty() && lastVisible >= (timelineItems.lastIndex - 1).coerceAtLeast(0)
+            listState.firstVisibleItemIndex <= 1
         }.collect { isNearBottom ->
             if (isNearBottom && messages.any { !it.isRead }) {
                 onMarkAsRead()
@@ -793,7 +911,7 @@ fun ChatDetailScreen(
                 val msgIdx = matchingIndices[safeIdx]
                 val targetId = messages[msgIdx].id
                 val timelineIdx = timelineItems.indexOfFirst { targetId in it.messageIds }.coerceAtLeast(0)
-                listState.scrollToItem(timelineIdx)
+                listState.scrollToItem(timelineIdx, scrollOffset = -400)
                 highlightedMessageId = targetId
             } else {
                 highlightedMessageId = null
@@ -816,586 +934,644 @@ fun ChatDetailScreen(
         }
     }
 
-    Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .background(palette.wallpaperBg),
-    ) {
-        WhatsAppWallpaperPattern(dotColor = palette.wallpaperDot)
+    CompositionLocalProvider(LocalAudioPlaybackState provides audioPlaybackState) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(palette.wallpaperBg),
+        ) {
+            WhatsAppWallpaperPattern(dotColor = palette.wallpaperDot)
 
-        Scaffold(
-            containerColor = Color.Transparent,
-            topBar = {
-                ChatDetailScaffoldTopBar(
-                    context = context,
-                    chatTitle = chatTitle,
-                    messageCount = messages.size,
-                    connectedDevice = connectedDevice,
-                    latestWorkflowMessage = latestWorkflowMessage,
-                    isRefreshingDevice = isRefreshingDevice,
-                    textSelectionMessage = textSelectionMessage,
-                    selectedMessages = selectedMessages,
-                    isSearchInChatActive = isSearchInChatActive,
-                    inChatSearchQuery = inChatSearchQuery,
-                    inChatMatchCursor = inChatMatchCursor,
-                    matchingCount = matchingIndices.size,
-                    onRefreshDeviceStatus = onRefreshDeviceStatus,
-                    onOpenDeliveryPolicy = onOpenDeliveryPolicy,
-                    onStartVoiceCall = onStartVoiceCall,
-                    onStartVideoCall = onStartVideoCall,
-                    onOpenPeerProfile = { showPeerProfileSheet = true },
-                    onBack = onBack,
-                    onDeleteChatClick = { showDeleteChatDialog = true },
-                    onClearTextSelection = { textSelectionMessageId = null },
-                    onClearSelectedMessages = { selectedMessageIds = emptySet() },
-                    onReplyMessage =
-                        if (canSendAnyMessage) {
-                            { msg ->
-                                replyTargetMessage = msg
-                                selectedMessageIds = emptySet()
-                            }
-                        } else {
-                            null
-                        },
-                    onSelectTextMessage = { id ->
-                        textSelectionMessageId = id
-                        selectedMessageIds = emptySet()
-                    },
-                    onShowMessageInfo = { msg ->
-                        infoMessage = msg
-                        selectedMessageIds = emptySet()
-                    },
-                    onSaveMediaMessage = { payload ->
-                        saveAudioToDownloads(payload)
-                        selectedMessageIds = emptySet()
-                    },
-                    onRetryMessage = { id ->
-                        onRetryMessage(id)
-                        selectedMessageIds = emptySet()
-                    },
-                    onCancelQueuedMessage =
-                        onCancelQueuedMessage?.let { cancelFn ->
-                            { id ->
-                                cancelFn(id)
-                                selectedMessageIds = emptySet()
-                            }
-                        },
-                    onDeleteMessages = { ids ->
-                        if (onDeleteMessageForEveryone != null) {
-                            pendingDeleteMessages = messages.filter { it.id in ids }
-                        } else {
-                            ids.forEach(onDeleteMessage)
-                            if (replyTargetMessage?.id in ids) {
-                                replyTargetMessage = null
-                            }
+            LaunchedEffect(draftFieldValue.text) {
+                onSendTypingSignal?.invoke(draftFieldValue.text.isNotEmpty())
+            }
+
+            Scaffold(
+                containerColor = Color.Transparent,
+                topBar = {
+                    ChatDetailScaffoldTopBar(
+                        context = context,
+                        chatTitle = chatTitle,
+                        messageCount = messages.size,
+                        connectedDevice = connectedDevice,
+                        isPeerTyping = isPeerTyping,
+                        latestWorkflowMessage = latestWorkflowMessage,
+                        isRefreshingDevice = isRefreshingDevice,
+                        textSelectionMessage = textSelectionMessage,
+                        selectedMessages = selectedMessages,
+                        isSearchInChatActive = isSearchInChatActive,
+                        inChatSearchQuery = inChatSearchQuery,
+                        inChatMatchCursor = inChatMatchCursor,
+                        matchingCount = matchingIndices.size,
+                        onRefreshDeviceStatus = onRefreshDeviceStatus,
+                        onOpenDeliveryPolicy = onOpenDeliveryPolicy,
+                        onStartVoiceCall = onStartVoiceCall,
+                        onStartVideoCall = onStartVideoCall,
+                        onOpenPeerProfile = { showPeerProfileSheet = true },
+                        onOpenStarredSheet = { showStarredSheet = true },
+                        onTogglePin = handleTogglePin,
+                        onToggleStar = handleToggleStar,
+                        onBack = onBack,
+                        onDeleteChatClick = { showDeleteChatDialog = true },
+                        onClearTextSelection = { textSelectionMessageId = null },
+                        onClearSelectedMessages = { selectedMessageIds = emptySet() },
+                        onReplyMessage =
+                            if (canSendAnyMessage) {
+                                { msg ->
+                                    replyTargetMessage = msg
+                                    selectedMessageIds = emptySet()
+                                }
+                            } else {
+                                null
+                            },
+                        onSelectTextMessage = { id ->
+                            textSelectionMessageId = id
                             selectedMessageIds = emptySet()
-                        }
-                    },
-                    onOpenSearch = {
-                        isSearchInChatActive = true
-                        inChatMatchCursor = 0
-                    },
-                    onSearchQueryChange = { q ->
-                        inChatSearchQuery = q
-                        inChatMatchCursor = 0
-                    },
-                    onSearchCursorChange = { newCursor ->
-                        inChatMatchCursor = newCursor
-                    },
-                    onCloseSearch = {
-                        isSearchInChatActive = false
-                        inChatSearchQuery = ""
-                        highlightedMessageId = null
-                    },
-                )
-            },
-            bottomBar = {
-                if (canSendAnyMessage) {
-                    if (replyTargetMessage != null) {
-                        lastReplyTarget = replyTargetMessage
-                    }
-                    Column(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .windowInsetsPadding(
-                                    WindowInsets.safeDrawing.only(
-                                        WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
-                                    ),
-                                ),
-                    ) {
-                        AnimatedVisibility(
-                            visible = replyTargetMessage != null,
-                            enter =
-                                expandVertically(
-                                    expandFrom = Alignment.Bottom,
-                                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                                ) + fadeIn(tween(150)),
-                            exit =
-                                shrinkVertically(
-                                    shrinkTowards = Alignment.Bottom,
-                                    animationSpec = tween(120),
-                                ) + fadeOut(tween(100)),
-                        ) {
-                            lastReplyTarget?.let { replyMsg ->
-                                ChatComposerReplyBanner(
-                                    replyTo = replyMsg,
-                                    palette = palette,
-                                    onDismiss = { replyTargetMessage = null },
-                                )
+                        },
+                        onShowMessageInfo = { msg ->
+                            infoMessage = msg
+                            selectedMessageIds = emptySet()
+                        },
+                        onSaveMediaMessage = { payload ->
+                            saveAudioToDownloads(payload)
+                            selectedMessageIds = emptySet()
+                        },
+                        onRetryMessage = { id ->
+                            onRetryMessage(id)
+                            selectedMessageIds = emptySet()
+                        },
+                        onCancelQueuedMessage =
+                            onCancelQueuedMessage?.let { cancelFn ->
+                                { id ->
+                                    cancelFn(id)
+                                    selectedMessageIds = emptySet()
+                                }
+                            },
+                        onDeleteMessages = { ids ->
+                            if (onDeleteMessageForEveryone != null) {
+                                pendingDeleteMessages = messages.filter { it.id in ids }
+                            } else {
+                                ids.forEach(onDeleteMessage)
+                                if (replyTargetMessage?.id in ids) {
+                                    replyTargetMessage = null
+                                }
+                                selectedMessageIds = emptySet()
                             }
+                        },
+                        onOpenSearch = {
+                            isSearchInChatActive = true
+                            inChatMatchCursor = 0
+                        },
+                        onSearchQueryChange = { q ->
+                            inChatSearchQuery = q
+                            inChatMatchCursor = 0
+                        },
+                        onSearchCursorChange = { newCursor ->
+                            inChatMatchCursor = newCursor
+                        },
+                        onCloseSearch = {
+                            isSearchInChatActive = false
+                            inChatSearchQuery = ""
+                            highlightedMessageId = null
+                        },
+                    )
+                },
+                bottomBar = {
+                    if (canSendAnyMessage) {
+                        if (replyTargetMessage != null) {
+                            lastReplyTarget = replyTargetMessage
                         }
-                        if (voiceRecordMode == VoiceRecordUiMode.LOCKED) {
-                            ChatVoiceLockedComposerBar(
-                                snapshot = recordingSnapshot,
-                                playbackState = audioPlaybackState,
-                                hasPausedPreview = draftPreviewAudio != null,
-                                fieldBgColor = palette.composerFieldBg,
-                                accentColor = palette.accent,
-                                onAccentColor = palette.onAccent,
-                                textColor = palette.incomingText,
-                                metaColor = palette.incomingMeta,
-                                onDeleteRecording = {
-                                    audioPlayerController.stop()
-                                    audioRecorder.cancel()
-                                    voiceRecordMode = VoiceRecordUiMode.IDLE
-                                    draftPreviewAudio = null
-                                },
-                                onTogglePauseResume = {
-                                    if (recordingSnapshot.isPaused) {
-                                        audioPlayerController.stop()
-                                        draftPreviewAudio = null
-                                        audioRecorder.resume()
-                                    } else {
-                                        if (audioRecorder.pause()) {
-                                            draftPreviewAudio = audioRecorder.readPausedPreviewBytes()
-                                        }
-                                    }
-                                },
-                                onToggleDraftPreview = {
-                                    draftPreviewAudio?.let { (bytes, durMs) ->
-                                        audioPlayerController.togglePlayPausePreview(bytes, durMs)
-                                    }
-                                },
-                                onSeekDraftPreview = { fraction ->
-                                    audioPlayerController.seekToFraction(
-                                        ChatAudioPlayerController.DRAFT_PREVIEW_MEDIA_ID,
-                                        fraction,
-                                    )
-                                },
-                                onSendRecording = {
-                                    audioPlayerController.stop()
-                                    val prepared = audioRecorder.finishAndPrepare()
-                                    sendPreparedVoiceAttachment(prepared)
-                                },
-                            )
-                        } else {
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                WhatsAppReplyComposerBar(
-                                    palette = palette,
-                                    draftValue = draftFieldValue,
-                                    onDraftValueChange = { updated ->
-                                        draftFieldValue = updated
-                                    },
-                                    isEmojiKeyboardOpen = isEmojiKeyboardOpen,
-                                    onToggleEmojiKeyboard = {
-                                        if (isEmojiKeyboardOpen) {
-                                            isEmojiKeyboardOpen = false
-                                            composerFocusRequester.requestFocus()
-                                            keyboardController?.show()
-                                        } else {
-                                            keyboardController?.hide()
-                                            isEmojiKeyboardOpen = true
-                                        }
-                                    },
-                                    onTextFieldTapped = {
-                                        if (isEmojiKeyboardOpen) {
-                                            isEmojiKeyboardOpen = false
-                                            keyboardController?.show()
-                                        }
-                                    },
-                                    focusRequester = composerFocusRequester,
-                                    onAttachClick =
-                                        if (onSendRichMessage != null) {
-                                            {
-                                                isEmojiKeyboardOpen = false
-                                                showAttachmentPicker = true
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                    onCameraClick =
-                                        if (onSendRichMessage != null) {
-                                            {
-                                                isEmojiKeyboardOpen = false
-                                                permissionController.requestCamera()
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                    onSendClick = {
-                                        val textToSend = draftFieldValue.text.trim()
-                                        if (textToSend.isBlank()) return@WhatsAppReplyComposerBar
-                                        val replyMsg = replyTargetMessage
-                                        draftFieldValue = TextFieldValue("")
-                                        replyTargetMessage = null
-                                        if (onSendMessageWithReply != null) {
-                                            onSendMessageWithReply(textToSend, replyMsg)
-                                        } else {
-                                            onSendMessage?.invoke(textToSend)
-                                        }
-                                    },
-                                    canRecordVoice = onSendRichMessage != null,
-                                    isHoldRecording = voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING,
-                                    onStartVoiceRecording = startVoiceRecording,
-                                    onHoldDragProgress = { cancelFrac, lockFrac ->
-                                        holdCancelFraction = cancelFrac
-                                        holdLockFraction = lockFrac
-                                    },
-                                    onCancelVoiceRecording = {
-                                        audioRecorder.cancel()
-                                        voiceRecordMode = VoiceRecordUiMode.IDLE
-                                        holdCancelFraction = 0f
-                                        holdLockFraction = 0f
-                                        draftPreviewAudio = null
-                                    },
-                                    onLockVoiceRecording = {
-                                        voiceRecordMode = VoiceRecordUiMode.LOCKED
-                                        holdCancelFraction = 0f
-                                        holdLockFraction = 0f
-                                    },
-                                    onReleaseVoiceRecording = {
-                                        if (voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING) {
-                                            if (recordingSnapshot.elapsedMs < ChatAudioRecorder.MIN_VALID_RECORDING_MS) {
-                                                audioRecorder.cancel()
-                                                voiceRecordMode = VoiceRecordUiMode.IDLE
-                                                holdCancelFraction = 0f
-                                                holdLockFraction = 0f
-                                                Toast.makeText(
-                                                    context,
-                                                    "Hold to record, release to send",
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
-                                            } else {
-                                                val prepared = audioRecorder.finishAndPrepare()
-                                                sendPreparedVoiceAttachment(prepared)
-                                            }
-                                        }
-                                    },
-                                    onClickLockVoiceRecording = {
-                                        if (startVoiceRecording()) {
-                                            voiceRecordMode = VoiceRecordUiMode.LOCKED
-                                        }
-                                    },
-                                )
-                                if (voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING) {
-                                    ChatVoiceRecordingHoldBar(
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .windowInsetsPadding(
+                                        WindowInsets.safeDrawing.only(
+                                            WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
+                                        ),
+                                    ),
+                        ) {
+                            AnimatedVisibility(
+                                visible = replyTargetMessage != null,
+                                enter =
+                                    expandVertically(
+                                        expandFrom = Alignment.Bottom,
+                                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                                    ) + fadeIn(tween(150)),
+                                exit =
+                                    shrinkVertically(
+                                        shrinkTowards = Alignment.Bottom,
+                                        animationSpec = tween(120),
+                                    ) + fadeOut(tween(100)),
+                            ) {
+                                lastReplyTarget?.let { replyMsg ->
+                                    ChatComposerReplyBanner(
+                                        replyTo = replyMsg,
                                         palette = palette,
-                                        snapshot = recordingSnapshot,
-                                        cancelFraction = holdCancelFraction,
-                                        lockFraction = holdLockFraction,
-                                        modifier = Modifier.align(Alignment.BottomCenter),
+                                        onDismiss = { replyTargetMessage = null },
                                     )
                                 }
                             }
-                        }
-                        AnimatedVisibility(
-                            visible = isEmojiKeyboardOpen && voiceRecordMode == VoiceRecordUiMode.IDLE,
-                            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(tween(150)),
-                            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
-                        ) {
-                            WhatsAppEmojiKeyboardPanel(
-                                palette = palette,
-                                isDark = isDark,
-                                canDelete = draftFieldValue.text.isNotEmpty(),
-                                onEmojiSelected = { emoji ->
-                                    draftFieldValue = insertTextAtSelection(draftFieldValue, emoji)
-                                },
-                                onBackspaceClick = {
-                                    draftFieldValue = deleteGraphemeBeforeSelection(draftFieldValue)
-                                },
-                                onSwitchToKeyboard = {
-                                    isEmojiKeyboardOpen = false
-                                    composerFocusRequester.requestFocus()
-                                    keyboardController?.show()
-                                },
-                            )
+                            if (voiceRecordMode == VoiceRecordUiMode.LOCKED) {
+                                ChatVoiceLockedComposerBar(
+                                    snapshot = recordingSnapshot,
+                                    playbackState = audioPlaybackState,
+                                    hasPausedPreview = draftPreviewAudio != null,
+                                    fieldBgColor = palette.composerFieldBg,
+                                    accentColor = palette.accent,
+                                    onAccentColor = palette.onAccent,
+                                    textColor = palette.incomingText,
+                                    metaColor = palette.incomingMeta,
+                                    onDeleteRecording = {
+                                        audioPlayerController.stop()
+                                        audioRecorder.cancel()
+                                        voiceRecordMode = VoiceRecordUiMode.IDLE
+                                        draftPreviewAudio = null
+                                    },
+                                    onTogglePauseResume = {
+                                        if (recordingSnapshot.isPaused) {
+                                            audioPlayerController.stop()
+                                            draftPreviewAudio = null
+                                            audioRecorder.resume()
+                                        } else {
+                                            if (audioRecorder.pause()) {
+                                                draftPreviewAudio = audioRecorder.readPausedPreviewBytes()
+                                            }
+                                        }
+                                    },
+                                    onToggleDraftPreview = {
+                                        draftPreviewAudio?.let { (bytes, durMs) ->
+                                            audioPlayerController.togglePlayPausePreview(bytes, durMs)
+                                        }
+                                    },
+                                    onSeekDraftPreview = { fraction ->
+                                        audioPlayerController.seekToFraction(
+                                            ChatAudioPlayerController.DRAFT_PREVIEW_MEDIA_ID,
+                                            fraction,
+                                        )
+                                    },
+                                    onSendRecording = {
+                                        audioPlayerController.stop()
+                                        val prepared = audioRecorder.finishAndPrepare()
+                                        sendPreparedVoiceAttachment(prepared)
+                                    },
+                                )
+                            } else {
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    WhatsAppReplyComposerBar(
+                                        palette = palette,
+                                        draftValue = draftFieldValue,
+                                        onDraftValueChange = { updated ->
+                                            draftFieldValue = updated
+                                        },
+                                        isEmojiKeyboardOpen = isEmojiKeyboardOpen,
+                                        onToggleEmojiKeyboard = {
+                                            if (isEmojiKeyboardOpen) {
+                                                isEmojiKeyboardOpen = false
+                                                composerFocusRequester.requestFocus()
+                                                keyboardController?.show()
+                                            } else {
+                                                keyboardController?.hide()
+                                                isEmojiKeyboardOpen = true
+                                            }
+                                        },
+                                        onTextFieldTapped = {
+                                            if (isEmojiKeyboardOpen) {
+                                                isEmojiKeyboardOpen = false
+                                                keyboardController?.show()
+                                            }
+                                        },
+                                        focusRequester = composerFocusRequester,
+                                        onAttachClick =
+                                            if (onSendRichMessage != null) {
+                                                {
+                                                    isEmojiKeyboardOpen = false
+                                                    showAttachmentPicker = true
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                        onCameraClick =
+                                            if (onSendRichMessage != null) {
+                                                {
+                                                    isEmojiKeyboardOpen = false
+                                                    permissionController.requestCamera()
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                        onSendClick = {
+                                            val textToSend = draftFieldValue.text.trim()
+                                            if (textToSend.isBlank()) return@WhatsAppReplyComposerBar
+                                            val replyMsg = replyTargetMessage
+                                            draftFieldValue = TextFieldValue("")
+                                            replyTargetMessage = null
+
+                                            val optimisticMsg = ChatMessageEntity(
+                                                id = "opt_${java.util.UUID.randomUUID()}",
+                                                chatId = chatId,
+                                                chatTitle = chatTitle,
+                                                sender = "You",
+                                                body = textToSend,
+                                                direction = ChatDirection.OUTGOING,
+                                                deliveryStatus = ChatDeliveryStatus.PENDING,
+                                                timestamp = System.currentTimeMillis(),
+                                                isRead = true,
+                                                replyToMessageId = replyMsg?.id.orEmpty(),
+                                                replyToSender = replyMsg?.sender.orEmpty(),
+                                                replyToPreview = replyMsg?.let {
+                                                    dev.zophop.data.ChatRichContentFormatter.formatReplyPreview(it)
+                                                }.orEmpty()
+                                            )
+                                            optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
+
+                                            coroutineScope.launch {
+                                                listState.scrollToItem(0)
+                                            }
+
+                                            if (onSendMessageWithReply != null) {
+                                                onSendMessageWithReply(textToSend, replyMsg)
+                                            } else {
+                                                onSendMessage?.invoke(textToSend)
+                                            }
+                                        },
+                                        canRecordVoice = onSendRichMessage != null,
+                                        isHoldRecording = voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING,
+                                        onStartVoiceRecording = startVoiceRecording,
+                                        onHoldDragProgress = { cancelFrac, lockFrac ->
+                                            holdCancelFraction = cancelFrac
+                                            holdLockFraction = lockFrac
+                                        },
+                                        onCancelVoiceRecording = {
+                                            audioRecorder.cancel()
+                                            voiceRecordMode = VoiceRecordUiMode.IDLE
+                                            holdCancelFraction = 0f
+                                            holdLockFraction = 0f
+                                            draftPreviewAudio = null
+                                        },
+                                        onLockVoiceRecording = {
+                                            voiceRecordMode = VoiceRecordUiMode.LOCKED
+                                            holdCancelFraction = 0f
+                                            holdLockFraction = 0f
+                                        },
+                                        onReleaseVoiceRecording = {
+                                            if (voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING) {
+                                                if (recordingSnapshot.elapsedMs < ChatAudioRecorder.MIN_VALID_RECORDING_MS) {
+                                                    audioRecorder.cancel()
+                                                    voiceRecordMode = VoiceRecordUiMode.IDLE
+                                                    holdCancelFraction = 0f
+                                                    holdLockFraction = 0f
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Hold to record, release to send",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                } else {
+                                                    val prepared = audioRecorder.finishAndPrepare()
+                                                    sendPreparedVoiceAttachment(prepared)
+                                                }
+                                            }
+                                        },
+                                        onClickLockVoiceRecording = {
+                                            if (startVoiceRecording()) {
+                                                voiceRecordMode = VoiceRecordUiMode.LOCKED
+                                            }
+                                        },
+                                    )
+                                    if (voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING) {
+                                        ChatVoiceRecordingHoldBar(
+                                            palette = palette,
+                                            snapshot = recordingSnapshot,
+                                            cancelFraction = holdCancelFraction,
+                                            lockFraction = holdLockFraction,
+                                            modifier = Modifier.align(Alignment.BottomCenter),
+                                        )
+                                    }
+                                }
+                            }
+                            AnimatedVisibility(
+                                visible = isEmojiKeyboardOpen && voiceRecordMode == VoiceRecordUiMode.IDLE,
+                                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(tween(150)),
+                                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
+                            ) {
+                                WhatsAppEmojiKeyboardPanel(
+                                    palette = palette,
+                                    isDark = isDark,
+                                    canDelete = draftFieldValue.text.isNotEmpty(),
+                                    onEmojiSelected = { emoji ->
+                                        draftFieldValue = insertTextAtSelection(draftFieldValue, emoji)
+                                    },
+                                    onBackspaceClick = {
+                                        draftFieldValue = deleteGraphemeBeforeSelection(draftFieldValue)
+                                    },
+                                    onSwitchToKeyboard = {
+                                        isEmojiKeyboardOpen = false
+                                        composerFocusRequester.requestFocus()
+                                        keyboardController?.show()
+                                    },
+                                )
+                            }
                         }
                     }
-                }
-            },
-        ) { innerPadding ->
-            val singleSelected = selectedMessages.singleOrNull()?.takeUnless { it.isDeleted }
-            val canShowQuickBar = onToggleReaction != null || canSendAnyMessage
-            val quickBarTarget = if (singleSelected != null && canShowQuickBar) singleSelected else null
-            Box(modifier = Modifier.fillMaxSize()) {
-                ChatDetailBody(
-                    chatId = chatId,
-                    innerPadding = innerPadding,
-                    listState = listState,
-                    chatTitle = chatTitle,
-                    messages = messages,
-                    timelineItems = timelineItems,
-                    reactionsByMessageId = reactionsByMessageId,
-                    connectedDevice = connectedDevice,
-                    isDark = isDark,
-                    palette = palette,
-                    selectedMessageIds = selectedMessageIds,
-                    textSelectionMessageId = textSelectionMessageId,
-                    highlightedMessageId = highlightedMessageId,
-                    searchHighlightQuery =
-                        if (isSearchInChatActive && inChatSearchQuery.isNotBlank()) {
-                            inChatSearchQuery
-                        } else {
-                            searchHighlightQuery
-                        },
-                    highlightAllMatches = isSearchInChatActive && inChatSearchQuery.isNotBlank(),
-                    targetMessageId = targetMessageId,
-                    hasQuickReactionBar = quickBarTarget != null,
-                    audioPlaybackState = audioPlaybackState,
-                    onToggleSelectMessage = { msgId ->
-                        textSelectionMessageId = null
-                        selectedMessageIds =
-                            if (msgId in selectedMessageIds) {
-                                selectedMessageIds - msgId
+                },
+            ) { innerPadding ->
+                val singleSelected = selectedMessages.singleOrNull()?.takeUnless { it.isDeleted }
+                val canShowQuickBar = onToggleReaction != null || canSendAnyMessage
+                val quickBarTarget = if (singleSelected != null && canShowQuickBar) singleSelected else null
+                Box(modifier = Modifier.fillMaxSize()) {
+                    ChatDetailBody(
+                        chatId = chatId,
+                        innerPadding = innerPadding,
+                        listState = listState,
+                        chatTitle = chatTitle,
+                        messages = messages,
+                        hasMoreHistory = hasMoreHistory,
+                        timelineItems = timelineItems,
+                        reactionsByMessageId = reactionsByMessageId,
+                        connectedDevice = connectedDevice,
+                        isDark = isDark,
+                        palette = palette,
+                        selectedMessageIds = selectedMessageIds,
+                        textSelectionMessageId = textSelectionMessageId,
+                        highlightedMessageId = highlightedMessageId,
+                        searchHighlightQuery =
+                            if (isSearchInChatActive && inChatSearchQuery.isNotBlank()) {
+                                inChatSearchQuery
                             } else {
-                                selectedMessageIds + msgId
-                            }
-                    },
-                    onClearTextSelection = { textSelectionMessageId = null },
-                    onSwipeReply =
-                        if (canSendAnyMessage) {
-                            { msg -> if (!msg.isDeleted) replyTargetMessage = msg }
-                        } else {
-                            null
-                        },
-                    onScrollToQuotedMessage = { quotedId ->
-                        val targetIdx = timelineItems.indexOfFirst { quotedId in it.messageIds }
-                        if (targetIdx >= 0) {
-                            coroutineScope.launch {
-                                listState.animateScrollToItem(targetIdx)
-                                highlightedMessageId = quotedId
-                            }
-                        } else {
-                            Toast.makeText(context, "Original message not in thread", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onToggleReaction =
-                        onToggleReaction?.let { toggleFn ->
-                            { msg, emoji -> toggleFn(msg, emoji) }
-                        },
-                    onShowReactionDetails = { msg -> reactionDetailsForMessage = msg },
-                    onOpenPhotoViewer = { msg, payload -> viewerPhotoMessage = msg to payload },
-                    onOpenPdfViewer = { msg, payload -> viewerPdfMessage = msg to payload },
-                    onToggleAudioPlay = { _, payload ->
-                        audioPlayerController.togglePlayPause(payload.mediaId, payload.durationMs)
-                    },
-                    onSeekAudio = { mediaId, fraction ->
-                        audioPlayerController.seekToFraction(mediaId, fraction)
-                    },
-                    onCycleAudioSpeed = { audioPlayerController.cycleSpeed() },
-                    enableContextualActions = enableContextualActions,
-                    linkPreviewFetcher = linkPreviewFetcher,
-                    onEntityClick = handleEntityClick,
-                    onOpenPreviewUrl = { url -> openExternalUrl(context, url) },
-                    onRetryMessage = onRetryMessage,
-                    onRetryAllQueued = onRetryAllQueued,
-                    unreadCountBelow = unreadCountBelow,
-                    isLoadingInitialMessages = isLoadingInitialMessages,
-                    onScrollToBottom = {
-                        hasNewMessagesBelow = false
-                        unreadCountBelow = 0
-                        if (messages.any { !it.isRead }) {
-                            onMarkAsRead()
-                        }
-                        if (timelineItems.isNotEmpty()) {
-                            coroutineScope.launch {
-                                listState.animateScrollToItem(timelineItems.lastIndex)
-                            }
-                        }
-                    },
-                    onClearNewMessagesBelow = { hasNewMessagesBelow = false },
-                )
-
-                if (quickBarTarget != null) {
-                    lastQuickBarMessage = quickBarTarget
-                }
-                AnimatedVisibility(
-                    visible = quickBarTarget != null,
-                    enter =
-                        fadeIn(tween(150)) +
-                            scaleIn(
-                                initialScale = 0.86f,
-                                animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
-                            ) +
-                            slideInVertically(tween(150)) { -it / 3 },
-                    exit =
-                        fadeOut(tween(110)) +
-                            scaleOut(targetScale = 0.90f, animationSpec = tween(110)),
-                    modifier =
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = innerPadding.calculateTopPadding() + 6.dp),
-                ) {
-                    lastQuickBarMessage?.let { singleMsg ->
-                        ChatQuickReactionBar(
-                            selectedMessage = singleMsg,
-                            reactionsForMessage = reactionsByMessageId[singleMsg.id].orEmpty(),
-                            onToggleEmoji = { emoji ->
-                                onToggleReaction?.invoke(singleMsg, emoji)
-                                selectedMessageIds = emptySet()
+                                searchHighlightQuery
                             },
-                            onOpenMoreEmojis = { showEmojiPickerForMessage = singleMsg },
-                            onReply =
-                                if (canSendAnyMessage) {
-                                    {
-                                        replyTargetMessage = singleMsg
-                                        selectedMessageIds = emptySet()
-                                    }
+                        highlightAllMatches = isSearchInChatActive && inChatSearchQuery.isNotBlank(),
+                        targetMessageId = targetMessageId,
+                        hasQuickReactionBar = quickBarTarget != null,
+                        onToggleSelectMessage = { msgId ->
+                            textSelectionMessageId = null
+                            selectedMessageIds =
+                                if (msgId in selectedMessageIds) {
+                                    selectedMessageIds - msgId
                                 } else {
-                                    null
+                                    selectedMessageIds + msgId
+                                }
+                        },
+                        onClearTextSelection = { textSelectionMessageId = null },
+                        onSwipeReply =
+                            if (canSendAnyMessage) {
+                                { msg -> if (!msg.isDeleted) replyTargetMessage = msg }
+                            } else {
+                                null
+                            },
+                        onScrollToQuotedMessage = { quotedId ->
+                            val targetIdx = timelineItems.indexOfFirst { quotedId in it.messageIds }
+                            if (targetIdx >= 0) {
+                                coroutineScope.launch {
+                                    listState.animateScrollToItem(targetIdx, scrollOffset = -400)
+                                    highlightedMessageId = quotedId
+                                }
+                            } else {
+                                Toast.makeText(context, "Original message not in thread", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onToggleReaction =
+                            onToggleReaction?.let { toggleFn ->
+                                { msg, emoji -> toggleFn(msg, emoji) }
+                            },
+                        onShowReactionDetails = { msg -> reactionDetailsForMessage = msg },
+                        onOpenPhotoViewer = { msg, payload -> viewerPhotoMessage = msg to payload },
+                        onOpenPdfViewer = { msg, payload -> viewerPdfMessage = msg to payload },
+                        onToggleAudioPlay = { _, payload ->
+                            audioPlayerController.togglePlayPause(payload.mediaId, payload.durationMs)
+                        },
+                        onSeekAudio = { mediaId, fraction ->
+                            audioPlayerController.seekToFraction(mediaId, fraction)
+                        },
+                        onCycleAudioSpeed = { audioPlayerController.cycleSpeed() },
+                        enableContextualActions = enableContextualActions,
+                        linkPreviewFetcher = linkPreviewFetcher,
+                        onEntityClick = handleEntityClick,
+                        onOpenPreviewUrl = { url -> openExternalUrl(context, url) },
+                        onRetryMessage = onRetryMessage,
+                        onRetryAllQueued = onRetryAllQueued,
+                        unreadCountBelow = unreadCountBelow,
+                        isLoadingInitialMessages = isLoadingInitialMessages,
+                        pinnedMessage = effectivePinnedMessage,
+                        onTogglePin = handleTogglePin,
+                        onHighlightMessage = { highlightedMessageId = it },
+                        onLoadMoreOlderMessages = onLoadMoreOlderMessages,
+                        onScrollToBottom = {
+                            hasNewMessagesBelow = false
+                            unreadCountBelow = 0
+                            if (messages.any { !it.isRead }) {
+                                onMarkAsRead()
+                            }
+                            if (timelineItems.isNotEmpty()) {
+                                coroutineScope.launch {
+                                    if (listState.firstVisibleItemIndex > 6) {
+                                        listState.scrollToItem(6)
+                                    }
+                                    listState.animateScrollToItem(0)
+                                }
+                            }
+                        },
+                        onClearNewMessagesBelow = { hasNewMessagesBelow = false },
+                    )
+
+                    if (quickBarTarget != null) {
+                        lastQuickBarMessage = quickBarTarget
+                    }
+                    AnimatedVisibility(
+                        visible = quickBarTarget != null,
+                        enter =
+                            fadeIn(tween(150)) +
+                                scaleIn(
+                                    initialScale = 0.86f,
+                                    animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
+                                ) +
+                                slideInVertically(tween(150)) { -it / 3 },
+                        exit =
+                            fadeOut(tween(110)) +
+                                scaleOut(targetScale = 0.90f, animationSpec = tween(110)),
+                        modifier =
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = innerPadding.calculateTopPadding() + 6.dp),
+                    ) {
+                        lastQuickBarMessage?.let { singleMsg ->
+                            ChatQuickReactionBar(
+                                selectedMessage = singleMsg,
+                                reactionsForMessage = reactionsByMessageId[singleMsg.id].orEmpty(),
+                                onToggleEmoji = { emoji ->
+                                    onToggleReaction?.invoke(singleMsg, emoji)
+                                    selectedMessageIds = emptySet()
                                 },
-                        )
+                                onOpenMoreEmojis = { showEmojiPickerForMessage = singleMsg },
+                                onReply =
+                                    if (canSendAnyMessage) {
+                                        {
+                                            replyTargetMessage = singleMsg
+                                            selectedMessageIds = emptySet()
+                                        }
+                                    } else {
+                                        null
+                                    },
+                            )
+                        }
                     }
                 }
             }
         }
-    }
 
-    ChatDetailRichOverlays(
-        messages = messages,
-        showEmojiPickerForMessage = showEmojiPickerForMessage,
-        reactionDetailsForMessage = reactionDetailsForMessage,
-        reactionsByMessageId = reactionsByMessageId,
-        viewerPhotoMessage = viewerPhotoMessage,
-        viewerPdfMessage = viewerPdfMessage,
-        showAttachmentPicker = showAttachmentPicker && onSendRichMessage != null,
-        pendingMediaPreview = pendingMediaPreview,
-        pendingMultiPhotos = pendingMultiPhotos,
-        pendingContactSheet = pendingContactSheet,
-        pendingLocationSheet = pendingLocationSheet,
-        onToggleReaction = onToggleReaction,
-        onClearSelection = { selectedMessageIds = emptySet() },
-        onDismissEmojiPicker = { showEmojiPickerForMessage = null },
-        onDismissReactionDetails = { reactionDetailsForMessage = null },
-        onDismissPhotoViewer = { viewerPhotoMessage = null },
-        onDismissPdfViewer = { viewerPdfMessage = null },
-        onPickPhoto = { append -> launchPhotoPicker(append) },
-        onTakePhoto = { permissionController.requestCamera() },
-        onPickFile = { launchFilePicker() },
-        onPickContact = { permissionController.requestContacts() },
-        onShareLocation = { permissionController.requestLocation() },
-        onDismissAttachmentPicker = { showAttachmentPicker = false },
-        onSendMedia = { msgType, caption, attachment ->
-            val replyMsg = replyTargetMessage
-            replyTargetMessage = null
-            pendingMediaPreview = null
-            onSendRichMessage?.invoke(msgType, caption, attachment.payload, attachment.mediaBytes, replyMsg)
-        },
-        onDismissMediaPreview = { pendingMediaPreview = null },
-        onRemoveMultiPhotoAt = { idx ->
-            pendingMultiPhotos = pendingMultiPhotos.filterIndexed { i, _ -> i != idx }
-        },
-        onSendMultiPhotos = { caption ->
-            val toSend = pendingMultiPhotos
-            val replyMsg = replyTargetMessage
-            pendingMultiPhotos = emptyList()
-            replyTargetMessage = null
-            if (toSend.isNotEmpty()) {
-                if (onSendMultiPhotos != null) {
-                    onSendMultiPhotos(toSend, caption, replyMsg)
-                } else if (onSendRichMessage != null) {
-                    val albumId = if (toSend.size > 1) java.util.UUID.randomUUID().toString() else ""
-                    toSend.forEachIndexed { idx, item ->
-                        val payloadWithAlbum =
-                            item.payload.copy(
-                                albumId = albumId,
-                                albumIndex = idx,
-                                albumTotal = toSend.size,
+        ChatDetailRichOverlays(
+            messages = messages,
+            showEmojiPickerForMessage = showEmojiPickerForMessage,
+            reactionDetailsForMessage = reactionDetailsForMessage,
+            reactionsByMessageId = reactionsByMessageId,
+            viewerPhotoMessage = viewerPhotoMessage,
+            viewerPdfMessage = viewerPdfMessage,
+            showAttachmentPicker = showAttachmentPicker && onSendRichMessage != null,
+            pendingMediaPreview = pendingMediaPreview,
+            pendingMultiPhotos = pendingMultiPhotos,
+            pendingContactSheet = pendingContactSheet,
+            pendingLocationSheet = pendingLocationSheet,
+            onToggleReaction = onToggleReaction,
+            onClearSelection = { selectedMessageIds = emptySet() },
+            onDismissEmojiPicker = { showEmojiPickerForMessage = null },
+            onDismissReactionDetails = { reactionDetailsForMessage = null },
+            onDismissPhotoViewer = { viewerPhotoMessage = null },
+            onDismissPdfViewer = { viewerPdfMessage = null },
+            onPickPhoto = { append -> launchPhotoPicker(append) },
+            onTakePhoto = { permissionController.requestCamera() },
+            onPickFile = { launchFilePicker() },
+            onPickContact = { permissionController.requestContacts() },
+            onShareLocation = { permissionController.requestLocation() },
+            onDismissAttachmentPicker = { showAttachmentPicker = false },
+            onSendMedia = { msgType, caption, attachment ->
+                val replyMsg = replyTargetMessage
+                replyTargetMessage = null
+                pendingMediaPreview = null
+                onSendRichMessage?.invoke(msgType, caption, attachment.payload, attachment.mediaBytes, replyMsg)
+            },
+            onDismissMediaPreview = { pendingMediaPreview = null },
+            onRemoveMultiPhotoAt = { idx ->
+                pendingMultiPhotos = pendingMultiPhotos.filterIndexed { i, _ -> i != idx }
+            },
+            onSendMultiPhotos = { caption ->
+                val toSend = pendingMultiPhotos
+                val replyMsg = replyTargetMessage
+                pendingMultiPhotos = emptyList()
+                replyTargetMessage = null
+                if (toSend.isNotEmpty()) {
+                    if (onSendMultiPhotos != null) {
+                        onSendMultiPhotos(toSend, caption, replyMsg)
+                    } else if (onSendRichMessage != null) {
+                        val albumId = if (toSend.size > 1) java.util.UUID.randomUUID().toString() else ""
+                        toSend.forEachIndexed { idx, item ->
+                            val payloadWithAlbum =
+                                item.payload.copy(
+                                    albumId = albumId,
+                                    albumIndex = idx,
+                                    albumTotal = toSend.size,
+                                )
+                            onSendRichMessage.invoke(
+                                ChatMessageType.PHOTO,
+                                if (idx == 0) caption else "",
+                                payloadWithAlbum,
+                                item.mediaBytes,
+                                if (idx == 0) replyMsg else null,
                             )
-                        onSendRichMessage.invoke(
-                            ChatMessageType.PHOTO,
-                            if (idx == 0) caption else "",
-                            payloadWithAlbum,
-                            item.mediaBytes,
-                            if (idx == 0) replyMsg else null,
-                        )
+                        }
                     }
                 }
-            }
-        },
-        onDismissMultiPhotos = { pendingMultiPhotos = emptyList() },
-        onSendContact = { finalContact ->
-            val replyMsg = replyTargetMessage
-            replyTargetMessage = null
-            pendingContactSheet = null
-            onSendRichMessage?.invoke(ChatMessageType.CONTACT, "", finalContact, null, replyMsg)
-        },
-        onDismissContactSheet = { pendingContactSheet = null },
-        onRefreshLocation = { permissionController.requestLocation() },
-        onSendLocation = { finalLocation, caption ->
-            val replyMsg = replyTargetMessage
-            replyTargetMessage = null
-            pendingLocationSheet = null
-            onSendRichMessage?.invoke(ChatMessageType.LOCATION, caption, finalLocation, null, replyMsg)
-        },
-        onDismissLocationSheet = { pendingLocationSheet = null },
-    )
-
-    ChatDetailDialogs(
-        context = context,
-        chatTitle = chatTitle,
-        activeEntityForAction = activeEntityForAction,
-        infoMessage = infoMessage,
-        showDeleteChatDialog = showDeleteChatDialog,
-        pendingDeleteMessages = pendingDeleteMessages,
-        canDeleteForEveryone =
-            onDeleteMessageForEveryone != null &&
-                pendingDeleteMessages.isNotEmpty() &&
-                pendingDeleteMessages.all {
-                    !it.isDeleted &&
-                        it.direction == ChatDirection.OUTGOING &&
-                        it.targetPeerId.isNotBlank()
-                },
-        onDismissEntityDialog = { activeEntityForAction = null },
-        onDismissInfoDialog = { infoMessage = null },
-        onSelectTextFromInfo = { id -> textSelectionMessageId = id },
-        onDismissDeleteDialog = { showDeleteChatDialog = false },
-        onConfirmDeleteChat = {
-            showDeleteChatDialog = false
-            onDeleteChat()
-            onBack()
-        },
-        onDismissDeleteMessagesDialog = { pendingDeleteMessages = emptyList() },
-        onConfirmDeleteForMe = {
-            val ids = pendingDeleteMessages.map { it.id }
-            pendingDeleteMessages = emptyList()
-            ids.forEach(onDeleteMessage)
-            if (replyTargetMessage?.id in ids) {
+            },
+            onDismissMultiPhotos = { pendingMultiPhotos = emptyList() },
+            onSendContact = { finalContact ->
+                val replyMsg = replyTargetMessage
                 replyTargetMessage = null
-            }
-            selectedMessageIds = emptySet()
-        },
-        onConfirmDeleteForEveryone = {
-            val ids = pendingDeleteMessages.map { it.id }
-            pendingDeleteMessages = emptyList()
-            ids.forEach { id -> onDeleteMessageForEveryone?.invoke(id) }
-            if (replyTargetMessage?.id in ids) {
+                pendingContactSheet = null
+                onSendRichMessage?.invoke(ChatMessageType.CONTACT, "", finalContact, null, replyMsg)
+            },
+            onDismissContactSheet = { pendingContactSheet = null },
+            onRefreshLocation = { permissionController.requestLocation() },
+            onSendLocation = { finalLocation, caption ->
+                val replyMsg = replyTargetMessage
                 replyTargetMessage = null
-            }
-            selectedMessageIds = emptySet()
-        },
-    )
+                pendingLocationSheet = null
+                onSendRichMessage?.invoke(ChatMessageType.LOCATION, caption, finalLocation, null, replyMsg)
+            },
+            onDismissLocationSheet = { pendingLocationSheet = null },
+        )
 
-    if (showPeerProfileSheet && connectedDevice != null && onUpdatePeerProfile != null) {
-        PeerProfileSheet(
-            connectedDevice = connectedDevice,
-            onDismiss = { showPeerProfileSheet = false },
-            onUpdatePeerProfile = { updated ->
-                onUpdatePeerProfile(updated)
+        ChatDetailDialogs(
+            context = context,
+            chatTitle = chatTitle,
+            activeEntityForAction = activeEntityForAction,
+            infoMessage = infoMessage,
+            showDeleteChatDialog = showDeleteChatDialog,
+            pendingDeleteMessages = pendingDeleteMessages,
+            canDeleteForEveryone =
+                onDeleteMessageForEveryone != null &&
+                    pendingDeleteMessages.isNotEmpty() &&
+                    pendingDeleteMessages.all {
+                        !it.isDeleted &&
+                            it.direction == ChatDirection.OUTGOING &&
+                            it.targetPeerId.isNotBlank()
+                    },
+            onDismissEntityDialog = { activeEntityForAction = null },
+            onDismissInfoDialog = { infoMessage = null },
+            onSelectTextFromInfo = { id -> textSelectionMessageId = id },
+            onDismissDeleteDialog = { showDeleteChatDialog = false },
+            onConfirmDeleteChat = {
+                showDeleteChatDialog = false
+                onDeleteChat()
+                onBack()
+            },
+            onDismissDeleteMessagesDialog = { pendingDeleteMessages = emptyList() },
+            onConfirmDeleteForMe = {
+                val ids = pendingDeleteMessages.map { it.id }
+                pendingDeleteMessages = emptyList()
+                ids.forEach(onDeleteMessage)
+                if (replyTargetMessage?.id in ids) {
+                    replyTargetMessage = null
+                }
+                selectedMessageIds = emptySet()
+            },
+            onConfirmDeleteForEveryone = {
+                val ids = pendingDeleteMessages.map { it.id }
+                pendingDeleteMessages = emptyList()
+                ids.forEach { id -> onDeleteMessageForEveryone?.invoke(id) }
+                if (replyTargetMessage?.id in ids) {
+                    replyTargetMessage = null
+                }
+                selectedMessageIds = emptySet()
             },
         )
+
+        if (showPeerProfileSheet && connectedDevice != null && onUpdatePeerProfile != null) {
+            PeerProfileSheet(
+                connectedDevice = connectedDevice,
+                onDismiss = { showPeerProfileSheet = false },
+                onUpdatePeerProfile = { updated ->
+                    onUpdatePeerProfile(updated)
+                },
+            )
+        }
+
+        if (showStarredSheet) {
+            StarredMessagesSheet(
+                starredMessages = effectiveStarredMessages,
+                palette = palette,
+                onOpenMessage = { msg ->
+                    val targetIdx = timelineItems.indexOfFirst { msg.id in it.messageIds }
+                    if (targetIdx >= 0) {
+                        coroutineScope.launch {
+                            listState.animateScrollToItem(targetIdx, scrollOffset = -400)
+                            highlightedMessageId = msg.id
+                        }
+                    }
+                },
+                onUnstar = { handleToggleStar(it) },
+                onDismiss = { showStarredSheet = false },
+            )
+        }
     }
 }
 
@@ -1781,6 +1957,7 @@ private fun ChatDetailScaffoldTopBar(
     chatTitle: String,
     messageCount: Int,
     connectedDevice: ConnectedChatDevice?,
+    isPeerTyping: Boolean = false,
     latestWorkflowMessage: ChatMessageEntity?,
     isRefreshingDevice: Boolean,
     textSelectionMessage: ChatMessageEntity?,
@@ -1794,6 +1971,9 @@ private fun ChatDetailScaffoldTopBar(
     onStartVoiceCall: (() -> Unit)? = null,
     onStartVideoCall: (() -> Unit)? = null,
     onOpenPeerProfile: () -> Unit = {},
+    onOpenStarredSheet: () -> Unit = {},
+    onTogglePin: (String) -> Unit = {},
+    onToggleStar: (String) -> Unit = {},
     onBack: () -> Unit,
     onDeleteChatClick: () -> Unit,
     onClearTextSelection: () -> Unit,
@@ -1849,6 +2029,8 @@ private fun ChatDetailScaffoldTopBar(
                         onRetryMessage = onRetryMessage,
                         onCancelQueuedMessage = onCancelQueuedMessage,
                         onDeleteMessages = onDeleteMessages,
+                        onTogglePin = onTogglePin,
+                        onToggleStar = onToggleStar,
                     )
                 }
             "search" ->
@@ -1877,6 +2059,7 @@ private fun ChatDetailScaffoldTopBar(
                     chatTitle = chatTitle,
                     messageCount = messageCount,
                     connectedDevice = connectedDevice,
+                    isPeerTyping = isPeerTyping,
                     latestWorkflowMessage = latestWorkflowMessage,
                     isRefreshingDevice = isRefreshingDevice,
                     onRefreshDeviceStatus = onRefreshDeviceStatus,
@@ -1884,6 +2067,7 @@ private fun ChatDetailScaffoldTopBar(
                     onStartVoiceCall = onStartVoiceCall,
                     onStartVideoCall = onStartVideoCall,
                     onOpenPeerProfile = onOpenPeerProfile,
+                    onOpenStarredSheet = onOpenStarredSheet,
                     onOpenSearch = onOpenSearch,
                     onBack = onBack,
                     onDeleteClick = onDeleteChatClick,
@@ -2075,9 +2259,10 @@ private fun canClubPhotos(
 
 private fun buildChatTimelineItems(messages: List<ChatMessageEntity>): List<ChatTimelineItem> {
     if (messages.isEmpty()) return emptyList()
+    val uniqueMessages = messages.distinctBy { it.id }
     val result = mutableListOf<ChatTimelineItem>()
     val pendingAlbum = mutableListOf<Pair<ChatMessageEntity, ChatRichPayload>>()
-    val firstUnreadIncoming = messages.firstOrNull { !it.isRead && it.direction == ChatDirection.INCOMING }
+    val firstUnreadIncoming = uniqueMessages.firstOrNull { !it.isRead && it.direction == ChatDirection.INCOMING }
 
     fun flushPendingAlbum() {
         if (pendingAlbum.size >= 2) {
@@ -2088,7 +2273,7 @@ private fun buildChatTimelineItems(messages: List<ChatMessageEntity>): List<Chat
         pendingAlbum.clear()
     }
 
-    for (msg in messages) {
+    for (msg in uniqueMessages) {
         if (firstUnreadIncoming != null && msg.id == firstUnreadIncoming.id) {
             flushPendingAlbum()
             result += ChatTimelineItem.UnreadDivider(firstUnreadIncoming)
@@ -2121,7 +2306,7 @@ private fun buildChatTimelineItems(messages: List<ChatMessageEntity>): List<Chat
 private const val STICKY_DATE_AUTO_DISMISS_MS = 1400L
 private const val STICKY_DATE_ARM_DELAY_MS = 120L
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 private fun ChatDetailBody(
     chatId: String,
@@ -2129,6 +2314,7 @@ private fun ChatDetailBody(
     listState: LazyListState,
     chatTitle: String,
     messages: List<ChatMessageEntity>,
+    hasMoreHistory: Boolean,
     timelineItems: List<ChatTimelineItem>,
     reactionsByMessageId: Map<String, List<ChatReactionEntity>> = emptyMap(),
     connectedDevice: ConnectedChatDevice?,
@@ -2137,11 +2323,11 @@ private fun ChatDetailBody(
     selectedMessageIds: Set<String>,
     textSelectionMessageId: String?,
     highlightedMessageId: String?,
+    onHighlightMessage: (String) -> Unit = {},
     searchHighlightQuery: String,
     highlightAllMatches: Boolean = false,
     targetMessageId: String?,
     hasQuickReactionBar: Boolean = false,
-    audioPlaybackState: AudioPlaybackState = AudioPlaybackState(),
     onToggleSelectMessage: (String) -> Unit,
     onClearTextSelection: () -> Unit,
     onSwipeReply: ((ChatMessageEntity) -> Unit)? = null,
@@ -2161,6 +2347,9 @@ private fun ChatDetailBody(
     onRetryAllQueued: (() -> Unit)? = null,
     unreadCountBelow: Int = 0,
     isLoadingInitialMessages: Boolean = false,
+    pinnedMessage: ChatMessageEntity? = null,
+    onTogglePin: (String) -> Unit = {},
+    onLoadMoreOlderMessages: (() -> Unit)? = null,
     onScrollToBottom: () -> Unit = {},
     onClearNewMessagesBelow: () -> Unit = {},
 ) {
@@ -2197,34 +2386,40 @@ private fun ChatDetailBody(
             }
         }
 
-    var viewportHeightPx by remember { mutableIntStateOf(0) }
-    var previousViewportHeightPx by remember { mutableIntStateOf(0) }
-    var pinnedToBottom by remember(chatId, targetMessageId) { mutableStateOf(targetMessageId == null) }
-
     val showScrollToBottom by remember(timelineItems.size) {
         derivedStateOf {
-            listState.canScrollForward &&
-                (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: Int.MAX_VALUE) < timelineItems.lastIndex
+            listState.firstVisibleItemIndex > 1
         }
     }
 
-    LaunchedEffect(listState.isScrollInProgress, listState.canScrollForward, messages.size) {
-        if (listState.isScrollInProgress || viewportHeightPx == previousViewportHeightPx) {
-            pinnedToBottom = !listState.canScrollForward
-        }
+    LaunchedEffect(listState.isScrollInProgress) {
         if (!listState.canScrollForward) {
             onClearNewMessagesBelow()
         }
     }
 
-    LaunchedEffect(viewportHeightPx) {
-        val prev = previousViewportHeightPx
-        val shrunkPx = if (prev > 0 && viewportHeightPx > 0) prev - viewportHeightPx else 0
-        if (shrunkPx > 0 && pinnedToBottom && messages.isNotEmpty()) {
-            listState.scrollBy(shrunkPx.toFloat())
-        }
-        previousViewportHeightPx = viewportHeightPx
+    var isFetchingOlder by remember(chatId) { mutableStateOf(false) }
+    LaunchedEffect(messages) {
+        isFetchingOlder = false
     }
+
+    LaunchedEffect(listState, timelineItems.size) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { lastVisible ->
+                val canLoadMoreOlder =
+                    hasMoreHistory &&
+                        timelineItems.isNotEmpty() &&
+                        lastVisible >= timelineItems.lastIndex - 2 &&
+                        onLoadMoreOlderMessages != null &&
+                        !isFetchingOlder
+                if (canLoadMoreOlder) {
+                    isFetchingOlder = true
+                    onLoadMoreOlderMessages()
+                }
+            }
+    }
+
+    val coroutineScope = rememberCoroutineScope()
 
     Column(
         modifier =
@@ -2245,15 +2440,33 @@ private fun ChatDetailBody(
             )
         }
 
+        if (pinnedMessage != null && !pinnedMessage.isDeleted) {
+            PinnedMessageBanner(
+                pinnedMessage = pinnedMessage,
+                palette = palette,
+                onClick = {
+                    val targetIdx = timelineItems.indexOfFirst { pinnedMessage.id in it.messageIds }
+                    if (targetIdx >= 0) {
+                        coroutineScope.launch {
+                            listState.animateScrollToItem(targetIdx, scrollOffset = -400)
+                            onHighlightMessage(pinnedMessage.id)
+                        }
+                    }
+                },
+                onUnpin = { onTogglePin(pinnedMessage.id) },
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+
         Box(
             modifier =
                 Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .onSizeChanged { viewportHeightPx = it.height },
+                    .fillMaxWidth(),
         ) {
             LazyColumn(
                 state = listState,
+                reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
             ) {
@@ -2262,14 +2475,14 @@ private fun ChatDetailBody(
                     key = { _, item -> item.stableKey },
                     contentType = { _, item -> item::class.java.name },
                 ) { index, item ->
-                    val prevLead = timelineItems.getOrNull(index - 1)?.anchorMessage
+                    val nextLead = timelineItems.getOrNull(index + 1)?.anchorMessage
                     val leadMessage = item.leadMessage
                     val showDateHeader =
-                        prevLead == null || !isSameCalendarDay(prevLead.timestamp, leadMessage.timestamp)
+                        nextLead == null || !isSameCalendarDay(nextLead.timestamp, leadMessage.timestamp)
                     val isFirstInGroup =
                         showDateHeader ||
-                            prevLead.direction != leadMessage.direction ||
-                            !prevLead.sender.equals(leadMessage.sender, ignoreCase = true)
+                            nextLead.direction != leadMessage.direction ||
+                            !nextLead.sender.equals(leadMessage.sender, ignoreCase = true)
 
                     Column {
                         if (showDateHeader) {
@@ -2302,7 +2515,6 @@ private fun ChatDetailBody(
                             onShowReactionDetails = onShowReactionDetails,
                             onOpenPhotoViewer = onOpenPhotoViewer,
                             onOpenPdfViewer = onOpenPdfViewer,
-                            audioPlaybackState = audioPlaybackState,
                             onToggleAudioPlay = onToggleAudioPlay,
                             onSeekAudio = onSeekAudio,
                             onCycleAudioSpeed = onCycleAudioSpeed,
@@ -2310,6 +2522,23 @@ private fun ChatDetailBody(
                             onOpenPreviewUrl = onOpenPreviewUrl,
                             onRetryMessage = onRetryMessage,
                         )
+                    }
+                }
+                if (isFetchingOlder && hasMoreHistory) {
+                    item(key = "older_messages_loader") {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                color = palette.accent,
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        }
                     }
                 }
             }
@@ -2352,10 +2581,8 @@ private fun ChatScrollStickyDateOverlay(
     var stickyDateVisible by remember(chatId) { mutableStateOf(false) }
     val stickyDateTimestamp by remember(timelineItems) {
         derivedStateOf {
-            val topIdx =
-                listState.layoutInfo.visibleItemsInfo
-                    .firstOrNull()
-                    ?.index ?: listState.firstVisibleItemIndex
+            val visibleItems = listState.layoutInfo.visibleItemsInfo
+            val topIdx = visibleItems.lastOrNull()?.index ?: listState.firstVisibleItemIndex
             timelineItems.getOrNull(topIdx)?.leadMessage?.timestamp
         }
     }
@@ -2406,6 +2633,169 @@ private fun ChatScrollStickyDateOverlay(
 }
 
 @Composable
+private fun PinnedMessageBanner(
+    pinnedMessage: ChatMessageEntity,
+    palette: ChatWindowPalette,
+    onClick: () -> Unit,
+    onUnpin: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        color = palette.composerFieldBg.copy(alpha = 0.96f),
+        border = BorderStroke(0.5.dp, palette.incomingBorder.copy(alpha = 0.6f)),
+        shape = RoundedCornerShape(12.dp),
+        shadowElevation = 2.dp,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.PushPin,
+                contentDescription = "Pinned message",
+                tint = palette.accent,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Pinned Message • ${pinnedMessage.sender}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = pinnedMessage.body.ifBlank { "Media attachment" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.incomingMeta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(
+                onClick = onUnpin,
+                modifier = Modifier.size(24.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Unpin message",
+                    tint = palette.incomingMeta,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StarredMessagesSheet(
+    starredMessages: List<ChatMessageEntity>,
+    palette: ChatWindowPalette,
+    onOpenMessage: (ChatMessageEntity) -> Unit,
+    onUnstar: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Star,
+                        contentDescription = null,
+                        tint = Color(0xFFEAB308),
+                    )
+                    Text(
+                        text = "Starred Messages (${starredMessages.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(imageVector = Icons.Default.Close, contentDescription = "Close")
+                }
+            }
+
+            if (starredMessages.isEmpty()) {
+                Text(
+                    text = "No starred messages in this chat yet. Long-press a message and tap the star ⭐ icon to bookmark it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 16.dp),
+                )
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
+                ) {
+                    items(starredMessages, key = { it.id }) { msg ->
+                        Surface(
+                            onClick = {
+                                onDismiss()
+                                onOpenMessage(msg)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = msg.sender,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.accent,
+                                    )
+                                    Text(
+                                        text = msg.body.ifBlank { "Media attachment" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(onClick = { onUnstar(msg.id) }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Star,
+                                        contentDescription = "Unstar",
+                                        tint = Color(0xFFEAB308),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ChatScrollToBottomButton(
     visible: Boolean,
     unreadCount: Int,
@@ -2433,12 +2823,14 @@ private fun ChatScrollToBottomButton(
                 border = BorderStroke(0.6.dp, palette.incomingBorder),
                 tonalElevation = 3.dp,
                 shadowElevation = 4.dp,
-                modifier = Modifier.size(42.dp),
+                modifier = Modifier.size(42.dp).semantics {
+                    contentDescription = "Scroll to latest message"
+                },
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.KeyboardDoubleArrowDown,
-                        contentDescription = "Scroll to latest message",
+                        contentDescription = null,
                         tint = palette.incomingMeta,
                         modifier = Modifier.size(22.dp),
                     )
@@ -2501,7 +2893,6 @@ private fun ChatTimelineItemRow(
     onShowReactionDetails: (ChatMessageEntity) -> Unit,
     onOpenPhotoViewer: (ChatMessageEntity, ChatRichPayload) -> Unit,
     onOpenPdfViewer: (ChatMessageEntity, ChatRichPayload) -> Unit,
-    audioPlaybackState: AudioPlaybackState = AudioPlaybackState(),
     onToggleAudioPlay: (ChatMessageEntity, ChatRichPayload) -> Unit = { _, _ -> },
     onSeekAudio: (String, Float) -> Unit = { _, _ -> },
     onCycleAudioSpeed: () -> Unit = {},
@@ -2536,7 +2927,6 @@ private fun ChatTimelineItemRow(
                 reactionsForMessage = reactionsByMessageId[message.id].orEmpty(),
                 enableContextualActions = enableContextualActions,
                 linkPreviewFetcher = linkPreviewFetcher,
-                audioPlaybackState = audioPlaybackState,
                 onClick = {
                     when {
                         textSelectionMessageId != null -> onClearTextSelection()
@@ -2730,6 +3120,8 @@ private fun ChatSelectionTopBar(
     onRetry: () -> Unit,
     onCancelQueued: (() -> Unit)? = null,
     onDelete: () -> Unit,
+    onTogglePin: (String) -> Unit = {},
+    onToggleStar: (String) -> Unit = {},
 ) {
     val singleMessage = selectedMessages.singleOrNull()
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -2774,19 +3166,19 @@ private fun ChatSelectionTopBar(
                     )
                 }
             }
-            if (allowCopyAndShare && allowCopy) {
-                IconButton(onClick = onCopy) {
-                    Icon(
-                        imageVector = Icons.Default.ContentCopy,
-                        contentDescription = "Copy message",
-                    )
-                }
-            }
             if (onSaveMedia != null) {
                 IconButton(onClick = onSaveMedia) {
                     Icon(
                         imageVector = Icons.Default.Download,
                         contentDescription = "Save to Downloads",
+                    )
+                }
+            }
+            if (allowCopyAndShare && allowCopy) {
+                IconButton(onClick = onCopy) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = "Copy message",
                     )
                 }
             }
@@ -2806,6 +3198,36 @@ private fun ChatSelectionTopBar(
                 expanded = showOverflowMenu,
                 onDismissRequest = { showOverflowMenu = false },
             ) {
+                if (singleMessage != null && !singleMessage.isDeleted) {
+                    DropdownMenuItem(
+                        text = { Text(if (singleMessage.isPinned) "Unpin message" else "Pin message") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.PushPin,
+                                contentDescription = null,
+                                tint = if (singleMessage.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            onTogglePin(singleMessage.id)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (singleMessage.isStarred) "Unstar message" else "Star message") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (singleMessage.isStarred) Icons.Default.Star else Icons.Default.StarBorder,
+                                contentDescription = null,
+                                tint = if (singleMessage.isStarred) Color(0xFFEAB308) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            onToggleStar(singleMessage.id)
+                        },
+                    )
+                }
                 if (allowCopyAndShare) {
                     DropdownMenuItem(
                         text = { Text("Share") },
@@ -2878,13 +3300,14 @@ private fun ChatSelectionTopBar(
     )
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatDetailTopBar(
     chatTitle: String,
     messageCount: Int,
     connectedDevice: ConnectedChatDevice?,
+    isPeerTyping: Boolean = false,
     latestWorkflowMessage: ChatMessageEntity?,
     isRefreshingDevice: Boolean,
     onRefreshDeviceStatus: (() -> Unit)?,
@@ -2892,11 +3315,13 @@ private fun ChatDetailTopBar(
     onStartVoiceCall: (() -> Unit)? = null,
     onStartVideoCall: (() -> Unit)? = null,
     onOpenPeerProfile: () -> Unit = {},
+    onOpenStarredSheet: () -> Unit = {},
     onOpenSearch: () -> Unit,
     onBack: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
     val context = LocalContext.current
+    val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val initials = remember(chatTitle) { computeDetailInitials(chatTitle) }
     val avatarUri = connectedDevice?.peer?.avatarUri.orEmpty()
     val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, avatarUri) {
@@ -2997,42 +3422,56 @@ private fun ChatDetailTopBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val subtitle =
-                        when {
-                            connectedDevice != null ->
-                                buildString {
-                                    append(if (connectedDevice.isOnline) "online" else "paired")
-                                    if (connectedDevice.endpointLabel.isNotBlank()) {
-                                        append(" • ")
-                                        append(connectedDevice.endpointLabel)
-                                    }
-                                }
-                            workflowVisual != null -> {
-                                val detail =
-                                    latestWorkflowMessage?.workflowName?.takeIf { it.isNotBlank() }
-                                        ?: "$messageCount ${if (messageCount == 1) "message" else "messages"}"
-                                "${workflowVisual.label} • $detail"
-                            }
-                            else -> "$messageCount ${if (messageCount == 1) "message" else "messages"}"
+                    if (isPeerTyping) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "typing",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isDark) Color(0xFF4ADE80) else Color(0xFF25D366),
+                            )
+                            TypingDotsIndicator(
+                                dotColor = if (isDark) Color(0xFF4ADE80) else Color(0xFF25D366),
+                            )
                         }
-                    val subtitleColor by
-                        animateColorAsState(
-                            targetValue =
-                                when {
-                                    connectedDevice?.isOnline == true -> MaterialTheme.colorScheme.primary
-                                    workflowVisual != null -> workflowVisual.accentColor
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            animationSpec = tween(220),
-                            label = "TopBarSubtitleColor",
+                    } else {
+                        val subtitle =
+                            when {
+                                connectedDevice != null ->
+                                    buildString {
+                                        append(if (connectedDevice.isOnline) "online" else "paired")
+                                        if (connectedDevice.endpointLabel.isNotBlank()) {
+                                            append(" • ")
+                                            append(connectedDevice.endpointLabel)
+                                        }
+                                    }
+                                workflowVisual != null -> {
+                                    val detail =
+                                        latestWorkflowMessage?.workflowName?.takeIf { it.isNotBlank() }
+                                            ?: "$messageCount ${if (messageCount == 1) "message" else "messages"}"
+                                    "${workflowVisual.label} • $detail"
+                                }
+                                else -> "$messageCount ${if (messageCount == 1) "message" else "messages"}"
+                            }
+                        val subtitleColor by
+                            animateColorAsState(
+                                targetValue =
+                                    when {
+                                        connectedDevice?.isOnline == true -> MaterialTheme.colorScheme.primary
+                                        workflowVisual != null -> workflowVisual.accentColor
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                animationSpec = tween(220),
+                                label = "TopBarSubtitleColor",
+                            )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = subtitleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = subtitleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    }
                 }
             }
         },
@@ -3101,6 +3540,20 @@ private fun ChatDetailTopBar(
                         onClick = {
                             showOverflowMenu = false
                             onOpenSearch()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Starred messages") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = null,
+                                tint = Color(0xFFEAB308),
+                            )
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            onOpenStarredSheet()
                         },
                     )
                     if (connectedDevice != null && onOpenDeliveryPolicy != null) {
@@ -3379,6 +3832,8 @@ private fun ChatDetailSelectionTopBarSlot(
     onRetryMessage: (String) -> Unit,
     onCancelQueuedMessage: ((String) -> Unit)?,
     onDeleteMessages: (List<String>) -> Unit,
+    onTogglePin: (String) -> Unit = {},
+    onToggleStar: (String) -> Unit = {},
 ) {
     val single = selectedMessages.singleOrNull()
     val isSingleAudio = single?.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)
@@ -3442,6 +3897,8 @@ private fun ChatDetailSelectionTopBarSlot(
                 { selectedMessages.firstOrNull()?.let { cancelFn(it.id) } }
             },
         onDelete = { onDeleteMessages(selectedMessages.map { it.id }) },
+        onTogglePin = onTogglePin,
+        onToggleStar = onToggleStar,
     )
 }
 
@@ -3977,81 +4434,96 @@ private fun WhatsAppPhotoAlbumBubble(
             }
             val maxBubbleWidth = (maxWidth * 0.80f).coerceAtLeast(180.dp).coerceAtMost(310.dp)
             val minBubbleWidth = 220.dp.coerceAtMost(maxBubbleWidth)
-            Surface(
-                modifier =
-                    Modifier
-                        .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
-                        .widthIn(min = minBubbleWidth, max = maxBubbleWidth)
-                        .clip(bubbleShape),
-                shape = bubbleShape,
-                color = bubbleColor,
-                border = bubbleBorder,
-                shadowElevation = 0.8.dp,
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+            Box {
+                Surface(
+                    modifier =
+                        Modifier
+                            .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
+                            .widthIn(min = minBubbleWidth, max = maxBubbleWidth)
+                            .clip(bubbleShape),
+                    shape = bubbleShape,
+                    color = bubbleColor,
+                    border = bubbleBorder,
+                    shadowElevation = 0.8.dp,
                 ) {
-                    if (showIncomingSender) {
-                        Text(
-                            text = lead.sender,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (lead.replyToMessageId.isNotBlank()) {
-                        val quotedMsg = messagesById[lead.replyToMessageId]
-                        val quotedDeleted = quotedMsg?.isDeleted == true
-                        ChatBubbleReplyQuote(
-                            sender =
-                                lead.replyToSender.ifBlank {
-                                    if (isOutgoing) "You" else chatTitle
-                                },
-                            preview =
-                                if (quotedDeleted) {
-                                    ChatRichContentFormatter.formatDeletedPreview(
-                                        quotedMsg.direction == ChatDirection.OUTGOING,
-                                    )
-                                } else {
-                                    lead.replyToPreview
-                                },
-                            accentColor = palette.accent,
-                            bubbleColor = bubbleColor,
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (showIncomingSender) {
+                            Text(
+                                text = lead.sender,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (lead.replyToMessageId.isNotBlank()) {
+                            val quotedMsg = messagesById[lead.replyToMessageId]
+                            val quotedDeleted = quotedMsg?.isDeleted == true
+                            ChatBubbleReplyQuote(
+                                sender =
+                                    lead.replyToSender.ifBlank {
+                                        if (isOutgoing) "You" else chatTitle
+                                    },
+                                preview =
+                                    if (quotedDeleted) {
+                                        ChatRichContentFormatter.formatDeletedPreview(
+                                            quotedMsg.direction == ChatDirection.OUTGOING,
+                                        )
+                                    } else {
+                                        lead.replyToPreview
+                                    },
+                                accentColor = palette.accent,
+                                bubbleColor = bubbleColor,
+                                textColor = textColor,
+                                metaColor = metaColor,
+                                isDark = isDark,
+                                isDeletedQuote = quotedDeleted,
+                                onClick = { onScrollToQuotedMessage(lead.replyToMessageId) },
+                            )
+                        }
+                        ChatPhotoAlbumBubbleContent(
+                            items = album.items,
                             textColor = textColor,
                             metaColor = metaColor,
-                            isDark = isDark,
-                            isDeletedQuote = quotedDeleted,
-                            onClick = { onScrollToQuotedMessage(lead.replyToMessageId) },
+                            onTileClick = onTileClick,
+                            onTileLongClick = onTileLongClick,
+                        )
+                        MessageBubbleFooter(
+                            message = anchor,
+                            isWorkflow = false,
+                            timeLabel = timeLabel,
+                            metaColor = metaColor,
+                            isOutgoing = isOutgoing,
+                            modifier = Modifier.align(Alignment.End),
                         )
                     }
-                    ChatPhotoAlbumBubbleContent(
-                        items = album.items,
-                        textColor = textColor,
-                        metaColor = metaColor,
-                        onTileClick = onTileClick,
-                        onTileLongClick = onTileLongClick,
-                    )
-                    MessageBubbleFooter(
-                        message = anchor,
-                        isWorkflow = false,
-                        timeLabel = timeLabel,
-                        metaColor = metaColor,
-                        isOutgoing = isOutgoing,
-                        modifier = Modifier.align(Alignment.End),
-                    )
+                }
+                if (reactionsForAlbum.isNotEmpty()) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
+                                .offset(
+                                    x = if (isOutgoing) (-6).dp else 6.dp,
+                                    y = 24.dp,
+                                ),
+                    ) {
+                        ChatReactionChipsRow(
+                            reactions = reactionsForAlbum,
+                            isOutgoing = isOutgoing,
+                            onToggleReaction = { emoji -> onToggleReaction?.invoke(emoji) },
+                            onShowDetails = onShowReactionDetails,
+                        )
+                    }
                 }
             }
         }
         if (reactionsForAlbum.isNotEmpty()) {
-            ChatReactionChipsRow(
-                reactions = reactionsForAlbum,
-                isOutgoing = isOutgoing,
-                onToggleReaction = { emoji -> onToggleReaction?.invoke(emoji) },
-                onShowDetails = onShowReactionDetails,
-            )
+            Spacer(modifier = Modifier.height(24.dp))
         }
         if (failedMsgs.isNotEmpty()) {
             FailedMessageRetryRow(
@@ -4085,7 +4557,6 @@ private fun WhatsAppMessageBubble(
     reactionsForMessage: List<ChatReactionEntity> = emptyList(),
     enableContextualActions: Boolean = true,
     linkPreviewFetcher: (suspend (String) -> ChatLinkPreview?)? = null,
-    audioPlaybackState: AudioPlaybackState = AudioPlaybackState(),
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onSwipeReply: (() -> Unit)? = null,
@@ -4273,111 +4744,126 @@ private fun WhatsAppMessageBubble(
                     )
                 }
 
-            Surface(
-                modifier = bubbleModifier,
-                shape = bubbleShape,
-                color = bubbleColor,
-                border = bubbleBorder,
-                shadowElevation = 0.8.dp,
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+            Box {
+                Surface(
+                    modifier = bubbleModifier,
+                    shape = bubbleShape,
+                    color = bubbleColor,
+                    border = bubbleBorder,
+                    shadowElevation = 0.8.dp,
                 ) {
-                    if (showIncomingSender) {
-                        Text(
-                            text = message.sender,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        if (showIncomingSender) {
+                            Text(
+                                text = message.sender,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
 
-                    if (!isDeleted && message.replyToMessageId.isNotBlank()) {
-                        val quotedMsg = messagesById[message.replyToMessageId]
-                        val quotedDeleted = quotedMsg?.isDeleted == true
-                        ChatBubbleReplyQuote(
-                            sender =
-                                message.replyToSender.ifBlank {
-                                    if (isOutgoing) "You" else chatTitle
-                                },
-                            preview =
-                                if (quotedDeleted) {
-                                    ChatRichContentFormatter.formatDeletedPreview(
-                                        quotedMsg.direction == ChatDirection.OUTGOING,
-                                    )
-                                } else {
-                                    message.replyToPreview
-                                },
-                            accentColor = palette.accent,
-                            bubbleColor = bubbleColor,
-                            textColor = textColor,
-                            metaColor = metaColor,
-                            isDark = isDark,
-                            isDeletedQuote = quotedDeleted,
-                            onClick = { onScrollToQuotedMessage(message.replyToMessageId) },
-                        )
-                    }
+                        if (!isDeleted && message.replyToMessageId.isNotBlank()) {
+                            val quotedMsg = messagesById[message.replyToMessageId]
+                            val quotedDeleted = quotedMsg?.isDeleted == true
+                            ChatBubbleReplyQuote(
+                                sender =
+                                    message.replyToSender.ifBlank {
+                                        if (isOutgoing) "You" else chatTitle
+                                    },
+                                preview =
+                                    if (quotedDeleted) {
+                                        ChatRichContentFormatter.formatDeletedPreview(
+                                            quotedMsg.direction == ChatDirection.OUTGOING,
+                                        )
+                                    } else {
+                                        message.replyToPreview
+                                    },
+                                accentColor = palette.accent,
+                                bubbleColor = bubbleColor,
+                                textColor = textColor,
+                                metaColor = metaColor,
+                                isDark = isDark,
+                                isDeletedQuote = quotedDeleted,
+                                onClick = { onScrollToQuotedMessage(message.replyToMessageId) },
+                            )
+                        }
 
-                    if (isDeleted) {
-                        DeletedMessageBubbleContent(
-                            isOutgoing = isOutgoing,
-                            metaColor = metaColor,
-                        )
-                    } else {
-                        WhatsAppBubbleContent(
+                        if (isDeleted) {
+                            DeletedMessageBubbleContent(
+                                isOutgoing = isOutgoing,
+                                metaColor = metaColor,
+                            )
+                        } else {
+                            WhatsAppBubbleContent(
+                                message = message,
+                                richPayload = richPayload,
+                                isWorkflow = isWorkflow,
+                                sourceVisual = sourceVisual,
+                                detectedEntities = detectedEntities,
+                                contextualActions = contextualActions,
+                                linkPreview = linkPreview,
+                                highlightQuery = highlightQuery,
+                                highlightColor = palette.accent,
+                                bubbleColor = bubbleColor,
+                                textColor = textColor,
+                                metaColor = metaColor,
+                                linkColor = linkColor,
+                                isOutgoing = isOutgoing,
+                                isDark = isDark,
+                                hasActiveSelection = hasActiveSelection,
+                                isTextSelectionActive = isTextSelectionActive,
+                                onBubbleClick = onClick,
+                                onBubbleLongClick = onLongClick,
+                                onEntityClick = onEntityClick,
+                                onContextualActionClick = { action -> executeChatContextualAction(context, action) },
+                                onOpenPreviewUrl = onOpenPreviewUrl,
+                                onOpenPhotoViewer = { richPayload?.let(onOpenPhotoViewer) },
+                                onOpenPdfViewer = { richPayload?.let(onOpenPdfViewer) },
+                                onToggleAudioPlay = onToggleAudioPlay,
+                                onSeekAudio = onSeekAudio,
+                                onCycleAudioSpeed = onCycleAudioSpeed,
+                            )
+                        }
+
+                        MessageBubbleFooter(
                             message = message,
-                            richPayload = richPayload,
                             isWorkflow = isWorkflow,
-                            sourceVisual = sourceVisual,
-                            detectedEntities = detectedEntities,
-                            contextualActions = contextualActions,
-                            linkPreview = linkPreview,
-                            highlightQuery = highlightQuery,
-                            highlightColor = palette.accent,
-                            bubbleColor = bubbleColor,
-                            textColor = textColor,
+                            timeLabel = timeLabel,
                             metaColor = metaColor,
-                            linkColor = linkColor,
                             isOutgoing = isOutgoing,
-                            isDark = isDark,
-                            hasActiveSelection = hasActiveSelection,
-                            isTextSelectionActive = isTextSelectionActive,
-                            audioPlaybackState = audioPlaybackState,
-                            onBubbleClick = onClick,
-                            onBubbleLongClick = onLongClick,
-                            onEntityClick = onEntityClick,
-                            onContextualActionClick = { action -> executeChatContextualAction(context, action) },
-                            onOpenPreviewUrl = onOpenPreviewUrl,
-                            onOpenPhotoViewer = { richPayload?.let(onOpenPhotoViewer) },
-                            onOpenPdfViewer = { richPayload?.let(onOpenPdfViewer) },
-                            onToggleAudioPlay = onToggleAudioPlay,
-                            onSeekAudio = onSeekAudio,
-                            onCycleAudioSpeed = onCycleAudioSpeed,
+                            modifier = Modifier.align(Alignment.End),
                         )
                     }
+                }
 
-                    MessageBubbleFooter(
-                        message = message,
-                        isWorkflow = isWorkflow,
-                        timeLabel = timeLabel,
-                        metaColor = metaColor,
-                        isOutgoing = isOutgoing,
-                        modifier = Modifier.align(Alignment.End),
-                    )
+                if (!isDeleted && reactionsForMessage.isNotEmpty()) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
+                                .offset(
+                                    x = if (isOutgoing) (-6).dp else 6.dp,
+                                    y = 24.dp,
+                                ),
+                    ) {
+                        ChatReactionChipsRow(
+                            reactions = reactionsForMessage,
+                            isOutgoing = isOutgoing,
+                            onToggleReaction = { emoji -> onToggleReaction?.invoke(emoji) },
+                            onShowDetails = onShowReactionDetails,
+                        )
+                    }
                 }
             }
         }
 
         if (!isDeleted && reactionsForMessage.isNotEmpty()) {
-            ChatReactionChipsRow(
-                reactions = reactionsForMessage,
-                isOutgoing = isOutgoing,
-                onToggleReaction = { emoji -> onToggleReaction?.invoke(emoji) },
-                onShowDetails = onShowReactionDetails,
-            )
+            Spacer(modifier = Modifier.height(24.dp))
         }
 
         if (isFailed) {
@@ -4520,7 +5006,6 @@ private fun WhatsAppBubbleContent(
     isDark: Boolean,
     hasActiveSelection: Boolean,
     isTextSelectionActive: Boolean,
-    audioPlaybackState: AudioPlaybackState = AudioPlaybackState(),
     onBubbleClick: () -> Unit,
     onBubbleLongClick: () -> Unit,
     onEntityClick: (ChatDetectedEntity) -> Unit,
@@ -4577,7 +5062,6 @@ private fun WhatsAppBubbleContent(
             accentColor = highlightColor,
             isOutgoing = isOutgoing,
             isDark = isDark,
-            audioPlaybackState = audioPlaybackState,
             onOpenPhotoViewer = onOpenPhotoViewer,
             onOpenPdfViewer = onOpenPdfViewer,
             onToggleAudioPlay = onToggleAudioPlay,
@@ -4858,6 +5342,14 @@ private fun MessageBubbleFooter(
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 10.sp,
                 color = metaColor,
+            )
+        }
+        if (message.isStarred && !message.isDeleted) {
+            Icon(
+                imageVector = Icons.Default.Star,
+                contentDescription = "Starred message",
+                tint = Color(0xFFEAB308),
+                modifier = Modifier.size(11.dp),
             )
         }
         Text(

@@ -154,6 +154,23 @@ Open **Settings → WSS Signaling Relay** on each ZopHop device to reach peers a
 3. **Relay Auth Token:** enter `RELAY_AUTH_TOKEN` from `.env` (leave blank if you did not set one).
 4. Tap **Apply Relay Config** — the card status will change to **Connected**.
 
+### Optional: Enable Self-Hosted Push Notifications (`ntfy`) for Call Wake Pings
+To ensure calls ring reliably even when devices are in aggressive Android Doze mode, the stack includes a self-hosted **`ntfy`** push notification server (`https://ntfy.yourdomain.com`).
+
+1. **Generate an Access Token on your VPS**:
+   ```bash
+   docker exec -it ntfy ntfy user add zophop
+   docker exec -it ntfy ntfy access zophop zophop-calls rw
+   docker exec -it ntfy ntfy token add zophop
+   ```
+   *(Copy the generated token string).*
+2. **Configure in ZopHop**:
+   - Go to **Workflows → + Add Node → ntfy**:
+     - **Server URL:** `https://ntfy.yourdomain.com`
+     - **Topic:** `zophop-calls`
+     - **Access Token:** (paste the token from Step 1).
+   - Go to **Settings → Call Wake Ping Relay (Optional)** and select your `ntfy` node.
+
 ---
 
 ## Step 5: Verification & Troubleshooting

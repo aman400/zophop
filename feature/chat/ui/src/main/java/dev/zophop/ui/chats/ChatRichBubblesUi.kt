@@ -504,8 +504,9 @@ internal fun ChatReactionChipsRow(
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = chipBg,
-                border = BorderStroke(width = 0.75.dp, color = chipBorder),
-                shadowElevation = 0.6.dp,
+                border = BorderStroke(width = 0.8.dp, color = chipBorder),
+                shadowElevation = 2.dp,
+                tonalElevation = 2.dp,
                 modifier =
                     Modifier
                         .padding(end = 4.dp)
@@ -619,7 +620,6 @@ internal fun ChatRichBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
-    audioPlaybackState: AudioPlaybackState = AudioPlaybackState(),
     onOpenPhotoViewer: () -> Unit,
     onOpenPdfViewer: () -> Unit = {},
     onToggleAudioPlay: (ChatRichPayload) -> Unit = {},
@@ -661,7 +661,6 @@ internal fun ChatRichBubbleContent(
         ChatMessageType.AUDIO ->
             ChatAudioBubbleContent(
                 payload = payload,
-                playbackState = audioPlaybackState,
                 textColor = textColor,
                 metaColor = metaColor,
                 accentColor = accentColor,
@@ -708,7 +707,6 @@ internal fun ChatRichBubbleContent(
 @Composable
 internal fun ChatAudioBubbleContent(
     payload: ChatRichPayload,
-    playbackState: AudioPlaybackState,
     textColor: Color,
     metaColor: Color,
     accentColor: Color,
@@ -718,6 +716,7 @@ internal fun ChatAudioBubbleContent(
     onSeekFraction: (Float) -> Unit,
     onCycleSpeed: () -> Unit,
 ) {
+    val playbackState = LocalAudioPlaybackState.current
     val isActive = payload.mediaId.isNotBlank() && playbackState.activeMediaId == payload.mediaId
     val isPlaying = isActive && playbackState.isPlaying
     val isLoading = isActive && playbackState.isLoading

@@ -16,6 +16,13 @@ interface ChatTransportBridge {
     val peerReachability: StateFlow<Map<String, Boolean>>
     val isRefreshingConnectedDevices: StateFlow<Boolean>
     val externalReplyTargetsVersion: StateFlow<Long>
+    val remoteTypingState: StateFlow<Map<String, Boolean>>
+
+    suspend fun sendTypingSignal(
+        peer: P2pPeerConfig,
+        chatId: String,
+        isTyping: Boolean,
+    )
 
     suspend fun syncListenerState(forceRestart: Boolean = false)
 

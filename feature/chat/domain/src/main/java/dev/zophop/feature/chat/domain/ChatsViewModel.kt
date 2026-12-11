@@ -109,6 +109,19 @@ class ChatsViewModel @Inject constructor(
     val externalReplyTargetsVersion: StateFlow<Long> =
         chatTransportBridge.externalReplyTargetsVersion
 
+    val remoteTypingState: StateFlow<Map<String, Boolean>> =
+        chatTransportBridge.remoteTypingState
+
+    fun sendTypingSignal(
+        peer: P2pPeerConfig,
+        chatId: String,
+        isTyping: Boolean,
+    ) {
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
+            chatTransportBridge.sendTypingSignal(peer, chatId, isTyping)
+        }
+    }
+
     val connectedChatDevices: StateFlow<List<ConnectedChatDevice>> =
         combine(
             credentials,
@@ -149,6 +162,27 @@ class ChatsViewModel @Inject constructor(
 
     fun getChatReactions(chatId: String): Flow<List<ChatReactionEntity>> =
         chatRepository.getReactionsForChatFlow(chatId)
+
+    fun getPinnedMessage(chatId: String): Flow<ChatMessageEntity?> =
+        chatRepository.getPinnedMessageForChatFlow(chatId)
+
+    fun getStarredMessages(chatId: String): Flow<List<ChatMessageEntity>> =
+        chatRepository.getStarredMessagesForChatFlow(chatId)
+
+    fun getAllStarredMessages(): Flow<List<ChatMessageEntity>> =
+        chatRepository.getAllStarredMessagesFlow()
+
+    fun togglePinnedStatus(messageId: String) {
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
+            chatRepository.togglePinnedStatus(messageId)
+        }
+    }
+
+    fun toggleStarredStatus(messageId: String) {
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
+            chatRepository.toggleStarredStatus(messageId)
+        }
+    }
 
     fun searchChatMessages(query: String): Flow<List<ChatMessageEntity>> =
         if (query.isBlank()) {

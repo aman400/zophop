@@ -208,6 +208,28 @@ class P2pServiceManager
             inboundCallSignalListener = listener
         }
 
+        private val remoteTypingMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private val _remoteTypingState = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+        val remoteTypingState: StateFlow<Map<String, Boolean>> = _remoteTypingState.asStateFlow()
+
+        fun isPeerTyping(peerId: String): Boolean {
+            val expireMs = remoteTypingMap[peerId] ?: return false
+            return System.currentTimeMillis() < expireMs
+        }
+
+        private fun updateTypingState(peerId: String, isTyping: Boolean) {
+            val now = System.currentTimeMillis()
+            if (isTyping) {
+                remoteTypingMap[peerId] = now + 4000L
+            } else {
+                remoteTypingMap.remove(peerId)
+            }
+            val activeMap = remoteTypingMap.entries
+                .filter { it.value > now }
+                .associate { it.key to true }
+            _remoteTypingState.value = activeMap
+        }
+
         @androidx.annotation.VisibleForTesting
         internal var relayClient =
             P2pRelayClient(
@@ -1268,6 +1290,22 @@ class P2pServiceManager
             }
         }
 
+        suspend fun sendTypingSignal(
+            peer: P2pPeerConfig,
+            chatId: String,
+            isTyping: Boolean,
+        ): Result<P2pDeliveryOutcome> =
+            withContext(Dispatchers.IO) {
+                val payload = dev.zophop.plugin.p2p.P2pTypingSignalPayload(chatId = chatId, isTyping = isTyping)
+                val json = AppJson.encodeToString(payload)
+                sendDirectChatMessage(
+                    peer = peer,
+                    body = json,
+                    topic = P2pConstants.TYPING_SIGNAL_TOPIC,
+                    requireVpn = false,
+                )
+            }
+
         suspend fun sendDirectChatMessage(
             peer: P2pPeerConfig,
             body: String,
@@ -1756,6 +1794,35 @@ class P2pServiceManager
             }
         }
 
+        private suspend fun syncBatchOutgoingMessages(
+            repo: ChatRepository,
+            peer: P2pPeerConfig,
+            batchMessages: List<ChatMessageEntity>,
+            settings: AppSettings,
+        ): Boolean {
+            val wireItems = batchMessages.mapNotNull { encodeWirePayloadForMessage(it) }
+            if (wireItems.size != batchMessages.size) return false
+
+            val batchPayload = dev.zophop.plugin.p2p.P2pBatchWirePayload(items = wireItems)
+            val jsonBody = AppJson.encodeToString(batchPayload)
+            val policy = resolveEffectivePolicy(peer, settings)
+
+            val outcome =
+                sendDirectChatMessage(
+                    peer = peer,
+                    body = jsonBody,
+                    topic = P2pConstants.DIRECT_CHAT_BATCH_TOPIC,
+                    requireVpn = policy.requireVpn,
+                )
+
+            val isSuccess = outcome.isSuccess
+            if (isSuccess) {
+                val ids = batchMessages.map { it.id }
+                repo.updateDeliveryStatusForIds(ids, ChatDeliveryStatus.DELIVERED)
+            }
+            return isSuccess
+        }
+
         private suspend fun deliverPeerDueMessages(
             repo: ChatRepository,
             peer: P2pPeerConfig,
@@ -1763,6 +1830,23 @@ class P2pServiceManager
             settings: AppSettings,
             now: Long,
         ) {
+            val textOnlyCandidates =
+                dueMessages.filter { msg ->
+                    msg.messageType == ChatMessageType.TEXT &&
+                        msg.body.length < LARGE_PAYLOAD_THRESHOLD_CHARS
+                }.take(50)
+
+            if (textOnlyCandidates.size >= 2) {
+                val batchSuccess = syncBatchOutgoingMessages(repo, peer, textOnlyCandidates, settings)
+                if (batchSuccess) {
+                    val batchIds = textOnlyCandidates.mapTo(HashSet()) { it.id }
+                    val remainingMessages = dueMessages.filter { it.id !in batchIds }
+                    if (remainingMessages.isEmpty()) return
+                    deliverPeerDueMessages(repo, peer, remainingMessages, settings, now)
+                    return
+                }
+            }
+
             for ((idx, msg) in dueMessages.withIndex()) {
                 val msgPolicy = resolveEffectivePolicy(peer, settings, msg.preconditionIdsJson)
                 val sendOutcome = syncOutgoingMessageInternal(repo, msg, peer, msgPolicy)
@@ -2265,6 +2349,15 @@ class P2pServiceManager
 
         @androidx.annotation.VisibleForTesting
         internal suspend fun handleInboundMessage(inbound: P2pInboundMessage): Int {
+            if (inbound.topic.equals(P2pConstants.TYPING_SIGNAL_TOPIC, ignoreCase = true)) {
+                val typingPayload = runCatching { AppJson.decodeFromString<dev.zophop.plugin.p2p.P2pTypingSignalPayload>(inbound.body) }.getOrNull()
+                val isTyping = typingPayload?.isTyping ?: true
+                updateTypingState(inbound.peerId, isTyping)
+                return 0
+            }
+            if (inbound.topic.equals(P2pConstants.DIRECT_CHAT_BATCH_TOPIC, ignoreCase = true)) {
+                return handleInboundBatchChatMessage(inbound)
+            }
             if (inbound.topic.equals(P2pConstants.CALL_SIGNAL_TOPIC, ignoreCase = true)) {
                 val powerManager = context.getSystemService(PowerManager::class.java)
                 val wakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ZopHop:P2pCallWakeLock")
@@ -2357,6 +2450,18 @@ class P2pServiceManager
                 storeDirectInboundChatMessage(inbound, messageDecoded)
             }
             return launched
+        }
+
+        private suspend fun handleInboundBatchChatMessage(inbound: P2pInboundMessage): Int {
+            val batchWire = runCatching { AppJson.decodeFromString<dev.zophop.plugin.p2p.P2pBatchWirePayload>(inbound.body) }.getOrNull() ?: return 0
+            if (batchWire.items.isEmpty()) return 0
+            var count = 0
+            for (wireItem in batchWire.items) {
+                val decoded = ChatRichContentCodec.decodeWireBody(wireItem) as? DecodedChatWire.Message ?: continue
+                storeDirectInboundChatMessage(inbound, decoded)
+                count++
+            }
+            return count
         }
 
         private suspend fun handleInboundReaction(
@@ -2651,6 +2756,14 @@ class P2pServiceManager
             inbound: P2pInboundMessage,
             decoded: DecodedChatWire.Message,
         ) {
+            storeDirectInboundChatMessages(inbound, listOf(decoded))
+        }
+
+        private suspend fun storeDirectInboundChatMessages(
+            inbound: P2pInboundMessage,
+            decodedMessages: List<DecodedChatWire.Message>,
+        ) {
+            if (decodedMessages.isEmpty()) return
             val repo = chatRepository ?: return
             val allPeers = P2pIdentityStore.getAllPeers(credentialRepository)
             val peer = allPeers.firstOrNull { it.peerId.equals(inbound.peerId, ignoreCase = true) }
@@ -2691,50 +2804,68 @@ class P2pServiceManager
                     activePeerIds = activePeerIds,
                 )
             }
-            val payload = decoded.payload
-            val mediaBytes = decoded.mediaBytes
-            if (mediaBytes != null && payload != null && payload.mediaId.isNotBlank()) {
-                val saved = ChatMediaStore.saveEncryptedMedia(appContext, payload.mediaId, mediaBytes)
-                if (!saved) {
-                    Log.w(TAG, "Failed saving inbound encrypted media ${payload.mediaId}")
+
+            val entitiesToSave = mutableListOf<ChatMessageEntity>()
+            var lastInsertedEntity: ChatMessageEntity? = null
+
+            for ((idx, decoded) in decodedMessages.withIndex()) {
+                val payload = decoded.payload
+                val mediaBytes = decoded.mediaBytes
+                if (mediaBytes != null && payload != null && payload.mediaId.isNotBlank()) {
+                    val saved = ChatMediaStore.saveEncryptedMedia(appContext, payload.mediaId, mediaBytes)
+                    if (!saved) {
+                        Log.w(TAG, "Failed saving inbound encrypted media ${payload.mediaId}")
+                    }
+                }
+                val msgId = if (inbound.messageId.isNotBlank()) {
+                    if (decodedMessages.size > 1) "${inbound.messageId}_$idx" else inbound.messageId
+                } else {
+                    generateShortWorkflowId(12)
+                }
+                val entity =
+                    ChatMessageEntity(
+                        id = msgId,
+                        chatId = chatId,
+                        chatTitle = displayName,
+                        sender = displayName,
+                        body = decoded.body,
+                        topic = inbound.topic,
+                        sourceType = "P2P",
+                        direction = ChatDirection.INCOMING,
+                        isRead = false,
+                        timestamp = sanitizeInboundTimestamp(inbound.timestamp + idx),
+                        targetPeerId = inbound.peerId,
+                        deliveryStatus = ChatDeliveryStatus.DELIVERED,
+                        messageType = decoded.messageType,
+                        payloadJson = ChatRichContentCodec.encodePayload(payload),
+                        replyToMessageId = decoded.replyTo?.messageId.orEmpty(),
+                        replyToSender = decoded.replyTo?.sender.orEmpty(),
+                        replyToPreview = decoded.replyTo?.preview.orEmpty(),
+                        replyToType = decoded.replyTo?.messageType.orEmpty(),
+                    )
+
+                val inserted =
+                    if (msgId.isNotBlank()) {
+                        repo.saveMessageIfAbsent(entity)
+                    } else {
+                        repo.saveMessage(entity)
+                        true
+                    }
+                if (inserted) {
+                    entitiesToSave.add(entity)
+                    lastInsertedEntity = entity
                 }
             }
-            val entity =
-                ChatMessageEntity(
-                    id = inbound.messageId.ifBlank { generateShortWorkflowId(12) },
-                    chatId = chatId,
-                    chatTitle = displayName,
-                    sender = displayName,
-                    body = decoded.body,
-                    topic = inbound.topic,
-                    sourceType = "P2P",
-                    direction = ChatDirection.INCOMING,
-                    isRead = false,
-                    timestamp = sanitizeInboundTimestamp(inbound.timestamp),
-                    targetPeerId = inbound.peerId,
-                    deliveryStatus = ChatDeliveryStatus.DELIVERED,
-                    messageType = decoded.messageType,
-                    payloadJson = ChatRichContentCodec.encodePayload(payload),
-                    replyToMessageId = decoded.replyTo?.messageId.orEmpty(),
-                    replyToSender = decoded.replyTo?.sender.orEmpty(),
-                    replyToPreview = decoded.replyTo?.preview.orEmpty(),
-                    replyToType = decoded.replyTo?.messageType.orEmpty(),
-                )
-            val inserted =
-                if (inbound.messageId.isNotBlank()) {
-                    repo.saveMessageIfAbsent(entity)
-                } else {
-                    repo.saveMessage(entity)
-                    true
-                }
-            if (!inserted) return
+
+            if (lastInsertedEntity == null) return
+
             val unread = runCatching { repo.getUnreadMessagesForChat(chatId, limit = 10) }.getOrNull().orEmpty()
             ChatNotificationHelper.dispatchChatNotification(
                 context = appContext,
                 mode = ChatNotifyMode.HIGH,
                 chatId = chatId,
                 displayTitle = displayName,
-                latestMessage = entity,
+                latestMessage = lastInsertedEntity,
                 unreadMessages = unread,
             )
         }

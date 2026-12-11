@@ -161,6 +161,35 @@ interface ChatDao {
     @Query("SELECT COUNT(*) FROM chat_messages WHERE isRead = 0")
     fun getUnreadCountFlow(): Flow<Int>
 
+    @Query("SELECT * FROM chat_messages WHERE chatId = :chatId AND isPinned = 1 AND isDeleted = 0 ORDER BY pinnedAt DESC LIMIT 1")
+    fun getPinnedMessageForChatFlow(chatId: String): Flow<ChatMessageEntity?>
+
+    @Query("SELECT * FROM chat_messages WHERE chatId = :chatId AND isStarred = 1 AND isDeleted = 0 ORDER BY timestamp DESC")
+    fun getStarredMessagesForChatFlow(chatId: String): Flow<List<ChatMessageEntity>>
+
+    @Query("SELECT * FROM chat_messages WHERE isStarred = 1 AND isDeleted = 0 ORDER BY timestamp DESC")
+    fun getAllStarredMessagesFlow(): Flow<List<ChatMessageEntity>>
+
+    @Query("UPDATE chat_messages SET isPinned = CASE WHEN isPinned = 1 THEN 0 ELSE 1 END, pinnedAt = :now WHERE id = :messageId")
+    suspend fun togglePinnedStatus(
+        messageId: String,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query("UPDATE chat_messages SET isStarred = CASE WHEN isStarred = 1 THEN 0 ELSE 1 END WHERE id = :messageId")
+    suspend fun toggleStarredStatus(
+        messageId: String,
+    )
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessages(messages: List<ChatMessageEntity>)
+
+    @Query("UPDATE chat_messages SET deliveryStatus = :status WHERE id IN (:ids)")
+    suspend fun updateDeliveryStatusForIds(
+        ids: List<String>,
+        status: String,
+    )
+
     @Query("UPDATE chat_messages SET deliveryStatus = :status, errorMessage = :errorMessage WHERE id = :messageId")
     suspend fun updateDeliveryStatus(
         messageId: String,

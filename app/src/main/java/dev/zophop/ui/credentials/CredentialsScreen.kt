@@ -97,6 +97,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun CredentialsScreen(
     viewModel: MainViewModel,
+    isLoading: Boolean = false,
     searchQuery: String = "",
     inUseOnly: Boolean? = null,
     onInUseOnlyChange: ((Boolean) -> Unit)? = null,
@@ -131,6 +132,19 @@ fun CredentialsScreen(
     LaunchedEffect(pluginRefreshTick) {
         val specs = CredentialSpecRegistry(context).getAllCredentialSpecs()
         availableCredentialTypeIds = specs.map { it.typeId }.toSet()
+    }
+
+    if (isLoading) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(36.dp),
+            )
+        }
+        return
     }
     var editingCredential by remember { mutableStateOf<Credential?>(null) }
     var pendingDeleteCredential by remember { mutableStateOf<Credential?>(null) }
