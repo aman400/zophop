@@ -1258,6 +1258,9 @@ fun ChatDetailScreen(
                         }
                         if (timelineItems.isNotEmpty()) {
                             coroutineScope.launch {
+                                if (listState.firstVisibleItemIndex > 6) {
+                                    listState.scrollToItem(6)
+                                }
                                 listState.animateScrollToItem(0)
                             }
                         }
