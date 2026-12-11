@@ -396,6 +396,7 @@ class ChatRichUiTest {
                 sender = "Phone B",
                 body = "Quarterly deck",
                 direction = ChatDirection.INCOMING,
+                isRead = true,
                 timestamp = 1_700_000_000_000L,
                 messageType = ChatMessageType.FILE,
                 payloadJson =
@@ -737,6 +738,7 @@ class ChatRichUiTest {
                         direction = ChatDirection.OUTGOING,
                         deliveryStatus = ChatDeliveryStatus.DELIVERED,
                         targetPeerId = "peer_b",
+                        isRead = true,
                         timestamp = 1_700_000_000_000L,
                     ),
                     ChatMessageEntity(
@@ -748,6 +750,7 @@ class ChatRichUiTest {
                         sourceType = "P2P",
                         direction = ChatDirection.INCOMING,
                         targetPeerId = "peer_b",
+                        isRead = true,
                         timestamp = 1_700_000_005_000L,
                         replyToMessageId = "out_1",
                         replyToSender = "You",
@@ -788,7 +791,7 @@ class ChatRichUiTest {
         }
 
         // Long-press outgoing message -> tap Delete message -> WhatsApp dialog offers Delete for everyone & Delete for me
-        composeTestRule.onAllNodesWithText("Secret typo").onFirst().performTouchInput { longClick() }
+        composeTestRule.onAllNodesWithText("Secret typo")[1].performTouchInput { longClick() }
         composeTestRule.onNodeWithContentDescription("Delete message").performClick()
         composeTestRule.onNodeWithText("Delete message?").assertIsDisplayed()
         composeTestRule.onNodeWithText("Delete for everyone").assertIsDisplayed()

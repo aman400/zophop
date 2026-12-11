@@ -1086,7 +1086,7 @@ fun ChatDetailScreen(
                                         coroutineScope.launch {
                                             kotlinx.coroutines.yield()
                                             if (timelineItems.isNotEmpty()) {
-                                                listState.scrollToItem(timelineItems.lastIndex)
+                                                listState.scrollToItem(0)
                                             }
                                         }
                                     },
@@ -1255,7 +1255,7 @@ fun ChatDetailScreen(
                         }
                         if (timelineItems.isNotEmpty()) {
                             coroutineScope.launch {
-                                listState.animateScrollToItem(timelineItems.lastIndex)
+                                listState.animateScrollToItem(0)
                             }
                         }
                     },
