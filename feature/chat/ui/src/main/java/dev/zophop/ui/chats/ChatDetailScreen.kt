@@ -2382,23 +2382,6 @@ private fun ChatDetailBody(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
             ) {
-                if (isFetchingOlder) {
-                    item(key = "older_messages_loader") {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(
-                                color = palette.accent,
-                                modifier = Modifier.size(24.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        }
-                    }
-                }
                 itemsIndexed(
                     items = timelineItems,
                     key = { _, item -> item.stableKey },
@@ -2451,6 +2434,23 @@ private fun ChatDetailBody(
                             onOpenPreviewUrl = onOpenPreviewUrl,
                             onRetryMessage = onRetryMessage,
                         )
+                    }
+                }
+                if (isFetchingOlder) {
+                    item(key = "older_messages_loader") {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                color = palette.accent,
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        }
                     }
                 }
             }
