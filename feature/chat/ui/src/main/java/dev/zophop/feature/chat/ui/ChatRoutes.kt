@@ -129,6 +129,14 @@ fun ChatDetailRoute(
             chatsViewModel.getStarredMessages(effectiveChatId)
         }.collectAsState(initial = emptyList())
 
+    val threads by chatsViewModel.chatThreads.collectAsState()
+    val threadSummary = remember(effectiveChatId, threads) { threads.firstOrNull { it.chatId == effectiveChatId } }
+    val hasMoreHistory =
+        remember(chatMessages.size, connectedDevice, threadSummary) {
+            val totalCount = threadSummary?.messageCount ?: 0
+            chatMessages.size < totalCount
+        }
+
     val canReplyExternal =
         remember(effectiveChatId, effectiveChatTitle, chatMessages, externalReplyVersion, connectedDevice) {
             connectedDevice == null &&
@@ -156,6 +164,7 @@ fun ChatDetailRoute(
         chatId = effectiveChatId,
         chatTitle = effectiveChatTitle,
         messages = chatMessages,
+        hasMoreHistory = hasMoreHistory,
         pinnedMessage = pinnedMessage,
         starredMessages = starredMessages,
         isLoadingInitialMessages = isLoadingInitialMessages,

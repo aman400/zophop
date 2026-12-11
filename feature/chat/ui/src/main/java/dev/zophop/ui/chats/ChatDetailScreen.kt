@@ -276,6 +276,7 @@ fun ChatDetailScreen(
     chatId: String,
     chatTitle: String,
     messages: List<ChatMessageEntity>,
+    hasMoreHistory: Boolean = true,
     isLoadingInitialMessages: Boolean = false,
     connectedDevice: ConnectedChatDevice? = null,
     extraAliases: Set<String> = emptySet(),
@@ -1255,6 +1256,7 @@ fun ChatDetailScreen(
                         listState = listState,
                         chatTitle = chatTitle,
                         messages = messages,
+                        hasMoreHistory = hasMoreHistory,
                         timelineItems = timelineItems,
                         reactionsByMessageId = reactionsByMessageId,
                         connectedDevice = connectedDevice,
@@ -2274,7 +2276,7 @@ private fun buildChatTimelineItems(messages: List<ChatMessageEntity>): List<Chat
 private const val STICKY_DATE_AUTO_DISMISS_MS = 1400L
 private const val STICKY_DATE_ARM_DELAY_MS = 120L
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 private fun ChatDetailBody(
     chatId: String,
@@ -2282,6 +2284,7 @@ private fun ChatDetailBody(
     listState: LazyListState,
     chatTitle: String,
     messages: List<ChatMessageEntity>,
+    hasMoreHistory: Boolean,
     timelineItems: List<ChatTimelineItem>,
     reactionsByMessageId: Map<String, List<ChatReactionEntity>> = emptyMap(),
     connectedDevice: ConnectedChatDevice?,
@@ -2381,7 +2384,8 @@ private fun ChatDetailBody(
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .collect { lastVisible ->
                 val canLoadMoreOlder =
-                    timelineItems.isNotEmpty() &&
+                    hasMoreHistory &&
+                        timelineItems.isNotEmpty() &&
                         lastVisible >= timelineItems.lastIndex - 2 &&
                         onLoadMoreOlderMessages != null &&
                         !isFetchingOlder
@@ -2443,6 +2447,23 @@ private fun ChatDetailBody(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
             ) {
+                if (isFetchingOlder && hasMoreHistory) {
+                    item(key = "older_messages_loader") {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                color = palette.accent,
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                    }
+                }
                 itemsIndexed(
                     items = timelineItems,
                     key = { _, item -> item.stableKey },
