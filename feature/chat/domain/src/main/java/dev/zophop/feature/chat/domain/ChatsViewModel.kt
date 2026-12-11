@@ -109,6 +109,19 @@ class ChatsViewModel @Inject constructor(
     val externalReplyTargetsVersion: StateFlow<Long> =
         chatTransportBridge.externalReplyTargetsVersion
 
+    val remoteTypingState: StateFlow<Map<String, Boolean>> =
+        chatTransportBridge.remoteTypingState
+
+    fun sendTypingSignal(
+        peer: P2pPeerConfig,
+        chatId: String,
+        isTyping: Boolean,
+    ) {
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
+            chatTransportBridge.sendTypingSignal(peer, chatId, isTyping)
+        }
+    }
+
     val connectedChatDevices: StateFlow<List<ConnectedChatDevice>> =
         combine(
             credentials,

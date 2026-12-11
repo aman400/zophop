@@ -38,6 +38,7 @@ object P2pConstants {
     const val DIRECT_CHAT_TOPIC = "chat"
     const val DIRECT_CHAT_BATCH_TOPIC = "chat.batch"
     const val CALL_SIGNAL_TOPIC = "zophop.chat.call"
+    const val TYPING_SIGNAL_TOPIC = "chat.typing"
 }
 
 @Serializable
@@ -208,6 +209,12 @@ data class P2pInboundMessage(
 @Serializable
 data class P2pBatchWirePayload(
     val items: List<String> = emptyList(),
+)
+
+@Serializable
+data class P2pTypingSignalPayload(
+    val chatId: String = "",
+    val isTyping: Boolean = true,
 )
 
 @Serializable

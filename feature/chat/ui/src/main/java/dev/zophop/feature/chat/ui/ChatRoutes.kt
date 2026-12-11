@@ -136,18 +136,31 @@ fun ChatDetailRoute(
                 .toSet()
         }
 
+    val remoteTypingState by chatsViewModel.remoteTypingState.collectAsState()
+    val isPeerTyping =
+        remember(connectedDevice, remoteTypingState) {
+            val peerId = connectedDevice?.peer?.peerId.orEmpty()
+            peerId.isNotBlank() && remoteTypingState[peerId] == true
+        }
+
     ChatDetailScreen(
         chatId = effectiveChatId,
         chatTitle = effectiveChatTitle,
         messages = chatMessages,
         isLoadingInitialMessages = isLoadingInitialMessages,
         connectedDevice = connectedDevice,
+        isPeerTyping = isPeerTyping,
         extraAliases = rawAliases,
         targetMessageId = targetMessageId,
         searchHighlightQuery = searchHighlightQuery,
         isRefreshingDevice = isRefreshingConnectedDevices,
         enableContextualActions = enableContextualActions,
         reactions = chatReactions,
+        onSendTypingSignal = { isTyping ->
+            connectedDevice?.peer?.let { peer ->
+                chatsViewModel.sendTypingSignal(peer, effectiveChatId, isTyping)
+            }
+        },
         onRefreshDeviceStatus = { chatsViewModel.refreshConnectedDevicesStatus() },
         onUpdatePeerProfile = { chatsViewModel.updateP2pPeerConfig(it) },
         onLoadMoreOlderMessages = { chatsViewModel.loadMoreOlderMessages(effectiveChatId) },

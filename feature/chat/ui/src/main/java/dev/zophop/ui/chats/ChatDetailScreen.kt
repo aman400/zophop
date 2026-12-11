@@ -273,9 +273,11 @@ fun ChatDetailScreen(
     targetMessageId: String? = null,
     searchHighlightQuery: String = "",
     isRefreshingDevice: Boolean = false,
+    isPeerTyping: Boolean = false,
     enableContextualActions: Boolean = true,
     reactions: List<ChatReactionEntity> = emptyList(),
     onRefreshDeviceStatus: (() -> Unit)? = null,
+    onSendTypingSignal: ((Boolean) -> Unit)? = null,
     onSendMessage: ((String) -> Unit)? = null,
     onSendMessageWithReply: ((String, ChatMessageEntity?) -> Unit)? = null,
     onSendRichMessage: ((messageType: String, body: String, payload: ChatRichPayload, mediaBytes: ByteArray?, replyTo: ChatMessageEntity?) -> Unit)? = null,
@@ -846,6 +848,10 @@ fun ChatDetailScreen(
     ) {
         WhatsAppWallpaperPattern(dotColor = palette.wallpaperDot)
 
+        LaunchedEffect(draftFieldValue.text) {
+            onSendTypingSignal?.invoke(draftFieldValue.text.isNotEmpty())
+        }
+
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
@@ -854,6 +860,7 @@ fun ChatDetailScreen(
                     chatTitle = chatTitle,
                     messageCount = messages.size,
                     connectedDevice = connectedDevice,
+                    isPeerTyping = isPeerTyping,
                     latestWorkflowMessage = latestWorkflowMessage,
                     isRefreshingDevice = isRefreshingDevice,
                     textSelectionMessage = textSelectionMessage,
@@ -1829,6 +1836,7 @@ private fun ChatDetailScaffoldTopBar(
     chatTitle: String,
     messageCount: Int,
     connectedDevice: ConnectedChatDevice?,
+    isPeerTyping: Boolean = false,
     latestWorkflowMessage: ChatMessageEntity?,
     isRefreshingDevice: Boolean,
     textSelectionMessage: ChatMessageEntity?,
@@ -1925,6 +1933,7 @@ private fun ChatDetailScaffoldTopBar(
                     chatTitle = chatTitle,
                     messageCount = messageCount,
                     connectedDevice = connectedDevice,
+                    isPeerTyping = isPeerTyping,
                     latestWorkflowMessage = latestWorkflowMessage,
                     isRefreshingDevice = isRefreshingDevice,
                     onRefreshDeviceStatus = onRefreshDeviceStatus,
@@ -2912,13 +2921,14 @@ private fun ChatSelectionTopBar(
     )
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatDetailTopBar(
     chatTitle: String,
     messageCount: Int,
     connectedDevice: ConnectedChatDevice?,
+    isPeerTyping: Boolean = false,
     latestWorkflowMessage: ChatMessageEntity?,
     isRefreshingDevice: Boolean,
     onRefreshDeviceStatus: (() -> Unit)?,
@@ -2931,6 +2941,7 @@ private fun ChatDetailTopBar(
     onDeleteClick: () -> Unit,
 ) {
     val context = LocalContext.current
+    val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val initials = remember(chatTitle) { computeDetailInitials(chatTitle) }
     val avatarUri = connectedDevice?.peer?.avatarUri.orEmpty()
     val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, avatarUri) {
@@ -3031,42 +3042,56 @@ private fun ChatDetailTopBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val subtitle =
-                        when {
-                            connectedDevice != null ->
-                                buildString {
-                                    append(if (connectedDevice.isOnline) "online" else "paired")
-                                    if (connectedDevice.endpointLabel.isNotBlank()) {
-                                        append(" • ")
-                                        append(connectedDevice.endpointLabel)
-                                    }
-                                }
-                            workflowVisual != null -> {
-                                val detail =
-                                    latestWorkflowMessage?.workflowName?.takeIf { it.isNotBlank() }
-                                        ?: "$messageCount ${if (messageCount == 1) "message" else "messages"}"
-                                "${workflowVisual.label} • $detail"
-                            }
-                            else -> "$messageCount ${if (messageCount == 1) "message" else "messages"}"
+                    if (isPeerTyping) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "typing",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isDark) Color(0xFF4ADE80) else Color(0xFF25D366),
+                            )
+                            TypingDotsIndicator(
+                                dotColor = if (isDark) Color(0xFF4ADE80) else Color(0xFF25D366),
+                            )
                         }
-                    val subtitleColor by
-                        animateColorAsState(
-                            targetValue =
-                                when {
-                                    connectedDevice?.isOnline == true -> MaterialTheme.colorScheme.primary
-                                    workflowVisual != null -> workflowVisual.accentColor
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            animationSpec = tween(220),
-                            label = "TopBarSubtitleColor",
+                    } else {
+                        val subtitle =
+                            when {
+                                connectedDevice != null ->
+                                    buildString {
+                                        append(if (connectedDevice.isOnline) "online" else "paired")
+                                        if (connectedDevice.endpointLabel.isNotBlank()) {
+                                            append(" • ")
+                                            append(connectedDevice.endpointLabel)
+                                        }
+                                    }
+                                workflowVisual != null -> {
+                                    val detail =
+                                        latestWorkflowMessage?.workflowName?.takeIf { it.isNotBlank() }
+                                            ?: "$messageCount ${if (messageCount == 1) "message" else "messages"}"
+                                    "${workflowVisual.label} • $detail"
+                                }
+                                else -> "$messageCount ${if (messageCount == 1) "message" else "messages"}"
+                            }
+                        val subtitleColor by
+                            animateColorAsState(
+                                targetValue =
+                                    when {
+                                        connectedDevice?.isOnline == true -> MaterialTheme.colorScheme.primary
+                                        workflowVisual != null -> workflowVisual.accentColor
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                animationSpec = tween(220),
+                                label = "TopBarSubtitleColor",
+                            )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = subtitleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = subtitleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    }
                 }
             }
         },

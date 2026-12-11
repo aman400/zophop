@@ -208,6 +208,28 @@ class P2pServiceManager
             inboundCallSignalListener = listener
         }
 
+        private val remoteTypingMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private val _remoteTypingState = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+        val remoteTypingState: StateFlow<Map<String, Boolean>> = _remoteTypingState.asStateFlow()
+
+        fun isPeerTyping(peerId: String): Boolean {
+            val expireMs = remoteTypingMap[peerId] ?: return false
+            return System.currentTimeMillis() < expireMs
+        }
+
+        private fun updateTypingState(peerId: String, isTyping: Boolean) {
+            val now = System.currentTimeMillis()
+            if (isTyping) {
+                remoteTypingMap[peerId] = now + 4000L
+            } else {
+                remoteTypingMap.remove(peerId)
+            }
+            val activeMap = remoteTypingMap.entries
+                .filter { it.value > now }
+                .associate { it.key to true }
+            _remoteTypingState.value = activeMap
+        }
+
         @androidx.annotation.VisibleForTesting
         internal var relayClient =
             P2pRelayClient(
@@ -1268,6 +1290,22 @@ class P2pServiceManager
             }
         }
 
+        suspend fun sendTypingSignal(
+            peer: P2pPeerConfig,
+            chatId: String,
+            isTyping: Boolean,
+        ): Result<P2pDeliveryOutcome> =
+            withContext(Dispatchers.IO) {
+                val payload = dev.zophop.plugin.p2p.P2pTypingSignalPayload(chatId = chatId, isTyping = isTyping)
+                val json = AppJson.encodeToString(payload)
+                sendDirectChatMessage(
+                    peer = peer,
+                    body = json,
+                    topic = P2pConstants.TYPING_SIGNAL_TOPIC,
+                    requireVpn = false,
+                )
+            }
+
         suspend fun sendDirectChatMessage(
             peer: P2pPeerConfig,
             body: String,
@@ -2311,6 +2349,12 @@ class P2pServiceManager
 
         @androidx.annotation.VisibleForTesting
         internal suspend fun handleInboundMessage(inbound: P2pInboundMessage): Int {
+            if (inbound.topic.equals(P2pConstants.TYPING_SIGNAL_TOPIC, ignoreCase = true)) {
+                val typingPayload = runCatching { AppJson.decodeFromString<dev.zophop.plugin.p2p.P2pTypingSignalPayload>(inbound.body) }.getOrNull()
+                val isTyping = typingPayload?.isTyping ?: true
+                updateTypingState(inbound.peerId, isTyping)
+                return 0
+            }
             if (inbound.topic.equals(P2pConstants.DIRECT_CHAT_BATCH_TOPIC, ignoreCase = true)) {
                 return handleInboundBatchChatMessage(inbound)
             }

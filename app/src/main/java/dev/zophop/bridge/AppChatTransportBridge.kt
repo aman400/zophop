@@ -54,6 +54,17 @@ class AppChatTransportBridge
         override val externalReplyTargetsVersion: StateFlow<Long> =
             ExternalNotificationReplyRegistry.changes
 
+        override val remoteTypingState: StateFlow<Map<String, Boolean>> =
+            p2pServiceManager.remoteTypingState
+
+        override suspend fun sendTypingSignal(
+            peer: P2pPeerConfig,
+            chatId: String,
+            isTyping: Boolean,
+        ) {
+            p2pServiceManager.sendTypingSignal(peer, chatId, isTyping)
+        }
+
         override suspend fun syncListenerState(forceRestart: Boolean) {
             p2pServiceManager.syncListenerState(forceRestart = forceRestart)
         }
