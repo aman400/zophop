@@ -326,7 +326,12 @@ fun ChatDetailScreen(
                 messages
             } else {
                 val dbIds = messages.mapTo(HashSet()) { it.id }
-                val pendingNotYetInDb = optimisticPendingMessages.filter { it.id !in dbIds }
+                val dbContentKeys = messages.mapTo(HashSet()) { "${it.direction}:${it.body.trim()}:${it.replyToMessageId}" }
+                val pendingNotYetInDb =
+                    optimisticPendingMessages.filter { pending ->
+                        pending.id !in dbIds &&
+                            "${pending.direction}:${pending.body.trim()}:${pending.replyToMessageId}" !in dbContentKeys
+                    }
                 if (pendingNotYetInDb.isEmpty()) {
                     messages
                 } else {
@@ -2119,9 +2124,10 @@ private fun canClubPhotos(
 
 private fun buildChatTimelineItems(messages: List<ChatMessageEntity>): List<ChatTimelineItem> {
     if (messages.isEmpty()) return emptyList()
+    val uniqueMessages = messages.distinctBy { it.id }
     val result = mutableListOf<ChatTimelineItem>()
     val pendingAlbum = mutableListOf<Pair<ChatMessageEntity, ChatRichPayload>>()
-    val firstUnreadIncoming = messages.firstOrNull { !it.isRead && it.direction == ChatDirection.INCOMING }
+    val firstUnreadIncoming = uniqueMessages.firstOrNull { !it.isRead && it.direction == ChatDirection.INCOMING }
 
     fun flushPendingAlbum() {
         if (pendingAlbum.size >= 2) {
@@ -2132,7 +2138,7 @@ private fun buildChatTimelineItems(messages: List<ChatMessageEntity>): List<Chat
         pendingAlbum.clear()
     }
 
-    for (msg in messages) {
+    for (msg in uniqueMessages) {
         if (firstUnreadIncoming != null && msg.id == firstUnreadIncoming.id) {
             flushPendingAlbum()
             result += ChatTimelineItem.UnreadDivider(firstUnreadIncoming)
