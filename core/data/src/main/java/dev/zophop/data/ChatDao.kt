@@ -161,6 +161,15 @@ interface ChatDao {
     @Query("SELECT COUNT(*) FROM chat_messages WHERE isRead = 0")
     fun getUnreadCountFlow(): Flow<Int>
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessages(messages: List<ChatMessageEntity>)
+
+    @Query("UPDATE chat_messages SET deliveryStatus = :status WHERE id IN (:ids)")
+    suspend fun updateDeliveryStatusForIds(
+        ids: List<String>,
+        status: String,
+    )
+
     @Query("UPDATE chat_messages SET deliveryStatus = :status, errorMessage = :errorMessage WHERE id = :messageId")
     suspend fun updateDeliveryStatus(
         messageId: String,

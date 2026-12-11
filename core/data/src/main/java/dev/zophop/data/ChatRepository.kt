@@ -49,6 +49,13 @@ interface ChatRepository {
         errorMessage: String = "",
     ) {}
 
+    suspend fun updateDeliveryStatusForIds(
+        ids: List<String>,
+        status: String,
+    ) {}
+
+    suspend fun saveMessages(messages: List<ChatMessageEntity>) {}
+
     @Suppress("LongParameterList")
     suspend fun updateQueueState(
         messageId: String,
@@ -250,6 +257,20 @@ class RoomChatRepository(
         errorMessage: String,
     ) {
         chatDao.updateDeliveryStatus(messageId, status, errorMessage)
+    }
+
+    override suspend fun updateDeliveryStatusForIds(
+        ids: List<String>,
+        status: String,
+    ) {
+        if (ids.isEmpty()) return
+        chatDao.updateDeliveryStatusForIds(ids, status)
+    }
+
+    override suspend fun saveMessages(messages: List<ChatMessageEntity>) {
+        if (messages.isEmpty()) return
+        val encryptedList = messages.map { it.encryptedForStorage() }
+        chatDao.insertMessages(encryptedList)
     }
 
     override suspend fun updateQueueState(

@@ -1756,6 +1756,35 @@ class P2pServiceManager
             }
         }
 
+        private suspend fun syncBatchOutgoingMessages(
+            repo: ChatRepository,
+            peer: P2pPeerConfig,
+            batchMessages: List<ChatMessageEntity>,
+            settings: AppSettings,
+        ): Boolean {
+            val wireItems = batchMessages.mapNotNull { encodeWirePayloadForMessage(it) }
+            if (wireItems.size != batchMessages.size) return false
+
+            val batchPayload = dev.zophop.plugin.p2p.P2pBatchWirePayload(items = wireItems)
+            val jsonBody = AppJson.encodeToString(batchPayload)
+            val policy = resolveEffectivePolicy(peer, settings)
+
+            val outcome =
+                sendDirectChatMessage(
+                    peer = peer,
+                    body = jsonBody,
+                    topic = P2pConstants.DIRECT_CHAT_BATCH_TOPIC,
+                    requireVpn = policy.requireVpn,
+                )
+
+            val isSuccess = outcome.isSuccess
+            if (isSuccess) {
+                val ids = batchMessages.map { it.id }
+                repo.updateDeliveryStatusForIds(ids, ChatDeliveryStatus.SENT)
+            }
+            return isSuccess
+        }
+
         private suspend fun deliverPeerDueMessages(
             repo: ChatRepository,
             peer: P2pPeerConfig,
@@ -1763,6 +1792,23 @@ class P2pServiceManager
             settings: AppSettings,
             now: Long,
         ) {
+            val textOnlyCandidates =
+                dueMessages.filter { msg ->
+                    msg.messageType == ChatMessageType.TEXT &&
+                        msg.body.length < LARGE_PAYLOAD_THRESHOLD_CHARS
+                }.take(50)
+
+            if (textOnlyCandidates.size >= 2) {
+                val batchSuccess = syncBatchOutgoingMessages(repo, peer, textOnlyCandidates, settings)
+                if (batchSuccess) {
+                    val batchIds = textOnlyCandidates.mapTo(HashSet()) { it.id }
+                    val remainingMessages = dueMessages.filter { it.id !in batchIds }
+                    if (remainingMessages.isEmpty()) return
+                    deliverPeerDueMessages(repo, peer, remainingMessages, settings, now)
+                    return
+                }
+            }
+
             for ((idx, msg) in dueMessages.withIndex()) {
                 val msgPolicy = resolveEffectivePolicy(peer, settings, msg.preconditionIdsJson)
                 val sendOutcome = syncOutgoingMessageInternal(repo, msg, peer, msgPolicy)
@@ -2265,6 +2311,9 @@ class P2pServiceManager
 
         @androidx.annotation.VisibleForTesting
         internal suspend fun handleInboundMessage(inbound: P2pInboundMessage): Int {
+            if (inbound.topic.equals(P2pConstants.DIRECT_CHAT_BATCH_TOPIC, ignoreCase = true)) {
+                return handleInboundBatchChatMessage(inbound)
+            }
             if (inbound.topic.equals(P2pConstants.CALL_SIGNAL_TOPIC, ignoreCase = true)) {
                 val powerManager = context.getSystemService(PowerManager::class.java)
                 val wakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ZopHop:P2pCallWakeLock")
@@ -2357,6 +2406,18 @@ class P2pServiceManager
                 storeDirectInboundChatMessage(inbound, messageDecoded)
             }
             return launched
+        }
+
+        private suspend fun handleInboundBatchChatMessage(inbound: P2pInboundMessage): Int {
+            val batchWire = runCatching { AppJson.decodeFromString<dev.zophop.plugin.p2p.P2pBatchWirePayload>(inbound.body) }.getOrNull() ?: return 0
+            if (batchWire.items.isEmpty()) return 0
+            var count = 0
+            for (wireItem in batchWire.items) {
+                val decoded = ChatRichContentCodec.decodeWireBody(wireItem) as? DecodedChatWire.Message ?: continue
+                storeDirectInboundChatMessage(inbound, decoded)
+                count++
+            }
+            return count
         }
 
         private suspend fun handleInboundReaction(
