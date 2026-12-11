@@ -504,8 +504,9 @@ internal fun ChatReactionChipsRow(
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = chipBg,
-                border = BorderStroke(width = 0.75.dp, color = chipBorder),
-                shadowElevation = 0.6.dp,
+                border = BorderStroke(width = 0.8.dp, color = chipBorder),
+                shadowElevation = 2.dp,
+                tonalElevation = 2.dp,
                 modifier =
                     Modifier
                         .padding(end = 4.dp)

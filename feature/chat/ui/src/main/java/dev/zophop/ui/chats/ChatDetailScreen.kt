@@ -4036,81 +4036,96 @@ private fun WhatsAppPhotoAlbumBubble(
             }
             val maxBubbleWidth = (maxWidth * 0.80f).coerceAtLeast(180.dp).coerceAtMost(310.dp)
             val minBubbleWidth = 220.dp.coerceAtMost(maxBubbleWidth)
-            Surface(
-                modifier =
-                    Modifier
-                        .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
-                        .widthIn(min = minBubbleWidth, max = maxBubbleWidth)
-                        .clip(bubbleShape),
-                shape = bubbleShape,
-                color = bubbleColor,
-                border = bubbleBorder,
-                shadowElevation = 0.8.dp,
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+            Box {
+                Surface(
+                    modifier =
+                        Modifier
+                            .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
+                            .widthIn(min = minBubbleWidth, max = maxBubbleWidth)
+                            .clip(bubbleShape),
+                    shape = bubbleShape,
+                    color = bubbleColor,
+                    border = bubbleBorder,
+                    shadowElevation = 0.8.dp,
                 ) {
-                    if (showIncomingSender) {
-                        Text(
-                            text = lead.sender,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (lead.replyToMessageId.isNotBlank()) {
-                        val quotedMsg = messagesById[lead.replyToMessageId]
-                        val quotedDeleted = quotedMsg?.isDeleted == true
-                        ChatBubbleReplyQuote(
-                            sender =
-                                lead.replyToSender.ifBlank {
-                                    if (isOutgoing) "You" else chatTitle
-                                },
-                            preview =
-                                if (quotedDeleted) {
-                                    ChatRichContentFormatter.formatDeletedPreview(
-                                        quotedMsg.direction == ChatDirection.OUTGOING,
-                                    )
-                                } else {
-                                    lead.replyToPreview
-                                },
-                            accentColor = palette.accent,
-                            bubbleColor = bubbleColor,
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (showIncomingSender) {
+                            Text(
+                                text = lead.sender,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (lead.replyToMessageId.isNotBlank()) {
+                            val quotedMsg = messagesById[lead.replyToMessageId]
+                            val quotedDeleted = quotedMsg?.isDeleted == true
+                            ChatBubbleReplyQuote(
+                                sender =
+                                    lead.replyToSender.ifBlank {
+                                        if (isOutgoing) "You" else chatTitle
+                                    },
+                                preview =
+                                    if (quotedDeleted) {
+                                        ChatRichContentFormatter.formatDeletedPreview(
+                                            quotedMsg.direction == ChatDirection.OUTGOING,
+                                        )
+                                    } else {
+                                        lead.replyToPreview
+                                    },
+                                accentColor = palette.accent,
+                                bubbleColor = bubbleColor,
+                                textColor = textColor,
+                                metaColor = metaColor,
+                                isDark = isDark,
+                                isDeletedQuote = quotedDeleted,
+                                onClick = { onScrollToQuotedMessage(lead.replyToMessageId) },
+                            )
+                        }
+                        ChatPhotoAlbumBubbleContent(
+                            items = album.items,
                             textColor = textColor,
                             metaColor = metaColor,
-                            isDark = isDark,
-                            isDeletedQuote = quotedDeleted,
-                            onClick = { onScrollToQuotedMessage(lead.replyToMessageId) },
+                            onTileClick = onTileClick,
+                            onTileLongClick = onTileLongClick,
+                        )
+                        MessageBubbleFooter(
+                            message = anchor,
+                            isWorkflow = false,
+                            timeLabel = timeLabel,
+                            metaColor = metaColor,
+                            isOutgoing = isOutgoing,
+                            modifier = Modifier.align(Alignment.End),
                         )
                     }
-                    ChatPhotoAlbumBubbleContent(
-                        items = album.items,
-                        textColor = textColor,
-                        metaColor = metaColor,
-                        onTileClick = onTileClick,
-                        onTileLongClick = onTileLongClick,
-                    )
-                    MessageBubbleFooter(
-                        message = anchor,
-                        isWorkflow = false,
-                        timeLabel = timeLabel,
-                        metaColor = metaColor,
-                        isOutgoing = isOutgoing,
-                        modifier = Modifier.align(Alignment.End),
-                    )
+                }
+                if (reactionsForAlbum.isNotEmpty()) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
+                                .offset(
+                                    x = if (isOutgoing) (-10).dp else 10.dp,
+                                    y = 8.dp,
+                                ),
+                    ) {
+                        ChatReactionChipsRow(
+                            reactions = reactionsForAlbum,
+                            isOutgoing = isOutgoing,
+                            onToggleReaction = { emoji -> onToggleReaction?.invoke(emoji) },
+                            onShowDetails = onShowReactionDetails,
+                        )
+                    }
                 }
             }
         }
         if (reactionsForAlbum.isNotEmpty()) {
-            ChatReactionChipsRow(
-                reactions = reactionsForAlbum,
-                isOutgoing = isOutgoing,
-                onToggleReaction = { emoji -> onToggleReaction?.invoke(emoji) },
-                onShowDetails = onShowReactionDetails,
-            )
+            Spacer(modifier = Modifier.height(8.dp))
         }
         if (failedMsgs.isNotEmpty()) {
             FailedMessageRetryRow(
@@ -4332,111 +4347,127 @@ private fun WhatsAppMessageBubble(
                     )
                 }
 
-            Surface(
-                modifier = bubbleModifier,
-                shape = bubbleShape,
-                color = bubbleColor,
-                border = bubbleBorder,
-                shadowElevation = 0.8.dp,
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+            Box {
+                Surface(
+                    modifier = bubbleModifier,
+                    shape = bubbleShape,
+                    color = bubbleColor,
+                    border = bubbleBorder,
+                    shadowElevation = 0.8.dp,
                 ) {
-                    if (showIncomingSender) {
-                        Text(
-                            text = message.sender,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        if (showIncomingSender) {
+                            Text(
+                                text = message.sender,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
 
-                    if (!isDeleted && message.replyToMessageId.isNotBlank()) {
-                        val quotedMsg = messagesById[message.replyToMessageId]
-                        val quotedDeleted = quotedMsg?.isDeleted == true
-                        ChatBubbleReplyQuote(
-                            sender =
-                                message.replyToSender.ifBlank {
-                                    if (isOutgoing) "You" else chatTitle
-                                },
-                            preview =
-                                if (quotedDeleted) {
-                                    ChatRichContentFormatter.formatDeletedPreview(
-                                        quotedMsg.direction == ChatDirection.OUTGOING,
-                                    )
-                                } else {
-                                    message.replyToPreview
-                                },
-                            accentColor = palette.accent,
-                            bubbleColor = bubbleColor,
-                            textColor = textColor,
-                            metaColor = metaColor,
-                            isDark = isDark,
-                            isDeletedQuote = quotedDeleted,
-                            onClick = { onScrollToQuotedMessage(message.replyToMessageId) },
-                        )
-                    }
+                        if (!isDeleted && message.replyToMessageId.isNotBlank()) {
+                            val quotedMsg = messagesById[message.replyToMessageId]
+                            val quotedDeleted = quotedMsg?.isDeleted == true
+                            ChatBubbleReplyQuote(
+                                sender =
+                                    message.replyToSender.ifBlank {
+                                        if (isOutgoing) "You" else chatTitle
+                                    },
+                                preview =
+                                    if (quotedDeleted) {
+                                        ChatRichContentFormatter.formatDeletedPreview(
+                                            quotedMsg.direction == ChatDirection.OUTGOING,
+                                        )
+                                    } else {
+                                        message.replyToPreview
+                                    },
+                                accentColor = palette.accent,
+                                bubbleColor = bubbleColor,
+                                textColor = textColor,
+                                metaColor = metaColor,
+                                isDark = isDark,
+                                isDeletedQuote = quotedDeleted,
+                                onClick = { onScrollToQuotedMessage(message.replyToMessageId) },
+                            )
+                        }
 
-                    if (isDeleted) {
-                        DeletedMessageBubbleContent(
-                            isOutgoing = isOutgoing,
-                            metaColor = metaColor,
-                        )
-                    } else {
-                        WhatsAppBubbleContent(
+                        if (isDeleted) {
+                            DeletedMessageBubbleContent(
+                                isOutgoing = isOutgoing,
+                                metaColor = metaColor,
+                            )
+                        } else {
+                            WhatsAppBubbleContent(
+                                message = message,
+                                richPayload = richPayload,
+                                isWorkflow = isWorkflow,
+                                sourceVisual = sourceVisual,
+                                detectedEntities = detectedEntities,
+                                contextualActions = contextualActions,
+                                linkPreview = linkPreview,
+                                highlightQuery = highlightQuery,
+                                highlightColor = palette.accent,
+                                bubbleColor = bubbleColor,
+                                textColor = textColor,
+                                metaColor = metaColor,
+                                linkColor = linkColor,
+                                isOutgoing = isOutgoing,
+                                isDark = isDark,
+                                hasActiveSelection = hasActiveSelection,
+                                isTextSelectionActive = isTextSelectionActive,
+                                audioPlaybackState = audioPlaybackState,
+                                onBubbleClick = onClick,
+                                onBubbleLongClick = onLongClick,
+                                onEntityClick = onEntityClick,
+                                onContextualActionClick = { action -> executeChatContextualAction(context, action) },
+                                onOpenPreviewUrl = onOpenPreviewUrl,
+                                onOpenPhotoViewer = { richPayload?.let(onOpenPhotoViewer) },
+                                onOpenPdfViewer = { richPayload?.let(onOpenPdfViewer) },
+                                onToggleAudioPlay = onToggleAudioPlay,
+                                onSeekAudio = onSeekAudio,
+                                onCycleAudioSpeed = onCycleAudioSpeed,
+                            )
+                        }
+
+                        MessageBubbleFooter(
                             message = message,
-                            richPayload = richPayload,
                             isWorkflow = isWorkflow,
-                            sourceVisual = sourceVisual,
-                            detectedEntities = detectedEntities,
-                            contextualActions = contextualActions,
-                            linkPreview = linkPreview,
-                            highlightQuery = highlightQuery,
-                            highlightColor = palette.accent,
-                            bubbleColor = bubbleColor,
-                            textColor = textColor,
+                            timeLabel = timeLabel,
                             metaColor = metaColor,
-                            linkColor = linkColor,
                             isOutgoing = isOutgoing,
-                            isDark = isDark,
-                            hasActiveSelection = hasActiveSelection,
-                            isTextSelectionActive = isTextSelectionActive,
-                            audioPlaybackState = audioPlaybackState,
-                            onBubbleClick = onClick,
-                            onBubbleLongClick = onLongClick,
-                            onEntityClick = onEntityClick,
-                            onContextualActionClick = { action -> executeChatContextualAction(context, action) },
-                            onOpenPreviewUrl = onOpenPreviewUrl,
-                            onOpenPhotoViewer = { richPayload?.let(onOpenPhotoViewer) },
-                            onOpenPdfViewer = { richPayload?.let(onOpenPdfViewer) },
-                            onToggleAudioPlay = onToggleAudioPlay,
-                            onSeekAudio = onSeekAudio,
-                            onCycleAudioSpeed = onCycleAudioSpeed,
+                            modifier = Modifier.align(Alignment.End),
                         )
                     }
+                }
 
-                    MessageBubbleFooter(
-                        message = message,
-                        isWorkflow = isWorkflow,
-                        timeLabel = timeLabel,
-                        metaColor = metaColor,
-                        isOutgoing = isOutgoing,
-                        modifier = Modifier.align(Alignment.End),
-                    )
+                if (!isDeleted && reactionsForMessage.isNotEmpty()) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
+                                .offset(
+                                    x = if (isOutgoing) (-10).dp else 10.dp,
+                                    y = 8.dp,
+                                ),
+                    ) {
+                        ChatReactionChipsRow(
+                            reactions = reactionsForMessage,
+                            isOutgoing = isOutgoing,
+                            onToggleReaction = { emoji -> onToggleReaction?.invoke(emoji) },
+                            onShowDetails = onShowReactionDetails,
+                        )
+                    }
                 }
             }
         }
 
         if (!isDeleted && reactionsForMessage.isNotEmpty()) {
-            ChatReactionChipsRow(
-                reactions = reactionsForMessage,
-                isOutgoing = isOutgoing,
-                onToggleReaction = { emoji -> onToggleReaction?.invoke(emoji) },
-                onShowDetails = onShowReactionDetails,
-            )
+            Spacer(modifier = Modifier.height(8.dp))
         }
 
         if (isFailed) {
