@@ -1275,6 +1275,7 @@ fun ChatDetailScreen(
                         pinnedMessage = pinnedMessage,
                         onTogglePin = onTogglePin,
                         onHighlightMessage = { highlightedMessageId = it },
+                        onLoadMoreOlderMessages = onLoadMoreOlderMessages,
                         onScrollToBottom = {
                             hasNewMessagesBelow = false
                             unreadCountBelow = 0
@@ -2266,6 +2267,7 @@ private fun ChatDetailBody(
     isLoadingInitialMessages: Boolean = false,
     pinnedMessage: ChatMessageEntity? = null,
     onTogglePin: (String) -> Unit = {},
+    onLoadMoreOlderMessages: (() -> Unit)? = null,
     onScrollToBottom: () -> Unit = {},
     onClearNewMessagesBelow: () -> Unit = {},
 ) {
@@ -2312,6 +2314,21 @@ private fun ChatDetailBody(
         if (!listState.canScrollForward) {
             onClearNewMessagesBelow()
         }
+    }
+
+    var isFetchingOlder by remember(chatId, messages.size) { mutableStateOf(false) }
+    LaunchedEffect(messages.size) {
+        isFetchingOlder = false
+    }
+
+    LaunchedEffect(listState, timelineItems.size) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { lastVisible ->
+                if (timelineItems.isNotEmpty() && lastVisible >= timelineItems.lastIndex - 2 && onLoadMoreOlderMessages != null) {
+                    isFetchingOlder = true
+                    onLoadMoreOlderMessages()
+                }
+            }
     }
 
     val coroutineScope = rememberCoroutineScope()
@@ -2365,6 +2382,23 @@ private fun ChatDetailBody(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
             ) {
+                if (isFetchingOlder) {
+                    item(key = "older_messages_loader") {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                color = palette.accent,
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                    }
+                }
                 itemsIndexed(
                     items = timelineItems,
                     key = { _, item -> item.stableKey },
