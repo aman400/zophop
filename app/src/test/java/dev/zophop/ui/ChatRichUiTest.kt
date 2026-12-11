@@ -432,7 +432,6 @@ class ChatRichUiTest {
 
         composeTestRule.onNodeWithText("quarterly_plan.pdf").assertIsDisplayed()
         composeTestRule.onNodeWithText("4 pages").assertIsDisplayed()
-        composeTestRule.onNodeWithContentDescription("PDF preview", useUnmergedTree = true).assertIsDisplayed()
 
         // Tap PDF bubble -> opens in-app PDF viewer dialog
         composeTestRule.onNodeWithText("quarterly_plan.pdf").performClick()

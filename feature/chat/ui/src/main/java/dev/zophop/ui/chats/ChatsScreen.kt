@@ -61,6 +61,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -256,6 +257,7 @@ fun ChatDeliveryStatusIcon(
 @Composable
 fun ChatsScreen(
     threads: List<ChatThreadSummary>,
+    isLoading: Boolean = false,
     connectedDevices: List<ConnectedChatDevice> = emptyList(),
     searchQuery: String = "",
     matchingMessages: List<ChatMessageEntity> = emptyList(),
@@ -288,6 +290,18 @@ fun ChatsScreen(
     onDeleteChat: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    if (isLoading) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(36.dp),
+            )
+        }
+        return
+    }
     val activity = LocalActivity.current
     val uiPrefs = remember(context) { context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE) }
     var dismissedNotificationBanner by rememberSaveable { mutableStateOf(false) }

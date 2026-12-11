@@ -31,7 +31,12 @@ fun ChatsRoute(
     onOpenChat: (ChatThreadSummary) -> Unit,
     onOpenSearchedMessage: (ChatMessageEntity) -> Unit,
 ) {
-    val threads by chatsViewModel.chatThreads.collectAsState()
+    val threadsNullable by
+        remember {
+            chatsViewModel.chatThreads
+        }.collectAsState(initial = null)
+    val isChatsLoading = threadsNullable == null
+    val threads = threadsNullable.orEmpty()
     val connectedDevices by chatsViewModel.connectedChatDevices.collectAsState()
     val matchingMessages by
         produceState<List<ChatMessageEntity>>(initialValue = emptyList(), key1 = searchQuery) {
@@ -43,6 +48,7 @@ fun ChatsRoute(
 
     ChatsScreen(
         threads = threads,
+        isLoading = isChatsLoading,
         connectedDevices = connectedDevices,
         searchQuery = searchQuery,
         matchingMessages = matchingMessages,

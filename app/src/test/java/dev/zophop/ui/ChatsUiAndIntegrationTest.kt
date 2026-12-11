@@ -839,7 +839,7 @@ class ChatsUiAndIntegrationTest {
         composeTestRule.onNodeWithText("Message").performTextInput("Ping from Compose")
         composeTestRule.onNodeWithContentDescription("Send message").performClick()
         assertEquals("Ping from Compose", sentText)
-        
+
         // Draft is cleared and optimistic bubble appears
         composeTestRule.onNodeWithText("Ping from Compose").assertIsDisplayed()
     }

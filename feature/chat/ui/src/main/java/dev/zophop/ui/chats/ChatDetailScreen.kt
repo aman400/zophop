@@ -39,7 +39,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -160,7 +159,6 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -1064,7 +1062,7 @@ fun ChatDetailScreen(
                                         val replyMsg = replyTargetMessage
                                         draftFieldValue = TextFieldValue("")
                                         replyTargetMessage = null
-                                        
+
                                         val optimisticMsg = ChatMessageEntity(
                                             id = "opt_${java.util.UUID.randomUUID()}",
                                             chatId = chatId,
@@ -1081,13 +1079,13 @@ fun ChatDetailScreen(
                                             }.orEmpty()
                                         )
                                         optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
-                                        
+
                                         if (onSendMessageWithReply != null) {
                                             onSendMessageWithReply(textToSend, replyMsg)
                                         } else {
                                             onSendMessage?.invoke(textToSend)
                                         }
-                                        
+
                                         coroutineScope.launch {
                                             kotlinx.coroutines.yield()
                                             if (timelineItems.isNotEmpty()) {
@@ -2247,20 +2245,13 @@ private fun ChatDetailBody(
             }
         }
 
-    var viewportHeightPx by remember { mutableIntStateOf(0) }
-    var previousViewportHeightPx by remember { mutableIntStateOf(0) }
-    var pinnedToBottom by remember(chatId, targetMessageId) { mutableStateOf(targetMessageId == null) }
-
     val showScrollToBottom by remember(timelineItems.size) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 1
         }
     }
 
-    LaunchedEffect(listState.isScrollInProgress, listState.canScrollForward, messages.size) {
-        if (listState.isScrollInProgress) {
-            pinnedToBottom = !listState.canScrollForward
-        }
+    LaunchedEffect(listState.isScrollInProgress) {
         if (!listState.canScrollForward) {
             onClearNewMessagesBelow()
         }
