@@ -135,7 +135,7 @@ fun ChatDetailRoute(
 
     val threads by chatsViewModel.chatThreads.collectAsState()
     val threadSummary = remember(effectiveChatId, threads) { threads.firstOrNull { it.chatId == effectiveChatId } }
-    
+
     var lastLoadedCount by remember(effectiveChatId) { mutableIntStateOf(-1) }
     var reachedLocalEnd by remember(effectiveChatId) { mutableStateOf(false) }
 

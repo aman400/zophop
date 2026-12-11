@@ -335,6 +335,16 @@ fun ChatDetailScreen(
     var initializedScroll by remember(chatId, targetMessageId) { mutableStateOf(false) }
     var optimisticPendingMessages by remember(chatId) { mutableStateOf<List<ChatMessageEntity>>(emptyList()) }
 
+    LaunchedEffect(messages) {
+        if (optimisticPendingMessages.isNotEmpty()) {
+            val dbIds = messages.mapTo(HashSet()) { it.id }
+            val dbContentKeys = messages.mapTo(HashSet()) { "${it.direction}:${it.body.trim()}:${it.replyToMessageId}" }
+            optimisticPendingMessages = optimisticPendingMessages.filter { pending ->
+                pending.id !in dbIds && "${pending.direction}:${pending.body.trim()}:${pending.replyToMessageId}" !in dbContentKeys
+            }
+        }
+    }
+
     val displayMessages =
         remember(messages, optimisticPendingMessages) {
             if (optimisticPendingMessages.isEmpty()) {
@@ -402,21 +412,39 @@ fun ChatDetailScreen(
         }
     }
 
-    var localStarredMessageIds by remember(chatId) { mutableStateOf(emptySet<String>()) }
-    var localPinnedMessageId by remember(chatId) { mutableStateOf<String?>(null) }
+    var pendingStarredToggles by remember(chatId) { mutableStateOf(emptyMap<String, Boolean>()) }
+    var pendingPinnedId by remember(chatId) { mutableStateOf<String?>(null) }
+    var pendingPinnedToggle by remember(chatId) { mutableStateOf<Boolean?>(null) }
 
     LaunchedEffect(messages) {
-        localStarredMessageIds = messages.filter { it.isStarred }.mapTo(HashSet()) { it.id }
-        localPinnedMessageId = messages.firstOrNull { it.isPinned && !it.isDeleted }?.id
+        if (pendingStarredToggles.isNotEmpty()) {
+            val confirmedIds = pendingStarredToggles.filter { (id, isStarred) ->
+                messages.any { it.id == id && it.isStarred == isStarred }
+            }.keys
+            if (confirmedIds.isNotEmpty()) {
+                pendingStarredToggles = pendingStarredToggles - confirmedIds
+            }
+        }
+        if (pendingPinnedId != null && pendingPinnedToggle != null) {
+            if (messages.any { it.id == pendingPinnedId && it.isPinned == pendingPinnedToggle }) {
+                pendingPinnedId = null
+                pendingPinnedToggle = null
+            }
+        }
     }
 
     val enhancedDisplayMessages =
-        remember(displayMessages, localStarredMessageIds, localPinnedMessageId) {
+        remember(displayMessages, pendingStarredToggles, pendingPinnedId, pendingPinnedToggle) {
+            if (pendingStarredToggles.isEmpty() && pendingPinnedId == null) return@remember displayMessages
             displayMessages.map { msg ->
-                val starred = msg.id in localStarredMessageIds
-                val pinned = msg.id == localPinnedMessageId
-                if (starred != msg.isStarred || pinned != msg.isPinned) {
-                    msg.copy(isStarred = starred, isPinned = pinned)
+                val starredOverride = pendingStarredToggles[msg.id]
+                val pinnedOverride = if (msg.id == pendingPinnedId) pendingPinnedToggle else null
+                
+                val finalStarred = starredOverride ?: msg.isStarred
+                val finalPinned = pinnedOverride ?: msg.isPinned
+                
+                if (finalStarred != msg.isStarred || finalPinned != msg.isPinned) {
+                    msg.copy(isStarred = finalStarred, isPinned = finalPinned)
                 } else {
                     msg
                 }
@@ -424,7 +452,7 @@ fun ChatDetailScreen(
         }
 
     val effectivePinnedMessage =
-        remember(enhancedDisplayMessages, pinnedMessage, localPinnedMessageId) {
+        remember(enhancedDisplayMessages, pinnedMessage, pendingPinnedId, pendingPinnedToggle) {
             enhancedDisplayMessages.firstOrNull { it.isPinned && !it.isDeleted } ?: pinnedMessage
         }
 
@@ -434,18 +462,19 @@ fun ChatDetailScreen(
         }
 
     val handleToggleStar: (String) -> Unit = { msgId ->
-        val msg = messages.firstOrNull { it.id == msgId }
-        val willBeStarred = msg?.isStarred != true && msgId !in localStarredMessageIds
-        localStarredMessageIds = if (willBeStarred) localStarredMessageIds + msgId else localStarredMessageIds - msgId
+        val msg = enhancedDisplayMessages.firstOrNull { it.id == msgId }
+        val willBeStarred = msg?.isStarred != true
+        pendingStarredToggles = pendingStarredToggles + (msgId to willBeStarred)
         onToggleStar(msgId)
         Toast.makeText(context, if (willBeStarred) "Message starred" else "Message unstarred", Toast.LENGTH_SHORT).show()
         selectedMessageIds = emptySet()
     }
 
     val handleTogglePin: (String) -> Unit = { msgId ->
-        val msg = messages.firstOrNull { it.id == msgId }
-        val willBePinned = msg?.isPinned != true && localPinnedMessageId != msgId
-        localPinnedMessageId = if (willBePinned) msgId else null
+        val msg = enhancedDisplayMessages.firstOrNull { it.id == msgId }
+        val willBePinned = msg?.isPinned != true
+        pendingPinnedId = msgId
+        pendingPinnedToggle = willBePinned
         onTogglePin(msgId)
         Toast.makeText(context, if (willBePinned) "Message pinned" else "Message unpinned", Toast.LENGTH_SHORT).show()
         selectedMessageIds = emptySet()
@@ -2447,23 +2476,6 @@ private fun ChatDetailBody(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
             ) {
-                if (isFetchingOlder && hasMoreHistory) {
-                    item(key = "older_messages_loader") {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(
-                                color = palette.accent,
-                                modifier = Modifier.size(24.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        }
-                    }
-                }
                 itemsIndexed(
                     items = timelineItems,
                     key = { _, item -> item.stableKey },
@@ -2518,7 +2530,7 @@ private fun ChatDetailBody(
                         )
                     }
                 }
-                if (isFetchingOlder) {
+                if (isFetchingOlder && hasMoreHistory) {
                     item(key = "older_messages_loader") {
                         Box(
                             modifier =

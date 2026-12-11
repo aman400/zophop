@@ -1,8 +1,0 @@
-# Self-Hosted ntfy Push Notification Server Configuration
-base-url: "https://${NTFY_DOMAIN:-ntfy.zophop.local}"
-cache-file: "/var/cache/ntfy/cache.db"
-auth-file: "/etc/ntfy/user.db"
-auth-default-role: "deny-all"
-attachment-cache-dir: "/var/cache/ntfy/attachments"
-enable-metrics: false
-upstream-base-url: ""

@@ -2756,6 +2756,14 @@ class P2pServiceManager
             inbound: P2pInboundMessage,
             decoded: DecodedChatWire.Message,
         ) {
+            storeDirectInboundChatMessages(inbound, listOf(decoded))
+        }
+
+        private suspend fun storeDirectInboundChatMessages(
+            inbound: P2pInboundMessage,
+            decodedMessages: List<DecodedChatWire.Message>,
+        ) {
+            if (decodedMessages.isEmpty()) return
             val repo = chatRepository ?: return
             val allPeers = P2pIdentityStore.getAllPeers(credentialRepository)
             val peer = allPeers.firstOrNull { it.peerId.equals(inbound.peerId, ignoreCase = true) }
@@ -2796,50 +2804,68 @@ class P2pServiceManager
                     activePeerIds = activePeerIds,
                 )
             }
-            val payload = decoded.payload
-            val mediaBytes = decoded.mediaBytes
-            if (mediaBytes != null && payload != null && payload.mediaId.isNotBlank()) {
-                val saved = ChatMediaStore.saveEncryptedMedia(appContext, payload.mediaId, mediaBytes)
-                if (!saved) {
-                    Log.w(TAG, "Failed saving inbound encrypted media ${payload.mediaId}")
+
+            val entitiesToSave = mutableListOf<ChatMessageEntity>()
+            var lastInsertedEntity: ChatMessageEntity? = null
+            
+            for ((idx, decoded) in decodedMessages.withIndex()) {
+                val payload = decoded.payload
+                val mediaBytes = decoded.mediaBytes
+                if (mediaBytes != null && payload != null && payload.mediaId.isNotBlank()) {
+                    val saved = ChatMediaStore.saveEncryptedMedia(appContext, payload.mediaId, mediaBytes)
+                    if (!saved) {
+                        Log.w(TAG, "Failed saving inbound encrypted media ${payload.mediaId}")
+                    }
+                }
+                val msgId = if (inbound.messageId.isNotBlank()) {
+                    if (decodedMessages.size > 1) "${inbound.messageId}_$idx" else inbound.messageId
+                } else {
+                    generateShortWorkflowId(12)
+                }
+                val entity =
+                    ChatMessageEntity(
+                        id = msgId,
+                        chatId = chatId,
+                        chatTitle = displayName,
+                        sender = displayName,
+                        body = decoded.body,
+                        topic = inbound.topic,
+                        sourceType = "P2P",
+                        direction = ChatDirection.INCOMING,
+                        isRead = false,
+                        timestamp = sanitizeInboundTimestamp(inbound.timestamp + idx),
+                        targetPeerId = inbound.peerId,
+                        deliveryStatus = ChatDeliveryStatus.DELIVERED,
+                        messageType = decoded.messageType,
+                        payloadJson = ChatRichContentCodec.encodePayload(payload),
+                        replyToMessageId = decoded.replyTo?.messageId.orEmpty(),
+                        replyToSender = decoded.replyTo?.sender.orEmpty(),
+                        replyToPreview = decoded.replyTo?.preview.orEmpty(),
+                        replyToType = decoded.replyTo?.messageType.orEmpty(),
+                    )
+                
+                val inserted =
+                    if (msgId.isNotBlank()) {
+                        repo.saveMessageIfAbsent(entity)
+                    } else {
+                        repo.saveMessage(entity)
+                        true
+                    }
+                if (inserted) {
+                    entitiesToSave.add(entity)
+                    lastInsertedEntity = entity
                 }
             }
-            val entity =
-                ChatMessageEntity(
-                    id = inbound.messageId.ifBlank { generateShortWorkflowId(12) },
-                    chatId = chatId,
-                    chatTitle = displayName,
-                    sender = displayName,
-                    body = decoded.body,
-                    topic = inbound.topic,
-                    sourceType = "P2P",
-                    direction = ChatDirection.INCOMING,
-                    isRead = false,
-                    timestamp = sanitizeInboundTimestamp(inbound.timestamp),
-                    targetPeerId = inbound.peerId,
-                    deliveryStatus = ChatDeliveryStatus.DELIVERED,
-                    messageType = decoded.messageType,
-                    payloadJson = ChatRichContentCodec.encodePayload(payload),
-                    replyToMessageId = decoded.replyTo?.messageId.orEmpty(),
-                    replyToSender = decoded.replyTo?.sender.orEmpty(),
-                    replyToPreview = decoded.replyTo?.preview.orEmpty(),
-                    replyToType = decoded.replyTo?.messageType.orEmpty(),
-                )
-            val inserted =
-                if (inbound.messageId.isNotBlank()) {
-                    repo.saveMessageIfAbsent(entity)
-                } else {
-                    repo.saveMessage(entity)
-                    true
-                }
-            if (!inserted) return
+            
+            if (lastInsertedEntity == null) return
+            
             val unread = runCatching { repo.getUnreadMessagesForChat(chatId, limit = 10) }.getOrNull().orEmpty()
             ChatNotificationHelper.dispatchChatNotification(
                 context = appContext,
                 mode = ChatNotifyMode.HIGH,
                 chatId = chatId,
                 displayTitle = displayName,
-                latestMessage = entity,
+                latestMessage = lastInsertedEntity,
                 unreadMessages = unread,
             )
         }

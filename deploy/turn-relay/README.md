@@ -159,9 +159,9 @@ To ensure calls ring reliably even when devices are in aggressive Android Doze m
 
 1. **Generate an Access Token on your VPS**:
    ```bash
-   docker exec -it ntfy ntfy user add zophop_admin
-   docker exec -it ntfy ntfy access zophop_admin zophop-calls rw
-   docker exec -it ntfy ntfy token add zophop_admin
+   docker exec -it ntfy ntfy user add zophop
+   docker exec -it ntfy ntfy access zophop zophop-calls rw
+   docker exec -it ntfy ntfy token add zophop
    ```
    *(Copy the generated token string).*
 2. **Configure in ZopHop**:

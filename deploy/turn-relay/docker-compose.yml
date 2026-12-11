@@ -154,12 +154,23 @@ services:
     command:
       - serve
     environment:
-      NTFY_DOMAIN: ${NTFY_DOMAIN:-}
       TZ: ${TZ:-UTC}
+      NTFY_BASE_URL: https://${NTFY_DOMAIN}
+      NTFY_LISTEN_HTTP: ":80"
+      NTFY_BEHIND_PROXY: "true"
+      NTFY_AUTH_FILE: /var/lib/ntfy/user.db
+      NTFY_AUTH_DEFAULT_ACCESS: deny-all
+      NTFY_ENABLE_SIGNUP: "false"
+      NTFY_ENABLE_LOGIN: "true"
+      NTFY_ENABLE_RESERVATIONS: "false"
+      NTFY_CACHE_FILE: /var/lib/ntfy/cache.db
+      NTFY_ATTACHMENT_CACHE_DIR: /var/lib/ntfy/attachments
+      NTFY_ATTACHMENT_TOTAL_SIZE_LIMIT: 1G
+      NTFY_ATTACHMENT_FILE_SIZE_LIMIT: 15M
+      NTFY_VISITOR_REQUEST_LIMIT_BURST: "60"
+      NTFY_VISITOR_REQUEST_LIMIT_REPLENISH: 5s
     volumes:
-      - ntfy_cache:/var/cache/ntfy
-      - ntfy_data:/etc/ntfy
-      - ./conf/server.yml:/etc/ntfy/server.yml:ro
+      - ./ntfy/:/var/lib/ntfy/
     healthcheck: # optional: remember to adapt the host:port to your environment
       test: [ "CMD-SHELL", "wget -q --tries=1 http://localhost:80/v1/health -O - | grep -Eo '\"healthy\"\\s*:\\s*true' || exit 1" ]
       interval: 60s
@@ -175,5 +186,3 @@ services:
 
 volumes:
   turn_certs:
-  ntfy_cache:
-  ntfy_data:
