@@ -384,7 +384,7 @@ fun ChatDetailScreen(
 
     val timelineItems =
         remember(displayMessages, reactions) {
-            buildChatTimelineItems(displayMessages)
+            buildChatTimelineItems(displayMessages).asReversed()
         }
 
     ChatVoiceLifecycleEffect(
@@ -750,20 +750,20 @@ fun ChatDetailScreen(
                 } else if (firstUnreadTimelineIdx >= 0) {
                     listState.scrollToItem(firstUnreadTimelineIdx)
                 } else if (targetMessageId.isNullOrBlank()) {
-                    listState.scrollToItem(timelineItems.lastIndex)
+                    listState.scrollToItem(0)
                 }
                 initializedScroll = true
             } else if (isNewBottomMessage) {
                 val latestIsOutgoing = currentLastMsg.direction == ChatDirection.OUTGOING
-                val lastVisibleIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                val nearBottom = !listState.canScrollForward || lastVisibleIdx >= timelineItems.lastIndex - 3
+                val firstVisibleIdx = listState.firstVisibleItemIndex
+                val nearBottom = firstVisibleIdx <= 3
                 val targetReady = targetMessageId.isNullOrBlank() || scrolledToTarget
                 val shouldScrollToLatest = latestIsOutgoing || (nearBottom && targetReady)
                 if (shouldScrollToLatest) {
                     coroutineScope.launch {
                         kotlinx.coroutines.yield()
                         if (timelineItems.isNotEmpty()) {
-                            listState.scrollToItem(timelineItems.lastIndex)
+                            listState.scrollToItem(0)
                         }
                     }
                     hasNewMessagesBelow = false
@@ -786,19 +786,18 @@ fun ChatDetailScreen(
         }
     }
 
-    LaunchedEffect(listState, messages.size) {
-        snapshotFlow { listState.firstVisibleItemIndex }
-            .collect { firstIndex ->
-                if (firstIndex <= 2 && messages.isNotEmpty() && onLoadMoreOlderMessages != null) {
+    LaunchedEffect(listState, messages.size, timelineItems.size) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { lastVisible ->
+                if (timelineItems.isNotEmpty() && lastVisible >= timelineItems.lastIndex - 2 && onLoadMoreOlderMessages != null) {
                     onLoadMoreOlderMessages()
                 }
             }
     }
 
-    LaunchedEffect(listState, timelineItems.size) {
+    LaunchedEffect(listState) {
         snapshotFlow {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            timelineItems.isNotEmpty() && lastVisible >= (timelineItems.lastIndex - 1).coerceAtLeast(0)
+            listState.firstVisibleItemIndex <= 1
         }.collect { isNearBottom ->
             if (isNearBottom && messages.any { !it.isRead }) {
                 onMarkAsRead()
@@ -2248,13 +2247,12 @@ private fun ChatDetailBody(
 
     val showScrollToBottom by remember(timelineItems.size) {
         derivedStateOf {
-            listState.canScrollForward &&
-                (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: Int.MAX_VALUE) < timelineItems.lastIndex
+            listState.firstVisibleItemIndex > 1
         }
     }
 
     LaunchedEffect(listState.isScrollInProgress, listState.canScrollForward, messages.size) {
-        if (listState.isScrollInProgress || viewportHeightPx == previousViewportHeightPx) {
+        if (listState.isScrollInProgress) {
             pinnedToBottom = !listState.canScrollForward
         }
         if (!listState.canScrollForward) {
@@ -2262,14 +2260,7 @@ private fun ChatDetailBody(
         }
     }
 
-    LaunchedEffect(viewportHeightPx) {
-        val prev = previousViewportHeightPx
-        val shrunkPx = if (prev > 0 && viewportHeightPx > 0) prev - viewportHeightPx else 0
-        if (shrunkPx > 0 && pinnedToBottom && messages.isNotEmpty()) {
-            listState.scrollBy(shrunkPx.toFloat())
-        }
-        previousViewportHeightPx = viewportHeightPx
-    }
+    val coroutineScope = rememberCoroutineScope()
 
     Column(
         modifier =
@@ -2294,11 +2285,11 @@ private fun ChatDetailBody(
             modifier =
                 Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .onSizeChanged { viewportHeightPx = it.height },
+                    .fillMaxWidth(),
         ) {
             LazyColumn(
                 state = listState,
+                reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
             ) {
@@ -2307,14 +2298,14 @@ private fun ChatDetailBody(
                     key = { _, item -> item.stableKey },
                     contentType = { _, item -> item::class.java.name },
                 ) { index, item ->
-                    val prevLead = timelineItems.getOrNull(index - 1)?.anchorMessage
+                    val nextLead = timelineItems.getOrNull(index + 1)?.anchorMessage
                     val leadMessage = item.leadMessage
                     val showDateHeader =
-                        prevLead == null || !isSameCalendarDay(prevLead.timestamp, leadMessage.timestamp)
+                        nextLead == null || !isSameCalendarDay(nextLead.timestamp, leadMessage.timestamp)
                     val isFirstInGroup =
                         showDateHeader ||
-                            prevLead.direction != leadMessage.direction ||
-                            !prevLead.sender.equals(leadMessage.sender, ignoreCase = true)
+                            nextLead.direction != leadMessage.direction ||
+                            !nextLead.sender.equals(leadMessage.sender, ignoreCase = true)
 
                     Column {
                         if (showDateHeader) {
@@ -2397,10 +2388,8 @@ private fun ChatScrollStickyDateOverlay(
     var stickyDateVisible by remember(chatId) { mutableStateOf(false) }
     val stickyDateTimestamp by remember(timelineItems) {
         derivedStateOf {
-            val topIdx =
-                listState.layoutInfo.visibleItemsInfo
-                    .firstOrNull()
-                    ?.index ?: listState.firstVisibleItemIndex
+            val visibleItems = listState.layoutInfo.visibleItemsInfo
+            val topIdx = visibleItems.lastOrNull()?.index ?: listState.firstVisibleItemIndex
             timelineItems.getOrNull(topIdx)?.leadMessage?.timestamp
         }
     }
