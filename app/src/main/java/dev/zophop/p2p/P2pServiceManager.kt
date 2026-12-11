@@ -2807,7 +2807,7 @@ class P2pServiceManager
 
             val entitiesToSave = mutableListOf<ChatMessageEntity>()
             var lastInsertedEntity: ChatMessageEntity? = null
-            
+
             for ((idx, decoded) in decodedMessages.withIndex()) {
                 val payload = decoded.payload
                 val mediaBytes = decoded.mediaBytes
@@ -2843,7 +2843,7 @@ class P2pServiceManager
                         replyToPreview = decoded.replyTo?.preview.orEmpty(),
                         replyToType = decoded.replyTo?.messageType.orEmpty(),
                     )
-                
+
                 val inserted =
                     if (msgId.isNotBlank()) {
                         repo.saveMessageIfAbsent(entity)
@@ -2856,9 +2856,9 @@ class P2pServiceManager
                     lastInsertedEntity = entity
                 }
             }
-            
+
             if (lastInsertedEntity == null) return
-            
+
             val unread = runCatching { repo.getUnreadMessagesForChat(chatId, limit = 10) }.getOrNull().orEmpty()
             ChatNotificationHelper.dispatchChatNotification(
                 context = appContext,

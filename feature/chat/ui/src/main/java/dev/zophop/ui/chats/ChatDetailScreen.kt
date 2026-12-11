@@ -439,10 +439,10 @@ fun ChatDetailScreen(
             displayMessages.map { msg ->
                 val starredOverride = pendingStarredToggles[msg.id]
                 val pinnedOverride = if (msg.id == pendingPinnedId) pendingPinnedToggle else null
-                
+
                 val finalStarred = starredOverride ?: msg.isStarred
                 val finalPinned = pinnedOverride ?: msg.isPinned
-                
+
                 if (finalStarred != msg.isStarred || finalPinned != msg.isPinned) {
                     msg.copy(isStarred = finalStarred, isPinned = finalPinned)
                 } else {

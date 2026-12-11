@@ -155,7 +155,7 @@ Open **Settings → WSS Signaling Relay** on each ZopHop device to reach peers a
 4. Tap **Apply Relay Config** — the card status will change to **Connected**.
 
 ### Optional: Enable Self-Hosted Push Notifications (`ntfy`) for Call Wake Pings
-To ensure calls ring reliably even when devices are in aggressive Android Doze mode, the stack includes a self-hosted **`ntfy`** push notification server (`https://yourdomain.com/ntfy`).
+To ensure calls ring reliably even when devices are in aggressive Android Doze mode, the stack includes a self-hosted **`ntfy`** push notification server (`https://ntfy.yourdomain.com`).
 
 1. **Generate an Access Token on your VPS**:
    ```bash
@@ -166,7 +166,7 @@ To ensure calls ring reliably even when devices are in aggressive Android Doze m
    *(Copy the generated token string).*
 2. **Configure in ZopHop**:
    - Go to **Workflows → + Add Node → ntfy**:
-     - **Server URL:** `https://yourdomain.com/ntfy/zophop-calls`
+     - **Server URL:** `https://ntfy.yourdomain.com`
      - **Topic:** `zophop-calls`
      - **Access Token:** (paste the token from Step 1).
    - Go to **Settings → Call Wake Ping Relay (Optional)** and select your `ntfy` node.

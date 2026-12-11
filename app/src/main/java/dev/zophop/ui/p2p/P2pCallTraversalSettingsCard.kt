@@ -39,7 +39,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.zophop.core.ui.components.BiometricAuthHelper
-import dev.zophop.data.DeliveryNode
 import dev.zophop.feature.calls.domain.IceServerConfigParser
 
 @Suppress("LongParameterList", "LongMethod")
@@ -53,7 +52,7 @@ fun P2pCallTraversalSettingsCard(
     turnPassword: String,
     forceRelay: Boolean,
     wakeNodeId: String,
-    availableNodes: List<DeliveryNode>,
+    credentials: List<dev.zophop.domain.model.Credential>,
     onToggleIceEnabled: (Boolean) -> Unit,
     onApplyIceConfig: (stunUrls: String, turnUrl: String, username: String, password: String, forceRelay: Boolean) -> Unit,
     onSelectWakeNodeId: (String) -> Unit,
@@ -301,10 +300,10 @@ fun P2pCallTraversalSettingsCard(
                 }
             }
 
-            val enabledNodes = availableNodes.filter { it.isEnabled && it.serverUrl.isNotBlank() }
-            if (enabledNodes.isEmpty()) {
+            val ntfyCredentials = credentials.filter { it.type == "NTFY_AUTH" }
+            if (ntfyCredentials.isEmpty()) {
                 Text(
-                    text = "No enabled ntfy/Gotify nodes configured. Add a node on the Workflows tab to enable call wake pings.",
+                    text = "No ntfy credentials found. Add an ntfy credential in the Vault to enable call wake pings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -318,11 +317,11 @@ fun P2pCallTraversalSettingsCard(
                         onClick = { onSelectWakeNodeId("") },
                         label = { Text("Disabled") },
                     )
-                    enabledNodes.forEach { node ->
+                    ntfyCredentials.forEach { cred ->
                         FilterChip(
-                            selected = wakeNodeId == node.id,
-                            onClick = { onSelectWakeNodeId(node.id) },
-                            label = { Text(node.name.ifBlank { node.serverType }) },
+                            selected = wakeNodeId == cred.id,
+                            onClick = { onSelectWakeNodeId(cred.id) },
+                            label = { Text(cred.name.ifBlank { "ntfy Relay" }) },
                         )
                     }
                 }
