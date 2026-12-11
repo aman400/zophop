@@ -47,8 +47,13 @@ object CallNotificationHelper {
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
                     description = "Alerts for incoming encrypted P2P voice calls"
-                    setSound(null, null)
-                    enableVibration(false)
+                    val audioAttributes = AudioAttributes.Builder()
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .build()
+                    setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), audioAttributes)
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 1000, 1000, 1000)
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
             manager.createNotificationChannel(incomingChannel)
