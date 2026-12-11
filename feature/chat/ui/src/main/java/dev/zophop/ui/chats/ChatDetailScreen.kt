@@ -318,6 +318,22 @@ fun ChatDetailScreen(
     var highlightedMessageId by remember(chatId, targetMessageId) { mutableStateOf<String?>(null) }
     var scrolledToTarget by remember(chatId, targetMessageId) { mutableStateOf(false) }
     var initializedScroll by remember(chatId, targetMessageId) { mutableStateOf(false) }
+    var optimisticPendingMessages by remember(chatId) { mutableStateOf<List<ChatMessageEntity>>(emptyList()) }
+
+    val displayMessages =
+        remember(messages, optimisticPendingMessages) {
+            if (optimisticPendingMessages.isEmpty()) {
+                messages
+            } else {
+                val dbIds = messages.mapTo(HashSet()) { it.id }
+                val pendingNotYetInDb = optimisticPendingMessages.filter { it.id !in dbIds }
+                if (pendingNotYetInDb.isEmpty()) {
+                    messages
+                } else {
+                    messages + pendingNotYetInDb
+                }
+            }
+        }
     var hasNewMessagesBelow by remember(chatId) { mutableStateOf(false) }
     var unreadCountBelow by remember(chatId) { mutableIntStateOf(0) }
     var previousMessageCount by remember(chatId) { mutableIntStateOf(0) }
@@ -365,6 +381,11 @@ fun ChatDetailScreen(
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
+
+    val timelineItems =
+        remember(displayMessages, reactions) {
+            buildChatTimelineItems(displayMessages)
+        }
 
     ChatVoiceLifecycleEffect(
         voiceRecordMode = voiceRecordMode,
@@ -450,7 +471,7 @@ fun ChatDetailScreen(
     }
 
     val canSendAnyMessage = onSendMessageWithReply != null || onSendMessage != null
-    val timelineItems = remember(messages) { buildChatTimelineItems(messages) }
+    var matchingIndices by remember(chatId, searchHighlightQuery) { mutableStateOf<List<Int>>(emptyList()) }
     val reactionsByMessageId =
         remember(reactions) {
             reactions.groupBy { it.messageId }
@@ -635,10 +656,9 @@ fun ChatDetailScreen(
         remember(textSelectionMessageId, messages) {
             textSelectionMessageId?.let { id -> messages.firstOrNull { it.id == id } }
         }
-    val matchingIndices =
-        remember(messages, chatTitle, inChatSearchQuery, isSearchInChatActive) {
-            computeInChatMatchingIndices(messages, chatTitle, inChatSearchQuery, isSearchInChatActive)
-        }
+    LaunchedEffect(displayMessages, chatTitle, inChatSearchQuery, isSearchInChatActive) {
+        matchingIndices = computeInChatMatchingIndices(displayMessages, chatTitle, inChatSearchQuery, isSearchInChatActive)
+    }
     val latestWorkflowMessage =
         remember(messages) {
             messages.lastOrNull(::isWorkflowMessage)
@@ -1040,10 +1060,35 @@ fun ChatDetailScreen(
                                         val replyMsg = replyTargetMessage
                                         draftFieldValue = TextFieldValue("")
                                         replyTargetMessage = null
+                                        
+                                        val optimisticMsg = ChatMessageEntity(
+                                            id = "opt_${java.util.UUID.randomUUID()}",
+                                            chatId = chatId,
+                                            chatTitle = chatTitle,
+                                            sender = "You",
+                                            body = textToSend,
+                                            direction = ChatDirection.OUTGOING,
+                                            timestamp = System.currentTimeMillis(),
+                                            isRead = true,
+                                            replyToMessageId = replyMsg?.id.orEmpty(),
+                                            replyToSender = replyMsg?.sender.orEmpty(),
+                                            replyToPreview = replyMsg?.let {
+                                                dev.zophop.data.ChatRichContentFormatter.formatReplyPreview(it)
+                                            }.orEmpty()
+                                        )
+                                        optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
+                                        
                                         if (onSendMessageWithReply != null) {
                                             onSendMessageWithReply(textToSend, replyMsg)
                                         } else {
                                             onSendMessage?.invoke(textToSend)
+                                        }
+                                        
+                                        coroutineScope.launch {
+                                            kotlinx.coroutines.yield()
+                                            if (timelineItems.isNotEmpty()) {
+                                                listState.scrollToItem(timelineItems.lastIndex)
+                                            }
                                         }
                                     },
                                     canRecordVoice = onSendRichMessage != null,
@@ -2433,12 +2478,14 @@ private fun ChatScrollToBottomButton(
                 border = BorderStroke(0.6.dp, palette.incomingBorder),
                 tonalElevation = 3.dp,
                 shadowElevation = 4.dp,
-                modifier = Modifier.size(42.dp),
+                modifier = Modifier.size(42.dp).semantics {
+                    contentDescription = "Scroll to latest message"
+                },
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.KeyboardDoubleArrowDown,
-                        contentDescription = "Scroll to latest message",
+                        contentDescription = null,
                         tint = palette.incomingMeta,
                         modifier = Modifier.size(22.dp),
                     )

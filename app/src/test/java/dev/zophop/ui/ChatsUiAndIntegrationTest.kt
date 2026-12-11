@@ -839,8 +839,9 @@ class ChatsUiAndIntegrationTest {
         composeTestRule.onNodeWithText("Message").performTextInput("Ping from Compose")
         composeTestRule.onNodeWithContentDescription("Send message").performClick()
         assertEquals("Ping from Compose", sentText)
-        // Draft is cleared immediately upon tapping Send for instant feedback
-        composeTestRule.onNodeWithText("Ping from Compose").assertDoesNotExist()
+        
+        // Draft is cleared and optimistic bubble appears
+        composeTestRule.onNodeWithText("Ping from Compose").assertIsDisplayed()
     }
 
     @Test
