@@ -1836,6 +1836,11 @@ internal fun ChatAttachmentPickerSheet(
                         onRecordVideo()
                     },
                 )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
                 AttachmentOptionTile(
                     icon = Icons.AutoMirrored.Filled.InsertDriveFile,
                     label = "File",
@@ -1845,11 +1850,6 @@ internal fun ChatAttachmentPickerSheet(
                         onPickFile()
                     },
                 )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
                 AttachmentOptionTile(
                     icon = Icons.Default.Contacts,
                     label = "Contact",

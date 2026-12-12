@@ -801,6 +801,7 @@ fun ChatDetailScreen(
     val permissionController =
         rememberChatAttachmentPermissionController(
             onLaunchCamera = { launchCameraCapture() },
+            onLaunchCameraVideo = { launchCameraVideoCapture() },
             onMicrophoneGranted = {
                 Toast.makeText(context, "Microphone enabled — hold mic to record", Toast.LENGTH_SHORT).show()
             },
@@ -1507,10 +1508,7 @@ fun ChatDetailScreen(
             onDismissPdfViewer = { viewerPdfMessage = null },
             onPickPhoto = { append -> launchPhotoPicker(append) },
             onTakePhoto = { permissionController.requestCamera() },
-            onRecordVideo = {
-                permissionController.requestCamera()
-                launchCameraVideoCapture()
-            },
+            onRecordVideo = { permissionController.requestCameraForVideo() },
             onPickFile = { launchFilePicker() },
             onPickContact = { permissionController.requestContacts() },
             onShareLocation = { permissionController.requestLocation() },
