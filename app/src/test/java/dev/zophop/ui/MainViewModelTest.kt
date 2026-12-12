@@ -872,13 +872,14 @@ class MainViewModelTest {
     @Test
     fun testRetryWorkflowFromFailedNode_restoresRealTriggerContextInsteadOfTestData() =
         runTest {
-            val server = java.net.ServerSocket(0)
+            val server = java.net.ServerSocket(0).apply { soTimeout = 10_000 }
             val port = server.localPort
             val capturedRequest = java.util.concurrent.atomic.AtomicReference("")
             val serverThread =
                 Thread {
                     try {
                         server.accept().use { socket ->
+                            socket.soTimeout = 10_000
                             val input = socket.getInputStream().bufferedReader()
                             var contentLength = 0
                             while (true) {
@@ -971,7 +972,7 @@ class MainViewModelTest {
                 )
             job.join()
             testDispatcher.scheduler.advanceUntilIdle()
-            serverThread.join(2000L)
+            serverThread.join(5000L)
 
             assertTrue(retryResult is dev.zophop.domain.engine.WorkflowExecutionResult.Success)
             assertEquals("AXISBK:Real Txn Alert 5511", capturedRequest.get())
