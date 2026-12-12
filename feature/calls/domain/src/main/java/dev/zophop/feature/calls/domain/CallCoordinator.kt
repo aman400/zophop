@@ -794,6 +794,7 @@ class CallCoordinator(
         }
     }
 
+    @Suppress("ReturnCount")
     private suspend fun handleInboundInviteLocked(
         senderPeerId: String,
         senderName: String,

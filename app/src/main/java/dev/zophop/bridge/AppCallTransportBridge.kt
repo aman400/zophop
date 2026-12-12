@@ -191,8 +191,8 @@ class AppCallTransportBridge
 
         override fun isNativeCallActive(): Boolean {
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
-            return audioManager.mode == AudioManager.MODE_IN_CALL || 
-                   audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
+            return audioManager.mode == AudioManager.MODE_IN_CALL ||
+                audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
         }
 
         override suspend fun onNetworkChangedRefresh() {

@@ -513,6 +513,29 @@ fun ChatDetailScreen(
             is AttachmentPrepResult.Success -> {
                 val replyMsg = replyTargetMessage
                 replyTargetMessage = null
+
+                val optimisticMsg = ChatMessageEntity(
+                    id = res.value.payload.mediaId,
+                    chatId = chatId,
+                    chatTitle = chatTitle,
+                    sender = "You",
+                    body = "",
+                    messageType = ChatMessageType.AUDIO,
+                    payloadJson = ChatRichContentCodec.encodePayload(res.value.payload),
+                    direction = ChatDirection.OUTGOING,
+                    deliveryStatus = ChatDeliveryStatus.PENDING,
+                    timestamp = System.currentTimeMillis(),
+                    isRead = true,
+                    replyToMessageId = replyMsg?.id.orEmpty(),
+                    replyToSender = replyMsg?.sender.orEmpty(),
+                    replyToPreview = replyMsg?.let { ChatRichContentFormatter.formatReplyPreview(it) }.orEmpty()
+                )
+                optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
+
+                coroutineScope.launch {
+                    listState.scrollToItem(0)
+                }
+
                 onSendRichMessage?.invoke(
                     ChatMessageType.AUDIO,
                     "",
@@ -1448,6 +1471,24 @@ fun ChatDetailScreen(
                 val replyMsg = replyTargetMessage
                 replyTargetMessage = null
                 pendingMediaPreview = null
+                val optimisticMsg = ChatMessageEntity(
+                    id = attachment.payload.mediaId.ifBlank { "opt_${java.util.UUID.randomUUID()}" },
+                    chatId = chatId,
+                    chatTitle = chatTitle,
+                    sender = "You",
+                    body = caption,
+                    messageType = msgType,
+                    payloadJson = dev.zophop.data.ChatRichContentCodec.encodePayload(attachment.payload),
+                    direction = ChatDirection.OUTGOING,
+                    deliveryStatus = ChatDeliveryStatus.PENDING,
+                    timestamp = System.currentTimeMillis(),
+                    isRead = true,
+                    replyToMessageId = replyMsg?.id.orEmpty(),
+                    replyToSender = replyMsg?.sender.orEmpty(),
+                    replyToPreview = replyMsg?.let { dev.zophop.data.ChatRichContentFormatter.formatReplyPreview(it) }.orEmpty()
+                )
+                optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
+                coroutineScope.launch { listState.scrollToItem(0) }
                 onSendRichMessage?.invoke(msgType, caption, attachment.payload, attachment.mediaBytes, replyMsg)
             },
             onDismissMediaPreview = { pendingMediaPreview = null },
@@ -1460,17 +1501,34 @@ fun ChatDetailScreen(
                 pendingMultiPhotos = emptyList()
                 replyTargetMessage = null
                 if (toSend.isNotEmpty()) {
+                    val albumId = if (toSend.size > 1) java.util.UUID.randomUUID().toString() else ""
+                    val optimisticMsgs = toSend.mapIndexed { idx, item ->
+                        val payloadWithAlbum = item.payload.copy(albumId = albumId, albumIndex = idx, albumTotal = toSend.size)
+                        ChatMessageEntity(
+                            id = payloadWithAlbum.mediaId.ifBlank { "opt_${java.util.UUID.randomUUID()}" },
+                            chatId = chatId,
+                            chatTitle = chatTitle,
+                            sender = "You",
+                            body = if (idx == 0) caption else "",
+                            messageType = ChatMessageType.PHOTO,
+                            payloadJson = dev.zophop.data.ChatRichContentCodec.encodePayload(payloadWithAlbum),
+                            direction = ChatDirection.OUTGOING,
+                            deliveryStatus = ChatDeliveryStatus.PENDING,
+                            timestamp = System.currentTimeMillis() + idx,
+                            isRead = true,
+                            replyToMessageId = if (idx == 0) replyMsg?.id.orEmpty() else "",
+                            replyToSender = if (idx == 0) replyMsg?.sender.orEmpty() else "",
+                            replyToPreview = if (idx == 0 && replyMsg != null) dev.zophop.data.ChatRichContentFormatter.formatReplyPreview(replyMsg) else ""
+                        )
+                    }
+                    optimisticPendingMessages = optimisticPendingMessages + optimisticMsgs
+                    coroutineScope.launch { listState.scrollToItem(0) }
+
                     if (onSendMultiPhotos != null) {
                         onSendMultiPhotos(toSend, caption, replyMsg)
                     } else if (onSendRichMessage != null) {
-                        val albumId = if (toSend.size > 1) java.util.UUID.randomUUID().toString() else ""
                         toSend.forEachIndexed { idx, item ->
-                            val payloadWithAlbum =
-                                item.payload.copy(
-                                    albumId = albumId,
-                                    albumIndex = idx,
-                                    albumTotal = toSend.size,
-                                )
+                            val payloadWithAlbum = item.payload.copy(albumId = albumId, albumIndex = idx, albumTotal = toSend.size)
                             onSendRichMessage.invoke(
                                 ChatMessageType.PHOTO,
                                 if (idx == 0) caption else "",

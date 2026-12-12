@@ -1,5 +1,6 @@
 package dev.zophop.feature.calls.ui
 
+import android.app.KeyguardManager
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.SharedPreferences
@@ -7,7 +8,6 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
-import android.app.KeyguardManager
 import android.os.PowerManager
 import android.util.Rational
 import android.view.WindowManager
