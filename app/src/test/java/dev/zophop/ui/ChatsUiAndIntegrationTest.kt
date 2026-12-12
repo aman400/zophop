@@ -3514,7 +3514,7 @@ class ChatsUiAndIntegrationTest {
         val posted = shadowNm.getNotification(ChatNotificationHelper.notificationIdForChat("pixel 9"))
         assertNotNull(posted)
 
-        val expectedShortcutId = ChatNotificationHelper.shortcutIdForChat("pixel 9")
+        val expectedShortcutId = ChatNotificationHelper.shortcutIdForChat("peer-pixel-9")
         assertEquals(expectedShortcutId, posted!!.shortcutId)
         assertEquals(expectedShortcutId, NotificationCompat.getLocusId(posted)?.id)
 

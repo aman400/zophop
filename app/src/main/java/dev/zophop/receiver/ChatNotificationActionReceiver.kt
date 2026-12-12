@@ -197,7 +197,7 @@ class ChatNotificationActionReceiver : BroadcastReceiver() {
                         )
                     chatRepository.saveMessageIfAbsent(entity)
                     chatRepository.markChatAsRead(chatId)
-                    ChatNotificationHelper.publishConversationShortcut(appContext, chatId, resolvedTitle)
+                    ChatNotificationHelper.publishConversationShortcut(appContext, chatId, resolvedTitle, peerId)
                     entity
                 }
         }

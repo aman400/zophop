@@ -1156,7 +1156,16 @@ class MainViewModel @Inject constructor(
                 getApplication(),
                 oldChatIds + listOfNotNull(previous?.name),
             )
+            oldChatIds.forEach { oldId ->
+                ChatNotificationHelper.removeConversationShortcut(getApplication(), oldId)
+            }
         }
+        ChatNotificationHelper.publishConversationShortcut(
+            getApplication(),
+            newChatId,
+            newDisplayName,
+            updatedPeer.peerId,
+        )
     }
 
     fun deleteCredential(
@@ -1187,7 +1196,11 @@ class MainViewModel @Inject constructor(
                                 .distinct()
                         if (aliases.isNotEmpty()) {
                             ChatNotificationHelper.cancelChatNotifications(getApplication(), aliases)
+                            aliases.forEach { alias ->
+                                ChatNotificationHelper.removeConversationShortcut(getApplication(), alias)
+                            }
                         }
+                        ChatNotificationHelper.removeConversationShortcut(getApplication(), peer.peerId)
                     }
                 }
             }

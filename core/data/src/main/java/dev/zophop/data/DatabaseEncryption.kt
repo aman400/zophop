@@ -173,12 +173,13 @@ object DatabaseEncryption {
         require(iv != null && iv.size == GCM_IV_LENGTH) {
             "Expected $GCM_IV_LENGTH-byte GCM IV, got ${iv?.size}"
         }
-        val cipherText = cipher.doFinal(plainBytes)
-        val out = ByteArray(MEDIA_MAGIC_LENGTH + iv.size + cipherText.size)
+        val maxOutputSize = MEDIA_MAGIC_LENGTH + iv.size + cipher.getOutputSize(plainBytes.size)
+        val out = ByteArray(maxOutputSize)
         System.arraycopy(MEDIA_MAGIC, 0, out, 0, MEDIA_MAGIC_LENGTH)
         System.arraycopy(iv, 0, out, MEDIA_MAGIC_LENGTH, iv.size)
-        System.arraycopy(cipherText, 0, out, MEDIA_MAGIC_LENGTH + iv.size, cipherText.size)
-        return out
+        val written = cipher.doFinal(plainBytes, 0, plainBytes.size, out, MEDIA_MAGIC_LENGTH + iv.size)
+        val totalLength = MEDIA_MAGIC_LENGTH + iv.size + written
+        return if (totalLength == out.size) out else out.copyOf(totalLength)
     }
 
     fun decryptBytes(cipherBytes: ByteArray): ByteArray? {
@@ -187,11 +188,12 @@ object DatabaseEncryption {
             if (cipherBytes[i] != MEDIA_MAGIC[i]) return null
         }
         return try {
-            val iv = cipherBytes.copyOfRange(MEDIA_MAGIC_LENGTH, MEDIA_MAGIC_LENGTH + GCM_IV_LENGTH)
-            val encrypted = cipherBytes.copyOfRange(MEDIA_MAGIC_LENGTH + GCM_IV_LENGTH, cipherBytes.size)
             val cipher = Cipher.getInstance(ALGORITHM)
-            cipher.init(Cipher.DECRYPT_MODE, getOrInitSecretKey(), GCMParameterSpec(GCM_TAG_LENGTH, iv))
-            cipher.doFinal(encrypted)
+            val spec = GCMParameterSpec(GCM_TAG_LENGTH, cipherBytes, MEDIA_MAGIC_LENGTH, GCM_IV_LENGTH)
+            cipher.init(Cipher.DECRYPT_MODE, getOrInitSecretKey(), spec)
+            val payloadOffset = MEDIA_MAGIC_LENGTH + GCM_IV_LENGTH
+            val payloadLen = cipherBytes.size - payloadOffset
+            cipher.doFinal(cipherBytes, payloadOffset, payloadLen)
         } catch (_: GeneralSecurityException) {
             null
         } catch (_: IllegalArgumentException) {

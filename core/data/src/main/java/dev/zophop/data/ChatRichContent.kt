@@ -11,6 +11,7 @@ object ChatMessageType {
     const val PHOTO = "PHOTO"
     const val FILE = "FILE"
     const val AUDIO = "AUDIO"
+    const val VIDEO = "VIDEO"
     const val CONTACT = "CONTACT"
     const val LOCATION = "LOCATION"
     const val CALL = "CALL"
@@ -293,7 +294,7 @@ object ChatRichContentCodec {
                     replyTo = cleanReply,
                     mediaBytes = null,
                 )
-            ChatMessageType.PHOTO, ChatMessageType.FILE, ChatMessageType.AUDIO ->
+            ChatMessageType.PHOTO, ChatMessageType.FILE, ChatMessageType.AUDIO, ChatMessageType.VIDEO ->
                 decodeMediaPacket(kind, packet, cleanText, cleanReply)
             ChatMessageType.CONTACT -> decodeContactPacket(packet, cleanText, cleanReply)
             ChatMessageType.LOCATION -> decodeLocationPacket(packet, cleanText, cleanReply)
@@ -524,6 +525,8 @@ object ChatRichContentFormatter {
         return when (normalizedType) {
             ChatMessageType.PHOTO ->
                 if (trimmedBody.isNotBlank()) "📷 $trimmedBody" else "📷 Photo"
+            ChatMessageType.VIDEO ->
+                if (trimmedBody.isNotBlank()) "🎥 $trimmedBody" else "🎥 Video"
             ChatMessageType.FILE -> {
                 val name = payload?.fileName?.ifBlank { null } ?: "File"
                 if (trimmedBody.isNotBlank()) "📎 $name • $trimmedBody" else "📎 $name"

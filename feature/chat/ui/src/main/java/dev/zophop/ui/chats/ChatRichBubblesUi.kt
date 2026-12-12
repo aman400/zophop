@@ -1,6 +1,12 @@
 package dev.zophop.ui.chats
 
 import android.view.ContextThemeWrapper
+import android.widget.Toast
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.viewinterop.AndroidView
+import dev.zophop.data.ChatMediaStore
+import java.io.File
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -56,6 +62,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -636,8 +643,8 @@ internal fun ChatRichBubbleContent(
                 metaColor = metaColor,
                 onOpenViewer = onOpenPhotoViewer,
             )
-        ChatMessageType.FILE ->
-            ChatFileBubbleContent(
+        ChatMessageType.VIDEO ->
+            ChatVideoBubbleContent(
                 payload = payload,
                 caption = message.body,
                 textColor = textColor,
@@ -645,19 +652,41 @@ internal fun ChatRichBubbleContent(
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
                 isDark = isDark,
-                onOpenFile = {
-                    if (ChatAttachmentHelper.isPdfAttachment(payload)) {
-                        onOpenPdfViewer()
-                    } else {
-                        ChatAttachmentHelper.openFileWithSystemViewer(
-                            context = context,
-                            mediaId = payload.mediaId,
-                            fileName = payload.fileName,
-                            mimeType = payload.mimeType,
-                        )
-                    }
-                },
             )
+        ChatMessageType.FILE ->
+            if (payload.mimeType.startsWith("video/", ignoreCase = true)) {
+                ChatVideoBubbleContent(
+                    payload = payload,
+                    caption = message.body,
+                    textColor = textColor,
+                    metaColor = metaColor,
+                    accentColor = accentColor,
+                    isOutgoing = isOutgoing,
+                    isDark = isDark,
+                )
+            } else {
+                ChatFileBubbleContent(
+                    payload = payload,
+                    caption = message.body,
+                    textColor = textColor,
+                    metaColor = metaColor,
+                    accentColor = accentColor,
+                    isOutgoing = isOutgoing,
+                    isDark = isDark,
+                    onOpenFile = {
+                        if (ChatAttachmentHelper.isPdfAttachment(payload)) {
+                            onOpenPdfViewer()
+                        } else {
+                            ChatAttachmentHelper.openFileWithSystemViewer(
+                                context = context,
+                                mediaId = payload.mediaId,
+                                fileName = payload.fileName,
+                                mimeType = payload.mimeType,
+                            )
+                        }
+                    },
+                )
+            }
         ChatMessageType.AUDIO ->
             ChatAudioBubbleContent(
                 payload = payload,
@@ -995,6 +1024,145 @@ internal fun ChatTransferProgressOverlay(
                             .clickable(onClick = onCancelTransfer),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ChatVideoBubbleContent(
+    payload: ChatRichPayload,
+    caption: String,
+    textColor: Color,
+    metaColor: Color,
+    accentColor: Color,
+    isOutgoing: Boolean,
+    isDark: Boolean,
+) {
+    val context = LocalContext.current
+    var isPlaying by remember { mutableStateOf(false) }
+    var videoFile by remember { mutableStateOf<File?>(null) }
+
+    DisposableEffect(payload.mediaId) {
+        onDispose {
+            runCatching { videoFile?.delete() }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 180.dp, max = 240.dp)
+                .background(Color.Black)
+                .clip(RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            val file = videoFile
+            if (isPlaying && file != null && file.exists()) {
+                AndroidView(
+                    factory = { ctx ->
+                        android.widget.VideoView(ctx).apply {
+                            setVideoPath(file.absolutePath)
+                            setOnPreparedListener { mp ->
+                                mp.isLooping = true
+                                start()
+                            }
+                            setOnErrorListener { _, _, _ ->
+                                isPlaying = false
+                                true
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                val thumbBitmap by produceState<ImageBitmap?>(
+                    initialValue = null,
+                    key1 = payload.mediaId,
+                    key2 = payload.thumbnailBase64,
+                ) {
+                    value = withContext(Dispatchers.IO) {
+                        ChatMediaBitmapCache.loadPayloadBitmap(
+                            context = context,
+                            payload = payload,
+                            maxDimensionPx = ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
+                        )
+                    }
+                }
+                if (thumbBitmap != null) {
+                    Image(
+                        bitmap = thumbBitmap!!,
+                        contentDescription = "Video Thumbnail",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Videocam,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.size(56.dp)
+                    )
+                }
+
+                Surface(
+                    onClick = {
+                        if (videoFile == null) {
+                            videoFile = ChatMediaStore.exportDecryptedToShareCache(
+                                context,
+                                payload.mediaId,
+                                payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
+                            )
+                        }
+                        if (videoFile?.exists() == true) {
+                            isPlaying = true
+                        } else {
+                            Toast.makeText(context, "Video file unavailable", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    color = Color.Black.copy(alpha = 0.5f),
+                    shape = CircleShape,
+                    modifier = Modifier.size(52.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Play Video",
+                            tint = Color.White,
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
+                }
+            }
+
+            if (payload.durationMs > 0L) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = ChatRichContentFormatter.formatAudioDuration(payload.durationMs),
+                        style = TextStyle(fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Medium),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+
+        if (caption.isNotBlank()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = caption,
+                style = TextStyle(fontSize = 14.sp, color = textColor),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+            )
         }
     }
 }
@@ -1478,6 +1646,7 @@ private fun ChatLocationBubbleContent(
 internal fun ChatAttachmentPickerSheet(
     onPickPhoto: () -> Unit,
     onTakePhoto: () -> Unit,
+    onRecordVideo: () -> Unit = {},
     onPickFile: () -> Unit,
     onPickContact: () -> Unit,
     onShareLocation: () -> Unit,
@@ -1516,6 +1685,15 @@ internal fun ChatAttachmentPickerSheet(
                     onClick = {
                         onDismiss()
                         onTakePhoto()
+                    },
+                )
+                AttachmentOptionTile(
+                    icon = Icons.Default.Videocam,
+                    label = "Video",
+                    tint = Color(0xFFE11D48),
+                    onClick = {
+                        onDismiss()
+                        onRecordVideo()
                     },
                 )
                 AttachmentOptionTile(

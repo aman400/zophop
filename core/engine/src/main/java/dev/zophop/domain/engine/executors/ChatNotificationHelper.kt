@@ -157,11 +157,18 @@ object ChatNotificationHelper {
         context: Context,
         chatId: String,
         displayTitle: String,
+        peerId: String = "",
     ): ShortcutInfoCompat {
         val safeTitle = displayTitle.ifBlank { chatId }.ifBlank { "Chat" }
         val effectiveChatId = chatId.ifBlank { safeTitle }
-        val shortcutId = shortcutIdForChat(effectiveChatId)
-        val avatarPath = PeerProfileImageStore.resolvePeerImagePath(context, name = safeTitle)
+        val effectiveShortcutKey = peerId.ifBlank { effectiveChatId }
+        val shortcutId = shortcutIdForChat(effectiveShortcutKey)
+        
+        if (effectiveShortcutKey != effectiveChatId) {
+            removeConversationShortcut(context, effectiveChatId)
+        }
+
+        val avatarPath = PeerProfileImageStore.resolvePeerImagePath(context, peerId = peerId, name = safeTitle)
         val customAvatar = if (avatarPath.isNotBlank()) PeerProfileImageStore.loadBitmap(context, avatarPath, maxDimPx = 192) else null
         val adaptiveIcon = customAvatar?.let { IconCompat.createWithAdaptiveBitmap(it) }
             ?: IconCompat.createWithAdaptiveBitmap(createAdaptiveAvatarBitmap(safeTitle))
@@ -530,7 +537,7 @@ object ChatNotificationHelper {
         val avatarBitmap = customAvatar ?: createAvatarBitmap(displayTitle)
         val adaptiveAvatarIcon = customAvatar?.let { IconCompat.createWithAdaptiveBitmap(it) }
             ?: IconCompat.createWithAdaptiveBitmap(createAdaptiveAvatarBitmap(displayTitle))
-        val shortcut = publishConversationShortcut(context, chatId, displayTitle)
+        val shortcut = publishConversationShortcut(context, chatId, displayTitle, resolvedPeerId)
         val chatPartner = buildChatPartnerPerson(displayTitle.ifBlank { chatId }, shortcut.id, adaptiveAvatarIcon)
         val style = buildMessagingStyle(displayTitle, effectiveMessages, avatarBitmap, shortcut.id)
         val openPendingIntent = buildOpenChatPendingIntent(context, chatId, displayTitle, notificationId)

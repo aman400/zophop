@@ -130,7 +130,7 @@ class AppChatTransportBridge
             backgroundScope.launch {
                 backgroundScope.launch {
                     backgroundScope.launch {
-                        ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
+                        ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle, peer.peerId)
                     }
                 }
             }
@@ -150,7 +150,7 @@ class AppChatTransportBridge
         ) {
             backgroundScope.launch {
                 backgroundScope.launch {
-                    ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
+                    ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle, peer.peerId)
                 }
             }
             if (mediaBytes != null && payload.mediaId.isNotBlank()) {
@@ -196,7 +196,7 @@ class AppChatTransportBridge
             val baseTimestamp = System.currentTimeMillis()
             backgroundScope.launch {
                 backgroundScope.launch {
-                    ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle)
+                    ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle, peer.peerId)
                 }
             }
             attachments.forEachIndexed { idx, item ->

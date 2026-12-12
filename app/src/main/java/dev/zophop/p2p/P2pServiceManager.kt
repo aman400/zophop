@@ -2143,7 +2143,7 @@ class P2pServiceManager
                     val prepared = prepareMessageForQueue(draft)
                     val repo = chatRepository
                     if (repo != null && repo.saveMessageIfAbsent(prepared)) {
-                        ChatNotificationHelper.publishConversationShortcut(appContext, chatId, resolvedTitle)
+                        ChatNotificationHelper.publishConversationShortcut(appContext, chatId, resolvedTitle, resolvedPeerId)
                         syncPendingChatMessages(targetPeerId = prepared.targetPeerId, ignoreBackoff = true)
                     }
                     repo?.getMessageById(prepared.id) ?: prepared
@@ -2734,7 +2734,8 @@ class P2pServiceManager
             val needsMedia =
                 type == ChatMessageType.PHOTO ||
                     type == ChatMessageType.FILE ||
-                    type == ChatMessageType.AUDIO
+                    type == ChatMessageType.AUDIO ||
+                    type == ChatMessageType.VIDEO
             val payloadObj = if (needsMedia) ChatRichContentCodec.parsePayload(message.payloadJson) else null
 
             val mediaBytes =
@@ -2854,6 +2855,15 @@ class P2pServiceManager
                     newChatId = chatId,
                     newChatTitle = displayName,
                     activePeerIds = activePeerIds,
+                )
+                staleChatIds.forEach { staleId ->
+                    ChatNotificationHelper.removeConversationShortcut(appContext, staleId)
+                }
+                ChatNotificationHelper.publishConversationShortcut(
+                    appContext,
+                    chatId,
+                    displayName,
+                    inbound.peerId,
                 )
             }
 

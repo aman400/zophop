@@ -7,6 +7,7 @@ import dev.zophop.plugin.p2p.P2pPeerConfig
 suspend fun reconcilePeerChatThreads(
     chatRepository: ChatRepository,
     peers: List<P2pPeerConfig>,
+    context: android.content.Context? = null,
 ) {
     val activePeerIds = peers.map { it.peerId }
     val activePeerSet = activePeerIds.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
@@ -43,6 +44,17 @@ suspend fun reconcilePeerChatThreads(
                 newChatTitle = displayName,
                 activePeerIds = activePeerIds,
             )
+            context?.let { ctx ->
+                staleChatIds.forEach { staleId ->
+                    ChatNotificationHelper.removeConversationShortcut(ctx, staleId)
+                }
+                ChatNotificationHelper.publishConversationShortcut(
+                    ctx,
+                    canonicalChatId,
+                    displayName,
+                    peer.peerId,
+                )
+            }
         }
     }
 }

@@ -664,6 +664,31 @@ fun ChatDetailScreen(
             }
         }
 
+    var pendingCameraVideoUriAndFile by remember { mutableStateOf<Pair<Uri, File>?>(null) }
+
+    val cameraVideoLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { success ->
+            val captured = pendingCameraVideoUriAndFile
+            pendingCameraVideoUriAndFile = null
+            if (success && captured != null) {
+                coroutineScope.launch {
+                    when (val res = ChatAttachmentHelper.prepareVideoFromUri(context, captured.first)) {
+                        is AttachmentPrepResult.Success ->
+                            pendingMediaPreview = ChatMessageType.VIDEO to res.value
+                        is AttachmentPrepResult.Failure ->
+                            if (res.isPermissionError) {
+                                permissionControllerRef?.onCameraPermissionDenied(res.reason)
+                            } else {
+                                Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
+                            }
+                    }
+                    runCatching { captured.second.delete() }
+                }
+            } else if (captured != null) {
+                runCatching { captured.second.delete() }
+            }
+        }
+
     val launchCameraCapture = {
         val out = ChatAttachmentHelper.createCameraOutputUri(context)
         if (out != null) {
@@ -679,6 +704,24 @@ fun ChatDetailScreen(
             }
         } else {
             Toast.makeText(context, "Unable to open camera output file", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val launchCameraVideoCapture = {
+        val out = ChatAttachmentHelper.createCameraOutputUri(context, isVideo = true)
+        if (out != null) {
+            pendingCameraVideoUriAndFile = out
+            runCatching { cameraVideoLauncher.launch(out.first) }.onFailure { err ->
+                pendingCameraVideoUriAndFile = null
+                runCatching { out.second.delete() }
+                if (err is SecurityException) {
+                    permissionControllerRef?.onCameraPermissionDenied(err.message)
+                } else {
+                    Toast.makeText(context, "Unable to launch camera for video recording", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            Toast.makeText(context, "Unable to open camera video output file", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -825,8 +868,9 @@ fun ChatDetailScreen(
         onBack = onBack,
     )
 
-    LaunchedEffect(chatId, chatTitle) {
-        ChatNotificationHelper.publishConversationShortcut(context, chatId, chatTitle)
+    val peerId = connectedDevice?.peer?.peerId.orEmpty()
+    LaunchedEffect(chatId, chatTitle, peerId) {
+        ChatNotificationHelper.publishConversationShortcut(context, chatId, chatTitle, peerId)
     }
 
     LaunchedEffect(chatAliases) {
@@ -1463,6 +1507,10 @@ fun ChatDetailScreen(
             onDismissPdfViewer = { viewerPdfMessage = null },
             onPickPhoto = { append -> launchPhotoPicker(append) },
             onTakePhoto = { permissionController.requestCamera() },
+            onRecordVideo = {
+                permissionController.requestCamera()
+                launchCameraVideoCapture()
+            },
             onPickFile = { launchFilePicker() },
             onPickContact = { permissionController.requestContacts() },
             onShareLocation = { permissionController.requestLocation() },
@@ -1655,6 +1703,7 @@ private fun ChatDetailRichOverlays(
     onDismissPdfViewer: () -> Unit,
     onPickPhoto: (append: Boolean) -> Unit,
     onTakePhoto: () -> Unit,
+    onRecordVideo: () -> Unit = {},
     onPickFile: () -> Unit,
     onPickContact: () -> Unit,
     onShareLocation: () -> Unit,
@@ -1727,6 +1776,7 @@ private fun ChatDetailRichOverlays(
         ChatAttachmentPickerSheet(
             onPickPhoto = { onPickPhoto(false) },
             onTakePhoto = onTakePhoto,
+            onRecordVideo = onRecordVideo,
             onPickFile = onPickFile,
             onPickContact = onPickContact,
             onShareLocation = onShareLocation,

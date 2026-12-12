@@ -291,6 +291,73 @@ object ChatAttachmentHelper {
             }
         }
 
+    suspend fun prepareVideoFromUri(
+        context: Context,
+        uri: Uri,
+    ): AttachmentPrepResult<PreparedMediaAttachment> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val resolver = context.contentResolver
+                val (displayName, reportedSize) = queryDisplayNameAndSize(context, uri)
+                if (reportedSize > ChatRichLimits.MAX_ATTACHMENT_BYTES) {
+                    return@withContext AttachmentPrepResult.Failure(
+                        "Video exceeds size limit (${ChatRichContentFormatter.formatByteSize(reportedSize)})",
+                    )
+                }
+
+                val bytes =
+                    resolver.openInputStream(uri)?.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read < 0) break
+                            total += read
+                            if (total > ChatRichLimits.MAX_ATTACHMENT_BYTES) {
+                                return@withContext AttachmentPrepResult.Failure(
+                                    "Video exceeds size limit",
+                                )
+                            }
+                            out.write(buf, 0, read)
+                        }
+                        out.toByteArray()
+                    } ?: return@withContext AttachmentPrepResult.Failure("Unable to read selected video")
+
+                if (bytes.isEmpty()) {
+                    return@withContext AttachmentPrepResult.Failure("Selected video is empty")
+                }
+
+                val safeName = ChatRichContentCodec.sanitizeFileName(
+                    displayName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
+                )
+                val mimeType =
+                    resolver.getType(uri)?.trim()?.takeIf { it.isNotBlank() } ?: "video/mp4"
+                val mediaId = UUID.randomUUID().toString()
+
+                val payload =
+                    ChatRichPayload(
+                        mediaId = mediaId,
+                        fileName = safeName,
+                        mimeType = mimeType,
+                        sizeBytes = bytes.size.toLong(),
+                        sha256 = ChatRichContentCodec.sha256Hex(bytes),
+                    )
+                AttachmentPrepResult.Success(PreparedMediaAttachment(payload, bytes))
+            }.getOrElse { err ->
+                val isPermErr = err is SecurityException
+                AttachmentPrepResult.Failure(
+                    reason =
+                        if (isPermErr) {
+                            "Permission denied while reading selected video"
+                        } else {
+                            err.message ?: "Failed to read video"
+                        },
+                    isPermissionError = isPermErr,
+                )
+            }
+        }
+
     private inline fun <T> withTempPdfRenderer(
         context: Context,
         prefix: String,
@@ -686,10 +753,14 @@ object ChatAttachmentHelper {
             }.getOrDefault("")
         }.orEmpty()
 
-    fun createCameraOutputUri(context: Context): Pair<Uri, File>? =
+    fun createCameraOutputUri(
+        context: Context,
+        isVideo: Boolean = false,
+    ): Pair<Uri, File>? =
         runCatching {
             val dir = File(context.cacheDir, "chat_share/camera").apply { if (!exists()) mkdirs() }
-            val file = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+            val ext = if (isVideo) "mp4" else "jpg"
+            val file = File(dir, "capture_${System.currentTimeMillis()}.$ext")
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             uri to file
         }.getOrNull()
