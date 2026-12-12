@@ -58,6 +58,8 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -641,6 +643,7 @@ internal fun ChatRichBubbleContent(
     onCycleAudioSpeed: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     when (message.messageType.uppercase(Locale.ROOT)) {
         ChatMessageType.PHOTO ->
             ChatPhotoBubbleContent(
@@ -674,27 +677,46 @@ internal fun ChatRichBubbleContent(
                     onOpenViewer = onOpenPhotoViewer,
                 )
             } else {
-                ChatFileBubbleContent(
-                    payload = payload,
-                    caption = message.body,
-                    textColor = textColor,
-                    metaColor = metaColor,
-                    accentColor = accentColor,
-                    isOutgoing = isOutgoing,
-                    isDark = isDark,
-                    onOpenFile = {
-                        if (ChatAttachmentHelper.isPdfAttachment(payload)) {
-                            onOpenPdfViewer()
-                        } else {
-                            ChatAttachmentHelper.openFileWithSystemViewer(
-                                context = context,
-                                mediaId = payload.mediaId,
-                                fileName = payload.fileName,
-                                mimeType = payload.mimeType,
-                            )
+            var isExporting by remember(payload.mediaId) { mutableStateOf(false) }
+
+            ChatFileBubbleContent(
+                payload = payload,
+                caption = message.body,
+                textColor = textColor,
+                metaColor = metaColor,
+                accentColor = accentColor,
+                isOutgoing = isOutgoing,
+                isDark = isDark,
+                isExporting = isExporting,
+                onOpenFile = {
+                    if (isExporting) return@ChatFileBubbleContent
+                    if (ChatAttachmentHelper.isPdfAttachment(payload)) {
+                        onOpenPdfViewer()
+                    } else {
+                        isExporting = true
+                        coroutineScope.launch {
+                            val exported = withContext(Dispatchers.IO) {
+                                ChatMediaStore.exportDecryptedToShareCache(
+                                    context,
+                                    payload.mediaId,
+                                    payload.fileName,
+                                )
+                            }
+                            isExporting = false
+                            if (exported != null) {
+                                ChatAttachmentHelper.openExportedFileWithSystemViewer(
+                                    context = context,
+                                    exported = exported,
+                                    fileName = payload.fileName,
+                                    mimeType = payload.mimeType,
+                                )
+                            } else {
+                                Toast.makeText(context, "Attachment unavailable on device", Toast.LENGTH_SHORT).show()
+                            }
                         }
-                    },
-                )
+                    }
+                },
+            )
             }
         ChatMessageType.AUDIO ->
             ChatAudioBubbleContent(
@@ -986,7 +1008,12 @@ internal fun ChatTransferProgressOverlay(
     onCancelTransfer: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val isTransferring = payload.transferStatus == "UPLOADING" || payload.transferStatus == "DOWNLOADING"
+    val isTransferring =
+        payload.transferStatus == "UPLOADING" ||
+            payload.transferStatus == "DOWNLOADING" ||
+            payload.transferStatus == "IN_PROGRESS" ||
+            payload.transferStatus == "PREPARING" ||
+            (payload.totalChunks > 0 && payload.completedChunks < payload.totalChunks)
     val isPaused = payload.transferStatus == "PAUSED"
     if (!isTransferring && !isPaused) return
 
@@ -1395,6 +1422,7 @@ private fun ChatFileBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
+    isExporting: Boolean = false,
     onOpenFile: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1534,17 +1562,25 @@ private fun ChatFileBubbleContent(
                         modifier = Modifier.size(40.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector =
-                                    if (isPdf) {
-                                        Icons.Default.PictureAsPdf
-                                    } else {
-                                        Icons.AutoMirrored.Filled.InsertDriveFile
-                                    },
-                                contentDescription = null,
-                                tint = iconTint,
-                                modifier = Modifier.size(20.dp),
-                            )
+                            if (isExporting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = iconTint,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector =
+                                        if (isPdf) {
+                                            Icons.Default.PictureAsPdf
+                                        } else {
+                                            Icons.AutoMirrored.Filled.InsertDriveFile
+                                        },
+                                    contentDescription = null,
+                                    tint = iconTint,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
                     Column(

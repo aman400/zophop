@@ -832,17 +832,12 @@ object ChatAttachmentHelper {
         return if (cleanMime.isNotBlank()) cleanMime else "*/*"
     }
 
-    fun openFileWithSystemViewer(
+    fun openExportedFileWithSystemViewer(
         context: Context,
-        mediaId: String,
+        exported: File,
         fileName: String,
         mimeType: String,
     ) {
-        val exported = ChatMediaStore.exportDecryptedToShareCache(context, mediaId, fileName)
-        if (exported == null) {
-            Toast.makeText(context, "Attachment unavailable on device", Toast.LENGTH_SHORT).show()
-            return
-        }
         val uri =
             runCatching {
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", exported)
@@ -865,6 +860,20 @@ object ChatAttachmentHelper {
                 Toast.makeText(context, "No app available to open $fileName", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    fun openFileWithSystemViewer(
+        context: Context,
+        mediaId: String,
+        fileName: String,
+        mimeType: String,
+    ) {
+        val exported = ChatMediaStore.exportDecryptedToShareCache(context, mediaId, fileName)
+        if (exported == null) {
+            Toast.makeText(context, "Attachment unavailable on device", Toast.LENGTH_SHORT).show()
+            return
+        }
+        openExportedFileWithSystemViewer(context, exported, fileName, mimeType)
     }
 
     fun shareMediaFile(
