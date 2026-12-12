@@ -108,9 +108,13 @@ fun CredentialsScreen(
     onResetFilters: (() -> Unit)? = null,
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val credentials by viewModel.credentials.collectAsState()
-    val workflows by viewModel.workflows.collectAsState()
-    val preconditions by viewModel.preconditions.collectAsState()
+    val credentialsState by viewModel.credentials.collectAsState()
+    val workflowsState by viewModel.workflows.collectAsState()
+    val preconditionsState by viewModel.preconditions.collectAsState()
+
+    val credentials = credentialsState.orEmpty()
+    val workflows = workflowsState.orEmpty()
+    val preconditions = preconditionsState.orEmpty()
     val p2pServerStatus by viewModel.p2pServerStatus.collectAsState()
 
     val context = LocalContext.current

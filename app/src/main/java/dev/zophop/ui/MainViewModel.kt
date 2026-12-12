@@ -304,7 +304,7 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    val workflows: StateFlow<List<Workflow>> =
+    val workflows: StateFlow<List<Workflow>?> =
         kotlinx.coroutines.flow
             .combine(
                 workflowRepository.getAllWorkflowsFlow(),
@@ -332,25 +332,25 @@ class MainViewModel @Inject constructor(
             }.stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList(),
+                initialValue = null,
             )
 
-    val credentials: StateFlow<List<Credential>> =
+    val credentials: StateFlow<List<Credential>?> =
         credentialRepository
             .getAllCredentialsFlow()
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList(),
+                initialValue = null,
             )
 
-    val preconditions: StateFlow<List<PreconditionEntity>> =
+    val preconditions: StateFlow<List<PreconditionEntity>?> =
         preconditionRepository
             .getAllPreconditionsFlow()
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList(),
+                initialValue = null,
             )
 
     val queuedMessages: StateFlow<List<MessageEntity>> =
@@ -383,6 +383,7 @@ class MainViewModel @Inject constructor(
             add(chatId)
             if (extraTitle.isNotBlank()) add(extraTitle)
             credentials.value
+                .orEmpty()
                 .asSequence()
                 .filter { it.type.equals(CredentialType.P2P_PEER, ignoreCase = true) }
                 .map(P2pIdentityStore::credentialToPeer)
