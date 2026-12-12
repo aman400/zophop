@@ -26,8 +26,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -48,6 +51,15 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.rememberCoroutineScope
+import dev.zophop.data.ChatMessageType
+import dev.zophop.plugin.p2p.P2pPeerConfig
+import dev.zophop.ui.chats.AttachmentPrepResult
+import dev.zophop.ui.chats.ChatAttachmentHelper
+import dev.zophop.ui.chats.PreparedMediaAttachment
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -155,8 +167,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.milliseconds
 
 enum class AppTab {
-    WORKFLOWS,
     CHATS,
+    WORKFLOWS,
     PRECONDITIONS,
     CREDENTIALS,
     SETTINGS,
@@ -276,7 +288,7 @@ fun MainAppScreen(
             onDispose { resolvedChatsViewModel.dispose() }
         }
     }
-    var selectedTab by rememberSaveable { mutableStateOf(AppTab.WORKFLOWS) }
+    var selectedTab by rememberSaveable { mutableStateOf(AppTab.CHATS) }
     var activeEditingWorkflow by remember { mutableStateOf<Workflow?>(null) }
     var activeLogsWorkflow by remember { mutableStateOf<Workflow?>(null) }
     var activeLogsInitialTab by rememberSaveable { mutableIntStateOf(0) }
@@ -432,13 +444,78 @@ fun MainAppScreen(
 
     if (pendingIncomingShare != null) {
         val shareContent = pendingIncomingShare!!
+        val chatContext = LocalContext.current
+        val coroutineScope = rememberCoroutineScope()
         ShareTargetPickerSheet(
             shareContent = shareContent,
             chatThreads = chatThreads,
             connectedDevices = connectedChatDevices,
-            onSelectTarget = { chatId, chatTitle ->
-                viewModel.openChatThread(chatId, chatTitle)
-                viewModel.clearIncomingShare()
+            onSelectTargets = { selectedTargets ->
+                val (uris, text) = shareContent
+                coroutineScope.launch {
+                    val preparedAttachments = mutableListOf<PreparedMediaAttachment>()
+                    for (uri in uris) {
+                        val mime = chatContext.contentResolver.getType(uri).orEmpty()
+                        when {
+                            mime.startsWith("image/", ignoreCase = true) -> {
+                                when (val res = ChatAttachmentHelper.preparePhotoFromUri(chatContext, uri)) {
+                                    is AttachmentPrepResult.Success -> preparedAttachments += res.value
+                                    else -> {}
+                                }
+                            }
+                            mime.startsWith("video/", ignoreCase = true) -> {
+                                when (val res = ChatAttachmentHelper.prepareVideoFromUri(chatContext, uri)) {
+                                    is AttachmentPrepResult.Success -> preparedAttachments += res.value
+                                    else -> {}
+                                }
+                            }
+                            else -> {
+                                when (val res = ChatAttachmentHelper.prepareFileFromUri(chatContext, uri)) {
+                                    is AttachmentPrepResult.Success -> preparedAttachments += res.value
+                                    else -> {}
+                                }
+                            }
+                        }
+                    }
+
+                    selectedTargets.forEach { (chatId, chatTitle) ->
+                        preparedAttachments.forEach { attachment ->
+                            val msgType = when {
+                                attachment.payload.mimeType.startsWith("image/", ignoreCase = true) -> ChatMessageType.PHOTO
+                                attachment.payload.mimeType.startsWith("video/", ignoreCase = true) -> ChatMessageType.VIDEO
+                                else -> ChatMessageType.FILE
+                            }
+                            resolvedChatsViewModel.sendRichChatMessageToPeer(
+                                peer = P2pPeerConfig(peerId = chatId, name = chatTitle),
+                                chatId = chatId,
+                                chatTitle = chatTitle,
+                                messageType = msgType,
+                                body = "",
+                                payload = attachment.payload,
+                                mediaBytes = attachment.mediaBytes,
+                            )
+                        }
+                        if (text.isNotBlank()) {
+                            resolvedChatsViewModel.sendDirectChatMessageToPeer(
+                                peer = P2pPeerConfig(peerId = chatId, name = chatTitle),
+                                chatId = chatId,
+                                chatTitle = chatTitle,
+                                body = text,
+                            )
+                        }
+                    }
+
+                    val first = selectedTargets.firstOrNull()
+                    if (first != null) {
+                        viewModel.openChatThread(first.first, first.second)
+                    }
+                    viewModel.clearIncomingShare()
+                    Toast.makeText(
+                        chatContext,
+                        "Shared content sent to ${selectedTargets.size} chat(s)",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
             },
             onDismiss = { viewModel.clearIncomingShare() },
         )
@@ -1641,18 +1718,6 @@ private fun MainBottomNavigationBar(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         NavigationBarItem(
-            selected = selectedTab == AppTab.WORKFLOWS,
-            onClick = { onTabSelected(AppTab.WORKFLOWS) },
-            label = { Text("Workflows", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.AccountTree,
-                    contentDescription = "Workflows",
-                )
-            },
-            colors = itemColors,
-        )
-        NavigationBarItem(
             selected = selectedTab == AppTab.CHATS,
             onClick = { onTabSelected(AppTab.CHATS) },
             label = { Text("Chats", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
@@ -1674,6 +1739,18 @@ private fun MainBottomNavigationBar(
                         contentDescription = "Chats",
                     )
                 }
+            },
+            colors = itemColors,
+        )
+        NavigationBarItem(
+            selected = selectedTab == AppTab.WORKFLOWS,
+            onClick = { onTabSelected(AppTab.WORKFLOWS) },
+            label = { Text("Workflows", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.AccountTree,
+                    contentDescription = "Workflows",
+                )
             },
             colors = itemColors,
         )
@@ -1990,9 +2067,10 @@ private fun ShareTargetPickerSheet(
     shareContent: IncomingShareContent,
     chatThreads: List<ChatThreadSummary>,
     connectedDevices: List<ConnectedChatDevice>,
-    onSelectTarget: (chatId: String, chatTitle: String) -> Unit,
+    onSelectTargets: (selectedTargets: List<Pair<String, String>>) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val selectedTargets = remember { mutableStateListOf<Pair<String, String>>() }
     val totalItems = shareContent.uris.size
     val titleText = if (totalItems > 0) "Share $totalItems item(s) to ZopHop Chat" else "Share text to ZopHop Chat"
 
@@ -2040,23 +2118,33 @@ private fun ShareTargetPickerSheet(
                 }
             }
 
-            Text(
-                text = "Select recipient",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (selectedTargets.isEmpty()) "Select 1 or more recipients" else "${selectedTargets.size} recipient(s) selected",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
 
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp),
+                    .heightIn(max = 320.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 items(connectedDevices) { device ->
+                    val isSelected = (device.chatId to device.displayName) in selectedTargets
                     Surface(
-                        onClick = { onSelectTarget(device.chatId, device.displayName) },
+                        onClick = {
+                            val target = device.chatId to device.displayName
+                            if (isSelected) selectedTargets.remove(target) else selectedTargets.add(target)
+                        },
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface,
+                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
@@ -2064,17 +2152,24 @@ private fun ShareTargetPickerSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            Checkbox(
+                                checked = isSelected,
+                                onCheckedChange = {
+                                    val target = device.chatId to device.displayName
+                                    if (isSelected) selectedTargets.remove(target) else selectedTargets.add(target)
+                                }
+                            )
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(44.dp),
+                                modifier = Modifier.size(40.dp),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Default.Devices,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(24.dp),
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }
@@ -2090,21 +2185,19 @@ private fun ShareTargetPickerSheet(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "Send",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp),
-                            )
                         }
                     }
                 }
 
                 items(chatThreads) { thread ->
+                    val isSelected = (thread.chatId to thread.chatTitle) in selectedTargets
                     Surface(
-                        onClick = { onSelectTarget(thread.chatId, thread.chatTitle) },
+                        onClick = {
+                            val target = thread.chatId to thread.chatTitle
+                            if (isSelected) selectedTargets.remove(target) else selectedTargets.add(target)
+                        },
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface,
+                        color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
@@ -2112,17 +2205,24 @@ private fun ShareTargetPickerSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            Checkbox(
+                                checked = isSelected,
+                                onCheckedChange = {
+                                    val target = thread.chatId to thread.chatTitle
+                                    if (isSelected) selectedTargets.remove(target) else selectedTargets.add(target)
+                                }
+                            )
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.secondaryContainer,
-                                modifier = Modifier.size(44.dp),
+                                modifier = Modifier.size(40.dp),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Default.ChatBubble,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.size(24.dp),
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }
@@ -2140,14 +2240,24 @@ private fun ShareTargetPickerSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "Send",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp),
-                            )
                         }
                     }
+                }
+            }
+
+            if (selectedTargets.isNotEmpty()) {
+                Button(
+                    onClick = { onSelectTargets(selectedTargets.toList()) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send",
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(text = "Send to ${selectedTargets.size} chat(s)")
                 }
             }
         }

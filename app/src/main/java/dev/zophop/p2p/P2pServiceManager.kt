@@ -2028,12 +2028,15 @@ class P2pServiceManager
                     return InternalSendResult(delivered = true)
                 }
 
+                val payloadObj = ChatRichContentCodec.parsePayload(latestBefore.payloadJson)
+                val isMediaInProgress = payloadObj?.transferStatus == "IN_PROGRESS"
+
                 val wireBody =
                     encodeWirePayloadForMessage(latestBefore, peer)
                         ?: return InternalSendResult(
                             delivered = false,
-                            isTerminal = true,
-                            errorReason = "Attachment data no longer available on device",
+                            isTerminal = !isMediaInProgress,
+                            errorReason = if (isMediaInProgress) "Media processing in progress" else "Attachment data no longer available on device",
                         )
 
                 var sentJob: kotlinx.coroutines.Job? = null

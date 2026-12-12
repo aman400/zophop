@@ -2166,7 +2166,7 @@ class MainViewModel @Inject constructor(
                 backupBridge = backupBridge,
                 backupService = dev.zophop.feature.backup.DefaultBackupService(backupBridge),
                 p2pServiceManager = p2pServiceManager,
-                chatTransportBridge = AppChatTransportBridge(application, credentialRepository, p2pServiceManager),
+                chatTransportBridge = AppChatTransportBridge(application, credentialRepository, chatRepository, p2pServiceManager),
             )
         }
 

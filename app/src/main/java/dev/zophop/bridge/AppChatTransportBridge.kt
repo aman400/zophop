@@ -10,6 +10,7 @@ import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatRepository
 import dev.zophop.data.CredentialRepository
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.domain.engine.executors.ExternalNotificationReplyRegistry
@@ -37,6 +38,7 @@ class AppChatTransportBridge
     constructor(
         @ApplicationContext private val context: Context,
         private val credentialRepository: CredentialRepository,
+        private val chatRepository: ChatRepository,
         private val p2pServiceManager: P2pServiceManager,
     ) : ChatTransportBridge {
         private val appContext = context.applicationContext ?: context
@@ -149,13 +151,12 @@ class AppChatTransportBridge
             replyTo: ChatMessageEntity?,
         ) {
             backgroundScope.launch {
-                backgroundScope.launch {
-                    ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle, peer.peerId)
-                }
+                ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle, peer.peerId)
             }
-            if (mediaBytes != null && payload.mediaId.isNotBlank()) {
-                val saved = ChatMediaStore.saveEncryptedMedia(appContext, payload.mediaId, mediaBytes)
-                if (!saved) return
+            val initialPayload = if (mediaBytes != null && mediaBytes.isNotEmpty()) {
+                payload.copy(transferStatus = "IN_PROGRESS")
+            } else {
+                payload
             }
             val message =
                 ChatMessageEntity(
@@ -172,13 +173,27 @@ class AppChatTransportBridge
                     targetPeerId = peer.peerId,
                     deliveryStatus = ChatDeliveryStatus.PENDING,
                     messageType = messageType,
-                    payloadJson = ChatRichContentCodec.encodePayload(payload),
+                    payloadJson = ChatRichContentCodec.encodePayload(initialPayload),
                     replyToMessageId = replyTo?.id.orEmpty(),
                     replyToSender = replyTo?.sender?.ifBlank { chatTitle }.orEmpty(),
                     replyToPreview = replyTo?.let(ChatRichContentFormatter::formatReplyPreview).orEmpty(),
                     replyToType = replyTo?.messageType.orEmpty(),
                 )
-            p2pServiceManager.enqueueAndSyncOutgoingMessage(message)
+            chatRepository.saveMessageIfAbsent(message)
+
+            backgroundScope.launch {
+                if (mediaBytes != null && payload.mediaId.isNotBlank()) {
+                    val saved = ChatMediaStore.saveEncryptedMedia(appContext, payload.mediaId, mediaBytes)
+                    if (!saved) {
+                        chatRepository.updateQueueState(message.id, ChatDeliveryStatus.FAILED, errorMessage = "Failed to save media")
+                        return@launch
+                    }
+                }
+                val completedMessage = message.copy(
+                    payloadJson = ChatRichContentCodec.encodePayload(payload.copy(transferStatus = "COMPLETED")),
+                )
+                p2pServiceManager.enqueueAndSyncOutgoingMessage(completedMessage)
+            }
         }
 
         @Suppress("LongParameterList")
@@ -195,49 +210,64 @@ class AppChatTransportBridge
             val cleanCaption = caption.trim()
             val baseTimestamp = System.currentTimeMillis()
             backgroundScope.launch {
-                backgroundScope.launch {
-                    ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle, peer.peerId)
-                }
+                ChatNotificationHelper.publishConversationShortcut(appContext, chatId, chatTitle, peer.peerId)
             }
-            attachments.forEachIndexed { idx, item ->
-                val payloadWithAlbum =
-                    item.payload.copy(
-                        albumId = albumId,
-                        albumIndex = idx,
-                        albumTotal = attachments.size,
-                    )
-                if (payloadWithAlbum.mediaId.isNotBlank()) {
-                    val saved =
-                        ChatMediaStore.saveEncryptedMedia(
-                            appContext,
-                            payloadWithAlbum.mediaId,
-                            item.mediaBytes,
-                        )
-                    if (!saved) return@forEachIndexed
-                }
+            val messages = attachments.mapIndexed { idx, item ->
+                val payloadWithAlbum = item.payload.copy(
+                    albumId = albumId,
+                    albumIndex = idx,
+                    albumTotal = attachments.size,
+                    transferStatus = "IN_PROGRESS",
+                )
                 val activeReply = if (idx == 0) replyTo else null
-                val message =
-                    ChatMessageEntity(
-                        id = UUID.randomUUID().toString(),
-                        chatId = chatId,
-                        chatTitle = chatTitle,
-                        sender = "You",
-                        body = if (idx == 0) cleanCaption else "",
-                        topic = P2pConstants.DIRECT_CHAT_TOPIC,
-                        sourceType = "P2P",
-                        direction = ChatDirection.OUTGOING,
-                        isRead = true,
-                        timestamp = baseTimestamp + idx,
-                        targetPeerId = peer.peerId,
-                        deliveryStatus = ChatDeliveryStatus.PENDING,
-                        messageType = ChatMessageType.PHOTO,
-                        payloadJson = ChatRichContentCodec.encodePayload(payloadWithAlbum),
-                        replyToMessageId = activeReply?.id.orEmpty(),
-                        replyToSender = activeReply?.sender?.ifBlank { chatTitle }.orEmpty(),
-                        replyToPreview = activeReply?.let(ChatRichContentFormatter::formatReplyPreview).orEmpty(),
-                        replyToType = activeReply?.messageType.orEmpty(),
+                ChatMessageEntity(
+                    id = UUID.randomUUID().toString(),
+                    chatId = chatId,
+                    chatTitle = chatTitle,
+                    sender = "You",
+                    body = if (idx == 0) cleanCaption else "",
+                    topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                    sourceType = "P2P",
+                    direction = ChatDirection.OUTGOING,
+                    isRead = true,
+                    timestamp = baseTimestamp + idx,
+                    targetPeerId = peer.peerId,
+                    deliveryStatus = ChatDeliveryStatus.PENDING,
+                    messageType = ChatMessageType.PHOTO,
+                    payloadJson = ChatRichContentCodec.encodePayload(payloadWithAlbum),
+                    replyToMessageId = activeReply?.id.orEmpty(),
+                    replyToSender = activeReply?.sender?.ifBlank { chatTitle }.orEmpty(),
+                    replyToPreview = activeReply?.let(ChatRichContentFormatter::formatReplyPreview).orEmpty(),
+                    replyToType = activeReply?.messageType.orEmpty(),
+                )
+            }
+
+            messages.forEach { msg ->
+                chatRepository.saveMessageIfAbsent(msg)
+            }
+
+            backgroundScope.launch {
+                attachments.forEachIndexed { idx, item ->
+                    val msg = messages[idx]
+                    if (item.payload.mediaId.isNotBlank()) {
+                        val saved = ChatMediaStore.saveEncryptedMedia(appContext, item.payload.mediaId, item.mediaBytes)
+                        if (!saved) {
+                            chatRepository.updateQueueState(msg.id, ChatDeliveryStatus.FAILED, errorMessage = "Failed to save photo")
+                            return@forEachIndexed
+                        }
+                    }
+                    val completedMsg = msg.copy(
+                        payloadJson = ChatRichContentCodec.encodePayload(
+                            item.payload.copy(
+                                albumId = albumId,
+                                albumIndex = idx,
+                                albumTotal = attachments.size,
+                                transferStatus = "COMPLETED",
+                            ),
+                        ),
                     )
-                p2pServiceManager.enqueueAndSyncOutgoingMessage(message)
+                    p2pServiceManager.enqueueAndSyncOutgoingMessage(completedMsg)
+                }
             }
         }
 
