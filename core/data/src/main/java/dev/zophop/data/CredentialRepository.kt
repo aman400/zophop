@@ -2,9 +2,8 @@ package dev.zophop.data
 
 import dev.zophop.domain.model.Credential
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
-
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
 
 interface CredentialRepository {
     fun getAllCredentialsFlow(): Flow<List<Credential>>

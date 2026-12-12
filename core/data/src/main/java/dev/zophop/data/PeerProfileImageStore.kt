@@ -56,6 +56,32 @@ object PeerProfileImageStore {
         evictCacheForPath(path)
     }
 
+    @Suppress("ReturnCount")
+    fun resolvePeerImagePath(
+        context: Context,
+        pathOrUri: String = "",
+        peerId: String = "",
+        name: String = "",
+        isCover: Boolean = false,
+    ): String {
+        if (pathOrUri.isNotBlank()) {
+            val file = File(pathOrUri)
+            if (file.exists() && file.length() > 0) return file.absolutePath
+        }
+        val dir = File(context.filesDir, "peer_profiles")
+        if (!dir.exists()) return ""
+        val typeLabel = if (isCover) "cover" else "avatar"
+        val candidates = listOfNotNull(peerId, name).filter { it.isNotBlank() }
+        for (cand in candidates) {
+            val cleanId = cand.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "_")
+            val found = dir.listFiles { _, fileName -> fileName.startsWith("${cleanId}_${typeLabel}_") }?.firstOrNull()
+            if (found != null && found.exists() && found.length() > 0) {
+                return found.absolutePath
+            }
+        }
+        return ""
+    }
+
     fun loadBitmap(
         context: Context,
         pathOrUri: String,

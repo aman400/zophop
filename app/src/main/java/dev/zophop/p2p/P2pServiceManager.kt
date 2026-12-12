@@ -1392,6 +1392,11 @@ class P2pServiceManager
                 P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
             }
 
+        suspend fun getAllPeers(): List<P2pPeerConfig> =
+            withContext(Dispatchers.IO) {
+                P2pIdentityStore.getAllPeers(credentialRepository)
+            }
+
         suspend fun resolvePeerDisplayName(
             peerId: String,
             fallbackName: String = "",

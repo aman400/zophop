@@ -1155,12 +1155,19 @@ private fun WhatsAppThreadRow(
     val use24Hour = rememberUse24HourTime()
     val displayTitle = linkedDevice?.displayName?.ifBlank { thread.chatTitle } ?: thread.chatTitle
     val initials = remember(displayTitle) { computeChatInitials(displayTitle) }
-    val avatarUri = linkedDevice?.peer?.avatarUri.orEmpty()
-    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, avatarUri) {
+    val avatarPath = remember(linkedDevice, displayTitle) {
+        PeerProfileImageStore.resolvePeerImagePath(
+            context = context,
+            pathOrUri = linkedDevice?.peer?.avatarUri.orEmpty(),
+            peerId = linkedDevice?.peer?.peerId.orEmpty(),
+            name = displayTitle,
+        )
+    }
+    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, avatarPath) {
         value =
-            if (avatarUri.isNotBlank()) {
+            if (avatarPath.isNotBlank()) {
                 withContext(Dispatchers.IO) {
-                    PeerProfileImageStore.loadBitmap(context, avatarUri, maxDimPx = 128)?.asImageBitmap()
+                    PeerProfileImageStore.loadBitmap(context, avatarPath, maxDimPx = 128)?.asImageBitmap()
                 }
             } else {
                 null

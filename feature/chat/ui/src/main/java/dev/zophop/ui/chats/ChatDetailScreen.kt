@@ -3323,12 +3323,19 @@ private fun ChatDetailTopBar(
     val context = LocalContext.current
     val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val initials = remember(chatTitle) { computeDetailInitials(chatTitle) }
-    val avatarUri = connectedDevice?.peer?.avatarUri.orEmpty()
-    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, avatarUri) {
+    val avatarPath = remember(connectedDevice, chatTitle) {
+        PeerProfileImageStore.resolvePeerImagePath(
+            context = context,
+            pathOrUri = connectedDevice?.peer?.avatarUri.orEmpty(),
+            peerId = connectedDevice?.peer?.peerId.orEmpty(),
+            name = chatTitle,
+        )
+    }
+    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, avatarPath) {
         value =
-            if (avatarUri.isNotBlank()) {
+            if (avatarPath.isNotBlank()) {
                 withContext(Dispatchers.IO) {
-                    PeerProfileImageStore.loadBitmap(context, avatarUri, maxDimPx = 128)?.asImageBitmap()
+                    PeerProfileImageStore.loadBitmap(context, avatarPath, maxDimPx = 128)?.asImageBitmap()
                 }
             } else {
                 null

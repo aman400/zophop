@@ -36,6 +36,7 @@ import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRichContentFormatter
+import dev.zophop.data.PeerProfileImageStore
 
 enum class ChatNotifyMode(
     val configValue: String,
@@ -160,7 +161,10 @@ object ChatNotificationHelper {
         val safeTitle = displayTitle.ifBlank { chatId }.ifBlank { "Chat" }
         val effectiveChatId = chatId.ifBlank { safeTitle }
         val shortcutId = shortcutIdForChat(effectiveChatId)
-        val adaptiveIcon = IconCompat.createWithAdaptiveBitmap(createAdaptiveAvatarBitmap(safeTitle))
+        val avatarPath = PeerProfileImageStore.resolvePeerImagePath(context, name = safeTitle)
+        val customAvatar = if (avatarPath.isNotBlank()) PeerProfileImageStore.loadBitmap(context, avatarPath, maxDimPx = 192) else null
+        val adaptiveIcon = customAvatar?.let { IconCompat.createWithAdaptiveBitmap(it) }
+            ?: IconCompat.createWithAdaptiveBitmap(createAdaptiveAvatarBitmap(safeTitle))
         val chatPartner = buildChatPartnerPerson(safeTitle, shortcutId, adaptiveIcon)
         val shortcutIntent =
             Intent(Intent.ACTION_VIEW).apply {
@@ -521,8 +525,11 @@ object ChatNotificationHelper {
                 ""
             }
 
-        val avatarBitmap = createAvatarBitmap(displayTitle)
-        val adaptiveAvatarIcon = IconCompat.createWithAdaptiveBitmap(createAdaptiveAvatarBitmap(displayTitle))
+        val avatarPath = PeerProfileImageStore.resolvePeerImagePath(context, peerId = resolvedPeerId, name = displayTitle)
+        val customAvatar = if (avatarPath.isNotBlank()) PeerProfileImageStore.loadBitmap(context, avatarPath, maxDimPx = 192) else null
+        val avatarBitmap = customAvatar ?: createAvatarBitmap(displayTitle)
+        val adaptiveAvatarIcon = customAvatar?.let { IconCompat.createWithAdaptiveBitmap(it) }
+            ?: IconCompat.createWithAdaptiveBitmap(createAdaptiveAvatarBitmap(displayTitle))
         val shortcut = publishConversationShortcut(context, chatId, displayTitle)
         val chatPartner = buildChatPartnerPerson(displayTitle.ifBlank { chatId }, shortcut.id, adaptiveAvatarIcon)
         val style = buildMessagingStyle(displayTitle, effectiveMessages, avatarBitmap, shortcut.id)

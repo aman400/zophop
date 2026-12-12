@@ -84,6 +84,12 @@ class AppCallTransportBridge
 
         override suspend fun resolvePeerProfileImages(peerId: String): Pair<String, String> {
             val peer = p2pServiceManager.getPeerConfig(peerId)
+                ?: p2pServiceManager.getAllPeers().firstOrNull {
+                    it.peerId.equals(peerId, ignoreCase = true) ||
+                        it.name.equals(peerId, ignoreCase = true) ||
+                        it.deviceName.equals(peerId, ignoreCase = true) ||
+                        ChatNotificationHelper.normalizeChatKey(it.name) == ChatNotificationHelper.normalizeChatKey(peerId)
+                }
             return (peer?.avatarUri.orEmpty()) to (peer?.coverUri.orEmpty())
         }
 
