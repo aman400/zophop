@@ -4,12 +4,14 @@ on:
   push:
     tags:
       - 'v*'
-    branches-ignore:
-      - '**'
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -26,8 +28,8 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Gradle Cache
-        uses: gradle/actions/setup-gradle@v3
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Decode & Validate Signing Keystore
         env:
@@ -44,10 +46,7 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
-      - name: Run Static Checks & Unit/Integration Tests Before Release
-        run: ./gradlew ktlintCheck detekt test --stacktrace
-
-      - name: Build Release APKs (App, Telegram & SMTP Plugins) & Plugin AAR Libraries
+      - name: Run Static Checks, Unit/Integration Tests & Build Release Assets
         env:
           INPUT_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           INPUT_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -57,7 +56,13 @@ jobs:
           export KEYSTORE_PASSWORD="${INPUT_KEYSTORE_PASSWORD}"
           export KEY_ALIAS="${INPUT_KEY_ALIAS}"
           export KEY_PASSWORD="${INPUT_KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
-          ./gradlew :app:assembleRelease :external:telegram:assembleRelease :external:smtp:assembleRelease :core:plugin-api:assembleRelease :core:model:assembleRelease --stacktrace
+          ./gradlew ktlintCheck detekt test \
+            :app:assembleRelease \
+            :external:telegram:assembleRelease \
+            :external:smtp:assembleRelease \
+            :core:plugin-api:assembleRelease \
+            :core:model:assembleRelease \
+            --build-cache --parallel --stacktrace
 
       - name: Stage Release Assets (App APK, Telegram & SMTP Plugin APKs, Plugin SDK AARs)
         run: |

@@ -4,6 +4,11 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -20,20 +25,21 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Gradle Cache
-        uses: gradle/actions/setup-gradle@v3
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
-      - name: Run Static Code Checks (ktlint & detekt)
-        run: ./gradlew ktlintCheck detekt --stacktrace
-
-      - name: Run All Module Unit & Integration Tests
-        run: ./gradlew test --stacktrace
-
-      - name: Build Debug APKs (App, Telegram & SMTP Plugins) & Plugin AARs
-        run: ./gradlew :app:assembleDebug :external:telegram:assembleDebug :external:smtp:assembleDebug :core:plugin-api:assembleRelease :core:model:assembleRelease --stacktrace
+      - name: Run Static Checks, Unit Tests & Build APKs/AARs
+        run: |
+          ./gradlew ktlintCheck detekt test \
+            :app:assembleDebug \
+            :external:telegram:assembleDebug \
+            :external:smtp:assembleDebug \
+            :core:plugin-api:assembleRelease \
+            :core:model:assembleRelease \
+            --build-cache --parallel --stacktrace
 
       - name: Upload CI Build Artifacts
         uses: actions/upload-artifact@v4

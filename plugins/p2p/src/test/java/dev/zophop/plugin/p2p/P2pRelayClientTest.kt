@@ -166,7 +166,7 @@ class P2pRelayClientTest {
                     localPeerId = idB.peerId,
                 )
                 withTimeout(5.seconds) {
-                    while (!relayClientB.state.value.isConnected) {
+                    while (!relayClientB.state.value.isConnected || !sessions.containsKey(idB.peerId)) {
                         kotlinx.coroutines.delay(25.milliseconds)
                     }
                 }

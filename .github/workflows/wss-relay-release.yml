@@ -4,13 +4,15 @@ on:
   push:
     tags:
       - 'v*'
-    branches-ignore:
-      - '**'
   workflow_dispatch:
 
 permissions:
   contents: read
   packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   REGISTRY: ghcr.io
@@ -29,7 +31,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache: false
+          cache: true
+          cache-dependency-path: deploy/turn-relay/relay/go.sum
 
       - name: Run WSS Relay Tests
         working-directory: deploy/turn-relay/relay
