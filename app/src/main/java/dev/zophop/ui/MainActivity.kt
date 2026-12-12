@@ -173,6 +173,13 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            val directChatId = intent.getStringExtra(ChatNotificationHelper.EXTRA_OPEN_CHAT_ID).orEmpty()
+            val directChatTitle = intent.getStringExtra(ChatNotificationHelper.EXTRA_OPEN_CHAT_TITLE).orEmpty()
+
+            if (directChatId.isNotBlank()) {
+                viewModel.openChatThread(directChatId, directChatTitle.ifBlank { directChatId })
+            }
+
             if (sharedUris.isNotEmpty() || sharedText.isNotBlank()) {
                 viewModel.handleIncomingShare(sharedUris, sharedText)
                 return

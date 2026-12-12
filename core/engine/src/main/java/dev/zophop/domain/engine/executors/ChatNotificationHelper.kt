@@ -190,6 +190,7 @@ object ChatNotificationHelper {
                 .setIcon(adaptiveIcon)
                 .setLocusId(LocusIdCompat(shortcutId))
                 .setIsConversation()
+                .setCategories(setOf("dev.zophop.category.SHARE_TARGET", "androidx.core.content.pm.shortcut_share_target"))
                 .build()
         runCatching { ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) }
         return shortcut
