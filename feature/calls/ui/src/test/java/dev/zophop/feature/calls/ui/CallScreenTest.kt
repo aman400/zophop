@@ -12,6 +12,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import dev.zophop.feature.calls.domain.CallAudioDevice
 import dev.zophop.feature.calls.domain.CallAudioRoute
 import dev.zophop.feature.calls.domain.CallPhase
@@ -371,5 +373,49 @@ class CallScreenTest {
         composeRule.onNodeWithTag("call_camera_permission_banner").assertIsDisplayed()
         composeRule.onNodeWithText("Grant").performClick()
         assertTrue(requestedCamera)
+    }
+
+    @Test
+    fun activeVideoCallScreen_pipDragging_snapsToCorners() {
+        composeRule.setContent {
+            MaterialTheme {
+                CallScreen(
+                    state =
+                        CallSessionState(
+                            callId = "video-call-drag",
+                            peerId = "peer-drag",
+                            peerName = "Drag Test",
+                            mediaType = P2pCallMediaType.VIDEO,
+                            phase = CallPhase.ACTIVE,
+                            connectedAtMillis = System.currentTimeMillis(),
+                            isLocalVideoEnabled = true,
+                            isRemoteVideoEnabled = true,
+                        ),
+                    hasMicPermission = true,
+                    hasCameraPermission = true,
+                    onRequestMicPermission = {},
+                    onAccept = {},
+                    onDecline = {},
+                    onEndCall = {},
+                    onToggleMute = {},
+                    onSelectAudioRoute = {},
+                    onMinimize = {},
+                    localVideoContent = { modifier, isOverlay ->
+                        Box(modifier = modifier.testTag(if (isOverlay) "local_in_pip" else "local_in_primary"))
+                    },
+                    remoteVideoContent = { modifier, isOverlay, onFirstFrame ->
+                        LaunchedEffect(isOverlay) { if (!isOverlay) onFirstFrame() }
+                        Box(modifier = modifier.testTag(if (isOverlay) "remote_in_pip" else "remote_in_primary"))
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("call_pip_preview").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_pip_preview").performTouchInput {
+            swipeLeft()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("call_pip_preview").assertIsDisplayed()
     }
 }

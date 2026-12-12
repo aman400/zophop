@@ -1,10 +1,13 @@
 package dev.zophop.feature.calls.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -74,7 +77,9 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -391,17 +396,28 @@ private fun VideoCallScreen(
         val maxWidthPx = with(density) { (maxWidth - pipWidthDp).toPx().coerceAtLeast(0f) }
         val maxHeightPx = with(density) { (maxHeight - pipHeightDp).toPx().coerceAtLeast(0f) }
 
-        var pipOffsetX by remember(state.callId) {
-            mutableFloatStateOf((maxWidthPx - edgeMarginPx).coerceAtLeast(0f))
+        val coroutineScope = rememberCoroutineScope()
+        val pipAnimX = remember(state.callId) {
+            Animatable((maxWidthPx - edgeMarginPx).coerceAtLeast(0f))
         }
-        var pipOffsetY by remember(state.callId) {
-            mutableFloatStateOf((maxHeightPx - bottomReservedPx).coerceAtLeast(0f))
+        val pipAnimY = remember(state.callId) {
+            Animatable((maxHeightPx - bottomReservedPx).coerceAtLeast(0f))
         }
 
         LaunchedEffect(maxWidthPx, maxHeightPx, effectiveControlsVisible) {
-            pipOffsetX = pipOffsetX.coerceIn(edgeMarginPx, (maxWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx))
-            val safeMaxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(edgeMarginPx)
-            pipOffsetY = pipOffsetY.coerceIn(edgeMarginPx, safeMaxY)
+            val minX = edgeMarginPx
+            val maxX = (maxWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+            val minY = edgeMarginPx
+            val maxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(edgeMarginPx)
+
+            val currentX = pipAnimX.value.coerceIn(minX, maxX)
+            val currentY = pipAnimY.value.coerceIn(minY, maxY)
+
+            val targetX = if (currentX < (minX + maxX) / 2f) minX else maxX
+            val targetY = if (currentY < (minY + maxY) / 2f) minY else maxY
+
+            pipAnimX.snapTo(targetX)
+            pipAnimY.snapTo(targetY)
         }
 
         VideoPrimaryLayer(
@@ -460,20 +476,86 @@ private fun VideoCallScreen(
             Box(
                 modifier =
                     Modifier
-                        .offset { IntOffset(pipOffsetX.roundToInt(), pipOffsetY.roundToInt()) }
+                        .offset { IntOffset(pipAnimX.value.roundToInt(), pipAnimY.value.roundToInt()) }
                         .size(width = pipWidthDp, height = pipHeightDp)
                         .shadow(10.dp, RoundedCornerShape(16.dp))
                         .clip(RoundedCornerShape(16.dp))
                         .background(WhatsAppVideoDarkAccent)
                         .clickable { isSwapped = !isSwapped }
                         .pointerInput(maxWidthPx, maxHeightPx, bottomReservedPx) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                val maxX = (maxWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-                                val maxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(edgeMarginPx)
-                                pipOffsetX = (pipOffsetX + dragAmount.x).coerceIn(edgeMarginPx, maxX)
-                                pipOffsetY = (pipOffsetY + dragAmount.y).coerceIn(edgeMarginPx, maxY)
-                            }
+                            detectDragGestures(
+                                onDragEnd = {
+                                    val minX = edgeMarginPx
+                                    val maxX = (maxWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+                                    val minY = edgeMarginPx
+                                    val maxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(edgeMarginPx)
+
+                                    val targetX = if (pipAnimX.value < (minX + maxX) / 2f) minX else maxX
+                                    val targetY = if (pipAnimY.value < (minY + maxY) / 2f) minY else maxY
+
+                                    coroutineScope.launch {
+                                        pipAnimX.animateTo(
+                                            targetX,
+                                            spring(
+                                                stiffness = Spring.StiffnessMediumLow,
+                                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                            ),
+                                        )
+                                    }
+                                    coroutineScope.launch {
+                                        pipAnimY.animateTo(
+                                            targetY,
+                                            spring(
+                                                stiffness = Spring.StiffnessMediumLow,
+                                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                            ),
+                                        )
+                                    }
+                                },
+                                onDragCancel = {
+                                    val minX = edgeMarginPx
+                                    val maxX = (maxWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+                                    val minY = edgeMarginPx
+                                    val maxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(edgeMarginPx)
+
+                                    val targetX = if (pipAnimX.value < (minX + maxX) / 2f) minX else maxX
+                                    val targetY = if (pipAnimY.value < (minY + maxY) / 2f) minY else maxY
+
+                                    coroutineScope.launch {
+                                        pipAnimX.animateTo(
+                                            targetX,
+                                            spring(
+                                                stiffness = Spring.StiffnessMediumLow,
+                                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                            ),
+                                        )
+                                    }
+                                    coroutineScope.launch {
+                                        pipAnimY.animateTo(
+                                            targetY,
+                                            spring(
+                                                stiffness = Spring.StiffnessMediumLow,
+                                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                            ),
+                                        )
+                                    }
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val minX = edgeMarginPx
+                                    val maxX = (maxWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+                                    val minY = edgeMarginPx
+                                    val maxY = (maxHeightPx - bottomReservedPx).coerceAtLeast(edgeMarginPx)
+
+                                    val newX = (pipAnimX.value + dragAmount.x).coerceIn(minX, maxX)
+                                    val newY = (pipAnimY.value + dragAmount.y).coerceIn(minY, maxY)
+
+                                    coroutineScope.launch {
+                                        pipAnimX.snapTo(newX)
+                                        pipAnimY.snapTo(newY)
+                                    }
+                                },
+                            )
                         }.testTag("call_pip_preview"),
             ) {
                 Surface(
