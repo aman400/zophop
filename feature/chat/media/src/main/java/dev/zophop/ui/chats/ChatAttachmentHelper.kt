@@ -114,13 +114,14 @@ object ChatAttachmentHelper {
     suspend fun prepareMultiplePhotosFromUris(
         context: Context,
         uris: List<Uri>,
+        preserveOriginalQuality: Boolean = false,
     ): MultiplePhotosPrepResult {
         val prepared = mutableListOf<PreparedMediaAttachment>()
         var skipped = 0
         var firstError = ""
         var hasPermErr = false
         for (uri in uris) {
-            when (val res = preparePhotoFromUri(context, uri)) {
+            when (val res = preparePhotoFromUri(context, uri, preserveOriginalQuality)) {
                 is AttachmentPrepResult.Success -> prepared += res.value
                 is AttachmentPrepResult.Failure -> {
                     skipped++
@@ -140,6 +141,7 @@ object ChatAttachmentHelper {
     suspend fun preparePhotoFromUri(
         context: Context,
         uri: Uri,
+        preserveOriginalQuality: Boolean = false,
     ): AttachmentPrepResult<PreparedMediaAttachment> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -148,6 +150,53 @@ object ChatAttachmentHelper {
                 resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
                 if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
                     return@withContext AttachmentPrepResult.Failure("Unable to decode selected image")
+                }
+
+                if (preserveOriginalQuality) {
+                    val originalBytes = resolver.openInputStream(uri)?.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read < 0) break
+                            total += read
+                            if (total > ChatRichLimits.MAX_ATTACHMENT_BYTES) {
+                                return@withContext AttachmentPrepResult.Failure("Image exceeds size limit")
+                            }
+                            out.write(buf, 0, read)
+                        }
+                        out.toByteArray()
+                    } ?: return@withContext AttachmentPrepResult.Failure("Unable to read original photo")
+
+                    if (originalBytes.isEmpty()) {
+                        return@withContext AttachmentPrepResult.Failure("Original photo is empty")
+                    }
+
+                    val thumbSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, THUMBNAIL_MAX_DIMENSION_PX)
+                    val thumbOpts = BitmapFactory.Options().apply { inSampleSize = thumbSampleSize }
+                    val thumbBitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, thumbOpts) }
+                    val thumbBase64 = thumbBitmap?.let { encodeThumbnailBase64(it) }.orEmpty()
+                    thumbBitmap?.recycle()
+
+                    val originalName = queryDisplayName(context, uri)
+                    val baseName = ChatRichContentCodec
+                        .sanitizeFileName(originalName.ifBlank { "photo_hd_${System.currentTimeMillis()}.jpg" })
+                        .substringBeforeLast('.')
+                        .ifBlank { "photo_hd" } + ".jpg"
+                    val mediaId = UUID.randomUUID().toString()
+                    val sha256 = ChatRichContentCodec.sha256Hex(originalBytes)
+                    val payload = ChatRichPayload(
+                        mediaId = mediaId,
+                        fileName = baseName,
+                        mimeType = resolver.getType(uri)?.trim()?.takeIf { it.isNotBlank() } ?: "image/jpeg",
+                        width = bounds.outWidth,
+                        height = bounds.outHeight,
+                        sizeBytes = originalBytes.size.toLong(),
+                        sha256 = sha256,
+                        thumbnailBase64 = thumbBase64,
+                    )
+                    return@withContext AttachmentPrepResult.Success(PreparedMediaAttachment(payload, originalBytes))
                 }
 
                 val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight)
@@ -957,11 +1006,12 @@ object ChatAttachmentHelper {
     private fun calculateInSampleSize(
         width: Int,
         height: Int,
+        maxDimensionPx: Int = MAX_PHOTO_DIMENSION_PX,
     ): Int {
         var sample = 1
         var w = width
         var h = height
-        while (w > MAX_PHOTO_DIMENSION_PX * 2 || h > MAX_PHOTO_DIMENSION_PX * 2) {
+        while (w > maxDimensionPx * 2 || h > maxDimensionPx * 2) {
             sample *= 2
             w /= 2
             h /= 2

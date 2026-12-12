@@ -1741,7 +1741,10 @@ private fun ChatDetailRichOverlays(
         val galleryPhotos =
             remember(messages) {
                 messages.mapNotNull { candidate ->
-                    if (!candidate.isDeleted && candidate.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true)) {
+                    if (!candidate.isDeleted &&
+                        (candidate.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
+                            candidate.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true))
+                    ) {
                         ChatRichContentCodec.parsePayload(candidate.payloadJson)?.let { parsed ->
                             candidate to parsed
                         }

@@ -2,11 +2,6 @@ package dev.zophop.ui.chats
 
 import android.view.ContextThemeWrapper
 import android.widget.Toast
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.viewinterop.AndroidView
-import dev.zophop.data.ChatMediaStore
-import java.io.File
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -54,6 +49,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
@@ -63,6 +59,8 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,12 +71,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -96,6 +98,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,6 +108,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.emoji2.emojipicker.EmojiPickerView
 import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.data.ChatContactField
+import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatReactionEntity
@@ -112,7 +116,10 @@ import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.ChatRichPayload
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Base64
 import java.util.Locale
 
@@ -652,6 +659,7 @@ internal fun ChatRichBubbleContent(
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
                 isDark = isDark,
+                onOpenViewer = onOpenPhotoViewer,
             )
         ChatMessageType.FILE ->
             if (payload.mimeType.startsWith("video/", ignoreCase = true)) {
@@ -663,6 +671,7 @@ internal fun ChatRichBubbleContent(
                     accentColor = accentColor,
                     isOutgoing = isOutgoing,
                     isDark = isDark,
+                    onOpenViewer = onOpenPhotoViewer,
                 )
             } else {
                 ChatFileBubbleContent(
@@ -1037,14 +1046,32 @@ private fun ChatVideoBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
+    onOpenViewer: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var isPlaying by remember { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(false) }
+    var isPrepared by remember { mutableStateOf(false) }
+    var currentPosMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(payload.durationMs) }
     var videoFile by remember { mutableStateOf<File?>(null) }
+    var videoViewRef by remember { mutableStateOf<android.widget.VideoView?>(null) }
 
     DisposableEffect(payload.mediaId) {
         onDispose {
             runCatching { videoFile?.delete() }
+        }
+    }
+
+    LaunchedEffect(isPlaying, isPrepared, videoViewRef) {
+        if (isPlaying && isPrepared && videoViewRef != null) {
+            while (isActive) {
+                runCatching {
+                    val pos = videoViewRef?.currentPosition?.toLong() ?: 0L
+                    currentPosMs = pos.coerceAtLeast(0L)
+                }
+                delay(250)
+            }
         }
     }
 
@@ -1056,7 +1083,7 @@ private fun ChatVideoBubbleContent(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 180.dp, max = 240.dp)
+                .heightIn(min = 190.dp, max = 250.dp)
                 .background(Color.Black)
                 .clip(RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
@@ -1068,17 +1095,117 @@ private fun ChatVideoBubbleContent(
                         android.widget.VideoView(ctx).apply {
                             setVideoPath(file.absolutePath)
                             setOnPreparedListener { mp ->
+                                isPrepared = true
+                                if (durationMs <= 0L) {
+                                    durationMs = mp.duration.toLong().coerceAtLeast(0L)
+                                }
                                 mp.isLooping = true
+                                if (isMuted) mp.setVolume(0f, 0f) else mp.setVolume(1f, 1f)
                                 start()
                             }
                             setOnErrorListener { _, _, _ ->
                                 isPlaying = false
                                 true
                             }
+                            videoViewRef = this
                         }
                     },
-                    modifier = Modifier.fillMaxSize(),
+                    update = { vv ->
+                        videoViewRef = vv
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(onClick = onOpenViewer),
                 )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.25f))
+                        .padding(8.dp)
+                ) {
+                    IconButton(
+                        onClick = {
+                            isPlaying = !isPlaying
+                            if (isPlaying) videoViewRef?.start() else videoViewRef?.pause()
+                        },
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(44.dp)
+                            .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onOpenViewer,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(32.dp)
+                            .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Fullscreen,
+                            contentDescription = "Full Screen",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${ChatRichContentFormatter.formatAudioDuration(currentPosMs)} / ${ChatRichContentFormatter.formatAudioDuration(durationMs)}",
+                                style = TextStyle(fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Medium),
+                            )
+                            IconButton(
+                                onClick = { isMuted = !isMuted },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                    contentDescription = "Mute Toggle",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        if (durationMs > 0L) {
+                            Slider(
+                                value = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
+                                onValueChange = { fraction ->
+                                    val targetMs = (fraction * durationMs).toLong()
+                                    currentPosMs = targetMs
+                                    videoViewRef?.seekTo(targetMs.toInt())
+                                },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = Color(0xFF00A884),
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(24.dp)
+                            )
+                        }
+                    }
+                }
             } else {
                 val thumbBitmap by produceState<ImageBitmap?>(
                     initialValue = null,
@@ -1097,7 +1224,9 @@ private fun ChatVideoBubbleContent(
                     Image(
                         bitmap = thumbBitmap!!,
                         contentDescription = "Video Thumbnail",
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(onClick = onOpenViewer),
                         contentScale = ContentScale.Crop,
                     )
                 } else {
@@ -1124,34 +1253,45 @@ private fun ChatVideoBubbleContent(
                             Toast.makeText(context, "Video file unavailable", Toast.LENGTH_SHORT).show()
                         }
                     },
-                    color = Color.Black.copy(alpha = 0.5f),
+                    color = Color.Black.copy(alpha = 0.55f),
                     shape = CircleShape,
-                    modifier = Modifier.size(52.dp)
+                    modifier = Modifier.size(54.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = "Play Video",
                             tint = Color.White,
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(34.dp),
                         )
                     }
                 }
-            }
 
-            if (payload.durationMs > 0L) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(4.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                ) {
-                    Text(
-                        text = ChatRichContentFormatter.formatAudioDuration(payload.durationMs),
-                        style = TextStyle(fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Medium),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                if (payload.durationMs > 0L) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(4.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Videocam,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = ChatRichContentFormatter.formatAudioDuration(payload.durationMs),
+                                style = TextStyle(fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Medium),
+                            )
+                        }
+                    }
                 }
             }
         }

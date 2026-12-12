@@ -163,7 +163,7 @@ object ChatNotificationHelper {
         val effectiveChatId = chatId.ifBlank { safeTitle }
         val effectiveShortcutKey = peerId.ifBlank { effectiveChatId }
         val shortcutId = shortcutIdForChat(effectiveShortcutKey)
-        
+
         if (effectiveShortcutKey != effectiveChatId) {
             removeConversationShortcut(context, effectiveChatId)
         }

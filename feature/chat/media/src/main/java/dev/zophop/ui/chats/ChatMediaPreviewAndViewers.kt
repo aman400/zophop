@@ -53,11 +53,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,6 +73,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -79,6 +85,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -102,16 +109,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import dev.zophop.core.ui.components.UI_PREFS_NAME
+import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Base64
 
 @Composable
@@ -391,18 +403,29 @@ fun ChatPhotoViewerDialog(
             ) { pageIndex ->
                 val pagePayload = photos[pageIndex].first
                 val isCurrentPage = pageIndex == pagerState.currentPage
-                ZoomablePhotoPage(
-                    payload = pagePayload,
-                    scale = if (isCurrentPage) activeScale else 1f,
-                    offset = if (isCurrentPage) activeOffset else Offset.Zero,
-                    onTap = { showChrome = !showChrome },
-                    onScaleAndOffsetChange = { nextScale, nextOffset ->
-                        if (isCurrentPage) {
-                            activeScale = nextScale
-                            activeOffset = nextOffset
-                        }
-                    },
-                )
+                val isVideo = pagePayload.mimeType.startsWith("video/", ignoreCase = true) ||
+                    pagePayload.fileName.endsWith(".mp4", ignoreCase = true)
+                if (isVideo) {
+                    VideoViewerPage(
+                        payload = pagePayload,
+                        isCurrentPage = isCurrentPage,
+                        showChrome = showChrome,
+                        onTap = { showChrome = !showChrome },
+                    )
+                } else {
+                    ZoomablePhotoPage(
+                        payload = pagePayload,
+                        scale = if (isCurrentPage) activeScale else 1f,
+                        offset = if (isCurrentPage) activeOffset else Offset.Zero,
+                        onTap = { showChrome = !showChrome },
+                        onScaleAndOffsetChange = { nextScale, nextOffset ->
+                            if (isCurrentPage) {
+                                activeScale = nextScale
+                                activeOffset = nextOffset
+                            }
+                        },
+                    )
+                }
             }
 
             AnimatedVisibility(
@@ -556,6 +579,186 @@ fun ChatPhotoViewerDialog(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoViewerPage(
+    payload: ChatRichPayload,
+    isCurrentPage: Boolean,
+    showChrome: Boolean,
+    onTap: () -> Unit,
+) {
+    val context = LocalContext.current
+    var isPlaying by remember { mutableStateOf(true) }
+    var isMuted by remember { mutableStateOf(false) }
+    var isPrepared by remember { mutableStateOf(false) }
+    var durationMs by remember { mutableLongStateOf(payload.durationMs) }
+    var currentPosMs by remember { mutableLongStateOf(0L) }
+    var videoFile by remember { mutableStateOf<File?>(null) }
+    var videoViewRef by remember { mutableStateOf<android.widget.VideoView?>(null) }
+
+    LaunchedEffect(payload.mediaId, isCurrentPage) {
+        if (isCurrentPage && videoFile == null) {
+            videoFile = withContext(Dispatchers.IO) {
+                ChatMediaStore.exportDecryptedToShareCache(
+                    context,
+                    payload.mediaId,
+                    payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
+                )
+            }
+        }
+    }
+
+    DisposableEffect(payload.mediaId) {
+        onDispose {
+            runCatching { videoFile?.delete() }
+        }
+    }
+
+    LaunchedEffect(isPlaying, isPrepared, videoViewRef) {
+        if (isPlaying && isPrepared && videoViewRef != null) {
+            while (isActive) {
+                runCatching {
+                    val pos = videoViewRef?.currentPosition?.toLong() ?: 0L
+                    currentPosMs = pos.coerceAtLeast(0L)
+                }
+                delay(250)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { onTap() })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val file = videoFile
+        if (file != null && file.exists() && isCurrentPage) {
+            AndroidView(
+                factory = { ctx ->
+                    android.widget.VideoView(ctx).apply {
+                        setVideoPath(file.absolutePath)
+                        setOnPreparedListener { mp ->
+                            isPrepared = true
+                            if (durationMs <= 0L) {
+                                durationMs = mp.duration.toLong().coerceAtLeast(0L)
+                            }
+                            mp.isLooping = true
+                            if (isMuted) mp.setVolume(0f, 0f) else mp.setVolume(1f, 1f)
+                            if (isPlaying) start()
+                        }
+                        setOnErrorListener { _, _, _ ->
+                            isPlaying = false
+                            true
+                        }
+                        videoViewRef = this
+                    }
+                },
+                update = { vv ->
+                    videoViewRef = vv
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            val thumbBitmap by produceState<ImageBitmap?>(
+                initialValue = null,
+                key1 = payload.mediaId,
+            ) {
+                value = withContext(Dispatchers.IO) {
+                    ChatMediaBitmapCache.loadPayloadBitmap(context, payload, maxDimensionPx = 720)
+                }
+            }
+            if (thumbBitmap != null) {
+                Image(
+                    bitmap = thumbBitmap!!,
+                    contentDescription = "Video preview",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                CircularProgressIndicator(color = Color.White)
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showChrome,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.35f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                IconButton(
+                    onClick = {
+                        isPlaying = !isPlaying
+                        if (isPlaying) videoViewRef?.start() else videoViewRef?.pause()
+                    },
+                    modifier = Modifier
+                        .size(68.dp)
+                        .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = Color.White,
+                        modifier = Modifier.size(44.dp),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 68.dp, start = 16.dp, end = 16.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${ChatRichContentFormatter.formatAudioDuration(currentPosMs)} / ${ChatRichContentFormatter.formatAudioDuration(durationMs)}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        IconButton(
+                            onClick = { isMuted = !isMuted }
+                        ) {
+                            Icon(
+                                imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = if (isMuted) "Unmute" else "Mute",
+                                tint = Color.White,
+                            )
+                        }
+                    }
+
+                    if (durationMs > 0L) {
+                        Slider(
+                            value = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
+                            onValueChange = { fraction ->
+                                val targetMs = (fraction * durationMs).toLong()
+                                currentPosMs = targetMs
+                                videoViewRef?.seekTo(targetMs.toInt())
+                            },
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = Color(0xFF00A884),
+                                inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
             }

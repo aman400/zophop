@@ -51,6 +51,8 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.emoji2)
     implementation(libs.androidx.emoji2.emojipicker)
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.ui)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
 

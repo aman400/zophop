@@ -157,6 +157,11 @@ data class MainUiState(
         get() = nodes.filter { it.isEnabled && it.serverUrl.isNotBlank() }
 }
 
+data class IncomingShareContent(
+    val uris: List<android.net.Uri> = emptyList(),
+    val text: String = "",
+)
+
 @Suppress("ktlint:standard:annotation", "LongParameterList")
 @HiltViewModel
 class MainViewModel @Inject constructor(
@@ -272,6 +277,19 @@ class MainViewModel @Inject constructor(
 
     private val _selectedChatToOpen = MutableStateFlow<Pair<String, String>?>(null)
     val selectedChatToOpen: StateFlow<Pair<String, String>?> = _selectedChatToOpen.asStateFlow()
+
+    private val _pendingIncomingShare = MutableStateFlow<IncomingShareContent?>(null)
+    val pendingIncomingShare: StateFlow<IncomingShareContent?> = _pendingIncomingShare.asStateFlow()
+
+    fun handleIncomingShare(uris: List<android.net.Uri>, text: String) {
+        if (uris.isNotEmpty() || text.isNotBlank()) {
+            _pendingIncomingShare.value = IncomingShareContent(uris, text)
+        }
+    }
+
+    fun clearIncomingShare() {
+        _pendingIncomingShare.value = null
+    }
 
     fun clearTargetExecutingWorkflowId() {
         _targetExecutingWorkflowId.value = null
