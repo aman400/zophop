@@ -34,13 +34,17 @@ object ChatMediaStore {
     ): Boolean {
         if (plainBytes.isEmpty() || plainBytes.size > ChatRichLimits.MAX_ATTACHMENT_BYTES) return false
         val target = encryptedFileFor(context, mediaId) ?: return false
-        val encrypted = DatabaseEncryption.encryptBytes(plainBytes)
         val temp = File(target.parentFile, "${target.name}.tmp")
         return runCatching {
-            temp.writeBytes(encrypted)
+            temp.outputStream().use { outStream ->
+                val success = DatabaseEncryption.encryptStream(plainBytes.inputStream(), outStream)
+                if (!success) return false
+            }
             if (target.exists()) target.delete()
             if (!temp.renameTo(target)) {
-                target.writeBytes(encrypted)
+                temp.outputStream().use { outStream ->
+                    DatabaseEncryption.encryptStream(plainBytes.inputStream(), outStream)
+                }
                 temp.delete()
             }
             true
@@ -65,8 +69,13 @@ object ChatMediaStore {
     ): ByteArray? {
         val target = encryptedFileFor(context, mediaId) ?: return null
         if (!target.exists() || !target.isFile) return null
-        val cipherBytes = runCatching { target.readBytes() }.getOrNull() ?: return null
-        return DatabaseEncryption.decryptBytes(cipherBytes)
+        val out = java.io.ByteArrayOutputStream()
+        return runCatching {
+            target.inputStream().use { inStream ->
+                val success = DatabaseEncryption.decryptStream(inStream, out)
+                if (success) out.toByteArray() else null
+            }
+        }.getOrNull()
     }
 
     fun hasMedia(
@@ -131,15 +140,25 @@ object ChatMediaStore {
         fileName: String,
     ): File? {
         cleanupStaleShareCache(context)
-        val plainBytes = readDecryptedMedia(context, mediaId) ?: return null
+        val target = encryptedFileFor(context, mediaId) ?: return null
+        if (!target.exists() || !target.isFile) return null
         val safeName = ChatRichContentCodec.sanitizeFileName(fileName)
         val outDir = File(shareCacheDir(context), ChatRichContentCodec.sanitizeMediaId(mediaId)).apply {
             if (!exists()) mkdirs()
         }
         val outFile = File(outDir, safeName)
         return runCatching {
-            outFile.writeBytes(plainBytes)
-            outFile
+            target.inputStream().use { inStream ->
+                outFile.outputStream().use { outStream ->
+                    val success = DatabaseEncryption.decryptStream(inStream, outStream)
+                    if (!success) {
+                        outFile.delete()
+                        null
+                    } else {
+                        outFile
+                    }
+                }
+            }
         }.getOrNull()
     }
 

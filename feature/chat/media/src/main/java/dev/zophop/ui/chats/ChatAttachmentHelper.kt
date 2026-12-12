@@ -814,6 +814,24 @@ object ChatAttachmentHelper {
             uri to file
         }.getOrNull()
 
+    fun resolveEffectiveMimeType(fileName: String, mimeType: String): String {
+        if (fileName.endsWith(".apk", ignoreCase = true)) {
+            return "application/vnd.android.package-archive"
+        }
+        val cleanMime = mimeType.trim()
+        if (cleanMime.isNotBlank() && !cleanMime.equals("application/octet-stream", ignoreCase = true) && cleanMime != "*/*") {
+            return cleanMime
+        }
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext.isNotBlank()) {
+            val fromExt = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            if (!fromExt.isNullOrBlank()) {
+                return fromExt
+            }
+        }
+        return if (cleanMime.isNotBlank()) cleanMime else "*/*"
+    }
+
     fun openFileWithSystemViewer(
         context: Context,
         mediaId: String,
@@ -833,16 +851,19 @@ object ChatAttachmentHelper {
             Toast.makeText(context, "Unable to open file provider URI", Toast.LENGTH_SHORT).show()
             return
         }
+        val effectiveMime = resolveEffectiveMimeType(fileName, mimeType)
         val viewIntent =
             Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mimeType.ifBlank { "*/*" })
+                setDataAndType(uri, effectiveMime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         val chooser = Intent.createChooser(viewIntent, "Open $fileName").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(chooser) }.onFailure {
-            Toast.makeText(context, "No app available to open $fileName", Toast.LENGTH_SHORT).show()
+            runCatching { context.startActivity(viewIntent) }.onFailure {
+                Toast.makeText(context, "No app available to open $fileName", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
