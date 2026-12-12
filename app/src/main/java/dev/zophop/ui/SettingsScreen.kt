@@ -133,9 +133,13 @@ fun SettingsScreen(
         }
     }
 
-    val workflows by viewModel.workflows.collectAsState()
-    val credentials by viewModel.credentials.collectAsState()
-    val preconditions by viewModel.preconditions.collectAsState()
+    val workflowsState by viewModel.workflows.collectAsState()
+    val credentialsState by viewModel.credentials.collectAsState()
+    val preconditionsState by viewModel.preconditions.collectAsState()
+
+    val workflows = workflowsState.orEmpty()
+    val credentials = credentialsState.orEmpty()
+    val preconditions = preconditionsState.orEmpty()
 
     val permissionsState = rememberSettingsPermissions(context)
     val callPermissionController = rememberCallPermissionController()

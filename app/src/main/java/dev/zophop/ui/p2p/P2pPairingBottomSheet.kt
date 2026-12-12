@@ -115,7 +115,8 @@ fun P2pPairingBottomSheet(
 
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
-    val credentials by viewModel.credentials.collectAsState()
+    val credentialsState by viewModel.credentials.collectAsState()
+    val credentials = credentialsState.orEmpty()
     val discoveredPeers by viewModel.discoveredMdnsPeers.collectAsState()
     val serverStatus by viewModel.p2pServerStatus.collectAsState()
 
