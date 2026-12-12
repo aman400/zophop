@@ -289,7 +289,7 @@ class ChatRichUiTest {
         composeTestRule.onNodeWithText("Share to chat").assertIsDisplayed()
         composeTestRule.onNodeWithText("Photo").assertIsDisplayed()
         composeTestRule.onNodeWithText("Camera").assertIsDisplayed()
-        composeTestRule.onNodeWithText("File (≤1.5 MB)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("File").assertIsDisplayed()
         composeTestRule.onNodeWithText("Contact").assertIsDisplayed()
         composeTestRule.onNodeWithText("Location").assertIsDisplayed()
     }

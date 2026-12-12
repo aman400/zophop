@@ -39,6 +39,8 @@ object P2pConstants {
     const val DIRECT_CHAT_BATCH_TOPIC = "chat.batch"
     const val CALL_SIGNAL_TOPIC = "zophop.chat.call"
     const val TYPING_SIGNAL_TOPIC = "chat.typing"
+    const val CHUNK_SIGNAL_TOPIC = "chat.chunk"
+    const val CHUNK_RESUME_TOPIC = "chat.chunk_request"
 }
 
 @Serializable
@@ -217,6 +219,21 @@ data class P2pBatchWirePayload(
 data class P2pTypingSignalPayload(
     val chatId: String = "",
     val isTyping: Boolean = true,
+)
+
+@Serializable
+data class P2pChunkPayload(
+    val mediaId: String,
+    val chunkIndex: Int,
+    val totalChunks: Int,
+    val chunkSha256: String = "",
+    val chunkDataBase64: String = "",
+)
+
+@Serializable
+data class P2pChunkResumeRequest(
+    val mediaId: String,
+    val missingChunkIndexes: List<Int> = emptyList(),
 )
 
 @Serializable

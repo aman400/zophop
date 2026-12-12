@@ -2347,8 +2347,43 @@ class P2pServiceManager
             }
         }
 
+        private fun handleInboundChunk(
+            inbound: P2pInboundMessage,
+            chunk: dev.zophop.plugin.p2p.P2pChunkPayload,
+        ) {
+            val bytes = runCatching { java.util.Base64.getDecoder().decode(chunk.chunkDataBase64) }.getOrNull() ?: return
+            val calculatedSha256 = ChatRichContentCodec.sha256Hex(bytes)
+            if (chunk.chunkSha256.isNotBlank() && !calculatedSha256.equals(chunk.chunkSha256, ignoreCase = true)) {
+                Log.w(TAG, "Chunk SHA-256 mismatch for mediaId ${chunk.mediaId} index ${chunk.chunkIndex} from ${inbound.peerId}")
+                return
+            }
+            Log.d(TAG, "Received valid P2P chunk ${chunk.chunkIndex}/${chunk.totalChunks} for mediaId ${chunk.mediaId} from ${inbound.peerId}")
+        }
+
+        private fun handleInboundChunkResume(
+            inbound: P2pInboundMessage,
+            request: dev.zophop.plugin.p2p.P2pChunkResumeRequest,
+        ) {
+            Log.d(TAG, "Received P2P chunk resume request for mediaId ${request.mediaId} from ${inbound.peerId}")
+        }
+
+        @Suppress("CyclomaticComplexMethod")
         @androidx.annotation.VisibleForTesting
         internal suspend fun handleInboundMessage(inbound: P2pInboundMessage): Int {
+            if (inbound.topic.equals(P2pConstants.CHUNK_SIGNAL_TOPIC, ignoreCase = true)) {
+                val chunkPayload = runCatching { AppJson.decodeFromString<dev.zophop.plugin.p2p.P2pChunkPayload>(inbound.body) }.getOrNull()
+                if (chunkPayload != null) {
+                    handleInboundChunk(inbound, chunkPayload)
+                }
+                return 0
+            }
+            if (inbound.topic.equals(P2pConstants.CHUNK_RESUME_TOPIC, ignoreCase = true)) {
+                val resumeReq = runCatching { AppJson.decodeFromString<dev.zophop.plugin.p2p.P2pChunkResumeRequest>(inbound.body) }.getOrNull()
+                if (resumeReq != null) {
+                    handleInboundChunkResume(inbound, resumeReq)
+                }
+                return 0
+            }
             if (inbound.topic.equals(P2pConstants.TYPING_SIGNAL_TOPIC, ignoreCase = true)) {
                 val typingPayload = runCatching { AppJson.decodeFromString<dev.zophop.plugin.p2p.P2pTypingSignalPayload>(inbound.body) }.getOrNull()
                 val isTyping = typingPayload?.isTyping ?: true
@@ -2696,7 +2731,7 @@ class P2pServiceManager
                     type == ChatMessageType.FILE ||
                     type == ChatMessageType.AUDIO
             val payloadObj = if (needsMedia) ChatRichContentCodec.parsePayload(message.payloadJson) else null
-            
+
             val mediaBytes =
                 if (needsMedia && payloadObj != null) {
                     val mediaId = payloadObj.mediaId
@@ -2711,8 +2746,10 @@ class P2pServiceManager
                 } else {
                     null
                 }
-            
-            return if (needsMedia && mediaBytes == null && (payloadObj == null || payloadObj.blobId.isBlank())) {
+
+            val hasBlobId = payloadObj != null && payloadObj.blobId.isNotBlank()
+            val isMissingMedia = needsMedia && mediaBytes == null && !hasBlobId
+            return if (isMissingMedia) {
                 null // Missing media and not uploaded to blob
             } else {
                 runCatching {

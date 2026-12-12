@@ -374,7 +374,7 @@ class ChatPermissionRationaleUiTest {
         }
 
         composeTestRule.onNodeWithContentDescription("Attach media or share").performClick()
-        composeTestRule.onNodeWithText("File (≤1.5 MB)").performClick()
+        composeTestRule.onNodeWithText("File").performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("chat_permission_rationale_dialog").assertIsDisplayed()

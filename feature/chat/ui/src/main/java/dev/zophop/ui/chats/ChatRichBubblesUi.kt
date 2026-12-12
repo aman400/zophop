@@ -942,6 +942,51 @@ private fun ChatCallBubbleContent(
 }
 
 @Composable
+internal fun ChatTransferProgressOverlay(
+    payload: ChatRichPayload,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val isTransferring = payload.transferStatus == "UPLOADING" || payload.transferStatus == "DOWNLOADING"
+    val isPaused = payload.transferStatus == "PAUSED"
+    if (!isTransferring && !isPaused) return
+
+    val progress =
+        if (payload.totalChunks > 0) {
+            (payload.completedChunks.toFloat() / payload.totalChunks.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        modifier = modifier.padding(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(20.dp)) {
+                CircularProgressIndicator(
+                    progress = { if (isPaused) progress else if (progress > 0f) progress else 0.2f },
+                    color = accentColor,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Text(
+                text = if (isPaused) "Paused" else "${(progress * 100).toInt()}%",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = accentColor,
+            )
+        }
+    }
+}
+
+@Composable
 private fun ChatPhotoBubbleContent(
     payload: ChatRichPayload,
     caption: String,
@@ -1199,6 +1244,10 @@ private fun ChatFileBubbleContent(
                             color = metaColor,
                         )
                     }
+                    ChatTransferProgressOverlay(
+                        payload = payload,
+                        accentColor = iconTint,
+                    )
                 }
             }
         }

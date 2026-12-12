@@ -4,10 +4,13 @@ import dev.zophop.domain.model.Credential
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
+import kotlinx.coroutines.flow.firstOrNull
+
 interface CredentialRepository {
     fun getAllCredentialsFlow(): Flow<List<Credential>>
 
-    suspend fun getAllCredentials(): List<Credential>
+    suspend fun getAllCredentials(): List<Credential> =
+        getAllCredentialsFlow().firstOrNull().orEmpty()
 
     suspend fun getCredentialById(id: String): Credential?
 
@@ -23,9 +26,6 @@ class RoomCredentialRepository(
         credentialDao.getAllCredentialsFlow().map { entities ->
             entities.map { it.toDomain() }
         }
-
-    override suspend fun getAllCredentials(): List<Credential> =
-        credentialDao.getAllCredentials().map { it.toDomain() }
 
     override suspend fun getCredentialById(id: String): Credential? = credentialDao.getCredentialById(id)?.toDomain()
 
