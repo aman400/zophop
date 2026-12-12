@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
@@ -450,6 +451,7 @@ fun MainAppScreen(
             shareContent = shareContent,
             chatThreads = chatThreads,
             connectedDevices = connectedChatDevices,
+            isLoading = chatThreadsNullable == null,
             onSelectTargets = { selectedTargets ->
                 val (uris, text) = shareContent
                 coroutineScope.launch {
@@ -2061,18 +2063,55 @@ private fun MainTabContent(
     }
 }
 
+private data class ShareRecipientTarget(
+    val chatId: String,
+    val displayName: String,
+    val subtitle: String,
+    val isP2pDevice: Boolean,
+    val isOnline: Boolean = false,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ShareTargetPickerSheet(
     shareContent: IncomingShareContent,
     chatThreads: List<ChatThreadSummary>,
     connectedDevices: List<ConnectedChatDevice>,
+    isLoading: Boolean = false,
     onSelectTargets: (selectedTargets: List<Pair<String, String>>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val selectedTargets = remember { mutableStateListOf<Pair<String, String>>() }
     val totalItems = shareContent.uris.size
     val titleText = if (totalItems > 0) "Share $totalItems item(s) to ZopHop Chat" else "Share text to ZopHop Chat"
+
+    val recipients = remember(connectedDevices, chatThreads) {
+        val map = LinkedHashMap<String, ShareRecipientTarget>()
+        for (device in connectedDevices) {
+            val key = device.chatId.lowercase().trim()
+            if (key.isNotBlank()) {
+                map[key] = ShareRecipientTarget(
+                    chatId = device.chatId,
+                    displayName = device.displayName,
+                    subtitle = "Paired P2P Device • ${if (device.isOnline) "Online" else "Offline"}",
+                    isP2pDevice = true,
+                    isOnline = device.isOnline,
+                )
+            }
+        }
+        for (thread in chatThreads) {
+            val key = thread.chatId.lowercase().trim()
+            if (key.isNotBlank() && !map.containsKey(key)) {
+                map[key] = ShareRecipientTarget(
+                    chatId = thread.chatId,
+                    displayName = thread.chatTitle,
+                    subtitle = thread.lastBody.ifBlank { thread.chatTitle },
+                    isP2pDevice = false,
+                )
+            }
+        }
+        map.values.toList()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2130,115 +2169,96 @@ private fun ShareTargetPickerSheet(
                 )
             }
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 320.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                items(connectedDevices) { device ->
-                    val isSelected = (device.chatId to device.displayName) in selectedTargets
-                    Surface(
-                        onClick = {
-                            val target = device.chatId to device.displayName
-                            if (isSelected) selectedTargets.remove(target) else selectedTargets.add(target)
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth(),
+            if (isLoading && recipients.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Checkbox(
-                                checked = isSelected,
-                                onCheckedChange = {
-                                    val target = device.chatId to device.displayName
-                                    if (isSelected) selectedTargets.remove(target) else selectedTargets.add(target)
-                                }
-                            )
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Devices,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = device.displayName,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    text = "Paired P2P Device • ${if (device.isOnline) "Online" else "Offline"}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
+                        CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                        Text(
+                            text = "Loading recipients...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
-
-                items(chatThreads) { thread ->
-                    val isSelected = (thread.chatId to thread.chatTitle) in selectedTargets
-                    Surface(
-                        onClick = {
-                            val target = thread.chatId to thread.chatTitle
-                            if (isSelected) selectedTargets.remove(target) else selectedTargets.add(target)
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            } else if (recipients.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "No active chats or paired P2P devices found",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(recipients, key = { it.chatId }) { target ->
+                        val isSelected = (target.chatId to target.displayName) in selectedTargets
+                        Surface(
+                            onClick = {
+                                val pair = target.chatId to target.displayName
+                                if (isSelected) selectedTargets.remove(pair) else selectedTargets.add(pair)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Checkbox(
-                                checked = isSelected,
-                                onCheckedChange = {
-                                    val target = thread.chatId to thread.chatTitle
-                                    if (isSelected) selectedTargets.remove(target) else selectedTargets.add(target)
-                                }
-                            )
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                modifier = Modifier.size(40.dp),
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.ChatBubble,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.size(20.dp),
+                                Checkbox(
+                                    checked = isSelected,
+                                    onCheckedChange = {
+                                        val pair = target.chatId to target.displayName
+                                        if (isSelected) selectedTargets.remove(pair) else selectedTargets.add(pair)
+                                    }
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (target.isP2pDevice) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (target.isP2pDevice) Icons.Default.Devices else Icons.Default.ChatBubble,
+                                            contentDescription = null,
+                                            tint = if (target.isP2pDevice) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = target.displayName,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = target.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = thread.chatTitle,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    text = thread.lastBody.ifBlank { thread.chatTitle },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
                             }
                         }
                     }
