@@ -50,6 +50,15 @@ object ChatMediaStore {
         }
     }
 
+    fun readEncryptedMedia(
+        context: Context,
+        mediaId: String,
+    ): ByteArray? {
+        val target = encryptedFileFor(context, mediaId) ?: return null
+        if (!target.exists() || !target.isFile) return null
+        return runCatching { target.readBytes() }.getOrNull()
+    }
+
     fun readDecryptedMedia(
         context: Context,
         mediaId: String,

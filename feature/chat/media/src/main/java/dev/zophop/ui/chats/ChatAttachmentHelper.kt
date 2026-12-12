@@ -226,7 +226,7 @@ object ChatAttachmentHelper {
                 val (displayName, reportedSize) = queryDisplayNameAndSize(context, uri)
                 if (reportedSize > ChatRichLimits.MAX_ATTACHMENT_BYTES) {
                     return@withContext AttachmentPrepResult.Failure(
-                        "File exceeds 1.5 MB limit (${ChatRichContentFormatter.formatByteSize(reportedSize)})",
+                        "File exceeds size limit (${ChatRichContentFormatter.formatByteSize(reportedSize)})",
                     )
                 }
 
@@ -241,7 +241,7 @@ object ChatAttachmentHelper {
                             total += read
                             if (total > ChatRichLimits.MAX_ATTACHMENT_BYTES) {
                                 return@withContext AttachmentPrepResult.Failure(
-                                    "File exceeds 1.5 MB initial transfer limit",
+                                    "File exceeds size limit",
                                 )
                             }
                             out.write(buf, 0, read)

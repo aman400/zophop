@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.map
 interface CredentialRepository {
     fun getAllCredentialsFlow(): Flow<List<Credential>>
 
+    suspend fun getAllCredentials(): List<Credential>
+
     suspend fun getCredentialById(id: String): Credential?
 
     suspend fun saveCredential(credential: Credential)
@@ -21,6 +23,9 @@ class RoomCredentialRepository(
         credentialDao.getAllCredentialsFlow().map { entities ->
             entities.map { it.toDomain() }
         }
+
+    override suspend fun getAllCredentials(): List<Credential> =
+        credentialDao.getAllCredentials().map { it.toDomain() }
 
     override suspend fun getCredentialById(id: String): Credential? = credentialDao.getCredentialById(id)?.toDomain()
 

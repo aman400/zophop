@@ -11,6 +11,9 @@ interface CredentialDao {
     @Query("SELECT * FROM credentials ORDER BY name ASC")
     fun getAllCredentialsFlow(): Flow<List<CredentialEntity>>
 
+    @Query("SELECT * FROM credentials ORDER BY name ASC")
+    suspend fun getAllCredentials(): List<CredentialEntity>
+
     @Query("SELECT * FROM credentials WHERE id = :id")
     suspend fun getCredentialById(id: String): CredentialEntity?
 

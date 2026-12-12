@@ -17,7 +17,7 @@ object ChatMessageType {
 }
 
 object ChatRichLimits {
-    const val MAX_ATTACHMENT_BYTES = 1_572_864 // 1.5 MiB initial limit
+    const val MAX_ATTACHMENT_BYTES = 104_857_600 // Increased to 100 MiB for background transfer support
     const val MAX_AUDIO_ATTACHMENT_BYTES = 720_000 // ~703 KB keeps Base64 + JSON within 1 MiB WSS relay frames
     const val MAX_AUDIO_DURATION_MS = 10L * 60L * 1000L
     const val MAX_AUDIO_WAVEFORM_SAMPLES = 64
@@ -52,6 +52,7 @@ data class ChatRichPayload(
     val height: Int = 0,
     val sizeBytes: Long = 0L,
     val sha256: String = "",
+    val blobId: String = "",
     val thumbnailBase64: String = "",
     val displayName: String = "",
     val phones: List<ChatContactField> = emptyList(),

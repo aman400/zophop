@@ -1194,7 +1194,7 @@ class P2pServiceManager
             val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
             val msgEnvelopes =
                 queued.mapNotNull { msg ->
-                    val wireBody = encodeWirePayloadForMessage(msg) ?: return@mapNotNull null
+                    val wireBody = encodeWirePayloadForMessage(msg, peer) ?: return@mapNotNull null
                     P2pClient.createSignedEncryptedEnvelope(
                         peer = peer,
                         localIdentity = localIdentity,
@@ -1800,7 +1800,7 @@ class P2pServiceManager
             batchMessages: List<ChatMessageEntity>,
             settings: AppSettings,
         ): Boolean {
-            val wireItems = batchMessages.mapNotNull { encodeWirePayloadForMessage(it) }
+            val wireItems = batchMessages.mapNotNull { encodeWirePayloadForMessage(it, peer) }
             if (wireItems.size != batchMessages.size) return false
 
             val batchPayload = dev.zophop.plugin.p2p.P2pBatchWirePayload(items = wireItems)
@@ -2024,7 +2024,7 @@ class P2pServiceManager
                 }
 
                 val wireBody =
-                    encodeWirePayloadForMessage(latestBefore)
+                    encodeWirePayloadForMessage(latestBefore, peer)
                         ?: return InternalSendResult(
                             delivered = false,
                             isTerminal = true,
@@ -2689,21 +2689,31 @@ class P2pServiceManager
                 }
         }
 
-        private fun encodeWirePayloadForMessage(message: ChatMessageEntity): String? {
+        private fun encodeWirePayloadForMessage(message: ChatMessageEntity, peer: P2pPeerConfig? = null): String? {
             val type = message.messageType.ifBlank { ChatMessageType.TEXT }
             val needsMedia =
                 type == ChatMessageType.PHOTO ||
                     type == ChatMessageType.FILE ||
                     type == ChatMessageType.AUDIO
+            val payloadObj = if (needsMedia) ChatRichContentCodec.parsePayload(message.payloadJson) else null
+            
             val mediaBytes =
-                if (needsMedia) {
-                    val mediaId = ChatRichContentCodec.parsePayload(message.payloadJson)?.mediaId.orEmpty()
-                    if (mediaId.isBlank()) null else ChatMediaStore.readDecryptedMedia(appContext, mediaId)
+                if (needsMedia && payloadObj != null) {
+                    val mediaId = payloadObj.mediaId
+                    if (mediaId.isBlank()) {
+                        null
+                    } else if (payloadObj.blobId.isNotBlank() && peer?.blobServerUrl?.isNotBlank() == true) {
+                        // Already uploaded to blob server, don't read bytes into memory
+                        null
+                    } else {
+                        ChatMediaStore.readDecryptedMedia(appContext, mediaId)
+                    }
                 } else {
                     null
                 }
-            return if (needsMedia && mediaBytes == null) {
-                null
+            
+            return if (needsMedia && mediaBytes == null && (payloadObj == null || payloadObj.blobId.isBlank())) {
+                null // Missing media and not uploaded to blob
             } else {
                 runCatching {
                     ChatRichContentCodec.encodeOutgoingMessageWireBody(message, mediaBytes)
@@ -2843,19 +2853,26 @@ class P2pServiceManager
                         replyToPreview = decoded.replyTo?.preview.orEmpty(),
                         replyToType = decoded.replyTo?.messageType.orEmpty(),
                     )
+                entitiesToSave.add(entity)
 
-                val inserted =
-                    if (msgId.isNotBlank()) {
-                        repo.saveMessageIfAbsent(entity)
-                    } else {
-                        repo.saveMessage(entity)
-                        true
-                    }
-                if (inserted) {
-                    entitiesToSave.add(entity)
-                    lastInsertedEntity = entity
+                if (payload != null && payload.blobId.isNotBlank()) {
+                    // Trigger background download via WorkManager if Blob ID exists
+                    val blobReq = androidx.work.OneTimeWorkRequestBuilder<dev.zophop.worker.blob.BlobDownloadWorker>()
+                        .setInputData(
+                            androidx.work.workDataOf(
+                                dev.zophop.worker.blob.BlobDownloadWorker.KEY_MEDIA_ID to payload.mediaId,
+                                dev.zophop.worker.blob.BlobDownloadWorker.KEY_BLOB_ID to payload.blobId,
+                                dev.zophop.worker.blob.BlobDownloadWorker.KEY_BLOB_URL to (peer?.blobServerUrl ?: "")
+                            )
+                        ).build()
+                    androidx.work.WorkManager.getInstance(appContext).enqueue(blobReq)
                 }
             }
+
+            if (entitiesToSave.isEmpty()) return
+
+            repo.saveMessages(entitiesToSave)
+            lastInsertedEntity = entitiesToSave.lastOrNull()
 
             if (lastInsertedEntity == null) return
 

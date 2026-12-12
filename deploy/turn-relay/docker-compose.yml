@@ -18,6 +18,7 @@ services:
     environment:
       TURN_DOMAIN: ${TURN_DOMAIN:-}
       NTFY_DOMAIN: ${NTFY_DOMAIN:-}
+      BLOB_DOMAIN: ${BLOB_DOMAIN:-}
       ACME_EMAIL: ${ACME_EMAIL:-}
       TZ: ${TZ:-UTC}
     ports:
@@ -182,6 +183,30 @@ services:
       driver: json-file
       options:
         max-size: "5m"
+        max-file: "2"
+
+  # 6. Ultra-Lightweight ZopHop Blob Server for Hybrid P2P Large File Transfers
+  blob-server:
+    build:
+      context: ./blob
+    container_name: blob-server
+    restart: unless-stopped
+    mem_limit: 32m
+    cpus: "0.20"
+    environment:
+      BLOB_AUTH_TOKEN: ${BLOB_AUTH_TOKEN:-}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./blob_data:/data
+    healthcheck:
+      test: ["CMD", "/blob-server", "-healthcheck"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
         max-file: "2"
 
 volumes:
