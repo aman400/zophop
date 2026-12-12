@@ -17,11 +17,11 @@ object ChatMessageType {
 }
 
 object ChatRichLimits {
-    const val MAX_ATTACHMENT_BYTES = 104_857_600 // Increased to 100 MiB for background transfer support
+    const val MAX_ATTACHMENT_BYTES = 1_073_741_824L // 1 GiB limit for background chunked transfer support
+    const val MAX_INLINE_TRANSFER_BYTES = 1_572_864 // 1.5 MiB inline Base64 limit for direct P2P wire packets
     const val MAX_AUDIO_ATTACHMENT_BYTES = 720_000 // ~703 KB keeps Base64 + JSON within 1 MiB WSS relay frames
     const val MAX_AUDIO_DURATION_MS = 10L * 60L * 1000L
     const val MAX_AUDIO_WAVEFORM_SAMPLES = 64
-    const val MAX_INLINE_TRANSFER_BYTES = MAX_ATTACHMENT_BYTES
     const val MAX_THUMBNAIL_BYTES = 24 * 1024
     const val MAX_CAPTION_LENGTH = 4096
     const val MAX_FILENAME_LENGTH = 180
@@ -153,8 +153,8 @@ object ChatRichContentCodec {
         val payload = parsePayload(message.payloadJson)
         val inlineBase64 =
             if (mediaBytes != null && mediaBytes.isNotEmpty()) {
-                require(mediaBytes.size <= ChatRichLimits.MAX_ATTACHMENT_BYTES) {
-                    "Attachment exceeds ${ChatRichLimits.MAX_ATTACHMENT_BYTES} bytes limit"
+                require(mediaBytes.size <= ChatRichLimits.MAX_INLINE_TRANSFER_BYTES) {
+                    "Attachment exceeds ${ChatRichLimits.MAX_INLINE_TRANSFER_BYTES} bytes limit"
                 }
                 Base64.getEncoder().encodeToString(mediaBytes)
             } else {
@@ -380,18 +380,18 @@ object ChatRichContentCodec {
         if (inlineDataBase64.isBlank()) return MediaDecodeResult()
         val estimatedBytes = (inlineDataBase64.length * 3L) / 4L
         val decoded =
-            if (estimatedBytes > ChatRichLimits.MAX_ATTACHMENT_BYTES + 64L) {
+            if (estimatedBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES + 64L) {
                 null
             } else {
                 runCatching { Base64.getDecoder().decode(inlineDataBase64) }.getOrNull()
             }
         val error =
             when {
-                estimatedBytes > ChatRichLimits.MAX_ATTACHMENT_BYTES + 64L ->
-                    "Attachment exceeds ${ChatRichLimits.MAX_ATTACHMENT_BYTES} bytes limit"
+                estimatedBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES + 64L ->
+                    "Attachment exceeds ${ChatRichLimits.MAX_INLINE_TRANSFER_BYTES} bytes limit"
                 decoded == null -> "Malformed attachment Base64"
-                decoded.size > ChatRichLimits.MAX_ATTACHMENT_BYTES ->
-                    "Attachment exceeds ${ChatRichLimits.MAX_ATTACHMENT_BYTES} bytes limit"
+                decoded.size > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES ->
+                    "Attachment exceeds ${ChatRichLimits.MAX_INLINE_TRANSFER_BYTES} bytes limit"
                 expectedSha256.isNotBlank() && !sha256Hex(decoded).equals(expectedSha256.trim(), ignoreCase = true) ->
                     "Attachment SHA-256 verification failed"
                 else -> null

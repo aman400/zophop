@@ -44,5 +44,7 @@ interface CallTransportBridge {
         mediaType: P2pCallMediaType = P2pCallMediaType.AUDIO,
     ): Boolean = false
 
+    fun isNativeCallActive(): Boolean = false
+
     suspend fun onNetworkChangedRefresh() {}
 }

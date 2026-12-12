@@ -47,6 +47,11 @@ class BlobDownloadWorker
                 reqBuilder.addHeader("Authorization", "Bearer $authToken")
             }
 
+            if (isStopped) {
+                android.util.Log.d("BlobDownload", "Download cancelled by user for mediaId: $mediaId")
+                return@withContext Result.failure()
+            }
+
             try {
                 val response = client.newCall(reqBuilder.build()).execute()
                 if (!response.isSuccessful) {

@@ -77,6 +77,11 @@ class BlobUploadWorker
             val totalChunks = (mediaBytes.size + chunkSize - 1) / chunkSize
 
             for (i in 0 until totalChunks) {
+                if (isStopped) {
+                    android.util.Log.d("BlobUpload", "Upload cancelled by user for mediaId: $mediaId")
+                    return@withContext Result.failure()
+                }
+
                 val start = i * chunkSize
                 val end = minOf(start + chunkSize, mediaBytes.size)
                 val chunkData = mediaBytes.copyOfRange(start, end)

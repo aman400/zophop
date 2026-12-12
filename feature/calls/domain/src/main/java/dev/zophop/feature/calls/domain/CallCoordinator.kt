@@ -824,6 +824,21 @@ class CallCoordinator(
             return
         }
 
+        if (transportBridge.isNativeCallActive()) {
+            sendTerminalSignalAsync(senderPeerId, packet.callId, P2pCallSignalType.BUSY, packet.mediaType)
+            transportBridge.logCallHistoryEvent(
+                peerId = senderPeerId,
+                peerName = resolvedName,
+                chatId = resolvedChatId,
+                callId = packet.callId,
+                isOutgoing = false,
+                mediaType = packet.mediaType,
+                outcome = CallEndReason.MISSED,
+                durationSeconds = 0L,
+            )
+            return
+        }
+
         acceptAsIncomingRingLocked(senderPeerId, resolvedName, resolvedChatId, avatarUri, coverUri, packet)
     }
 

@@ -2898,16 +2898,12 @@ class P2pServiceManager
                 entitiesToSave.add(entity)
 
                 if (payload != null && payload.blobId.isNotBlank()) {
-                    // Trigger background download via WorkManager if Blob ID exists
-                    val blobReq = androidx.work.OneTimeWorkRequestBuilder<dev.zophop.worker.blob.BlobDownloadWorker>()
-                        .setInputData(
-                            androidx.work.workDataOf(
-                                dev.zophop.worker.blob.BlobDownloadWorker.KEY_MEDIA_ID to payload.mediaId,
-                                dev.zophop.worker.blob.BlobDownloadWorker.KEY_BLOB_ID to payload.blobId,
-                                dev.zophop.worker.blob.BlobDownloadWorker.KEY_BLOB_URL to (peer?.blobServerUrl ?: "")
-                            )
-                        ).build()
-                    androidx.work.WorkManager.getInstance(appContext).enqueue(blobReq)
+                    val transferEngine = dev.zophop.worker.blob.P2pMediaTransferEngine(appContext)
+                    transferEngine.enqueueDownload(
+                        mediaId = payload.mediaId,
+                        blobId = payload.blobId,
+                        blobUrl = peer?.blobServerUrl ?: "",
+                    )
                 }
             }
 

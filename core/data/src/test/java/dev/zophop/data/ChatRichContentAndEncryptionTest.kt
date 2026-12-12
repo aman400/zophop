@@ -76,7 +76,7 @@ class ChatRichContentAndEncryptionTest {
 
     @Test
     fun codec_rejectsOversizedAttachmentAndSha256Mismatch() {
-        val tooLarge = ByteArray(ChatRichLimits.MAX_ATTACHMENT_BYTES + 1)
+        val tooLarge = ByteArray(ChatRichLimits.MAX_INLINE_TRANSFER_BYTES + 1)
         val msg =
             ChatMessageEntity(
                 id = "msg_big",

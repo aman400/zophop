@@ -3,6 +3,7 @@ package dev.zophop.bridge
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.zophop.data.ChatDeliveryStatus
@@ -186,6 +187,12 @@ class AppCallTransportBridge
                 }
             }
             return delivered
+        }
+
+        override fun isNativeCallActive(): Boolean {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+            return audioManager.mode == AudioManager.MODE_IN_CALL || 
+                   audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
         }
 
         override suspend fun onNetworkChangedRefresh() {

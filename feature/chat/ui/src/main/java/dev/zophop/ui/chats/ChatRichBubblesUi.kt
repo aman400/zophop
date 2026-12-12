@@ -945,6 +945,7 @@ private fun ChatCallBubbleContent(
 internal fun ChatTransferProgressOverlay(
     payload: ChatRichPayload,
     accentColor: Color,
+    onCancelTransfer: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val isTransferring = payload.transferStatus == "UPLOADING" || payload.transferStatus == "DOWNLOADING"
@@ -982,6 +983,18 @@ internal fun ChatTransferProgressOverlay(
                 fontWeight = FontWeight.Bold,
                 color = accentColor,
             )
+            if (onCancelTransfer != null) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Cancel transfer",
+                    tint = accentColor,
+                    modifier =
+                        Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onCancelTransfer),
+                )
+            }
         }
     }
 }
