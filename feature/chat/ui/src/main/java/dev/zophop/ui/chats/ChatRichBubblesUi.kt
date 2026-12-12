@@ -1458,7 +1458,7 @@ internal fun ChatAttachmentPickerSheet(
                 )
                 AttachmentOptionTile(
                     icon = Icons.AutoMirrored.Filled.InsertDriveFile,
-                    label = "File (≤1.5 MB)",
+                    label = "File",
                     tint = Color(0xFF2563EB),
                     onClick = {
                         onDismiss()
