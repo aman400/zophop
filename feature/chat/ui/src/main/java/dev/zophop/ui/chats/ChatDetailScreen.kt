@@ -381,6 +381,7 @@ fun ChatDetailScreen(
     var reactionDetailsForMessage by remember { mutableStateOf<ChatMessageEntity?>(null) }
     var viewerPhotoMessage by remember { mutableStateOf<Pair<ChatMessageEntity, ChatRichPayload>?>(null) }
     var viewerPdfMessage by remember { mutableStateOf<Pair<ChatMessageEntity, ChatRichPayload>?>(null) }
+    var viewerUnsupportedMessage by remember { mutableStateOf<Pair<ChatMessageEntity, ChatRichPayload>?>(null) }
     var showAttachmentPicker by remember { mutableStateOf(false) }
     var pendingMediaPreview by remember { mutableStateOf<Pair<String, PreparedMediaAttachment>?>(null) }
     var pendingMultiPhotos by remember { mutableStateOf<List<PreparedMediaAttachment>>(emptyList()) }
@@ -1405,7 +1406,13 @@ fun ChatDetailScreen(
                             },
                         onShowReactionDetails = { msg -> reactionDetailsForMessage = msg },
                         onOpenPhotoViewer = { msg, payload -> viewerPhotoMessage = msg to payload },
-                        onOpenPdfViewer = { msg, payload -> viewerPdfMessage = msg to payload },
+                        onOpenPdfViewer = { msg, payload ->
+                            if (ChatAttachmentHelper.isPdfAttachment(payload)) {
+                                viewerPdfMessage = msg to payload
+                            } else {
+                                viewerUnsupportedMessage = msg to payload
+                            }
+                        },
                         onToggleAudioPlay = { _, payload ->
                             audioPlayerController.togglePlayPause(payload.mediaId, payload.durationMs)
                         },
@@ -1495,6 +1502,7 @@ fun ChatDetailScreen(
             reactionsByMessageId = reactionsByMessageId,
             viewerPhotoMessage = viewerPhotoMessage,
             viewerPdfMessage = viewerPdfMessage,
+            viewerUnsupportedMessage = viewerUnsupportedMessage,
             showAttachmentPicker = showAttachmentPicker && onSendRichMessage != null,
             pendingMediaPreview = pendingMediaPreview,
             pendingMultiPhotos = pendingMultiPhotos,
@@ -1506,6 +1514,7 @@ fun ChatDetailScreen(
             onDismissReactionDetails = { reactionDetailsForMessage = null },
             onDismissPhotoViewer = { viewerPhotoMessage = null },
             onDismissPdfViewer = { viewerPdfMessage = null },
+            onDismissUnsupportedViewer = { viewerUnsupportedMessage = null },
             onPickPhoto = { append -> launchPhotoPicker(append) },
             onTakePhoto = { permissionController.requestCamera() },
             onRecordVideo = { permissionController.requestCameraForVideo() },
@@ -1688,6 +1697,7 @@ private fun ChatDetailRichOverlays(
     reactionsByMessageId: Map<String, List<ChatReactionEntity>>,
     viewerPhotoMessage: Pair<ChatMessageEntity, ChatRichPayload>?,
     viewerPdfMessage: Pair<ChatMessageEntity, ChatRichPayload>?,
+    viewerUnsupportedMessage: Pair<ChatMessageEntity, ChatRichPayload>?,
     showAttachmentPicker: Boolean,
     pendingMediaPreview: Pair<String, PreparedMediaAttachment>?,
     pendingMultiPhotos: List<PreparedMediaAttachment>,
@@ -1699,6 +1709,7 @@ private fun ChatDetailRichOverlays(
     onDismissReactionDetails: () -> Unit,
     onDismissPhotoViewer: () -> Unit,
     onDismissPdfViewer: () -> Unit,
+    onDismissUnsupportedViewer: () -> Unit,
     onPickPhoto: (append: Boolean) -> Unit,
     onTakePhoto: () -> Unit,
     onRecordVideo: () -> Unit = {},
@@ -1770,6 +1781,14 @@ private fun ChatDetailRichOverlays(
             payload = payload,
             caption = msg.body,
             onDismiss = onDismissPdfViewer,
+        )
+    }
+
+    viewerUnsupportedMessage?.let { (msg, payload) ->
+        ChatUnsupportedFileViewerDialog(
+            payload = payload,
+            caption = msg.body,
+            onDismiss = onDismissUnsupportedViewer,
         )
     }
 
@@ -3981,7 +4000,7 @@ private fun ChatDetailSelectionTopBarSlot(
             onClearSelectedMessages()
         },
         onShare = {
-            if (singleMediaPayload != null && isSingleAudio) {
+            if (singleMediaPayload != null && singleMediaPayload.mediaId.isNotBlank()) {
                 ChatAttachmentHelper.shareMediaFile(
                     context = context,
                     mediaId = singleMediaPayload.mediaId,

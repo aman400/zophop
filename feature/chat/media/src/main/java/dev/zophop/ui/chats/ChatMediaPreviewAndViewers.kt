@@ -51,6 +51,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
@@ -106,7 +109,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import java.util.Locale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -1562,6 +1567,253 @@ fun rememberChatSaveMediaAction(
             clearChatPermissionRequested(uiPrefs, permissionKind)
             pendingSavePayload = payload
             executeSave(payload)
+        }
+    }
+}
+
+@Composable
+fun ChatUnsupportedFileViewerDialog(
+    payload: ChatRichPayload,
+    caption: String = "",
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val saveMediaAction =
+        rememberChatSaveMediaAction(
+            permissionKind = ChatPermissionKind.FILES_AND_MEDIA,
+            failureLabel = "Unable to save file",
+        )
+
+    val ext = remember(payload.fileName) {
+        payload.fileName
+            .substringAfterLast('.', "")
+            .uppercase(Locale.ROOT)
+            .take(6)
+            .ifBlank { "FILE" }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF14171A))
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            Surface(
+                color = Color(0xFF1E2328),
+                tonalElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close viewer",
+                            tint = Color.White,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp),
+                    ) {
+                        Text(
+                            text = payload.fileName.ifBlank { "Attachment" },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = ChatRichContentFormatter.formatByteSize(payload.sizeBytes),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF9CA3AF),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            ChatAttachmentHelper.shareMediaFile(
+                                context = context,
+                                mediaId = payload.mediaId,
+                                fileName = payload.fileName,
+                                mimeType = payload.mimeType,
+                            )
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Share File",
+                            tint = Color.White,
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color(0xFF1E2328),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f),
+                            modifier = Modifier.size(72.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.InsertDriveFile,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(36.dp),
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = payload.fileName.ifBlank { "Attachment" },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFF2A2F35),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = ext,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = "•",
+                                    color = Color.Gray,
+                                )
+                                Text(
+                                    text = ChatRichContentFormatter.formatByteSize(payload.sizeBytes),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.LightGray,
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "No in-app preview available for this file type. You can open it using a compatible app on your device, save it to Downloads, or share it.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFF9CA3AF),
+                            textAlign = TextAlign.Center,
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Button(
+                            onClick = {
+                                ChatAttachmentHelper.openFileWithSystemViewer(
+                                    context = context,
+                                    mediaId = payload.mediaId,
+                                    fileName = payload.fileName,
+                                    mimeType = payload.mimeType,
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Open with external app")
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    ChatAttachmentHelper.shareMediaFile(
+                                        context = context,
+                                        mediaId = payload.mediaId,
+                                        fileName = payload.fileName,
+                                        mimeType = payload.mimeType,
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Share")
+                            }
+
+                            OutlinedButton(
+                                onClick = { saveMediaAction(payload) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Save")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (caption.isNotBlank()) {
+                Surface(
+                    color = Color(0xFF1E2328),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = caption,
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
         }
     }
 }
