@@ -1,10 +1,12 @@
 package dev.zophop.feature.calls.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -18,6 +20,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +52,7 @@ import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Headset
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -89,6 +93,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -1239,20 +1244,27 @@ private fun CallAvatarWithPulse(
     }
     val initials = remember(peerName) { computePeerInitials(peerName) }
     val pulseTransition = rememberInfiniteTransition(label = "CallRingPulse")
-    val pulseScale by
-        pulseTransition.animateFloat(
-            initialValue = 1f,
-            targetValue = if (isPulsing) 1.24f else 1f,
-            animationSpec =
-                infiniteRepeatable(
-                    animation = tween(1000),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-            label = "CallPulseScale",
-        )
+    val pulseScale1 by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = if (isPulsing) 1.34f else 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "CallPulseScale1",
+    )
+    val pulseScale2 by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = if (isPulsing) 1.18f else 1.05f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, delayMillis = 350),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "CallPulseScale2",
+    )
 
     Box(
-        modifier = Modifier.size(156.dp),
+        modifier = Modifier.size(168.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (isPulsing) {
@@ -1260,9 +1272,17 @@ private fun CallAvatarWithPulse(
                 modifier =
                     Modifier
                         .size(124.dp)
-                        .scale(pulseScale)
+                        .scale(pulseScale1)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+            )
+            Box(
+                modifier =
+                    Modifier
+                        .size(124.dp)
+                        .scale(pulseScale2)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
             )
         }
         Box(
@@ -1294,6 +1314,130 @@ private fun CallAvatarWithPulse(
 }
 
 @Composable
+private fun SwipeUpCallButton(
+    icon: ImageVector,
+    label: String,
+    contentDescription: String,
+    containerColor: Color,
+    contentColor: Color = Color.White,
+    testTag: String,
+    onClick: () -> Unit,
+    onSwipeUp: () -> Unit,
+    labelColor: Color,
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val dragY = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    val triggerThresholdPx = with(density) { -50.dp.toPx() }
+    val maxDragPx = with(density) { -110.dp.toPx() }
+
+    val chevronTransition = rememberInfiniteTransition(label = "SwipeUpChevron")
+    val chevronOffsetY by chevronTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = -8f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(850),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "ChevronBob",
+    )
+    val chevronAlpha by chevronTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(850),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "ChevronAlpha",
+    )
+
+    val isDragThresholdMet = dragY.value < triggerThresholdPx
+    val buttonScale by animateFloatAsState(
+        targetValue = if (isDragThresholdMet) 1.10f else 1.0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "ButtonScale",
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.padding(bottom = 6.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .offset(y = chevronOffsetY.dp)
+                .graphicsLayer { alpha = chevronAlpha },
+        ) {
+            Icon(
+                imageVector = Icons.Default.KeyboardArrowUp,
+                contentDescription = null,
+                tint = containerColor.copy(alpha = 0.9f),
+                modifier = Modifier.size(22.dp),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(2.dp))
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .offset { IntOffset(0, dragY.value.roundToInt()) }
+                .scale(buttonScale)
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragEnd = {
+                            if (dragY.value < triggerThresholdPx) {
+                                onSwipeUp()
+                            }
+                            coroutineScope.launch {
+                                dragY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                            }
+                        },
+                        onDragCancel = {
+                            coroutineScope.launch {
+                                dragY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                            }
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            val newY = (dragY.value + dragAmount).coerceIn(maxDragPx, 0f)
+                            coroutineScope.launch {
+                                dragY.snapTo(newY)
+                            }
+                        },
+                    )
+                },
+        ) {
+            FilledIconButton(
+                onClick = onClick,
+                modifier = Modifier
+                    .size(72.dp)
+                    .testTag(testTag),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = containerColor,
+                    contentColor = contentColor,
+                ),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    modifier = Modifier.size(32.dp),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = labelColor,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
 private fun IncomingCallControls(
     isVideoCall: Boolean,
     onDecline: () -> Unit,
@@ -1305,59 +1449,29 @@ private fun IncomingCallControls(
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            FilledIconButton(
-                onClick = onDecline,
-                modifier =
-                    Modifier
-                        .size(72.dp)
-                        .testTag("call_decline_button"),
-                colors =
-                    IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.CallEnd,
-                    contentDescription = "Decline call",
-                    modifier = Modifier.size(32.dp),
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Decline",
-                style = MaterialTheme.typography.labelLarge,
-                color = lightLabelColor,
-            )
-        }
+        SwipeUpCallButton(
+            icon = Icons.Default.CallEnd,
+            label = "Decline",
+            contentDescription = "Decline call",
+            containerColor = MaterialTheme.colorScheme.error,
+            contentColor = MaterialTheme.colorScheme.onError,
+            testTag = "call_decline_button",
+            onClick = onDecline,
+            onSwipeUp = onDecline,
+            labelColor = lightLabelColor,
+        )
 
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            FilledIconButton(
-                onClick = onAccept,
-                modifier =
-                    Modifier
-                        .size(72.dp)
-                        .testTag("call_accept_button"),
-                colors =
-                    IconButtonDefaults.filledIconButtonColors(
-                        containerColor = if (isVideoCall) WhatsAppAcceptGreen else MaterialTheme.colorScheme.primary,
-                        contentColor = Color.White,
-                    ),
-            ) {
-                Icon(
-                    imageVector = if (isVideoCall) Icons.Default.Videocam else Icons.Default.Call,
-                    contentDescription = if (isVideoCall) "Answer video call" else "Answer call",
-                    modifier = Modifier.size(32.dp),
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Answer",
-                style = MaterialTheme.typography.labelLarge,
-                color = lightLabelColor,
-            )
-        }
+        SwipeUpCallButton(
+            icon = if (isVideoCall) Icons.Default.Videocam else Icons.Default.Call,
+            label = "Answer",
+            contentDescription = if (isVideoCall) "Answer video call" else "Answer call",
+            containerColor = if (isVideoCall) WhatsAppAcceptGreen else MaterialTheme.colorScheme.primary,
+            contentColor = Color.White,
+            testTag = "call_accept_button",
+            onClick = onAccept,
+            onSwipeUp = onAccept,
+            labelColor = lightLabelColor,
+        )
     }
 }
 
