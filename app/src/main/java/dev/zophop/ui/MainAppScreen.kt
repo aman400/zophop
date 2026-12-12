@@ -147,6 +147,7 @@ import dev.zophop.ui.chats.findConnectedDeviceForChat
 import dev.zophop.ui.credentials.CredentialSortDropdownMenu
 import dev.zophop.ui.credentials.CredentialSortOption
 import dev.zophop.ui.credentials.CredentialsScreen
+import dev.zophop.ui.p2p.P2pPairingBottomSheet
 import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyBottomSheet
 import dev.zophop.ui.preconditions.PreconditionCategoryFilter
 import dev.zophop.ui.preconditions.PreconditionEditorScreen
@@ -297,6 +298,7 @@ fun MainAppScreen(
     var showAddPreconditionScreen by remember { mutableStateOf(false) }
     var activeCreatePreconditionCallback by remember { mutableStateOf<((PreconditionEntity) -> Unit)?>(null) }
     var showNewChatScreen by remember { mutableStateOf(false) }
+    var showP2pPairingSheet by remember { mutableStateOf(false) }
     var activeChatThread by remember { mutableStateOf<ChatOpenTarget?>(null) }
     var isChatSearchActive by rememberSaveable { mutableStateOf(false) }
     var chatSearchQuery by rememberSaveable { mutableStateOf("") }
@@ -442,6 +444,13 @@ fun MainAppScreen(
     val chatThreads = chatThreadsNullable.orEmpty()
     val unreadChatCount by resolvedChatsViewModel.unreadChatCount.collectAsState()
     val connectedChatDevices by resolvedChatsViewModel.connectedChatDevices.collectAsState()
+
+    if (showP2pPairingSheet) {
+        P2pPairingBottomSheet(
+            viewModel = viewModel,
+            onDismiss = { showP2pPairingSheet = false },
+        )
+    }
 
     if (pendingIncomingShare != null) {
         val shareContent = pendingIncomingShare!!
@@ -766,6 +775,7 @@ fun MainAppScreen(
                                 showNewChatScreen = false
                                 activeChatThread = ChatOpenTarget(device.chatId, device.displayName)
                             },
+                            onOpenPairing = { showP2pPairingSheet = true },
                             onBack = { showNewChatScreen = false },
                         )
                     }

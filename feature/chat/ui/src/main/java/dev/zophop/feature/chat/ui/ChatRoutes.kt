@@ -73,6 +73,7 @@ fun ChatsRoute(
 fun NewChatDevicesRoute(
     chatsViewModel: ChatsViewModel,
     onSelectDevice: (ConnectedChatDevice) -> Unit,
+    onOpenPairing: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val connectedDevices by chatsViewModel.connectedChatDevices.collectAsState()
@@ -86,6 +87,7 @@ fun NewChatDevicesRoute(
             chatsViewModel.markChatAsRead(device.chatId)
             onSelectDevice(device)
         },
+        onOpenPairing = onOpenPairing,
         onBack = onBack,
     )
 }
