@@ -58,8 +58,6 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -86,6 +84,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -120,6 +119,7 @@ import dev.zophop.data.ChatRichPayload
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Base64
@@ -658,10 +658,6 @@ internal fun ChatRichBubbleContent(
                 payload = payload,
                 caption = message.body,
                 textColor = textColor,
-                metaColor = metaColor,
-                accentColor = accentColor,
-                isOutgoing = isOutgoing,
-                isDark = isDark,
                 onOpenViewer = onOpenPhotoViewer,
             )
         ChatMessageType.FILE ->
@@ -670,53 +666,49 @@ internal fun ChatRichBubbleContent(
                     payload = payload,
                     caption = message.body,
                     textColor = textColor,
+                    onOpenViewer = onOpenPhotoViewer,
+                )
+            } else {
+                var isExporting by remember(payload.mediaId) { mutableStateOf(false) }
+
+                ChatFileBubbleContent(
+                    payload = payload,
+                    caption = message.body,
+                    textColor = textColor,
                     metaColor = metaColor,
                     accentColor = accentColor,
                     isOutgoing = isOutgoing,
                     isDark = isDark,
-                    onOpenViewer = onOpenPhotoViewer,
-                )
-            } else {
-            var isExporting by remember(payload.mediaId) { mutableStateOf(false) }
-
-            ChatFileBubbleContent(
-                payload = payload,
-                caption = message.body,
-                textColor = textColor,
-                metaColor = metaColor,
-                accentColor = accentColor,
-                isOutgoing = isOutgoing,
-                isDark = isDark,
-                isExporting = isExporting,
-                onOpenFile = {
-                    if (isExporting) return@ChatFileBubbleContent
-                    if (ChatAttachmentHelper.isPdfAttachment(payload)) {
-                        onOpenPdfViewer()
-                    } else {
-                        isExporting = true
-                        coroutineScope.launch {
-                            val exported = withContext(Dispatchers.IO) {
-                                ChatMediaStore.exportDecryptedToShareCache(
-                                    context,
-                                    payload.mediaId,
-                                    payload.fileName,
-                                )
-                            }
-                            isExporting = false
-                            if (exported != null) {
-                                ChatAttachmentHelper.openExportedFileWithSystemViewer(
-                                    context = context,
-                                    exported = exported,
-                                    fileName = payload.fileName,
-                                    mimeType = payload.mimeType,
-                                )
-                            } else {
-                                Toast.makeText(context, "Attachment unavailable on device", Toast.LENGTH_SHORT).show()
+                    isExporting = isExporting,
+                    onOpenFile = {
+                        if (isExporting) return@ChatFileBubbleContent
+                        if (ChatAttachmentHelper.isPdfAttachment(payload)) {
+                            onOpenPdfViewer()
+                        } else {
+                            isExporting = true
+                            coroutineScope.launch {
+                                val exported = withContext(Dispatchers.IO) {
+                                    ChatMediaStore.exportDecryptedToShareCache(
+                                        context,
+                                        payload.mediaId,
+                                        payload.fileName,
+                                    )
+                                }
+                                isExporting = false
+                                if (exported != null) {
+                                    ChatAttachmentHelper.openExportedFileWithSystemViewer(
+                                        context = context,
+                                        exported = exported,
+                                        fileName = payload.fileName,
+                                        mimeType = payload.mimeType,
+                                    )
+                                } else {
+                                    Toast.makeText(context, "Attachment unavailable on device", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
-                    }
-                },
-            )
+                    },
+                )
             }
         ChatMessageType.AUDIO ->
             ChatAudioBubbleContent(
@@ -1069,10 +1061,6 @@ private fun ChatVideoBubbleContent(
     payload: ChatRichPayload,
     caption: String,
     textColor: Color,
-    metaColor: Color,
-    accentColor: Color,
-    isOutgoing: Boolean,
-    isDark: Boolean,
     onOpenViewer: () -> Unit = {},
 ) {
     val context = LocalContext.current

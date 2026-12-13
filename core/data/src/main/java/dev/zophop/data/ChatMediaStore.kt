@@ -140,8 +140,8 @@ object ChatMediaStore {
         fileName: String,
     ): File? {
         cleanupStaleShareCache(context)
-        val target = encryptedFileFor(context, mediaId) ?: return null
-        if (!target.exists() || !target.isFile) return null
+        val target = encryptedFileFor(context, mediaId)
+        if (target == null || !target.exists() || !target.isFile) return null
         val safeName = ChatRichContentCodec.sanitizeFileName(fileName)
         val outDir = File(shareCacheDir(context), ChatRichContentCodec.sanitizeMediaId(mediaId)).apply {
             if (!exists()) mkdirs()
@@ -150,12 +150,11 @@ object ChatMediaStore {
         return runCatching {
             target.inputStream().use { inStream ->
                 outFile.outputStream().use { outStream ->
-                    val success = DatabaseEncryption.decryptStream(inStream, outStream)
-                    if (!success) {
+                    if (DatabaseEncryption.decryptStream(inStream, outStream)) {
+                        outFile
+                    } else {
                         outFile.delete()
                         null
-                    } else {
-                        outFile
                     }
                 }
             }

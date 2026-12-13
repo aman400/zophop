@@ -3,16 +3,11 @@ package dev.zophop.feature.chat.transfer
 import android.content.Context
 import dev.zophop.core.webrtc.WebRtcEngine
 import dev.zophop.data.ChatRichPayload
-import dev.zophop.plugin.p2p.P2pFileTransferSignalPacket
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
@@ -25,10 +20,15 @@ import java.nio.ByteBuffer
 
 interface WebRtcTransferCallback {
     fun onIceCandidate(candidate: IceCandidate)
+
     fun onTransferProgress(completedChunks: Int, totalChunks: Int)
+
     fun onTransferComplete()
+
     fun onTransferFailed(reason: String)
+
     fun onOfferCreated(sdp: SessionDescription)
+
     fun onAnswerCreated(sdp: SessionDescription)
 }
 
@@ -109,7 +109,7 @@ class WebRtcFileTransferEngine(
             dataChannel = dc
             dataChannel?.registerObserver(DataChannelObserverImpl())
             totalExpectedChunks = (payload.sizeBytes.toFloat() / payload.chunkSize).toInt() +
-                                  (if (payload.sizeBytes % payload.chunkSize > 0) 1 else 0)
+                (if (payload.sizeBytes % payload.chunkSize > 0) 1 else 0)
         }
     }
 
@@ -153,6 +153,7 @@ class WebRtcFileTransferEngine(
                 startSendingFile()
             }
         }
+
         override fun onMessage(buffer: DataChannel.Buffer?) {
             if (isSender || buffer == null) return
 
@@ -173,21 +174,30 @@ class WebRtcFileTransferEngine(
                 }
             }
         }
+
         override fun onBufferedAmountChange(previousAmount: Long) {}
     }
 
     override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
+
     override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
         if (state == PeerConnection.IceConnectionState.FAILED || state == PeerConnection.IceConnectionState.DISCONNECTED) {
             callback.onTransferFailed("ICE Connection Failed/Disconnected")
         }
     }
+
     override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+
     override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {}
+
     override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
+
     override fun onAddStream(stream: MediaStream?) {}
+
     override fun onRemoveStream(stream: MediaStream?) {}
+
     override fun onRenegotiationNeeded() {}
+
     override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {}
 
     fun release() {
@@ -199,7 +209,10 @@ class WebRtcFileTransferEngine(
 
 open class SimpleSdpObserver : SdpObserver {
     override fun onCreateSuccess(sdp: SessionDescription?) {}
+
     override fun onSetSuccess() {}
+
     override fun onCreateFailure(error: String?) {}
+
     override fun onSetFailure(error: String?) {}
 }

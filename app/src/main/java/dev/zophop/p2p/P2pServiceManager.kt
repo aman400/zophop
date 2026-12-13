@@ -2013,6 +2013,42 @@ class P2pServiceManager
             val errorReason: String = "",
         )
 
+        private suspend fun maybeStartLargeTransferNegotiation(
+            repo: ChatRepository,
+            latestBefore: ChatMessageEntity,
+            payloadObj: dev.zophop.data.ChatRichPayload?,
+            isMediaInProgress: Boolean,
+        ): InternalSendResult? {
+            val needsBlobUpload =
+                payloadObj != null &&
+                    payloadObj.sizeBytes > dev.zophop.data.ChatRichLimits.MAX_INLINE_TRANSFER_BYTES &&
+                    payloadObj.blobId.isBlank()
+            if (!needsBlobUpload) return null
+
+            if (!isMediaInProgress) {
+                val negotiatingPayload = payloadObj.copy(transferStatus = "NEGOTIATING")
+                val updatedMsg = latestBefore.copy(payloadJson = ChatRichContentCodec.encodePayload(negotiatingPayload))
+                repo.saveMessageIfAbsent(updatedMsg)
+
+                val intent =
+                    android.content.Intent().apply {
+                        setClassName(appContext, "dev.zophop.feature.chat.transfer.WebRtcFileTransferService")
+                        action = "START_SENDER"
+                        putExtra("payload_json", ChatRichContentCodec.encodePayload(negotiatingPayload))
+                    }
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    appContext.startForegroundService(intent)
+                } else {
+                    appContext.startService(intent)
+                }
+            }
+            return InternalSendResult(
+                delivered = false,
+                isTerminal = false,
+                errorReason = "Negotiating direct WebRTC transfer...",
+            )
+        }
+
         private suspend fun syncOutgoingMessageInternal(
             repo: ChatRepository,
             msg: ChatMessageEntity,
@@ -2029,32 +2065,20 @@ class P2pServiceManager
                 }
 
                 val payloadObj = ChatRichContentCodec.parsePayload(latestBefore.payloadJson)
-                val isMediaInProgress = payloadObj?.transferStatus == "IN_PROGRESS" || payloadObj?.transferStatus == "UPLOADING" || payloadObj?.transferStatus == "NEGOTIATING" || payloadObj?.transferStatus == "TRANSFERRING"
-                val needsBlobUpload = payloadObj != null && payloadObj.sizeBytes > dev.zophop.data.ChatRichLimits.MAX_INLINE_TRANSFER_BYTES && payloadObj.blobId.isBlank()
-
-                if (needsBlobUpload) {
-                    if (!isMediaInProgress) {
-                        // Mark as negotiating and start WebRTC sender service
-                        val negotiatingPayload = payloadObj.copy(transferStatus = "NEGOTIATING")
-                        val updatedMsg = latestBefore.copy(payloadJson = ChatRichContentCodec.encodePayload(negotiatingPayload))
-                        repo.saveMessageIfAbsent(updatedMsg)
-                        
-                        val intent = android.content.Intent().apply {
-                            setClassName(appContext, "dev.zophop.feature.chat.transfer.WebRtcFileTransferService")
-                            action = "START_SENDER"
-                            putExtra("payload_json", ChatRichContentCodec.encodePayload(negotiatingPayload))
-                        }
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                            appContext.startForegroundService(intent)
-                        } else {
-                            appContext.startService(intent)
-                        }
-                    }
-                    return InternalSendResult(
-                        delivered = false,
-                        isTerminal = false,
-                        errorReason = "Negotiating direct WebRTC transfer...",
+                val isMediaInProgress =
+                    payloadObj?.transferStatus == "IN_PROGRESS" ||
+                        payloadObj?.transferStatus == "UPLOADING" ||
+                        payloadObj?.transferStatus == "NEGOTIATING" ||
+                        payloadObj?.transferStatus == "TRANSFERRING"
+                val largeTransferResult =
+                    maybeStartLargeTransferNegotiation(
+                        repo = repo,
+                        latestBefore = latestBefore,
+                        payloadObj = payloadObj,
+                        isMediaInProgress = isMediaInProgress,
                     )
+                if (largeTransferResult != null) {
+                    return largeTransferResult
                 }
 
                 val wireBody =
@@ -2784,12 +2808,12 @@ class P2pServiceManager
 
             val hasBlobId = payloadObj != null && payloadObj.blobId.isNotBlank()
             val isMissingMedia = needsMedia && mediaBytes == null && !hasBlobId
-            
+
             if (needsMedia && mediaBytes != null && mediaBytes.size > dev.zophop.data.ChatRichLimits.MAX_INLINE_TRANSFER_BYTES) {
                 // If it's too large, it MUST have been uploaded and have a blobId.
                 if (!hasBlobId) return null
             }
-            
+
             return if (isMissingMedia) {
                 null // Missing media and not uploaded to blob
             } else {

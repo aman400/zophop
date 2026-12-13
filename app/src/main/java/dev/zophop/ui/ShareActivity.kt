@@ -1,5 +1,6 @@
 package dev.zophop.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -59,13 +60,11 @@ import androidx.compose.ui.unit.dp
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.core.ui.ZopHopTheme
 import dev.zophop.data.ChatMessageType
-import dev.zophop.data.ChatThreadSummary
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.feature.chat.domain.ChatsViewModel
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.chats.AttachmentPrepResult
 import dev.zophop.ui.chats.ChatAttachmentHelper
-import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.PreparedMediaAttachment
 import kotlinx.coroutines.launch
 
@@ -247,64 +246,15 @@ private fun ShareTargetPickerScreen(
                         if (isProcessing) return@FloatingActionButton
                         isProcessing = true
                         coroutineScope.launch {
-                            if (isForwardAction && forwardedMessageIds.isNotEmpty()) {
-                                chatsViewModel.forwardMessages(
-                                    messageIds = forwardedMessageIds,
-                                    targetChatIds = selectedTargets.map { it.first },
-                                )
-                            } else {
-                                val preparedAttachments = mutableListOf<PreparedMediaAttachment>()
-                                for (uri in uris) {
-                                    val mime = context.contentResolver.getType(uri).orEmpty()
-                                    when {
-                                        mime.startsWith("image/", ignoreCase = true) -> {
-                                            when (val res = ChatAttachmentHelper.preparePhotoFromUri(context, uri)) {
-                                                is AttachmentPrepResult.Success -> preparedAttachments += res.value
-                                                else -> {}
-                                            }
-                                        }
-                                        mime.startsWith("video/", ignoreCase = true) -> {
-                                            when (val res = ChatAttachmentHelper.prepareVideoFromUri(context, uri)) {
-                                                is AttachmentPrepResult.Success -> preparedAttachments += res.value
-                                                else -> {}
-                                            }
-                                        }
-                                        else -> {
-                                            when (val res = ChatAttachmentHelper.prepareFileFromUri(context, uri)) {
-                                                is AttachmentPrepResult.Success -> preparedAttachments += res.value
-                                                else -> {}
-                                            }
-                                        }
-                                    }
-                                }
-    
-                                selectedTargets.forEach { (chatId, chatTitle) ->
-                                    preparedAttachments.forEach { attachment ->
-                                        val msgType = when {
-                                            attachment.payload.mimeType.startsWith("image/", ignoreCase = true) -> ChatMessageType.PHOTO
-                                            attachment.payload.mimeType.startsWith("video/", ignoreCase = true) -> ChatMessageType.VIDEO
-                                            else -> ChatMessageType.FILE
-                                        }
-                                        chatsViewModel.sendRichChatMessageToPeer(
-                                            peer = P2pPeerConfig(peerId = chatId, name = chatTitle),
-                                            chatId = chatId,
-                                            chatTitle = chatTitle,
-                                            messageType = msgType,
-                                            body = "",
-                                            payload = attachment.payload,
-                                            mediaBytes = attachment.mediaBytes,
-                                        )
-                                    }
-                                    if (text.isNotBlank()) {
-                                        chatsViewModel.sendDirectChatMessageToPeer(
-                                            peer = P2pPeerConfig(peerId = chatId, name = chatTitle),
-                                            chatId = chatId,
-                                            chatTitle = chatTitle,
-                                            body = text,
-                                        )
-                                    }
-                                }
-                            }
+                            dispatchShareSelection(
+                                context = context,
+                                chatsViewModel = chatsViewModel,
+                                isForwardAction = isForwardAction,
+                                forwardedMessageIds = forwardedMessageIds,
+                                uris = uris,
+                                text = text,
+                                selectedTargets = selectedTargets,
+                            )
                             onShareComplete(selectedTargets.toList())
                         }
                     },
@@ -382,72 +332,146 @@ private fun ShareTargetPickerScreen(
                     contentPadding = PaddingValues(bottom = 80.dp)
                 ) {
                     items(recipients, key = { it.chatId }) { target ->
-                        val isSelected = (target.chatId to target.displayName) in selectedTargets
-                        Surface(
-                            onClick = {
-                                val pair = target.chatId to target.displayName
-                                if (isSelected) selectedTargets.remove(pair) else selectedTargets.add(pair)
+                        val pair = target.chatId to target.displayName
+                        ShareRecipientRow(
+                            target = target,
+                            isSelected = pair in selectedTargets,
+                            onToggle = {
+                                if (pair in selectedTargets) selectedTargets.remove(pair) else selectedTargets.add(pair)
                             },
-                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.15f) else Color.Transparent,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            ) {
-                                Box(modifier = Modifier.size(48.dp)) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (target.isP2pDevice) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
-                                        modifier = Modifier.fillMaxSize(),
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = if (target.isP2pDevice) Icons.Default.Devices else Icons.Default.ChatBubble,
-                                                contentDescription = null,
-                                                tint = if (target.isP2pDevice) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
-                                                modifier = Modifier.size(24.dp),
-                                            )
-                                        }
-                                    }
-                                    if (isSelected) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = Color(0xFF00A884),
-                                            border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface),
-                                            modifier = Modifier
-                                                .size(20.dp)
-                                                .align(Alignment.BottomEnd)
-                                                .offset(x = 2.dp, y = 2.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.padding(2.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = target.displayName,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                    Text(
-                                        text = target.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
+                        )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+private suspend fun dispatchShareSelection(
+    context: Context,
+    chatsViewModel: ChatsViewModel,
+    isForwardAction: Boolean,
+    forwardedMessageIds: List<String>,
+    uris: List<Uri>,
+    text: String,
+    selectedTargets: List<Pair<String, String>>,
+) {
+    if (isForwardAction && forwardedMessageIds.isNotEmpty()) {
+        chatsViewModel.forwardMessages(
+            messageIds = forwardedMessageIds,
+            targetChatIds = selectedTargets.map { it.first },
+        )
+        return
+    }
+    val preparedAttachments = prepareSharedAttachments(context, uris)
+    selectedTargets.forEach { (chatId, chatTitle) ->
+        preparedAttachments.forEach { attachment ->
+            val msgType =
+                when {
+                    attachment.payload.mimeType.startsWith("image/", ignoreCase = true) -> ChatMessageType.PHOTO
+                    attachment.payload.mimeType.startsWith("video/", ignoreCase = true) -> ChatMessageType.VIDEO
+                    else -> ChatMessageType.FILE
+                }
+            chatsViewModel.sendRichChatMessageToPeer(
+                peer = P2pPeerConfig(peerId = chatId, name = chatTitle),
+                chatId = chatId,
+                chatTitle = chatTitle,
+                messageType = msgType,
+                body = "",
+                payload = attachment.payload,
+                mediaBytes = attachment.mediaBytes,
+            )
+        }
+        if (text.isNotBlank()) {
+            chatsViewModel.sendDirectChatMessageToPeer(
+                peer = P2pPeerConfig(peerId = chatId, name = chatTitle),
+                chatId = chatId,
+                chatTitle = chatTitle,
+                body = text,
+            )
+        }
+    }
+}
+
+private suspend fun prepareSharedAttachments(
+    context: Context,
+    uris: List<Uri>,
+): List<PreparedMediaAttachment> =
+    uris.mapNotNull { uri ->
+        val mime = context.contentResolver.getType(uri).orEmpty()
+        val result =
+            when {
+                mime.startsWith("image/", ignoreCase = true) -> ChatAttachmentHelper.preparePhotoFromUri(context, uri)
+                mime.startsWith("video/", ignoreCase = true) -> ChatAttachmentHelper.prepareVideoFromUri(context, uri)
+                else -> ChatAttachmentHelper.prepareFileFromUri(context, uri)
+            }
+        (result as? AttachmentPrepResult.Success)?.value
+    }
+
+@Composable
+private fun ShareRecipientRow(
+    target: ShareRecipientTarget,
+    isSelected: Boolean,
+    onToggle: () -> Unit,
+) {
+    Surface(
+        onClick = onToggle,
+        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.15f) else Color.Transparent,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Box(modifier = Modifier.size(48.dp)) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (target.isP2pDevice) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (target.isP2pDevice) Icons.Default.Devices else Icons.Default.ChatBubble,
+                            contentDescription = null,
+                            tint = if (target.isP2pDevice) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+                if (isSelected) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF00A884),
+                        border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface),
+                        modifier = Modifier
+                            .size(20.dp)
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 2.dp, y = 2.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.padding(2.dp),
+                        )
+                    }
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = target.displayName,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = target.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

@@ -12,14 +12,8 @@ import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichPayload
 import org.webrtc.IceCandidate
 import org.webrtc.SessionDescription
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
 class WebRtcFileTransferService : Service() {
-
-    private val serviceScope = CoroutineScope(Dispatchers.Main + Job())
     private var transferEngine: WebRtcFileTransferEngine? = null
 
     companion object {
@@ -27,7 +21,6 @@ class WebRtcFileTransferService : Service() {
         private const val CHANNEL_ID = "file_transfer_channel"
 
         const val ACTION_START_SENDER = "START_SENDER"
-        const val ACTION_START_RECEIVER = "START_RECEIVER"
         const val EXTRA_PAYLOAD_JSON = "payload_json"
 
         fun startSender(context: Context, payload: ChatRichPayload) {
@@ -66,19 +59,24 @@ class WebRtcFileTransferService : Service() {
                 override fun onIceCandidate(candidate: IceCandidate) {
                     // Send candidate via P2pServiceManager signal
                 }
+
                 override fun onOfferCreated(sdp: SessionDescription) {
                     // Send offer via P2pServiceManager
                 }
+
                 override fun onAnswerCreated(sdp: SessionDescription) {
                     // Send answer via P2pServiceManager
                 }
+
                 override fun onTransferProgress(completedChunks: Int, totalChunks: Int) {
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.notify(NOTIFICATION_ID, buildNotification("Transferring file...", completedChunks, totalChunks))
                 }
+
                 override fun onTransferComplete() {
                     stopSelf()
                 }
+
                 override fun onTransferFailed(reason: String) {
                     stopSelf()
                 }
@@ -92,15 +90,13 @@ class WebRtcFileTransferService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun buildNotification(text: String, progress: Int, max: Int): android.app.Notification {
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("P2P File Transfer")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setProgress(max, progress, max == 0)
-            .setOngoing(true)
-            .build()
-    }
+    private fun buildNotification(text: String, progress: Int, max: Int): android.app.Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+        .setContentTitle("P2P File Transfer")
+        .setContentText(text)
+        .setSmallIcon(android.R.drawable.stat_sys_upload)
+        .setProgress(max, progress, max == 0)
+        .setOngoing(true)
+        .build()
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

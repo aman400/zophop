@@ -7,10 +7,10 @@ import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
+import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
-import dev.zophop.data.ChatRepository
 import dev.zophop.data.CredentialRepository
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.domain.engine.executors.ExternalNotificationReplyRegistry

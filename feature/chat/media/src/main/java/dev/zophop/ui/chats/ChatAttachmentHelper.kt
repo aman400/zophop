@@ -153,50 +153,12 @@ object ChatAttachmentHelper {
                 }
 
                 if (preserveOriginalQuality) {
-                    val originalBytes = resolver.openInputStream(uri)?.use { input ->
-                        val out = ByteArrayOutputStream()
-                        val buf = ByteArray(DEFAULT_BUFFER_SIZE)
-                        var total = 0
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read < 0) break
-                            total += read
-                            if (total > ChatRichLimits.MAX_ATTACHMENT_BYTES) {
-                                return@withContext AttachmentPrepResult.Failure("Image exceeds size limit")
-                            }
-                            out.write(buf, 0, read)
-                        }
-                        out.toByteArray()
-                    } ?: return@withContext AttachmentPrepResult.Failure("Unable to read original photo")
-
-                    if (originalBytes.isEmpty()) {
-                        return@withContext AttachmentPrepResult.Failure("Original photo is empty")
-                    }
-
-                    val thumbSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, THUMBNAIL_MAX_DIMENSION_PX)
-                    val thumbOpts = BitmapFactory.Options().apply { inSampleSize = thumbSampleSize }
-                    val thumbBitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, thumbOpts) }
-                    val thumbBase64 = thumbBitmap?.let { encodeThumbnailBase64(it) }.orEmpty()
-                    thumbBitmap?.recycle()
-
-                    val originalName = queryDisplayName(context, uri)
-                    val baseName = ChatRichContentCodec
-                        .sanitizeFileName(originalName.ifBlank { "photo_hd_${System.currentTimeMillis()}.jpg" })
-                        .substringBeforeLast('.')
-                        .ifBlank { "photo_hd" } + ".jpg"
-                    val mediaId = UUID.randomUUID().toString()
-                    val sha256 = ChatRichContentCodec.sha256Hex(originalBytes)
-                    val payload = ChatRichPayload(
-                        mediaId = mediaId,
-                        fileName = baseName,
-                        mimeType = resolver.getType(uri)?.trim()?.takeIf { it.isNotBlank() } ?: "image/jpeg",
+                    return@withContext prepareOriginalPhotoFromUri(
+                        context = context,
+                        uri = uri,
                         width = bounds.outWidth,
                         height = bounds.outHeight,
-                        sizeBytes = originalBytes.size.toLong(),
-                        sha256 = sha256,
-                        thumbnailBase64 = thumbBase64,
                     )
-                    return@withContext AttachmentPrepResult.Success(PreparedMediaAttachment(payload, originalBytes))
                 }
 
                 val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight)
@@ -264,6 +226,67 @@ object ChatAttachmentHelper {
                 )
             }
         }
+
+    private fun prepareOriginalPhotoFromUri(
+        context: Context,
+        uri: Uri,
+        width: Int,
+        height: Int,
+    ): AttachmentPrepResult<PreparedMediaAttachment> {
+        val resolver = context.contentResolver
+        var sizeExceeded = false
+        val originalBytes =
+            resolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    total += read
+                    if (total > ChatRichLimits.MAX_ATTACHMENT_BYTES) {
+                        sizeExceeded = true
+                        break
+                    }
+                    out.write(buf, 0, read)
+                }
+                if (sizeExceeded) null else out.toByteArray()
+            }
+
+        return when {
+            sizeExceeded -> AttachmentPrepResult.Failure("Image exceeds size limit")
+            originalBytes == null -> AttachmentPrepResult.Failure("Unable to read original photo")
+            originalBytes.isEmpty() -> AttachmentPrepResult.Failure("Original photo is empty")
+            else -> {
+                val thumbSampleSize = calculateInSampleSize(width, height, THUMBNAIL_MAX_DIMENSION_PX)
+                val thumbOpts = BitmapFactory.Options().apply { inSampleSize = thumbSampleSize }
+                val thumbBitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, thumbOpts) }
+                val thumbBase64 = thumbBitmap?.let { encodeThumbnailBase64(it) }.orEmpty()
+                thumbBitmap?.recycle()
+
+                val originalName = queryDisplayName(context, uri)
+                val baseName =
+                    ChatRichContentCodec
+                        .sanitizeFileName(originalName.ifBlank { "photo_hd_${System.currentTimeMillis()}.jpg" })
+                        .substringBeforeLast('.')
+                        .ifBlank { "photo_hd" } + ".jpg"
+                val mediaId = UUID.randomUUID().toString()
+                val sha256 = ChatRichContentCodec.sha256Hex(originalBytes)
+                val payload =
+                    ChatRichPayload(
+                        mediaId = mediaId,
+                        fileName = baseName,
+                        mimeType = resolver.getType(uri)?.trim()?.takeIf { it.isNotBlank() } ?: "image/jpeg",
+                        width = width,
+                        height = height,
+                        sizeBytes = originalBytes.size.toLong(),
+                        sha256 = sha256,
+                        thumbnailBase64 = thumbBase64,
+                    )
+                AttachmentPrepResult.Success(PreparedMediaAttachment(payload, originalBytes))
+            }
+        }
+    }
 
     suspend fun prepareFileFromUri(
         context: Context,
@@ -819,17 +842,23 @@ object ChatAttachmentHelper {
             return "application/vnd.android.package-archive"
         }
         val cleanMime = mimeType.trim()
-        if (cleanMime.isNotBlank() && !cleanMime.equals("application/octet-stream", ignoreCase = true) && cleanMime != "*/*") {
-            return cleanMime
-        }
+        val hasExplicitMime =
+            cleanMime.isNotBlank() &&
+                !cleanMime.equals("application/octet-stream", ignoreCase = true) &&
+                cleanMime != "*/*"
         val ext = fileName.substringAfterLast('.', "").lowercase()
-        if (ext.isNotBlank()) {
-            val fromExt = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-            if (!fromExt.isNullOrBlank()) {
-                return fromExt
+        val extMime =
+            if (ext.isNotBlank()) {
+                android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            } else {
+                null
             }
+        return when {
+            hasExplicitMime -> cleanMime
+            !extMime.isNullOrBlank() -> extMime
+            cleanMime.isNotBlank() -> cleanMime
+            else -> "*/*"
         }
-        return if (cleanMime.isNotBlank()) cleanMime else "*/*"
     }
 
     fun openExportedFileWithSystemViewer(

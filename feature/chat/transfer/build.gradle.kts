@@ -36,8 +36,8 @@ dependencies {
     implementation(project(":core:data"))
     implementation(project(":core:model"))
     implementation(project(":plugins:p2p"))
-    
+
     implementation(libs.androidx.core.ktx)
-    
+
     testImplementation(libs.junit)
 }

@@ -201,79 +201,90 @@ object DatabaseEncryption {
         }
     }
 
-    fun encryptStream(inputStream: java.io.InputStream, outputStream: java.io.OutputStream): Boolean {
-        return try {
-            val secretKey = getOrInitSecretKey()
-            val cipher = Cipher.getInstance(ALGORITHM)
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
-            val iv = cipher.iv
-            require(iv != null && iv.size == GCM_IV_LENGTH) {
-                "Expected $GCM_IV_LENGTH-byte GCM IV, got ${iv?.size}"
-            }
-            outputStream.write(MEDIA_MAGIC)
-            outputStream.write(iv)
-
-            val buffer = ByteArray(64 * 1024)
-            var bytesRead: Int
-            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                val cipherChunk = cipher.update(buffer, 0, bytesRead)
-                if (cipherChunk != null && cipherChunk.isNotEmpty()) {
-                    outputStream.write(cipherChunk)
-                }
-            }
-            val finalChunk = cipher.doFinal()
-            if (finalChunk != null && finalChunk.isNotEmpty()) {
-                outputStream.write(finalChunk)
-            }
-            outputStream.flush()
-            true
-        } catch (_: Exception) {
-            false
+    fun encryptStream(inputStream: java.io.InputStream, outputStream: java.io.OutputStream): Boolean = try {
+        val secretKey = getOrInitSecretKey()
+        val cipher = Cipher.getInstance(ALGORITHM)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        val iv = cipher.iv
+        require(iv != null && iv.size == GCM_IV_LENGTH) {
+            "Expected $GCM_IV_LENGTH-byte GCM IV, got ${iv?.size}"
         }
+        outputStream.write(MEDIA_MAGIC)
+        outputStream.write(iv)
+
+        val buffer = ByteArray(64 * 1024)
+        var bytesRead: Int
+        while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+            val cipherChunk = cipher.update(buffer, 0, bytesRead)
+            if (cipherChunk != null && cipherChunk.isNotEmpty()) {
+                outputStream.write(cipherChunk)
+            }
+        }
+        val finalChunk = cipher.doFinal()
+        if (finalChunk != null && finalChunk.isNotEmpty()) {
+            outputStream.write(finalChunk)
+        }
+        outputStream.flush()
+        true
+    } catch (_: Exception) {
+        false
     }
 
-    fun decryptStream(inputStream: java.io.InputStream, outputStream: java.io.OutputStream): Boolean {
-        return try {
-            val magic = ByteArray(MEDIA_MAGIC_LENGTH)
-            var readMagic = 0
-            while (readMagic < MEDIA_MAGIC_LENGTH) {
-                val r = inputStream.read(magic, readMagic, MEDIA_MAGIC_LENGTH - readMagic)
-                if (r == -1) return false
-                readMagic += r
-            }
-            for (i in 0 until MEDIA_MAGIC_LENGTH) {
-                if (magic[i] != MEDIA_MAGIC[i]) return false
-            }
-
-            val iv = ByteArray(GCM_IV_LENGTH)
-            var readIv = 0
-            while (readIv < GCM_IV_LENGTH) {
-                val r = inputStream.read(iv, readIv, GCM_IV_LENGTH - readIv)
-                if (r == -1) return false
-                readIv += r
-            }
-
-            val cipher = Cipher.getInstance(ALGORITHM)
-            val spec = GCMParameterSpec(GCM_TAG_LENGTH, iv)
-            cipher.init(Cipher.DECRYPT_MODE, getOrInitSecretKey(), spec)
-
-            val buffer = ByteArray(64 * 1024)
-            var bytesRead: Int
-            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                val plainChunk = cipher.update(buffer, 0, bytesRead)
-                if (plainChunk != null && plainChunk.isNotEmpty()) {
-                    outputStream.write(plainChunk)
+    fun decryptStream(
+        inputStream: java.io.InputStream,
+        outputStream: java.io.OutputStream,
+    ): Boolean =
+        try {
+            val magic = readExactBytes(inputStream, MEDIA_MAGIC_LENGTH)
+            val iv =
+                if (magic != null && magic.contentEquals(MEDIA_MAGIC)) {
+                    readExactBytes(inputStream, GCM_IV_LENGTH)
+                } else {
+                    null
                 }
+            if (iv != null) {
+                decryptStreamWithIv(inputStream, outputStream, iv)
+                true
+            } else {
+                false
             }
-            val finalChunk = cipher.doFinal()
-            if (finalChunk != null && finalChunk.isNotEmpty()) {
-                outputStream.write(finalChunk)
-            }
-            outputStream.flush()
-            true
         } catch (_: Exception) {
             false
         }
+
+    private fun decryptStreamWithIv(
+        inputStream: java.io.InputStream,
+        outputStream: java.io.OutputStream,
+        iv: ByteArray,
+    ) {
+        val cipher = Cipher.getInstance(ALGORITHM)
+        val spec = GCMParameterSpec(GCM_TAG_LENGTH, iv)
+        cipher.init(Cipher.DECRYPT_MODE, getOrInitSecretKey(), spec)
+
+        val buffer = ByteArray(64 * 1024)
+        var bytesRead: Int
+        while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+            val plainChunk = cipher.update(buffer, 0, bytesRead)
+            if (plainChunk != null && plainChunk.isNotEmpty()) {
+                outputStream.write(plainChunk)
+            }
+        }
+        val finalChunk = cipher.doFinal()
+        if (finalChunk != null && finalChunk.isNotEmpty()) {
+            outputStream.write(finalChunk)
+        }
+        outputStream.flush()
+    }
+
+    private fun readExactBytes(inputStream: java.io.InputStream, count: Int): ByteArray? {
+        val buffer = ByteArray(count)
+        var totalRead = 0
+        while (totalRead < count) {
+            val read = inputStream.read(buffer, totalRead, count - totalRead)
+            if (read == -1) break
+            totalRead += read
+        }
+        return if (totalRead == count) buffer else null
     }
 
     fun isEncrypted(value: String): Boolean = value.startsWith(PREFIX)

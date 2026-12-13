@@ -3374,111 +3374,139 @@ private fun ChatSelectionTopBar(
                         modifier = compactIconModifier,
                     )
                 }
-            DropdownMenu(
-                expanded = showOverflowMenu,
-                onDismissRequest = { showOverflowMenu = false },
-            ) {
-                if (singleMessage != null && !singleMessage.isDeleted) {
-                    DropdownMenuItem(
-                        text = { Text(if (singleMessage.isPinned) "Unpin message" else "Pin message") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.PushPin,
-                                contentDescription = null,
-                                tint = if (singleMessage.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                        onClick = {
-                            showOverflowMenu = false
-                            onTogglePin(singleMessage.id)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (singleMessage.isStarred) "Unstar message" else "Star message") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (singleMessage.isStarred) Icons.Default.Star else Icons.Default.StarBorder,
-                                contentDescription = null,
-                                tint = if (singleMessage.isStarred) Color(0xFFEAB308) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                        onClick = {
-                            showOverflowMenu = false
-                            onToggleStar(singleMessage.id)
-                        },
-                    )
-                }
-                if (allowCopyAndShare) {
-                    DropdownMenuItem(
-                        text = { Text("Share via external app") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Share,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                        onClick = {
-                            showOverflowMenu = false
-                            onShareExternally()
-                        },
-                    )
-                }
-                if (onSaveMedia != null) {
-                    DropdownMenuItem(
-                        text = { Text("Save to Downloads") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Download,
-                                contentDescription = null,
-                            )
-                        },
-                        onClick = {
-                            showOverflowMenu = false
-                            onSaveMedia()
-                        },
-                    )
-                }
-                if (singleMessage != null) {
-                    DropdownMenuItem(
-                        text = { Text("Message info") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
-                                contentDescription = null,
-                            )
-                        },
-                        onClick = {
-                            showOverflowMenu = false
-                            onMessageInfo()
-                        },
-                    )
-                    if (singleMessage.direction == ChatDirection.OUTGOING &&
-                        singleMessage.deliveryStatus == ChatDeliveryStatus.QUEUED &&
-                        onCancelQueued != null
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Stop auto-retry") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = null,
-                                )
-                            },
-                            onClick = {
-                                showOverflowMenu = false
-                                onCancelQueued()
-                            },
-                        )
-                    }
-                }
-            }
-        },
-        colors =
-            TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            ),
+                ChatSelectionOverflowMenu(
+                    expanded = showOverflowMenu,
+                    onDismiss = { showOverflowMenu = false },
+                    singleMessage = singleMessage,
+                    allowCopyAndShare = allowCopyAndShare,
+                    onTogglePin = onTogglePin,
+                    onToggleStar = onToggleStar,
+                    onShareExternally = onShareExternally,
+                    onSaveMedia = onSaveMedia,
+                    onMessageInfo = onMessageInfo,
+                    onCancelQueued = onCancelQueued,
+                )
+            },
+            colors =
+                TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ),
         )
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun ChatSelectionOverflowMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    singleMessage: ChatMessageEntity?,
+    allowCopyAndShare: Boolean,
+    onTogglePin: (String) -> Unit,
+    onToggleStar: (String) -> Unit,
+    onShareExternally: () -> Unit,
+    onSaveMedia: (() -> Unit)?,
+    onMessageInfo: () -> Unit,
+    onCancelQueued: (() -> Unit)?,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+    ) {
+        if (singleMessage != null && !singleMessage.isDeleted) {
+            DropdownMenuItem(
+                text = { Text(if (singleMessage.isPinned) "Unpin message" else "Pin message") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.PushPin,
+                        contentDescription = null,
+                        tint = if (singleMessage.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onTogglePin(singleMessage.id)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(if (singleMessage.isStarred) "Unstar message" else "Star message") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (singleMessage.isStarred) Icons.Default.Star else Icons.Default.StarBorder,
+                        contentDescription = null,
+                        tint = if (singleMessage.isStarred) Color(0xFFEAB308) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onToggleStar(singleMessage.id)
+                },
+            )
+        }
+        if (allowCopyAndShare) {
+            DropdownMenuItem(
+                text = { Text("Share via external app") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onShareExternally()
+                },
+            )
+        }
+        if (onSaveMedia != null) {
+            DropdownMenuItem(
+                text = { Text("Save to Downloads") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = null,
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onSaveMedia()
+                },
+            )
+        }
+        if (singleMessage != null) {
+            DropdownMenuItem(
+                text = { Text("Message info") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = null,
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onMessageInfo()
+                },
+            )
+            if (singleMessage.direction == ChatDirection.OUTGOING &&
+                singleMessage.deliveryStatus == ChatDeliveryStatus.QUEUED &&
+                onCancelQueued != null
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Stop auto-retry") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = null,
+                        )
+                    },
+                    onClick = {
+                        onDismiss()
+                        onCancelQueued()
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -4026,12 +4054,23 @@ private fun ChatDetailSelectionTopBarSlot(
 ) {
     val single = selectedMessages.singleOrNull()
     val isSingleAudio = single?.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)
-    
+
+    val mediaPayloadTypes =
+        setOf(
+            ChatMessageType.AUDIO,
+            ChatMessageType.PHOTO,
+            ChatMessageType.VIDEO,
+            ChatMessageType.FILE,
+            ChatMessageType.CONTACT,
+            ChatMessageType.LOCATION,
+        )
     val singleMediaPayload = single?.takeIf { !it.isDeleted }?.let { msg ->
         val type = msg.messageType.uppercase()
-        if (type == ChatMessageType.AUDIO || type == ChatMessageType.PHOTO || type == ChatMessageType.VIDEO || type == ChatMessageType.FILE || type == ChatMessageType.CONTACT || type == ChatMessageType.LOCATION) {
+        if (type in mediaPayloadTypes) {
             ChatRichContentCodec.parsePayload(msg.payloadJson)
-        } else null
+        } else {
+            null
+        }
     }?.takeIf { it.mediaId.isNotBlank() }
 
     val hasNonDeleted = selectedMessages.any { !it.isDeleted }
