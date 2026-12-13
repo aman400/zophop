@@ -33,5 +33,5 @@ android {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
-    api(libs.webrtc)
+    api(libs.stream.webrtc.android)
 }

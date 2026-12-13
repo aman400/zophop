@@ -34,6 +34,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Block
@@ -51,6 +52,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -84,6 +86,7 @@ import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatTransferState
 import dev.zophop.domain.engine.executors.ChatContextualAction
 import dev.zophop.domain.engine.executors.ChatContextualActionEngine
 import dev.zophop.ui.chats.ChatBubbleReplyQuote
@@ -104,13 +107,16 @@ import dev.zophop.ui.chats.analyzeEmojiOnlyMessage
 import dev.zophop.ui.chats.buildChatMessageAnnotatedText
 import dev.zophop.ui.chats.detectChatEntities
 import dev.zophop.ui.chats.executeChatContextualAction
+import dev.zophop.ui.chats.getCachedChatEntities
 import dev.zophop.ui.chats.isPublicPreviewableUrl
 import dev.zophop.ui.chats.isSingleHeartEmoji
 import dev.zophop.ui.chats.isWorkflowMessage
 import dev.zophop.ui.chats.resolveWorkflowSourceVisual
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @Composable
@@ -227,6 +233,7 @@ private fun WorkflowInnerMessageBubble(
                     color = sourceVisual.accentColor.copy(alpha = if (isDark) 0.22f else 0.16f),
                 )
                 MessageBubbleBodyText(
+                    messageId = message.id,
                     body = message.body,
                     detectedEntities = detectedEntities,
                     highlightQuery = highlightQuery,
@@ -261,6 +268,8 @@ internal fun WhatsAppPhotoAlbumBubble(
     reactionsForAlbum: List<ChatReactionEntity>,
     onTileClick: (Int) -> Unit,
     onTileLongClick: (Int) -> Unit,
+    onRowClick: () -> Unit = {},
+    onRowLongClick: () -> Unit = {},
     onSwipeReply: (() -> Unit)?,
     onScrollToQuotedMessage: (String) -> Unit,
     onToggleReaction: ((String) -> Unit)?,
@@ -300,10 +309,12 @@ internal fun WhatsAppPhotoAlbumBubble(
             else -> Color.Transparent
         }
     val timeLabel = remember(anchor.timestamp, use24Hour) { formatMessageTime(anchor.timestamp, use24Hour) }
+    val latestOnSwipeReply by rememberUpdatedState(onSwipeReply)
+    val swipeEnabled = onSwipeReply != null && !hasActiveSelection
 
     val swipeModifier =
-        if (onSwipeReply != null && !hasActiveSelection) {
-            Modifier.pointerInput(album.stableKey, onSwipeReply) {
+        if (swipeEnabled) {
+            Modifier.pointerInput(album.stableKey, swipeEnabled) {
                 detectHorizontalDragGestures(
                     onDragStart = { triggeredSwipeHaptic = false },
                     onHorizontalDrag = { _, dragAmount ->
@@ -317,7 +328,7 @@ internal fun WhatsAppPhotoAlbumBubble(
                     onDragEnd = {
                         val shouldReply = dragOffsetX.value >= swipeThresholdPx
                         coroutineScope.launch { dragOffsetX.animateTo(0f, animationSpec = spring()) }
-                        if (shouldReply) onSwipeReply()
+                        if (shouldReply) latestOnSwipeReply?.invoke()
                     },
                     onDragCancel = {
                         coroutineScope.launch { dragOffsetX.animateTo(0f, animationSpec = spring()) }
@@ -337,6 +348,7 @@ internal fun WhatsAppPhotoAlbumBubble(
     val showSwipeIndicator by remember(dragOffsetX) {
         derivedStateOf { dragOffsetX.value > 8f }
     }
+    val rowInteractionSource = remember { MutableInteractionSource() }
 
     Column(
         modifier =
@@ -348,7 +360,13 @@ internal fun WhatsAppPhotoAlbumBubble(
                         drawRect(bgColor)
                     }
                 }
-                .padding(horizontal = 4.dp)
+                .combinedClickable(
+                    interactionSource = rowInteractionSource,
+                    indication = null,
+                    onClick = onRowClick,
+                    onLongClick = onRowLongClick,
+                )
+                .padding(horizontal = 14.dp)
                 .then(swipeModifier),
         horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start,
     ) {
@@ -416,7 +434,13 @@ internal fun WhatsAppPhotoAlbumBubble(
                                 metaColor = metaColor,
                                 isDark = isDark,
                                 isDeletedQuote = quotedDeleted,
-                                onClick = { onScrollToQuotedMessage(lead.replyToMessageId) },
+                                onClick = {
+                                    if (hasActiveSelection) {
+                                        onRowClick()
+                                    } else {
+                                        onScrollToQuotedMessage(lead.replyToMessageId)
+                                    }
+                                },
                             )
                         }
                         ChatPhotoAlbumBubbleContent(
@@ -459,17 +483,77 @@ internal fun WhatsAppPhotoAlbumBubble(
         if (reactionsForAlbum.isNotEmpty()) {
             Spacer(modifier = Modifier.height(24.dp))
         }
-        if (failedMsgs.isNotEmpty()) {
-            FailedMessageRetryRow(
-                errorMessage = failedMsgs.last().errorMessage,
-                onRetry = { failedMsgs.forEach { onRetryMessage(it.id) } },
-            )
-        } else if (queuedMsgs.isNotEmpty()) {
-            QueuedMessageStatusRow(
-                message = queuedMsgs.last(),
-                isDark = isDark,
-                onRetry = { queuedMsgs.forEach { onRetryMessage(it.id) } },
-            )
+        val pausedAlbumMsgs = album.items.filter { !it.first.isDeleted && ChatTransferState.isPaused(it.second) }
+        val cancelledAlbumMsgs =
+            album.items.filter { pair ->
+                val msg = pair.first
+                val payload = pair.second
+                !msg.isDeleted &&
+                    (ChatTransferState.isCancelled(payload) ||
+                        (msg.direction == ChatDirection.OUTGOING &&
+                            msg.deliveryStatus == ChatDeliveryStatus.FAILED &&
+                            msg.errorMessage.contains("cancelled", ignoreCase = true)))
+            }
+        val failedTransferMsgs =
+            album.items.filter { pair ->
+                !pair.first.isDeleted && ChatTransferState.isFailed(pair.second)
+            }
+        when {
+            pausedAlbumMsgs.isNotEmpty() -> {
+                val canResumeAlbum =
+                    pausedAlbumMsgs.any { pair ->
+                        ChatTransferState.isResumableTransfer(
+                            pair.second,
+                            pair.first.direction == ChatDirection.OUTGOING,
+                        )
+                    }
+                PausedTransferStatusRow(
+                    errorMessage = pausedAlbumMsgs.last().first.errorMessage,
+                    isDark = isDark,
+                    canResume = canResumeAlbum,
+                    onResume = { pausedAlbumMsgs.forEach { pair -> onRetryMessage(pair.first.id) } },
+                )
+            }
+            cancelledAlbumMsgs.isNotEmpty() -> {
+                val canRetryAlbum =
+                    cancelledAlbumMsgs.any { pair ->
+                        pair.first.direction == ChatDirection.OUTGOING ||
+                            ChatTransferState.isResumableTransfer(pair.second, false)
+                    }
+                FailedMessageRetryRow(
+                    errorMessage = cancelledAlbumMsgs.last().first.errorMessage.ifBlank { "Transfer cancelled" },
+                    headline = if (canRetryAlbum) "Cancelled • Tap to retry" else "Transfer cancelled",
+                    onRetry = if (canRetryAlbum) ({ cancelledAlbumMsgs.forEach { pair -> onRetryMessage(pair.first.id) } }) else null,
+                )
+            }
+            failedMsgs.isNotEmpty() -> {
+                FailedMessageRetryRow(
+                    errorMessage = failedMsgs.last().errorMessage,
+                    onRetry = { failedMsgs.forEach { onRetryMessage(it.id) } },
+                )
+            }
+            failedTransferMsgs.isNotEmpty() -> {
+                val canRetryAlbum =
+                    failedTransferMsgs.any { pair ->
+                        ChatTransferState.isResumableTransfer(
+                            pair.second,
+                            pair.first.direction == ChatDirection.OUTGOING,
+                        )
+                    }
+                FailedMessageRetryRow(
+                    errorMessage = failedTransferMsgs.last().first.errorMessage.ifBlank { "Transfer failed" },
+                    headline = if (canRetryAlbum) "Failed • Tap to retry" else "Transfer failed",
+                    onRetry = if (canRetryAlbum) ({ failedTransferMsgs.forEach { pair -> onRetryMessage(pair.first.id) } }) else null,
+                )
+            }
+            queuedMsgs.isNotEmpty() -> {
+                QueuedMessageStatusRow(
+                    message = queuedMsgs.last(),
+                    isDark = isDark,
+                    use24Hour = use24Hour,
+                    onRetry = { queuedMsgs.forEach { onRetryMessage(it.id) } },
+                )
+            }
         }
     }
 }
@@ -500,6 +584,7 @@ internal fun WhatsAppMessageBubble(
     linkPreviewFetcher: (suspend (String) -> ChatLinkPreview?)? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onRowClick: () -> Unit = onClick,
     onSwipeReply: (() -> Unit)? = null,
     onScrollToQuotedMessage: (String) -> Unit = {},
     onToggleReaction: ((String) -> Unit)? = null,
@@ -511,6 +596,8 @@ internal fun WhatsAppMessageBubble(
     onCycleAudioSpeed: () -> Unit = {},
     onEntityClick: (ChatDetectedEntity) -> Unit,
     onOpenPreviewUrl: (String) -> Unit = {},
+    onPauseTransfer: (() -> Unit)? = null,
+    onCancelTransfer: (() -> Unit)? = null,
     onRetry: () -> Unit,
 ) {
     val dragOffsetX = remember(message.id) { Animatable(0f) }
@@ -531,6 +618,29 @@ internal fun WhatsAppMessageBubble(
                 ChatRichContentCodec.parsePayload(message.payloadJson)
             }
         }
+    val isActiveTransfer = !isDeleted && ChatTransferState.isActiveTransfer(richPayload)
+    val isTransferPaused = !isDeleted && ChatTransferState.isPaused(richPayload)
+    val isTransferCancelled = !isDeleted && ChatTransferState.isCancelled(richPayload)
+    val isTransferFailed = !isDeleted && ChatTransferState.isFailed(richPayload)
+    val isResumableTransfer =
+        !isDeleted && ChatTransferState.isResumableTransfer(richPayload, isOutgoing)
+    val canRetryOrResume = isFailed || isQueued || isResumableTransfer
+    val effectivePauseTransfer =
+        if (isActiveTransfer &&
+            onPauseTransfer != null &&
+            ChatTransferState.isPausableTransfer(richPayload, isOutgoing)
+        ) {
+            onPauseTransfer
+        } else {
+            null
+        }
+    val isCancellableState = isActiveTransfer || isTransferPaused || isQueued
+    val effectiveCancelTransfer =
+        if (isCancellableState && onCancelTransfer != null) {
+            onCancelTransfer
+        } else {
+            null
+        }
     val isAudioMessage =
         remember(message.messageType, richPayload) {
             !isDeleted &&
@@ -547,9 +657,30 @@ internal fun WhatsAppMessageBubble(
         remember(message.sourceType, isWorkflow) {
             if (isWorkflow) resolveWorkflowSourceVisual(message.sourceType) else null
         }
-    val detectedEntities =
+    val cachedEntities =
         remember(message.id, isDeleted, message.body) {
-            if (isDeleted) emptyList() else detectChatEntities(message.body)
+            if (isDeleted || message.body.isBlank()) {
+                emptyList()
+            } else {
+                getCachedChatEntities(message.body) ?: emptyList()
+            }
+        }
+    val detectedEntities by
+        produceState(
+            initialValue = cachedEntities,
+            key1 = message.id,
+            key2 = isDeleted,
+            key3 = message.body,
+        ) {
+            if (isDeleted || message.body.isBlank()) {
+                value = emptyList()
+            } else {
+                val cached = getCachedChatEntities(message.body)
+                value =
+                    cached ?: withContext(Dispatchers.Default) {
+                        detectChatEntities(message.body)
+                    }
+            }
         }
     val shouldRunContextualActions =
         !isDeleted &&
@@ -605,9 +736,12 @@ internal fun WhatsAppMessageBubble(
             else -> Color.Transparent
         }
 
+    val latestOnSwipeReply by rememberUpdatedState(onSwipeReply)
+    val swipeEnabled = onSwipeReply != null && !isTextSelectionActive && !hasActiveSelection
+
     val swipeModifier =
-        if (onSwipeReply != null && !isTextSelectionActive && !hasActiveSelection) {
-            Modifier.pointerInput(message.id, onSwipeReply) {
+        if (swipeEnabled) {
+            Modifier.pointerInput(message.id, swipeEnabled) {
                 detectHorizontalDragGestures(
                     onDragStart = { triggeredSwipeHaptic = false },
                     onHorizontalDrag = { _, dragAmount ->
@@ -624,7 +758,7 @@ internal fun WhatsAppMessageBubble(
                             dragOffsetX.animateTo(0f, animationSpec = spring())
                         }
                         if (shouldReply) {
-                            onSwipeReply()
+                            latestOnSwipeReply?.invoke()
                         }
                     },
                     onDragCancel = {
@@ -647,6 +781,18 @@ internal fun WhatsAppMessageBubble(
     val showSwipeIndicator by remember(dragOffsetX) {
         derivedStateOf { dragOffsetX.value > 8f }
     }
+    val rowInteractionSource = remember { MutableInteractionSource() }
+    val rowClickModifier =
+        if (isTextSelectionActive) {
+            Modifier
+        } else {
+            Modifier.combinedClickable(
+                interactionSource = rowInteractionSource,
+                indication = null,
+                onClick = onRowClick,
+                onLongClick = onLongClick,
+            )
+        }
 
     Column(
         modifier =
@@ -658,7 +804,8 @@ internal fun WhatsAppMessageBubble(
                         drawRect(bgColor)
                     }
                 }
-                .padding(horizontal = 4.dp)
+                .then(rowClickModifier)
+                .padding(horizontal = 14.dp)
                 .then(swipeModifier),
         horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start,
     ) {
@@ -746,7 +893,13 @@ internal fun WhatsAppMessageBubble(
                                 metaColor = metaColor,
                                 isDark = isDark,
                                 isDeletedQuote = quotedDeleted,
-                                onClick = { onScrollToQuotedMessage(message.replyToMessageId) },
+                                onClick = {
+                                    if (hasActiveSelection) {
+                                        onClick()
+                                    } else {
+                                        onScrollToQuotedMessage(message.replyToMessageId)
+                                    }
+                                },
                             )
                         }
 
@@ -785,6 +938,9 @@ internal fun WhatsAppMessageBubble(
                                 onToggleAudioPlay = onToggleAudioPlay,
                                 onSeekAudio = onSeekAudio,
                                 onCycleAudioSpeed = onCycleAudioSpeed,
+                                onPauseTransfer = effectivePauseTransfer,
+                                onCancelTransfer = effectiveCancelTransfer,
+                                onRetryTransfer = if (canRetryOrResume) onRetry else null,
                             )
                         }
 
@@ -824,10 +980,35 @@ internal fun WhatsAppMessageBubble(
             Spacer(modifier = Modifier.height(24.dp))
         }
 
-        if (isFailed) {
-            FailedMessageRetryRow(errorMessage = message.errorMessage, onRetry = onRetry)
+        if (isTransferPaused) {
+            PausedTransferStatusRow(
+                errorMessage = message.errorMessage,
+                isDark = isDark,
+                canResume = canRetryOrResume,
+                onResume = onRetry,
+            )
+        } else if (isTransferCancelled || (isFailed && message.errorMessage.contains("cancelled", ignoreCase = true))) {
+            val cleanReason =
+                message.errorMessage
+                    .removeSuffix("• Tap to retry")
+                    .trim()
+                    .ifBlank { "Transfer cancelled" }
+            FailedMessageRetryRow(
+                errorMessage = cleanReason,
+                headline = if (canRetryOrResume) "Cancelled • Tap to retry" else "Transfer cancelled",
+                onRetry = if (canRetryOrResume) onRetry else null,
+            )
+        } else if (isFailed || isTransferFailed) {
+            val cleanReason =
+                message.errorMessage
+                    .ifBlank { if (isTransferFailed) "Transfer failed" else "" }
+            FailedMessageRetryRow(
+                errorMessage = cleanReason,
+                headline = if (canRetryOrResume) "Failed • Tap to retry" else "Transfer failed",
+                onRetry = if (canRetryOrResume) onRetry else null,
+            )
         } else if (isQueued) {
-            QueuedMessageStatusRow(message = message, isDark = isDark, onRetry = onRetry)
+            QueuedMessageStatusRow(message = message, isDark = isDark, use24Hour = use24Hour, onRetry = onRetry)
         }
     }
 }
@@ -857,7 +1038,46 @@ private fun DeletedMessageBubbleContent(
     }
 }
 
+private const val MAX_PREWARM_MESSAGES = 60
+
 private val contextualActionsCache = object : LruCache<String, List<ChatContextualAction>>(256) {}
+
+private fun buildContextualActionCacheKey(message: ChatMessageEntity): String =
+    "${message.direction}|${message.topic}|${message.workflowName}|${message.sender}|${message.body}"
+
+internal fun prewarmChatBubbleCaches(
+    messages: List<ChatMessageEntity>,
+    enableContextualActions: Boolean,
+) {
+    messages.takeLast(MAX_PREWARM_MESSAGES).forEach { msg ->
+        if (msg.isDeleted || msg.body.isBlank()) return@forEach
+        if (getCachedChatEntities(msg.body) == null) {
+            detectChatEntities(msg.body)
+        }
+        val allowActions =
+            enableContextualActions &&
+                !msg.messageType.equals(ChatMessageType.CONTACT, ignoreCase = true) &&
+                !msg.messageType.equals(ChatMessageType.LOCATION, ignoreCase = true) &&
+                !msg.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)
+        if (allowActions) {
+            val cacheKey = buildContextualActionCacheKey(msg)
+            val alreadyCached = synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) != null }
+            if (!alreadyCached && !ChatContextualActionEngine.mayNeedOsClassifier(msg.body)) {
+                val fast =
+                    ChatContextualActionEngine.extractFastActions(
+                        body = msg.body,
+                        sender = msg.sender,
+                        topic = msg.topic,
+                        workflowName = msg.workflowName,
+                        direction = msg.direction,
+                    )
+                synchronized(contextualActionsCache) {
+                    contextualActionsCache.put(cacheKey, fast)
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun rememberChatContextualActions(
@@ -867,26 +1087,14 @@ private fun rememberChatContextualActions(
 ): List<ChatContextualAction> {
     val cacheKey =
         remember(message.id, message.body, message.sender, message.topic, message.workflowName, message.direction, enabled) {
-            if (!enabled) {
-                ""
-            } else {
-                "${message.direction}|${message.topic}|${message.workflowName}|${message.sender}|${message.body}"
-            }
+            if (!enabled) "" else buildContextualActionCacheKey(message)
         }
     val initialActions =
         remember(cacheKey, enabled) {
             if (!enabled) {
                 emptyList()
             } else {
-                synchronized(contextualActionsCache) {
-                    contextualActionsCache.get(cacheKey)
-                } ?: ChatContextualActionEngine.extractFastActions(
-                    body = message.body,
-                    sender = message.sender,
-                    topic = message.topic,
-                    workflowName = message.workflowName,
-                    direction = message.direction,
-                )
+                synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) } ?: emptyList()
             }
         }
     val actionsState =
@@ -903,14 +1111,16 @@ private fun rememberChatContextualActions(
                     value = cached
                 } else {
                     val computed =
-                        ChatContextualActionEngine.extractContextualActions(
-                            context = context,
-                            body = message.body,
-                            sender = message.sender,
-                            topic = message.topic,
-                            workflowName = message.workflowName,
-                            direction = message.direction,
-                        )
+                        withContext(Dispatchers.Default) {
+                            ChatContextualActionEngine.extractContextualActions(
+                                context = context,
+                                body = message.body,
+                                sender = message.sender,
+                                topic = message.topic,
+                                workflowName = message.workflowName,
+                                direction = message.direction,
+                            )
+                        }
                     synchronized(contextualActionsCache) {
                         contextualActionsCache.put(cacheKey, computed)
                     }
@@ -988,6 +1198,9 @@ private fun WhatsAppBubbleContent(
     onToggleAudioPlay: (ChatRichPayload) -> Unit = {},
     onSeekAudio: (Float) -> Unit = {},
     onCycleAudioSpeed: () -> Unit = {},
+    onPauseTransfer: (() -> Unit)? = null,
+    onCancelTransfer: (() -> Unit)? = null,
+    onRetryTransfer: (() -> Unit)? = null,
 ) {
     val renderPreviewCard: @Composable () -> Unit = {
         linkPreview?.let { preview ->
@@ -1039,7 +1252,12 @@ private fun WhatsAppBubbleContent(
             onToggleAudioPlay = onToggleAudioPlay,
             onSeekAudio = onSeekAudio,
             onCycleAudioSpeed = onCycleAudioSpeed,
+            onPauseTransfer = onPauseTransfer,
+            onCancelTransfer = onCancelTransfer,
+            onResumeTransfer = onRetryTransfer,
             isActiveAudio = isActiveAudio,
+            isSelectionInterceptActive = hasActiveSelection || isTextSelectionActive,
+            onSelectionInterceptClick = onBubbleClick,
         )
         renderPreviewCard()
     } else {
@@ -1049,6 +1267,7 @@ private fun WhatsAppBubbleContent(
             }
         renderPreviewCard()
         MessageBubbleBodyText(
+            messageId = message.id,
             body = message.body,
             detectedEntities = detectedEntities,
             highlightQuery = highlightQuery,
@@ -1129,6 +1348,7 @@ private fun resolveBubbleShape(
 
 @Composable
 private fun HeartbeatPulseText(
+    messageKey: String,
     styledBody: AnnotatedString,
     textStyle: TextStyle,
     textColor: Color,
@@ -1136,7 +1356,7 @@ private fun HeartbeatPulseText(
 ) {
     val heartScale = remember { Animatable(1f) }
     val coroutineScope = rememberCoroutineScope()
-    var hasAnimated by rememberSaveable(styledBody.text) { mutableStateOf(false) }
+    var hasAnimated by rememberSaveable(messageKey) { mutableStateOf(false) }
 
     fun triggerHeartbeat() {
         coroutineScope.launch {
@@ -1150,7 +1370,7 @@ private fun HeartbeatPulseText(
         }
     }
 
-    LaunchedEffect(styledBody.text) {
+    LaunchedEffect(messageKey) {
         if (!hasAnimated) {
             hasAnimated = true
             triggerHeartbeat()
@@ -1177,8 +1397,50 @@ private fun HeartbeatPulseText(
     }
 }
 
+private const val COLLAPSE_LINE_BREAK_THRESHOLD = 6
+
+private fun hasAtLeastSixLineBreaks(text: String): Boolean {
+    var count = 0
+    for (i in text.indices) {
+        if (text[i] == '\n') {
+            count++
+            if (count >= COLLAPSE_LINE_BREAK_THRESHOLD) return true
+        }
+    }
+    return false
+}
+
+@Composable
+private fun EmojiPopScaledColumn(
+    messageKey: String,
+    content: @Composable (Modifier) -> Unit,
+) {
+    var hasAnimatedEmoji by rememberSaveable(messageKey) { mutableStateOf(false) }
+    val emojiScale = remember(messageKey) { Animatable(if (hasAnimatedEmoji) 1f else 0.35f) }
+    LaunchedEffect(messageKey) {
+        if (!hasAnimatedEmoji) {
+            hasAnimatedEmoji = true
+            emojiScale.animateTo(
+                targetValue = 1f,
+                animationSpec =
+                    spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessLow,
+                    ),
+            )
+        }
+    }
+    content(
+        Modifier.graphicsLayer {
+            scaleX = emojiScale.value
+            scaleY = emojiScale.value
+        },
+    )
+}
+
 @Composable
 private fun MessageBubbleBodyText(
+    messageId: String = "",
     body: String,
     detectedEntities: List<ChatDetectedEntity>,
     highlightQuery: String,
@@ -1221,9 +1483,11 @@ private fun MessageBubbleBodyText(
             }
         }
 
+    val stateKey = remember(messageId, body) { messageId.ifBlank { body.hashCode().toString() } }
     val isHeart = remember(body) { isSingleHeartEmoji(body) }
     if (isHeart) {
         HeartbeatPulseText(
+            messageKey = stateKey,
             styledBody = styledBody,
             textStyle = textStyle,
             textColor = textColor,
@@ -1232,39 +1496,26 @@ private fun MessageBubbleBodyText(
         return
     }
 
-    var isExpanded by rememberSaveable(body) { mutableStateOf(false) }
-    val isLongText = remember(body) { emojiOnlyStyle == null && (body.length > 280 || body.count { it == '\n' } >= 6) }
+    val isLongText =
+        remember(body, emojiOnlyStyle) {
+            emojiOnlyStyle == null && (body.length > 280 || hasAtLeastSixLineBreaks(body))
+        }
+    var isExpanded by rememberSaveable(stateKey) { mutableStateOf(false) }
     val maxLinesToDisplay = if (isExpanded || emojiOnlyStyle != null || !isLongText) Int.MAX_VALUE else 7
 
-    var hasAnimatedEmoji by rememberSaveable(body) { mutableStateOf(false) }
-    val emojiScale = remember { Animatable(if (hasAnimatedEmoji) 1f else 0.35f) }
-    LaunchedEffect(body) {
-        if (emojiOnlyStyle != null && !hasAnimatedEmoji) {
-            hasAnimatedEmoji = true
-            emojiScale.animateTo(
-                targetValue = 1f,
-                animationSpec =
-                    spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessLow,
-                    ),
-            )
-        }
-    }
-
-    val textModifier =
-        if (emojiOnlyStyle != null) {
-            Modifier.graphicsLayer {
-                scaleX = emojiScale.value
-                scaleY = emojiScale.value
-            }
-        } else {
-            Modifier
-        }
-
-    Column(modifier = textModifier) {
-        if (isTextSelectionActive) {
-            SelectionContainer {
+    val renderContent: @Composable (Modifier) -> Unit = { containerModifier ->
+        Column(modifier = containerModifier) {
+            if (isTextSelectionActive) {
+                SelectionContainer {
+                    Text(
+                        text = styledBody,
+                        style = textStyle,
+                        color = textColor,
+                        maxLines = maxLinesToDisplay,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
                 Text(
                     text = styledBody,
                     style = textStyle,
@@ -1273,28 +1524,26 @@ private fun MessageBubbleBodyText(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-        } else {
-            Text(
-                text = styledBody,
-                style = textStyle,
-                color = textColor,
-                maxLines = maxLinesToDisplay,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
 
-        if (isLongText) {
-            Text(
-                text = if (isExpanded) "Read less ▲" else "Read more ▼",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = linkColor,
-                modifier =
-                    Modifier
-                        .padding(top = 4.dp, bottom = 2.dp)
-                        .clickable { isExpanded = !isExpanded },
-            )
+            if (isLongText) {
+                Text(
+                    text = if (isExpanded) "Read less ▲" else "Read more ▼",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = linkColor,
+                    modifier =
+                        Modifier
+                            .padding(top = 4.dp, bottom = 2.dp)
+                            .clickable { isExpanded = !isExpanded },
+                )
+            }
         }
+    }
+
+    if (emojiOnlyStyle != null) {
+        EmojiPopScaledColumn(messageKey = stateKey, content = renderContent)
+    } else {
+        renderContent(Modifier)
     }
 }
 
@@ -1348,10 +1597,10 @@ private fun MessageBubbleFooter(
 private fun QueuedMessageStatusRow(
     message: ChatMessageEntity,
     isDark: Boolean,
+    use24Hour: Boolean = rememberUse24HourTime(),
     onRetry: () -> Unit,
 ) {
     val tint = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
-    val use24Hour = rememberUse24HourTime()
     val nextRetryLabel =
         remember(message.nextRetryAtMs, use24Hour) {
             if (message.nextRetryAtMs > System.currentTimeMillis()) {
@@ -1396,9 +1645,70 @@ private fun QueuedMessageStatusRow(
 }
 
 @Composable
+private fun PausedTransferStatusRow(
+    errorMessage: String = "",
+    isDark: Boolean,
+    canResume: Boolean = true,
+    onResume: () -> Unit,
+) {
+    val tint = if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+    val headline = if (canResume) "Paused • Tap to resume" else "Transfer paused"
+    val cleanReason =
+        errorMessage
+            .removeSuffix("• Tap to resume")
+            .removeSuffix("• Tap to retry")
+            .trim()
+    val showReason =
+        cleanReason.isNotBlank() &&
+            !cleanReason.equals("Transfer paused", ignoreCase = true) &&
+            !cleanReason.equals("Paused", ignoreCase = true)
+
+    Column(
+        modifier = Modifier.padding(top = 2.dp, end = 4.dp),
+        horizontalAlignment = Alignment.End,
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .then(if (canResume) Modifier.clickable(onClick = onResume) else Modifier)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Pause,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = headline,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 11.sp,
+                color = tint,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        if (showReason) {
+            Text(
+                text = cleanReason,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun FailedMessageRetryRow(
     errorMessage: String = "",
-    onRetry: () -> Unit,
+    headline: String = "Failed • Tap to retry",
+    onRetry: (() -> Unit)?,
 ) {
     Column(
         modifier = Modifier.padding(top = 2.dp, end = 4.dp),
@@ -1408,7 +1718,7 @@ private fun FailedMessageRetryRow(
             modifier =
                 Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onRetry)
+                    .then(if (onRetry != null) Modifier.clickable(onClick = onRetry) else Modifier)
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1420,7 +1730,7 @@ private fun FailedMessageRetryRow(
                 modifier = Modifier.size(13.dp),
             )
             Text(
-                text = "Failed • Tap to retry",
+                text = headline,
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.error,
@@ -1428,7 +1738,7 @@ private fun FailedMessageRetryRow(
             )
         }
         val cleanReason = errorMessage.removeSuffix("• Tap to retry").trim()
-        if (cleanReason.isNotBlank()) {
+        if (cleanReason.isNotBlank() && !cleanReason.equals(headline, ignoreCase = true)) {
             Text(
                 text = cleanReason,
                 style = MaterialTheme.typography.labelSmall,

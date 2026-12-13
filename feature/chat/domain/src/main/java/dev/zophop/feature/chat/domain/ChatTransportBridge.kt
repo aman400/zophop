@@ -74,6 +74,8 @@ interface ChatTransportBridge {
 
     suspend fun cancelQueuedChatMessage(messageId: String)
 
+    suspend fun pauseChatTransfer(messageId: String) {}
+
     suspend fun updatePeerDeliveryPolicy(
         peerId: String,
         requireVpnOverride: Boolean?,

@@ -399,11 +399,19 @@ private suspend fun dispatchShareSelection(
     selectedTargets: List<ShareRecipientTarget>,
 ): ShareDispatchOutcome {
     if (isForwardAction && forwardedMessageIds.isNotEmpty()) {
-        chatsViewModel.forwardMessages(
-            messageIds = forwardedMessageIds,
-            targetChatIds = selectedTargets.map { it.peer.peerId },
-        )
-        return ShareDispatchOutcome(sentAny = true)
+        val forwardedCount =
+            chatsViewModel.forwardEligibleMessages(
+                messageIds = forwardedMessageIds,
+                targetChatIds = selectedTargets.map { it.peer.peerId },
+            )
+        return if (forwardedCount > 0) {
+            ShareDispatchOutcome(sentAny = true)
+        } else {
+            ShareDispatchOutcome(
+                sentAny = false,
+                errorSummary = "Incomplete, cancelled, or failed file transfers cannot be forwarded",
+            )
+        }
     }
 
     val prep = prepareSharedAttachments(context, uris)

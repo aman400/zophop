@@ -12,6 +12,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -52,6 +54,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -84,6 +87,7 @@ import dev.zophop.data.ChatMessageEntity
 import dev.zophop.ui.chats.ChatAudioPlayerController
 import dev.zophop.ui.chats.ChatAudioRecorder
 import dev.zophop.ui.chats.ChatComposerReplyBanner
+import dev.zophop.ui.chats.ChatEmojiPickerReuseHolder
 import dev.zophop.ui.chats.ChatEmojiPickerView
 import dev.zophop.ui.chats.ChatVoiceLockedComposerBarHost
 import dev.zophop.ui.chats.ChatVoiceRecordingHoldBarHost
@@ -130,13 +134,21 @@ internal fun ChatDetailComposerHost(
     val holdCancelFraction = remember(chatId) { mutableFloatStateOf(0f) }
     val holdLockFraction = remember(chatId) { mutableFloatStateOf(0f) }
     val lastReplyTargetHolder = remember(chatId) { RefHolder<ChatMessageEntity?>(null) }
+    val emojiPickerReuseHolder = remember { ChatEmojiPickerReuseHolder() }
+    val currentOnSendTypingSignal by rememberUpdatedState(onSendTypingSignal)
+
+    DisposableEffect(emojiPickerReuseHolder) {
+        onDispose {
+            emojiPickerReuseHolder.clear()
+        }
+    }
 
     if (replyTargetMessage != null) {
         lastReplyTargetHolder.value = replyTargetMessage
     }
 
     if (onSendTypingSignal != null) {
-        LaunchedEffect(chatId, onSendTypingSignal) {
+        LaunchedEffect(chatId) {
             var lastSentActive = false
             var lastActiveSignalAtMs = 0L
             snapshotFlow { draftFieldValue.text.isNotEmpty() to draftFieldValue.text.length }
@@ -144,12 +156,12 @@ internal fun ChatDetailComposerHost(
                     val now = System.currentTimeMillis()
                     if (isTypingNow) {
                         if (!lastSentActive || now - lastActiveSignalAtMs >= 2500L) {
-                            onSendTypingSignal(true)
+                            currentOnSendTypingSignal?.invoke(true)
                             lastSentActive = true
                             lastActiveSignalAtMs = now
                         }
                     } else if (lastSentActive) {
-                        onSendTypingSignal(false)
+                        currentOnSendTypingSignal?.invoke(false)
                         lastSentActive = false
                         lastActiveSignalAtMs = 0L
                     }
@@ -291,13 +303,14 @@ internal fun ChatDetailComposerHost(
         }
         AnimatedVisibility(
             visible = isEmojiKeyboardOpen && voiceRecordMode == VoiceRecordUiMode.IDLE,
-            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(tween(150)),
-            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
+            enter = fadeIn(tween(120)) + slideInVertically(tween(140)) { it / 6 },
+            exit = fadeOut(tween(100)) + slideOutVertically(tween(100)) { it / 6 },
         ) {
             WhatsAppEmojiKeyboardPanel(
                 palette = palette,
                 isDark = isDark,
                 canDelete = draftFieldValue.text.isNotEmpty(),
+                reuseHolder = emojiPickerReuseHolder,
                 onEmojiSelected = { emoji ->
                     draftFieldValue = insertTextAtSelection(draftFieldValue, emoji)
                 },
@@ -636,6 +649,7 @@ private fun WhatsAppEmojiKeyboardPanel(
     palette: ChatWindowPalette,
     isDark: Boolean,
     canDelete: Boolean,
+    reuseHolder: ChatEmojiPickerReuseHolder,
     onEmojiSelected: (String) -> Unit,
     onBackspaceClick: () -> Unit,
     onSwitchToKeyboard: () -> Unit,
@@ -696,6 +710,7 @@ private fun WhatsAppEmojiKeyboardPanel(
             ChatEmojiPickerView(
                 isDark = isDark,
                 onEmojiPicked = onEmojiSelected,
+                reuseHolder = reuseHolder,
                 modifier =
                     Modifier
                         .fillMaxWidth()

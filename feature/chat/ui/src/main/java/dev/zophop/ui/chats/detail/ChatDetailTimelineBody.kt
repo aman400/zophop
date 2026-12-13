@@ -1,6 +1,7 @@
 package dev.zophop.ui.chats.detail
 
 import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -80,6 +81,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -113,6 +115,7 @@ import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatTransferState
 import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.chats.ChatDetectedEntity
@@ -174,6 +177,8 @@ internal fun ChatDetailBody(
     onOpenPreviewUrl: (String) -> Unit,
     onRetryMessage: (String) -> Unit,
     onRetryAllQueued: (() -> Unit)? = null,
+    onPauseTransfer: ((String) -> Unit)? = null,
+    onCancelQueuedMessage: ((String) -> Unit)? = null,
     unreadCountBelow: Int = 0,
     isLoadingInitialMessages: Boolean = false,
     pinnedMessage: ChatMessageEntity? = null,
@@ -215,16 +220,21 @@ internal fun ChatDetailBody(
             }
         }
 
-    val showScrollToBottom by remember(timelineItems.size) {
+    val showScrollToBottom by remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 1
         }
     }
 
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (!listState.canScrollForward) {
-            onClearNewMessagesBelow()
-        }
+    val currentOnClearNewMessagesBelow by rememberUpdatedState(onClearNewMessagesBelow)
+    LaunchedEffect(listState) {
+        snapshotFlow { !listState.canScrollForward }
+            .distinctUntilChanged()
+            .collect { atBottom ->
+                if (atBottom) {
+                    currentOnClearNewMessagesBelow()
+                }
+            }
     }
 
     var isFetchingOlder by remember(chatId) { mutableStateOf(false) }
@@ -232,18 +242,20 @@ internal fun ChatDetailBody(
         isFetchingOlder = false
     }
 
-    LaunchedEffect(listState, timelineItems.size) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-            .collect { lastVisible ->
-                val canLoadMoreOlder =
-                    hasMoreHistory &&
-                        timelineItems.isNotEmpty() &&
-                        lastVisible >= timelineItems.lastIndex - 2 &&
-                        onLoadMoreOlderMessages != null &&
-                        !isFetchingOlder
-                if (canLoadMoreOlder) {
+    val currentTimelineSize by rememberUpdatedState(timelineItems.size)
+    val currentHasMoreHistory by rememberUpdatedState(hasMoreHistory)
+    val currentOnLoadMoreOlderMessages by rememberUpdatedState(onLoadMoreOlderMessages)
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            currentHasMoreHistory &&
+                currentTimelineSize > 0 &&
+                lastVisible >= currentTimelineSize - 2
+        }.distinctUntilChanged()
+            .collect { shouldLoadMore ->
+                if (shouldLoadMore && currentOnLoadMoreOlderMessages != null && !isFetchingOlder) {
                     isFetchingOlder = true
-                    onLoadMoreOlderMessages()
+                    currentOnLoadMoreOlderMessages?.invoke()
                 }
             }
     }
@@ -306,7 +318,7 @@ internal fun ChatDetailBody(
                 state = listState,
                 reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(vertical = 10.dp),
             ) {
                 itemsIndexed(
                     items = timelineItems,
@@ -379,6 +391,8 @@ internal fun ChatDetailBody(
                             onEntityClick = onEntityClick,
                             onOpenPreviewUrl = onOpenPreviewUrl,
                             onRetryMessage = onRetryMessage,
+                            onPauseTransfer = onPauseTransfer,
+                            onCancelQueuedMessage = onCancelQueuedMessage,
                         )
                     }
                 }
@@ -437,11 +451,12 @@ private fun ChatScrollStickyDateOverlay(
     modifier: Modifier = Modifier,
 ) {
     var stickyDateVisible by remember(chatId) { mutableStateOf(false) }
-    val stickyDateTimestamp by remember(timelineItems) {
+    val currentTimelineItems by rememberUpdatedState(timelineItems)
+    val stickyDateTimestamp by remember(listState) {
         derivedStateOf {
             val visibleItems = listState.layoutInfo.visibleItemsInfo
             val topIdx = visibleItems.lastOrNull()?.index ?: listState.firstVisibleItemIndex
-            timelineItems.getOrNull(topIdx)?.leadMessage?.timestamp
+            currentTimelineItems.getOrNull(topIdx)?.leadMessage?.timestamp
         }
     }
 
@@ -480,7 +495,9 @@ private fun ChatScrollStickyDateOverlay(
     }
 
     val isToday =
-        stickyDateTimestamp?.let { isSameCalendarDay(it, System.currentTimeMillis()) } == true
+        remember(stickyDateTimestamp) {
+            stickyDateTimestamp?.let { isSameCalendarDay(it, System.currentTimeMillis()) } == true
+        }
 
     ChatStickyDateHeader(
         visible = stickyDateVisible && !hasQuickReactionBar && stickyDateTimestamp != null && !isToday,
@@ -764,6 +781,8 @@ private fun ChatTimelineItemRow(
     onEntityClick: (ChatDetectedEntity) -> Unit,
     onOpenPreviewUrl: (String) -> Unit,
     onRetryMessage: (String) -> Unit,
+    onPauseTransfer: ((String) -> Unit)? = null,
+    onCancelQueuedMessage: ((String) -> Unit)? = null,
 ) {
     when (item) {
         is ChatTimelineItem.UnreadDivider -> {
@@ -807,6 +826,12 @@ private fun ChatTimelineItemRow(
                     }
                 },
                 onLongClick = { onToggleSelectMessage(message.id) },
+                onRowClick = {
+                    when {
+                        textSelectionMessageId != null -> onClearTextSelection()
+                        selectedMessageIds.isNotEmpty() -> onToggleSelectMessage(message.id)
+                    }
+                },
                 onSwipeReply =
                     if (!message.isDeleted && onSwipeReply != null) {
                         { onSwipeReply(message) }
@@ -819,9 +844,45 @@ private fun ChatTimelineItemRow(
                         { emoji -> toggleFn(message, emoji) }
                     },
                 onShowReactionDetails = { onShowReactionDetails(message) },
-                onOpenPhotoViewer = { payload -> onOpenPhotoViewer(message, payload) },
-                onOpenPdfViewer = { payload -> onOpenPdfViewer(message, payload) },
-                onToggleAudioPlay = { payload -> onToggleAudioPlay(message, payload) },
+                onOpenPhotoViewer = { payload ->
+                    when {
+                        textSelectionMessageId != null -> onClearTextSelection()
+                        selectedMessageIds.isNotEmpty() -> onToggleSelectMessage(message.id)
+                        !ChatTransferState.isMediaTransferComplete(message, payload) ->
+                            Toast.makeText(
+                                context,
+                                describeBlockedMediaMessage(message, payload),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        else -> onOpenPhotoViewer(message, payload)
+                    }
+                },
+                onOpenPdfViewer = { payload ->
+                    when {
+                        textSelectionMessageId != null -> onClearTextSelection()
+                        selectedMessageIds.isNotEmpty() -> onToggleSelectMessage(message.id)
+                        !ChatTransferState.isMediaTransferComplete(message, payload) ->
+                            Toast.makeText(
+                                context,
+                                describeBlockedMediaMessage(message, payload),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        else -> onOpenPdfViewer(message, payload)
+                    }
+                },
+                onToggleAudioPlay = { payload ->
+                    when {
+                        textSelectionMessageId != null -> onClearTextSelection()
+                        selectedMessageIds.isNotEmpty() -> onToggleSelectMessage(message.id)
+                        !ChatTransferState.isMediaTransferComplete(message, payload) ->
+                            Toast.makeText(
+                                context,
+                                describeBlockedMediaMessage(message, payload),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        else -> onToggleAudioPlay(message, payload)
+                    }
+                },
                 onSeekAudio = { fraction ->
                     val mediaId =
                         activeAudioMediaId?.takeIf { it.isNotBlank() }
@@ -832,13 +893,15 @@ private fun ChatTimelineItemRow(
                 },
                 onCycleAudioSpeed = onCycleAudioSpeed,
                 onEntityClick = { entity ->
-                    if (selectedMessageIds.isNotEmpty()) {
-                        onToggleSelectMessage(message.id)
-                    } else {
-                        onEntityClick(entity)
+                    when {
+                        textSelectionMessageId != null -> onClearTextSelection()
+                        selectedMessageIds.isNotEmpty() -> onToggleSelectMessage(message.id)
+                        else -> onEntityClick(entity)
                     }
                 },
                 onOpenPreviewUrl = onOpenPreviewUrl,
+                onPauseTransfer = onPauseTransfer?.let { pauseFn -> { pauseFn(message.id) } },
+                onCancelTransfer = onCancelQueuedMessage?.let { cancelFn -> { cancelFn(message.id) } },
                 onRetry = { onRetryMessage(message.id) },
             )
         }
@@ -848,6 +911,15 @@ private fun ChatTimelineItemRow(
                 item.items.flatMap { (m, _) -> reactionsByMessageId[m.id].orEmpty() }
             val anySelected = item.messageIds.any { it in selectedMessageIds }
             val isHighlighted = highlightedMessageId in item.messageIds
+            val toggleAlbumSelection = {
+                val targetIds =
+                    if (anySelected) {
+                        item.messageIds.filter { it in selectedMessageIds }
+                    } else {
+                        item.messageIds
+                    }
+                targetIds.forEach(onToggleSelectMessage)
+            }
             WhatsAppPhotoAlbumBubble(
                 album = item,
                 chatTitle = chatTitle,
@@ -869,12 +941,25 @@ private fun ChatTimelineItemRow(
                     when {
                         textSelectionMessageId != null -> onClearTextSelection()
                         selectedMessageIds.isNotEmpty() -> onToggleSelectMessage(tileMsg.id)
+                        !ChatTransferState.isMediaTransferComplete(tileMsg, tilePayload) ->
+                            Toast.makeText(
+                                context,
+                                describeBlockedMediaMessage(tileMsg, tilePayload),
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         else -> onOpenPhotoViewer(tileMsg, tilePayload)
                     }
                 },
                 onTileLongClick = { tileIdx ->
                     onToggleSelectMessage(item.items[tileIdx].first.id)
                 },
+                onRowClick = {
+                    when {
+                        textSelectionMessageId != null -> onClearTextSelection()
+                        selectedMessageIds.isNotEmpty() -> toggleAlbumSelection()
+                    }
+                },
+                onRowLongClick = toggleAlbumSelection,
                 onSwipeReply = onSwipeReply?.let { replyFn -> { replyFn(anchor) } },
                 onScrollToQuotedMessage = onScrollToQuotedMessage,
                 onToggleReaction =
@@ -968,7 +1053,7 @@ private fun UnreadMessagesDividerBanner(
         modifier =
             modifier
                 .fillMaxWidth()
-                .padding(vertical = 10.dp, horizontal = 16.dp),
+                .padding(vertical = 10.dp, horizontal = 26.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1141,6 +1226,7 @@ internal fun PeerProfileSheet(
     onUpdatePeerProfile: (P2pPeerConfig) -> Unit,
 ) {
     val context = LocalContext.current
+    val sheetScope = rememberCoroutineScope()
     val peer = connectedDevice.peer
     val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, peer.avatarUri) {
         value =
@@ -1166,16 +1252,26 @@ internal fun PeerProfileSheet(
     val avatarPicker =
         rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) {
-                val path = PeerProfileImageStore.savePeerImage(context, peer.peerId, uri, isCover = false)
-                onUpdatePeerProfile(peer.copy(avatarUri = path))
+                sheetScope.launch {
+                    val path =
+                        withContext(Dispatchers.IO) {
+                            PeerProfileImageStore.savePeerImage(context, peer.peerId, uri, isCover = false)
+                        }
+                    onUpdatePeerProfile(peer.copy(avatarUri = path))
+                }
             }
         }
 
     val coverPicker =
         rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) {
-                val path = PeerProfileImageStore.savePeerImage(context, peer.peerId, uri, isCover = true)
-                onUpdatePeerProfile(peer.copy(coverUri = path))
+                sheetScope.launch {
+                    val path =
+                        withContext(Dispatchers.IO) {
+                            PeerProfileImageStore.savePeerImage(context, peer.peerId, uri, isCover = true)
+                        }
+                    onUpdatePeerProfile(peer.copy(coverUri = path))
+                }
             }
         }
 
@@ -1342,9 +1438,13 @@ internal fun PeerProfileSheet(
                     Spacer(modifier = Modifier.height(8.dp))
                     TextButton(
                         onClick = {
-                            if (peer.avatarUri.isNotBlank()) PeerProfileImageStore.deletePeerImage(peer.avatarUri)
-                            if (peer.coverUri.isNotBlank()) PeerProfileImageStore.deletePeerImage(peer.coverUri)
+                            val avatarToDelete = peer.avatarUri
+                            val coverToDelete = peer.coverUri
                             onUpdatePeerProfile(peer.copy(avatarUri = "", coverUri = ""))
+                            sheetScope.launch(Dispatchers.IO) {
+                                if (avatarToDelete.isNotBlank()) PeerProfileImageStore.deletePeerImage(avatarToDelete)
+                                if (coverToDelete.isNotBlank()) PeerProfileImageStore.deletePeerImage(coverToDelete)
+                            }
                         },
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     ) {

@@ -22,6 +22,8 @@ interface ChatRepository {
     fun getMessagesForChatFlow(chatId: String, limit: Int): Flow<List<ChatMessageEntity>> =
         getMessagesForChatFlow(chatId)
 
+    fun getMessageCountForChatFlow(chatId: String): Flow<Int> = kotlinx.coroutines.flow.flowOf(0)
+
     fun getPinnedMessageForChatFlow(chatId: String): Flow<ChatMessageEntity?> = kotlinx.coroutines.flow.flowOf(null)
 
     fun getStarredMessagesForChatFlow(chatId: String): Flow<List<ChatMessageEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
@@ -198,6 +200,9 @@ class RoomChatRepository(
         } else {
             getMessagesForChatFlow(chatId)
         }
+
+    override fun getMessageCountForChatFlow(chatId: String): Flow<Int> =
+        chatDao.getMessageCountForChatFlow(chatId)
 
     override fun getPinnedMessageForChatFlow(chatId: String): Flow<ChatMessageEntity?> =
         chatDao.getPinnedMessageForChatFlow(chatId).map { it?.decryptedForDomain() }.flowOn(Dispatchers.IO)
@@ -486,6 +491,9 @@ class RoomChatRepository(
 
     override suspend fun clearAllChats() {
         chatDao.clearAllChats()
+        synchronized(decryptCacheLock) {
+            decryptedFieldCache.clear()
+        }
     }
 
     override fun getReactionsForChatFlow(chatId: String): Flow<List<ChatReactionEntity>> =
@@ -555,14 +563,35 @@ class RoomChatRepository(
         }
 
     private fun decryptField(value: String): String =
-        if (DatabaseEncryption.isEncrypted(value)) {
-            DatabaseEncryption.decrypt(value)
-        } else {
+        if (!DatabaseEncryption.isEncrypted(value)) {
             value
+        } else {
+            val cached =
+                if (value.length <= MAX_CACHED_CIPHERTEXT_CHARS) {
+                    synchronized(decryptCacheLock) { decryptedFieldCache[value] }
+                } else {
+                    null
+                }
+            cached ?: DatabaseEncryption.decrypt(value).also { decrypted ->
+                if (value.length <= MAX_CACHED_CIPHERTEXT_CHARS && decrypted != value) {
+                    synchronized(decryptCacheLock) {
+                        decryptedFieldCache[value] = decrypted
+                    }
+                }
+            }
+        }
+
+    private val decryptCacheLock = Any()
+    private val decryptedFieldCache =
+        object : LinkedHashMap<String, String>(DECRYPT_CACHE_CAPACITY, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+                size > DECRYPT_CACHE_CAPACITY
         }
 
     private companion object {
         private const val SQLITE_IN_CHUNK_SIZE = 500
         private const val SEARCH_SCAN_LIMIT = 500
+        private const val DECRYPT_CACHE_CAPACITY = 512
+        private const val MAX_CACHED_CIPHERTEXT_CHARS = 8_192
     }
 }

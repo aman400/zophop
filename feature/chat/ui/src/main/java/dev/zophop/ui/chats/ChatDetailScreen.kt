@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -57,6 +58,7 @@ import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatTransferState
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.chats.detail.ChatDetailBackHandler
@@ -75,6 +77,7 @@ import dev.zophop.ui.chats.detail.buildChatAliases
 import dev.zophop.ui.chats.detail.buildChatTimelineItems
 import dev.zophop.ui.chats.detail.computeInChatMatchingIndices
 import dev.zophop.ui.chats.detail.formatDetailDateSeparator
+import dev.zophop.ui.chats.detail.prewarmChatBubbleCaches
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -110,39 +113,41 @@ fun chatDetailResolvedColorsForTest(): Map<String, Color> {
 @Composable
 private fun resolveChatWindowPalette(isDark: Boolean): ChatWindowPalette {
     val cs = MaterialTheme.colorScheme
-    return ChatWindowPalette(
-        wallpaperBg =
-            if (isDark) {
-                lerp(cs.background, cs.surfaceVariant, 0.22f)
-            } else {
-                lerp(cs.surfaceContainerLow, cs.background, 0.50f)
-            },
-        wallpaperDot = cs.primary.copy(alpha = if (isDark) 0.08f else 0.07f),
-        outgoingBubbleBg =
-            if (isDark) {
-                lerp(cs.primaryContainer, cs.primary, 0.08f)
-            } else {
-                lerp(cs.primaryContainer, cs.surface, 0.10f)
-            },
-        outgoingBorder = cs.primary.copy(alpha = if (isDark) 0.18f else 0.20f),
-        outgoingText = cs.onPrimaryContainer,
-        outgoingMeta = cs.onPrimaryContainer.copy(alpha = 0.72f),
-        outgoingLink =
-            if (isDark) {
-                lerp(cs.primary, cs.onPrimaryContainer, 0.42f)
-            } else {
-                cs.primary
-            },
-        incomingBubbleBg = if (isDark) lerp(cs.surface, cs.surfaceVariant, 0.45f) else cs.surface,
-        incomingBorder = cs.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.75f),
-        incomingText = cs.onSurface,
-        incomingMeta = cs.onSurfaceVariant,
-        incomingLink = cs.primary,
-        dateSeparatorBg = if (isDark) lerp(cs.surface, cs.surfaceVariant, 0.50f) else cs.surface,
-        composerFieldBg = if (isDark) lerp(cs.surface, cs.surfaceVariant, 0.50f) else cs.surface,
-        accent = cs.primary,
-        onAccent = cs.onPrimary,
-    )
+    return remember(isDark, cs) {
+        ChatWindowPalette(
+            wallpaperBg =
+                if (isDark) {
+                    lerp(cs.background, cs.surfaceVariant, 0.22f)
+                } else {
+                    lerp(cs.surfaceContainerLow, cs.background, 0.50f)
+                },
+            wallpaperDot = cs.primary.copy(alpha = if (isDark) 0.08f else 0.07f),
+            outgoingBubbleBg =
+                if (isDark) {
+                    lerp(cs.primaryContainer, cs.primary, 0.08f)
+                } else {
+                    lerp(cs.primaryContainer, cs.surface, 0.10f)
+                },
+            outgoingBorder = cs.primary.copy(alpha = if (isDark) 0.18f else 0.20f),
+            outgoingText = cs.onPrimaryContainer,
+            outgoingMeta = cs.onPrimaryContainer.copy(alpha = 0.72f),
+            outgoingLink =
+                if (isDark) {
+                    lerp(cs.primary, cs.onPrimaryContainer, 0.42f)
+                } else {
+                    cs.primary
+                },
+            incomingBubbleBg = if (isDark) lerp(cs.surface, cs.surfaceVariant, 0.45f) else cs.surface,
+            incomingBorder = cs.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.75f),
+            incomingText = cs.onSurface,
+            incomingMeta = cs.onSurfaceVariant,
+            incomingLink = cs.primary,
+            dateSeparatorBg = if (isDark) lerp(cs.surface, cs.surfaceVariant, 0.50f) else cs.surface,
+            composerFieldBg = if (isDark) lerp(cs.surface, cs.surfaceVariant, 0.50f) else cs.surface,
+            accent = cs.primary,
+            onAccent = cs.onPrimary,
+        )
+    }
 }
 
 @Suppress("LongParameterList", "CyclomaticComplexMethod")
@@ -159,7 +164,9 @@ fun ChatDetailScreen(
     targetMessageId: String? = null,
     searchHighlightQuery: String = "",
     isRefreshingDevice: Boolean = false,
+    isRefreshingDeviceProvider: (() -> Boolean)? = null,
     isPeerTyping: Boolean = false,
+    isPeerTypingProvider: (() -> Boolean)? = null,
     enableContextualActions: Boolean = true,
     reactions: List<ChatReactionEntity> = emptyList(),
     onRefreshDeviceStatus: (() -> Unit)? = null,
@@ -176,6 +183,7 @@ fun ChatDetailScreen(
     onTogglePin: (String) -> Unit = {},
     onToggleStar: (String) -> Unit = {},
     onRetryAllQueued: (() -> Unit)? = null,
+    onPauseTransfer: ((String) -> Unit)? = null,
     onCancelQueuedMessage: ((String) -> Unit)? = null,
     onOpenDeliveryPolicy: (() -> Unit)? = null,
     onStartVoiceCall: (() -> Unit)? = null,
@@ -213,11 +221,7 @@ fun ChatDetailScreen(
 
     LaunchedEffect(messages) {
         if (optimisticPendingMessages.isNotEmpty()) {
-            val dbIds = messages.mapTo(HashSet()) { it.id }
-            val dbContentKeys = messages.mapTo(HashSet()) { "${it.direction}:${it.body.trim()}:${it.replyToMessageId}" }
-            optimisticPendingMessages = optimisticPendingMessages.filter { pending ->
-                pending.id !in dbIds && "${pending.direction}:${pending.body.trim()}:${pending.replyToMessageId}" !in dbContentKeys
-            }
+            optimisticPendingMessages = filterUnmatchedOptimisticMessages(messages, optimisticPendingMessages)
         }
     }
 
@@ -226,13 +230,7 @@ fun ChatDetailScreen(
             if (optimisticPendingMessages.isEmpty()) {
                 messages
             } else {
-                val dbIds = messages.mapTo(HashSet()) { it.id }
-                val dbContentKeys = messages.mapTo(HashSet()) { "${it.direction}:${it.body.trim()}:${it.replyToMessageId}" }
-                val pendingNotYetInDb =
-                    optimisticPendingMessages.filter { pending ->
-                        pending.id !in dbIds &&
-                            "${pending.direction}:${pending.body.trim()}:${pending.replyToMessageId}" !in dbContentKeys
-                    }
+                val pendingNotYetInDb = filterUnmatchedOptimisticMessages(messages, optimisticPendingMessages)
                 if (pendingNotYetInDb.isEmpty()) {
                     messages
                 } else {
@@ -701,6 +699,8 @@ fun ChatDetailScreen(
         matchingIndices =
             if (!isSearchInChatActive || inChatSearchQuery.isBlank()) {
                 emptyList()
+            } else if (displayMessages.size <= 100) {
+                computeInChatMatchingIndices(displayMessages, chatTitle, inChatSearchQuery, true)
             } else {
                 withContext(Dispatchers.Default) {
                     computeInChatMatchingIndices(displayMessages, chatTitle, inChatSearchQuery, true)
@@ -708,16 +708,24 @@ fun ChatDetailScreen(
             }
     }
     val latestWorkflowMessage =
-        remember(messages) {
-            messages.lastOrNull(::isWorkflowMessage)
+        remember(connectedDevice, messages) {
+            if (connectedDevice == null) messages.lastOrNull(::isWorkflowMessage) else null
         }
     val resolvedPeerId =
-        remember(connectedDevice, messages) {
+        remember(connectedDevice, messages.size, messages.lastOrNull()?.targetPeerId) {
             connectedDevice?.peer?.peerId?.ifBlank { null }
                 ?: messages.lastOrNull { it.targetPeerId.isNotBlank() }?.targetPeerId.orEmpty()
         }
     val chatAliases =
-        remember(chatId, chatTitle, connectedDevice, extraAliases, messages) {
+        remember(
+            chatId,
+            chatTitle,
+            connectedDevice,
+            extraAliases,
+            messages.size,
+            messages.firstOrNull()?.targetPeerId,
+            messages.lastOrNull()?.targetPeerId,
+        ) {
             buildChatAliases(chatId, chatTitle, connectedDevice, extraAliases, messages)
         }
 
@@ -758,16 +766,6 @@ fun ChatDetailScreen(
         }
     }
 
-    LaunchedEffect(chatAliases) {
-        withContext(Dispatchers.IO) {
-            ChatNotificationHelper.cancelChatNotifications(
-                context = context,
-                identifiers = chatAliases,
-                preserveActiveBubbles = true,
-            )
-        }
-    }
-
     ChatNotificationSuppressorEffect(
         context = context,
         chatAliases = chatAliases,
@@ -775,9 +773,18 @@ fun ChatDetailScreen(
         onMarkAsRead = onMarkAsRead,
     )
 
+    LaunchedEffect(displayMessages, enableContextualActions) {
+        if (displayMessages.isNotEmpty()) {
+            withContext(Dispatchers.Default) {
+                prewarmChatBubbleCaches(displayMessages, enableContextualActions)
+            }
+        }
+    }
+
     LaunchedEffect(chatId, displayMessages.size, displayMessages.lastOrNull()?.id, timelineItems.size, targetMessageId) {
-        withContext(Dispatchers.IO) {
-            ChatNotificationHelper.cancelChatNotifications(
+        val currentLastMsg = displayMessages.lastOrNull()
+        if (currentLastMsg != null && currentLastMsg.direction == ChatDirection.INCOMING && !currentLastMsg.isRead) {
+            ChatNotificationHelper.cancelChatNotificationsAsync(
                 context = context,
                 identifiers = chatAliases,
                 preserveActiveBubbles = true,
@@ -790,7 +797,6 @@ fun ChatDetailScreen(
                 } else {
                     -1
                 }
-            val currentLastMsg = displayMessages.lastOrNull()
             val isNewBottomMessage =
                 currentLastMsg != null &&
                     lastKnownBottomMessageId != null &&
@@ -841,14 +847,17 @@ fun ChatDetailScreen(
         }
     }
 
+    val latestMessages by rememberUpdatedState(messages)
+    val latestOnMarkAsRead by rememberUpdatedState(onMarkAsRead)
     LaunchedEffect(listState) {
         snapshotFlow {
-            listState.firstVisibleItemIndex <= 1
-        }.collect { isNearBottom ->
-            if (isNearBottom && messages.any { !it.isRead }) {
-                onMarkAsRead()
+            listState.firstVisibleItemIndex <= 1 && latestMessages.any { !it.isRead }
+        }.distinctUntilChanged()
+            .collect { shouldMarkRead ->
+                if (shouldMarkRead) {
+                    latestOnMarkAsRead()
+                }
             }
-        }
     }
 
     LaunchedEffect(isSearchInChatActive, inChatSearchQuery, inChatMatchCursor, matchingIndices, timelineItems) {
@@ -899,8 +908,10 @@ fun ChatDetailScreen(
                         messageCount = messages.size,
                         connectedDevice = connectedDevice,
                         isPeerTyping = isPeerTyping,
+                        isPeerTypingProvider = isPeerTypingProvider,
                         latestWorkflowMessage = latestWorkflowMessage,
                         isRefreshingDevice = isRefreshingDevice,
+                        isRefreshingDeviceProvider = isRefreshingDeviceProvider,
                         textSelectionMessage = textSelectionMessage,
                         selectedMessages = selectedMessages,
                         isSearchInChatActive = isSearchInChatActive,
@@ -937,7 +948,12 @@ fun ChatDetailScreen(
                             selectedMessageIds = emptySet()
                         },
                         onSaveMediaMessage = { payload ->
-                            saveAudioToDownloads(payload)
+                            if (!ChatTransferState.isActiveTransfer(payload) &&
+                                !ChatTransferState.isPaused(payload) &&
+                                !ChatTransferState.isCancelledOrFailed(payload)
+                            ) {
+                                saveAudioToDownloads(payload)
+                            }
                             selectedMessageIds = emptySet()
                         },
                         onRetryMessage = { id ->
@@ -1194,16 +1210,24 @@ fun ChatDetailScreen(
                                 { msg, emoji -> toggleFn(msg, emoji) }
                             },
                         onShowReactionDetails = { msg -> reactionDetailsForMessage = msg },
-                        onOpenPhotoViewer = { msg, payload -> viewerPhotoMessage = msg to payload },
-                        onOpenPdfViewer = { msg, payload ->
-                            if (ChatAttachmentHelper.isPdfAttachment(payload)) {
-                                viewerPdfMessage = msg to payload
-                            } else {
-                                viewerUnsupportedMessage = msg to payload
+                        onOpenPhotoViewer = { msg, payload ->
+                            if (ChatTransferState.isMediaTransferComplete(msg, payload)) {
+                                viewerPhotoMessage = msg to payload
                             }
                         },
-                        onToggleAudioPlay = { _, payload ->
-                            audioPlayerController.togglePlayPause(payload.mediaId, payload.durationMs)
+                        onOpenPdfViewer = { msg, payload ->
+                            if (ChatTransferState.isMediaTransferComplete(msg, payload)) {
+                                if (ChatAttachmentHelper.isPdfAttachment(payload)) {
+                                    viewerPdfMessage = msg to payload
+                                } else {
+                                    viewerUnsupportedMessage = msg to payload
+                                }
+                            }
+                        },
+                        onToggleAudioPlay = { msg, payload ->
+                            if (ChatTransferState.isMediaTransferComplete(msg, payload)) {
+                                audioPlayerController.togglePlayPause(payload.mediaId, payload.durationMs)
+                            }
                         },
                         onSeekAudio = { mediaId, fraction ->
                             audioPlayerController.seekToFraction(mediaId, fraction)
@@ -1215,6 +1239,8 @@ fun ChatDetailScreen(
                         onOpenPreviewUrl = { url -> openExternalUrl(context, url) },
                         onRetryMessage = onRetryMessage,
                         onRetryAllQueued = onRetryAllQueued,
+                        onPauseTransfer = onPauseTransfer,
+                        onCancelQueuedMessage = onCancelQueuedMessage,
                         unreadCountBelow = unreadCountBelow,
                         isLoadingInitialMessages = isLoadingInitialMessages,
                         pinnedMessage = effectivePinnedMessage,
@@ -1480,6 +1506,34 @@ fun ChatDetailScreen(
                 onUnstar = { handleToggleStar(it) },
                 onDismiss = { showStarredSheet = false },
             )
+        }
+    }
+}
+
+private fun filterUnmatchedOptimisticMessages(
+    dbMessages: List<ChatMessageEntity>,
+    optimisticPending: List<ChatMessageEntity>,
+): List<ChatMessageEntity> {
+    if (optimisticPending.isEmpty()) return emptyList()
+    val dbIds = dbMessages.mapTo(HashSet()) { it.id }
+    val earliestPendingTs = optimisticPending.minOf { it.timestamp } - 5_000L
+    val unmatchedRecentDb =
+        dbMessages.filterTo(ArrayList()) { it.timestamp >= earliestPendingTs }
+    return optimisticPending.filter { pending ->
+        if (pending.id in dbIds) return@filter false
+        val matchIdx =
+            unmatchedRecentDb.indexOfFirst { dbMsg ->
+                dbMsg.direction == pending.direction &&
+                    dbMsg.messageType == pending.messageType &&
+                    dbMsg.body.trim() == pending.body.trim() &&
+                    dbMsg.replyToMessageId == pending.replyToMessageId &&
+                    dbMsg.timestamp >= pending.timestamp - 5_000L
+            }
+        if (matchIdx >= 0) {
+            unmatchedRecentDb.removeAt(matchIdx)
+            false
+        } else {
+            true
         }
     }
 }

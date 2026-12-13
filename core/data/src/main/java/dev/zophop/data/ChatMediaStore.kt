@@ -1,9 +1,11 @@
 package dev.zophop.data
 
 import android.content.Context
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -77,6 +79,33 @@ object ChatMediaStore {
         return if (valid) File(mediaDir(context), "$safeId.enc") else null
     }
 
+    fun getMediaFile(
+        context: Context,
+        mediaId: String,
+    ): File? = encryptedFileFor(context, mediaId)
+
+    fun getPartFiles(
+        context: Context,
+        mediaId: String,
+    ): Pair<File, File>? {
+        val target = encryptedFileFor(context, mediaId) ?: return null
+        val part = File(target.parentFile, "${target.name}.part")
+        val state = File(target.parentFile, "${mediaId.trim()}.part.state")
+        return part to state
+    }
+
+    fun commitPartFile(
+        partFile: File,
+        stateFile: File,
+        targetFile: File,
+    ): Boolean {
+        if (!partFile.exists() || !partFile.isFile) return false
+        replaceTargetAtomically(partFile, targetFile)
+        stateFile.delete()
+        File(stateFile.parentFile, "${stateFile.name}.tmp").delete()
+        return true
+    }
+
     fun saveEncryptedMedia(
         context: Context,
         mediaId: String,
@@ -101,9 +130,27 @@ object ChatMediaStore {
         val temp = File(target.parentFile, "${target.name}.tmp")
         val counting = CountingDigestInputStream(inputStream, maxBytes)
         return runCatching {
+            val blockSize = DatabaseEncryption.ZMEDIA2_DEFAULT_BLOCK_SIZE
+            val buf = ByteArray(blockSize)
+            val firstLen = readUpTo(counting, buf, 0, blockSize)
             val encrypted =
-                temp.outputStream().use { outStream ->
-                    DatabaseEncryption.encryptStream(counting, outStream)
+                when {
+                    firstLen <= 0 -> false
+                    firstLen < blockSize -> {
+                        temp.outputStream().use { outStream ->
+                            DatabaseEncryption.encryptStream(ByteArrayInputStream(buf, 0, firstLen), outStream)
+                        }
+                    }
+                    else -> {
+                        val peekByte = counting.read()
+                        if (peekByte == -1) {
+                            temp.outputStream().use { outStream ->
+                                DatabaseEncryption.encryptStream(ByteArrayInputStream(buf, 0, firstLen), outStream)
+                            }
+                        } else {
+                            writeZMedia2Stream(temp, counting, buf, firstLen, peekByte, blockSize)
+                        }
+                    }
                 }
             if (!encrypted || counting.totalBytes <= 0L || counting.exceededLimit) {
                 temp.delete()
@@ -127,6 +174,49 @@ object ChatMediaStore {
                 sizeExceeded = counting.exceededLimit || err is SizeExceededException,
             )
         }
+    }
+
+    private fun readUpTo(
+        input: InputStream,
+        buf: ByteArray,
+        startOffset: Int,
+        maxLen: Int,
+    ): Int {
+        var filled = 0
+        while (filled < maxLen) {
+            val r = input.read(buf, startOffset + filled, maxLen - filled)
+            if (r == -1) break
+            filled += r
+        }
+        return filled
+    }
+
+    private fun writeZMedia2Stream(
+        temp: File,
+        counting: CountingDigestInputStream,
+        buf: ByteArray,
+        firstLen: Int,
+        peekByte: Int,
+        blockSize: Int,
+    ): Boolean {
+        val fileNonce = DatabaseEncryption.generateZMedia2FileNonce()
+        RandomAccessFile(temp, "rw").use { raf ->
+            raf.write(DatabaseEncryption.buildZMedia2Header(blockSize, 0L, fileNonce))
+            raf.write(DatabaseEncryption.encryptZMedia2Block(buf, 0, firstLen, 0, fileNonce))
+
+            var blockIndex = 1
+            buf[0] = peekByte.toByte()
+            var currentLen = 1 + readUpTo(counting, buf, 1, blockSize - 1)
+            while (currentLen > 0) {
+                raf.write(DatabaseEncryption.encryptZMedia2Block(buf, 0, currentLen, blockIndex, fileNonce))
+                blockIndex++
+                if (currentLen < blockSize) break
+                currentLen = readUpTo(counting, buf, 0, blockSize)
+            }
+            raf.seek(12L)
+            raf.writeLong(counting.totalBytes)
+        }
+        return true
     }
 
     fun exportEncryptedForTransfer(
@@ -222,6 +312,44 @@ object ChatMediaStore {
         }.getOrNull()
     }
 
+    fun decryptToStream(
+        context: Context,
+        mediaId: String,
+        outputStream: java.io.OutputStream,
+    ): Boolean {
+        val target = encryptedFileFor(context, mediaId) ?: return false
+        if (!target.exists() || !target.isFile) return false
+        return runCatching {
+            target.inputStream().use { inStream ->
+                DatabaseEncryption.decryptStream(inStream, outputStream)
+            }
+        }.getOrDefault(false)
+    }
+
+    fun decryptToFile(
+        context: Context,
+        mediaId: String,
+        outFile: File,
+    ): Boolean {
+        val target = encryptedFileFor(context, mediaId) ?: return false
+        if (!target.exists() || !target.isFile) return false
+        return runCatching {
+            outFile.parentFile?.let { parent ->
+                if (!parent.exists()) parent.mkdirs()
+            }
+            target.inputStream().use { inStream ->
+                outFile.outputStream().use { outStream ->
+                    DatabaseEncryption.decryptStream(inStream, outStream)
+                }
+            }.also { ok ->
+                if (!ok) outFile.delete()
+            }
+        }.getOrElse {
+            outFile.delete()
+            false
+        }
+    }
+
     fun hasMedia(
         context: Context,
         mediaId: String,
@@ -233,6 +361,14 @@ object ChatMediaStore {
     ) {
         if (mediaId.isBlank()) return
         encryptedFileFor(context, mediaId)?.delete()
+        getPartFiles(context, mediaId)?.let { parts ->
+            val partFile = parts.first
+            val stateFile = parts.second
+            partFile.delete()
+            File(partFile.parentFile, "${partFile.name}.tmp").delete()
+            stateFile.delete()
+            File(stateFile.parentFile, "${stateFile.name}.tmp").delete()
+        }
         val safeMediaDir = ChatRichContentCodec.sanitizeMediaId(mediaId)
         if (safeMediaDir.isNotBlank()) {
             runCatching { File(shareCacheDir(context), safeMediaDir).deleteRecursively() }

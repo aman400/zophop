@@ -30,6 +30,7 @@ import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatTransferState
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.ui.chats.ChatAttachmentPickerSheet
 import dev.zophop.ui.chats.ChatContactSendSheet
@@ -46,8 +47,6 @@ import dev.zophop.ui.chats.ChatReactionDetailsSheet
 import dev.zophop.ui.chats.ChatUnsupportedFileViewerDialog
 import dev.zophop.ui.chats.PreparedMediaAttachment
 import dev.zophop.ui.chats.shareChatText
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 @Suppress("LongParameterList")
 @Composable
@@ -108,49 +107,59 @@ internal fun ChatDetailRichOverlays(
     }
 
     viewerPhotoMessage?.let { (msg, payload) ->
-        val galleryPhotos =
-            remember(messages) {
-                messages.mapNotNull { candidate ->
-                    if (!candidate.isDeleted &&
-                        (candidate.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
-                            candidate.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true))
-                    ) {
-                        ChatRichContentCodec.parsePayload(candidate.payloadJson)?.let { parsed ->
-                            candidate to parsed
+        if (ChatTransferState.isMediaTransferComplete(msg, payload)) {
+            val galleryPhotos =
+                remember(messages) {
+                    messages.mapNotNull { candidate ->
+                        if (!candidate.isDeleted &&
+                            (candidate.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
+                                candidate.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true))
+                        ) {
+                            ChatRichContentCodec.parsePayload(candidate.payloadJson)?.let { parsed ->
+                                if (ChatTransferState.isMediaTransferComplete(candidate, parsed)) {
+                                    candidate to parsed
+                                } else {
+                                    null
+                                }
+                            }
+                        } else {
+                            null
                         }
-                    } else {
-                        null
                     }
                 }
-            }
-        val viewerList =
-            if (galleryPhotos.isNotEmpty()) {
-                galleryPhotos.map { (m, p) -> p to m.body }
-            } else {
-                listOf(payload to msg.body)
-            }
-        val initialIdx = galleryPhotos.indexOfFirst { it.first.id == msg.id }.coerceAtLeast(0)
-        ChatPhotoViewerDialog(
-            photos = viewerList,
-            initialIndex = initialIdx,
-            onDismiss = onDismissPhotoViewer,
-        )
+            val viewerList =
+                if (galleryPhotos.isNotEmpty()) {
+                    galleryPhotos.map { (m, p) -> p to m.body }
+                } else {
+                    listOf(payload to msg.body)
+                }
+            val initialIdx = galleryPhotos.indexOfFirst { it.first.id == msg.id }.coerceAtLeast(0)
+            ChatPhotoViewerDialog(
+                photos = viewerList,
+                initialIndex = initialIdx,
+                onDismiss = onDismissPhotoViewer,
+            )
+        }
     }
 
     viewerPdfMessage?.let { (msg, payload) ->
-        ChatPdfViewerDialog(
-            payload = payload,
-            caption = msg.body,
-            onDismiss = onDismissPdfViewer,
-        )
+        if (ChatTransferState.isMediaTransferComplete(msg, payload)) {
+            ChatPdfViewerDialog(
+                payload = payload,
+                caption = msg.body,
+                onDismiss = onDismissPdfViewer,
+            )
+        }
     }
 
     viewerUnsupportedMessage?.let { (msg, payload) ->
-        ChatUnsupportedFileViewerDialog(
-            payload = payload,
-            caption = msg.body,
-            onDismiss = onDismissUnsupportedViewer,
-        )
+        if (ChatTransferState.isMediaTransferComplete(msg, payload)) {
+            ChatUnsupportedFileViewerDialog(
+                payload = payload,
+                caption = msg.body,
+                onDismiss = onDismissUnsupportedViewer,
+            )
+        }
     }
 
     if (showAttachmentPicker) {
@@ -274,12 +283,13 @@ internal fun ChatDetailDialogs(
 
     infoMessage?.let { msg ->
         val fallbackBody = formatMessageCopyOrShareText(msg)
+        val allowShareInfo = !msg.isDeleted && ChatTransferState.isMediaTransferComplete(msg)
         ChatMessageInfoDialog(
             message = msg,
             context = context,
             onSelectText = { onSelectTextFromInfo(msg.id) },
             onCopy = { copyMessagesToClipboard(context, listOf(fallbackBody)) },
-            onShare = { shareChatText(context, fallbackBody) },
+            onShare = if (allowShareInfo) ({ shareChatText(context, fallbackBody) }) else null,
             onDismiss = onDismissInfoDialog,
         )
     }
@@ -384,14 +394,12 @@ internal fun ChatNotificationSuppressorEffect(
 
     LaunchedEffect(lifecycleOwner, chatAliases, peerId) {
         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            withContext(Dispatchers.IO) {
-                ChatNotificationHelper.setActiveOpenChat(chatAliases, peerId)
-                ChatNotificationHelper.cancelChatNotifications(
-                    context = context,
-                    identifiers = chatAliases,
-                    preserveActiveBubbles = true,
-                )
-            }
+            ChatNotificationHelper.setActiveOpenChat(chatAliases, peerId)
+            ChatNotificationHelper.cancelChatNotificationsAsync(
+                context = context,
+                identifiers = chatAliases,
+                preserveActiveBubbles = true,
+            )
         }
     }
 
@@ -417,7 +425,7 @@ internal fun ChatNotificationSuppressorEffect(
                     if (matchesChat || matchesPeer) {
                         resultCode = Activity.RESULT_CANCELED
                         abortBroadcast()
-                        ChatNotificationHelper.cancelChatNotifications(
+                        ChatNotificationHelper.cancelChatNotificationsAsync(
                             context = ctx ?: context,
                             identifiers = currentAliases + incomingChatId,
                             preserveActiveBubbles = true,
@@ -443,7 +451,7 @@ internal fun ChatNotificationSuppressorEffect(
                 isRegistered = true
             }
             ChatNotificationHelper.setActiveOpenChat(currentAliases, currentPeerId)
-            ChatNotificationHelper.cancelChatNotifications(
+            ChatNotificationHelper.cancelChatNotificationsAsync(
                 context = context,
                 identifiers = currentAliases,
                 preserveActiveBubbles = true,
@@ -461,7 +469,7 @@ internal fun ChatNotificationSuppressorEffect(
             registerSuppressor()
         } else if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             ChatNotificationHelper.setActiveOpenChat(currentAliases, currentPeerId)
-            ChatNotificationHelper.cancelChatNotifications(
+            ChatNotificationHelper.cancelChatNotificationsAsync(
                 context = context,
                 identifiers = currentAliases,
                 preserveActiveBubbles = true,
@@ -473,7 +481,7 @@ internal fun ChatNotificationSuppressorEffect(
                 when (event) {
                     Lifecycle.Event.ON_START -> {
                         ChatNotificationHelper.setActiveOpenChat(currentAliases, currentPeerId)
-                        ChatNotificationHelper.cancelChatNotifications(
+                        ChatNotificationHelper.cancelChatNotificationsAsync(
                             context = context,
                             identifiers = currentAliases,
                             preserveActiveBubbles = true,

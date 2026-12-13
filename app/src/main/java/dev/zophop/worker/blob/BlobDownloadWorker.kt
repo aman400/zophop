@@ -8,6 +8,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
@@ -21,7 +22,6 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.util.Base64
-import java.util.concurrent.TimeUnit
 
 @HiltWorker
 class BlobDownloadWorker
@@ -69,7 +69,7 @@ class BlobDownloadWorker
 
                 when (outcome) {
                     DownloadOutcome.Success -> {
-                        updateTransferStatus(messageId, "COMPLETED")
+                        updateTransferStatus(messageId, "COMPLETED", clearError = true)
                         Result.success()
                     }
                     is DownloadOutcome.TransientFailure -> {
@@ -78,7 +78,7 @@ class BlobDownloadWorker
                     }
                     is DownloadOutcome.PermanentFailure -> {
                         Log.e(TAG, "Permanent blob download failure for $mediaId: ${outcome.reason}")
-                        updateTransferStatus(messageId, "FAILED")
+                        updateTransferStatus(messageId, "FAILED", errorReason = outcome.reason)
                         Result.failure()
                     }
                 }
@@ -94,11 +94,7 @@ class BlobDownloadWorker
             expectedSha256: String,
         ): DownloadOutcome {
             val authToken = resolveAuthToken(blobUrl)
-            val client =
-                OkHttpClient.Builder()
-                    .connectTimeout(30, TimeUnit.SECONDS)
-                    .readTimeout(5, TimeUnit.MINUTES)
-                    .build()
+            val client = BlobWorkerHttpClients.downloadClient()
 
             val reqBuilder = Request.Builder().url("$blobUrl/download/$blobId").get()
             if (!authToken.isNullOrBlank()) {
@@ -224,13 +220,38 @@ class BlobDownloadWorker
         private suspend fun updateTransferStatus(
             messageId: String,
             status: String,
+            errorReason: String = "",
+            clearError: Boolean = false,
         ) {
             if (messageId.isBlank()) return
             val existing = chatRepository.getMessageById(messageId) ?: return
             val payload = ChatRichContentCodec.parsePayload(existing.payloadJson) ?: return
-            if (payload.transferStatus == status) return
-            val updated = payload.copy(transferStatus = status)
-            chatRepository.updateMessagePayloadJson(messageId, ChatRichContentCodec.encodePayload(updated))
+            if (payload.transferStatus != status) {
+                val updated = payload.copy(transferStatus = status)
+                chatRepository.updateMessagePayloadJson(messageId, ChatRichContentCodec.encodePayload(updated))
+            }
+            when {
+                status == "FAILED" -> {
+                    chatRepository.updateQueueState(
+                        messageId = messageId,
+                        status = ChatDeliveryStatus.FAILED,
+                        errorMessage = errorReason.ifBlank { "Download failed • Tap to retry" },
+                        retryAttemptCount = existing.retryAttemptCount,
+                        nextRetryAtMs = 0L,
+                        queueDeadlineMs = existing.queueDeadlineMs,
+                    )
+                }
+                clearError && (existing.deliveryStatus == ChatDeliveryStatus.FAILED || existing.errorMessage.isNotBlank()) -> {
+                    chatRepository.updateQueueState(
+                        messageId = messageId,
+                        status = ChatDeliveryStatus.DELIVERED,
+                        errorMessage = "",
+                        retryAttemptCount = existing.retryAttemptCount,
+                        nextRetryAtMs = 0L,
+                        queueDeadlineMs = existing.queueDeadlineMs,
+                    )
+                }
+            }
         }
 
         companion object {

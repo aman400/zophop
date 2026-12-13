@@ -17,6 +17,7 @@ import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatTransferState
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.DatabaseEncryption
 import dev.zophop.data.DecodedChatWire
@@ -216,6 +217,53 @@ class P2pServiceManager
 
         fun setInboundCallSignalListener(listener: (suspend (P2pInboundMessage) -> Unit)?) {
             inboundCallSignalListener = listener
+        }
+
+        interface P2pFileTransferHandler {
+            fun isTransferActiveForMessage(messageId: String): Boolean
+
+            @Suppress("LongParameterList")
+            fun startOutgoingTransfer(
+                peerId: String,
+                messageId: String,
+                mediaId: String,
+                fileName: String,
+                mimeType: String,
+                messageType: String,
+                caption: String,
+                sizeBytes: Long,
+                sha256: String,
+                transferId: String,
+            ): Boolean
+
+            fun pauseByMessageId(messageId: String): Boolean = false
+
+            fun cancelByMessageId(messageId: String)
+
+            suspend fun sendCancelSignal(
+                peerId: String,
+                transferId: String,
+                mediaId: String,
+                messageId: String,
+                reason: String = "Cancelled by user",
+            ): Result<String> = Result.failure(IllegalStateException("Cancel signal unsupported"))
+
+            suspend fun requestResumeFromPeer(
+                peerId: String,
+                transferId: String,
+                mediaId: String,
+                messageId: String,
+            ): Result<String> = Result.failure(IllegalStateException("Resume unsupported"))
+        }
+
+        @Volatile
+        var p2pFileTransferHandler: P2pFileTransferHandler? = null
+
+        @Volatile
+        private var inboundFileTransferSignalListener: (suspend (P2pInboundMessage) -> Unit)? = null
+
+        fun setInboundFileTransferSignalListener(listener: (suspend (P2pInboundMessage) -> Unit)?) {
+            inboundFileTransferSignalListener = listener
         }
 
         private val remoteTypingMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -1269,15 +1317,24 @@ class P2pServiceManager
             val settings = settingsRepository.getSettings()
             val policyCache = HashMap<EffectivePeerDeliveryPolicy, Boolean>()
             return queued.filter { msg ->
-                val msgPolicy = resolveEffectivePolicy(peer, settings, msg.preconditionIdsJson)
-                policyCache.getOrPut(msgPolicy) {
-                    val vpnAllowed = !msgPolicy.requireVpn || isVpnTransport
-                    if (!vpnAllowed) {
-                        false
-                    } else if (msgPolicy.preconditionIds.isEmpty()) {
-                        true
-                    } else {
-                        evaluateAttachedVaultPreconditions(msgPolicy) is PreconditionResult.Passed
+                val payloadObj = ChatRichContentCodec.parsePayload(msg.payloadJson)
+                val requiresStreamTransfer =
+                    payloadObj != null &&
+                        payloadObj.sizeBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES &&
+                        payloadObj.blobId.isBlank()
+                if (requiresStreamTransfer) {
+                    false
+                } else {
+                    val msgPolicy = resolveEffectivePolicy(peer, settings, msg.preconditionIdsJson)
+                    policyCache.getOrPut(msgPolicy) {
+                        val vpnAllowed = !msgPolicy.requireVpn || isVpnTransport
+                        if (!vpnAllowed) {
+                            false
+                        } else if (msgPolicy.preconditionIds.isEmpty()) {
+                            true
+                        } else {
+                            evaluateAttachedVaultPreconditions(msgPolicy) is PreconditionResult.Passed
+                        }
                     }
                 }
             }
@@ -1475,6 +1532,78 @@ class P2pServiceManager
                 }
             }
 
+        suspend fun sendFileTransferSignalToPeer(
+            peerId: String,
+            body: String,
+        ): Result<String> =
+            withContext(Dispatchers.IO) {
+                val peer =
+                    P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
+                        ?: return@withContext Result.failure(IllegalArgumentException("Unknown peer: $peerId"))
+                val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
+                val liveExtras = resolveTrustedMdnsEndpoints(peer)
+                val requireVpn = resolveEffectiveRequireVpn(peer)
+                val msgId = java.util.UUID.randomUUID().toString()
+                val outcome =
+                    p2pClient.sendMessage(
+                        P2pMessageSendRequest(
+                            peer = peer,
+                            localIdentity = localIdentity,
+                            topic = P2pConstants.FILE_TRANSFER_SIGNAL_TOPIC,
+                            body = body,
+                            messageId = msgId,
+                            transport = "AUTO",
+                            encryptPayload = true,
+                            requireVpn = requireVpn,
+                            extraEndpoints = liveExtras,
+                            localVpnEndpoint = localEndpoints.vpnEndpoint,
+                            localLanEndpoint = localEndpoints.lanEndpoint,
+                            timeoutSeconds = 4L,
+                        ),
+                    )
+                if (outcome.isSuccess) {
+                    return@withContext Result.success(outcome.endpointUsed)
+                }
+
+                val relayResult =
+                    if (!requireVpn) {
+                        sendViaWssRelayIfEnabled(
+                            peer = peer,
+                            localIdentity = localIdentity,
+                            topic = P2pConstants.FILE_TRANSFER_SIGNAL_TOPIC,
+                            body = body,
+                            messageId = msgId,
+                            localEndpoints = localEndpoints,
+                            timeoutSeconds = 6L,
+                        )
+                    } else {
+                        null
+                    }
+                if (relayResult != null && relayResult.isSuccess) {
+                    Result.success(relayResult.getOrThrow().endpointUsed)
+                } else {
+                    val reason =
+                        relayResult?.exceptionOrNull()?.message
+                            ?: outcome.errorReason.ifBlank { "Failed to send file transfer signal" }
+                    Result.failure(IOException(reason))
+                }
+            }
+
+        suspend fun isPeerReachableForDirectP2p(peerId: String): Boolean =
+            withContext(Dispatchers.IO) {
+                val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return@withContext false
+                if (pingPeer(peer, pullPending = false).isSuccess) {
+                    true
+                } else {
+                    val settings = settingsRepository.getSettings()
+                    !resolveEffectiveRequireVpn(peer) &&
+                        settings.p2pRelayEnabled &&
+                        settings.p2pRelayUrl.isNotBlank() &&
+                        relayClient.state.value.isConnected
+                }
+            }
+
         @Suppress("LongParameterList")
         private suspend fun sendViaWssRelayIfEnabled(
             peer: P2pPeerConfig,
@@ -1599,6 +1728,31 @@ class P2pServiceManager
             val repo = chatRepository ?: return
             if (inFlightOutgoingMessageIds.contains(messageId)) return
             val existing = repo.getMessageById(messageId) ?: return
+            val payloadObj = ChatRichContentCodec.parsePayload(existing.payloadJson)
+            val isResumableLargeFile =
+                payloadObj != null &&
+                    payloadObj.sizeBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES &&
+                    payloadObj.blobId.isBlank()
+            if (existing.direction == ChatDirection.INCOMING) {
+                retryIncomingMediaTransfer(repo, existing, payloadObj, isResumableLargeFile)
+                return
+            }
+            if (payloadObj != null &&
+                ChatTransferState.normalizeStatus(payloadObj.transferStatus) in ChatTransferState.RESUMABLE_STATUSES
+            ) {
+                val nextStatus =
+                    when {
+                        isResumableLargeFile -> ChatTransferState.PREPARING
+                        payloadObj.transferMode.equals("BLOB_SERVER", ignoreCase = true) -> ChatTransferState.UPLOADING
+                        else -> payloadObj.transferStatus
+                    }
+                if (nextStatus != payloadObj.transferStatus) {
+                    repo.updateMessagePayloadJson(
+                        messageId = messageId,
+                        payloadJson = ChatRichContentCodec.encodePayload(payloadObj.copy(transferStatus = nextStatus)),
+                    )
+                }
+            }
             val settings = settingsRepository.getSettings()
             val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, existing.targetPeerId)
             val policy = resolveEffectivePolicy(peer, settings, existing.preconditionIdsJson)
@@ -1613,6 +1767,91 @@ class P2pServiceManager
             )
             serviceScope.launch {
                 syncPendingChatMessages(targetPeerId = existing.targetPeerId, ignoreBackoff = true)
+            }
+        }
+
+        private suspend fun retryIncomingMediaTransfer(
+            repo: ChatRepository,
+            existing: ChatMessageEntity,
+            payloadObj: ChatRichPayload?,
+            isResumableLargeFile: Boolean,
+        ) {
+            val status = payloadObj?.transferStatus?.let(ChatTransferState::normalizeStatus).orEmpty()
+            if (payloadObj == null || status !in ChatTransferState.RESUMABLE_STATUSES) return
+            if (payloadObj.blobId.isNotBlank() && payloadObj.mediaId.isNotBlank()) {
+                val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, existing.targetPeerId)
+                val validBlobUrl = BlobUrlSecurity.normalizeAndValidate(resolveBlobServerUrl(peer))
+                if (validBlobUrl != null) {
+                    repo.updateMessagePayloadJson(
+                        messageId = existing.id,
+                        payloadJson =
+                            ChatRichContentCodec.encodePayload(
+                                payloadObj.copy(transferStatus = ChatTransferState.DOWNLOADING),
+                            ),
+                    )
+                    repo.updateQueueState(
+                        messageId = existing.id,
+                        status = ChatDeliveryStatus.DELIVERED,
+                        errorMessage = "",
+                        retryAttemptCount = existing.retryAttemptCount,
+                        nextRetryAtMs = 0L,
+                        queueDeadlineMs = existing.queueDeadlineMs,
+                    )
+                    resolvedTransferEngine.enqueueDownload(
+                        mediaId = payloadObj.mediaId,
+                        blobId = payloadObj.blobId,
+                        blobUrl = validBlobUrl,
+                        messageId = existing.id,
+                        blobEncryptionKey = payloadObj.blobEncryptionKey,
+                        expectedSha256 = payloadObj.sha256,
+                        replaceExisting = true,
+                    )
+                }
+            } else if (isResumableLargeFile) {
+                val handler = p2pFileTransferHandler ?: return
+                val tid = payloadObj.transferId.ifBlank { existing.id.ifBlank { payloadObj.mediaId } }
+                repo.updateMessagePayloadJson(
+                    messageId = existing.id,
+                    payloadJson =
+                        ChatRichContentCodec.encodePayload(
+                            payloadObj.copy(transferId = tid, transferStatus = ChatTransferState.NEGOTIATING),
+                        ),
+                )
+                repo.updateQueueState(
+                    messageId = existing.id,
+                    status = ChatDeliveryStatus.DELIVERED,
+                    errorMessage = "",
+                    retryAttemptCount = existing.retryAttemptCount,
+                    nextRetryAtMs = 0L,
+                    queueDeadlineMs = existing.queueDeadlineMs,
+                )
+                val res =
+                    handler.requestResumeFromPeer(
+                        peerId = existing.targetPeerId,
+                        transferId = tid,
+                        mediaId = payloadObj.mediaId,
+                        messageId = existing.id,
+                    )
+                if (res.isFailure) {
+                    val errReason = res.exceptionOrNull()?.message.orEmpty().ifBlank { "Peer unreachable • Tap to resume" }
+                    repo.updateMessagePayloadJson(
+                        messageId = existing.id,
+                        payloadJson = ChatRichContentCodec.encodePayload(payloadObj),
+                    )
+                    repo.updateQueueState(
+                        messageId = existing.id,
+                        status =
+                            if (status == ChatTransferState.PAUSED) {
+                                ChatDeliveryStatus.DELIVERED
+                            } else {
+                                ChatDeliveryStatus.FAILED
+                            },
+                        errorMessage = errReason,
+                        retryAttemptCount = existing.retryAttemptCount,
+                        nextRetryAtMs = 0L,
+                        queueDeadlineMs = existing.queueDeadlineMs,
+                    )
+                }
             }
         }
 
@@ -1645,18 +1884,127 @@ class P2pServiceManager
             }
         }
 
-        suspend fun cancelQueuedChatMessage(messageId: String) {
+        suspend fun pauseChatTransfer(messageId: String) {
             val repo = chatRepository ?: return
             val msg = repo.getMessageById(messageId) ?: return
-            if (msg.deliveryStatus == ChatDeliveryStatus.QUEUED || msg.deliveryStatus == ChatDeliveryStatus.PENDING) {
+            val handledActive = p2pFileTransferHandler?.pauseByMessageId(messageId) == true
+            val payloadObj = if (handledActive) null else ChatRichContentCodec.parsePayload(msg.payloadJson)
+            if (payloadObj != null &&
+                ChatTransferState.isPausableTransfer(payloadObj, msg.direction == ChatDirection.OUTGOING)
+            ) {
+                if (payloadObj.transferMode.equals("BLOB_SERVER", ignoreCase = true) && payloadObj.mediaId.isNotBlank()) {
+                    resolvedTransferEngine.cancelTransfer(payloadObj.mediaId)
+                }
+                val pausedPayload = payloadObj.copy(transferStatus = ChatTransferState.PAUSED)
+                repo.updateMessagePayloadJson(messageId, ChatRichContentCodec.encodePayload(pausedPayload))
+                val nextStatus =
+                    if (msg.direction == ChatDirection.OUTGOING) {
+                        ChatDeliveryStatus.FAILED
+                    } else {
+                        msg.deliveryStatus
+                    }
                 repo.updateQueueState(
                     messageId = messageId,
-                    status = ChatDeliveryStatus.FAILED,
-                    errorMessage = "Auto-retry cancelled • Tap to retry",
+                    status = nextStatus,
+                    errorMessage = "Paused • Tap to resume",
                     retryAttemptCount = msg.retryAttemptCount,
                     nextRetryAtMs = 0L,
                     queueDeadlineMs = msg.queueDeadlineMs,
                 )
+            }
+        }
+
+        suspend fun cancelQueuedChatMessage(messageId: String) {
+            val repo = chatRepository ?: return
+            val msg = repo.getMessageById(messageId) ?: return
+            val handler = p2pFileTransferHandler
+            val wasActiveWebRtc = handler?.isTransferActiveForMessage(messageId) == true
+            handler?.cancelByMessageId(messageId)
+            val payloadObj = ChatRichContentCodec.parsePayload(msg.payloadJson)
+            val hasMediaTransfer =
+                payloadObj != null &&
+                    (
+                        ChatTransferState.isActiveTransfer(payloadObj) ||
+                            ChatTransferState.isPaused(payloadObj) ||
+                            payloadObj.sizeBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES ||
+                            payloadObj.transferMode.isNotBlank()
+                    )
+            if (payloadObj != null) {
+                cancelMediaPayloadTransfer(
+                    repo = repo,
+                    msg = msg,
+                    payloadObj = payloadObj,
+                    hasMediaTransfer = hasMediaTransfer,
+                    wasActiveWebRtc = wasActiveWebRtc,
+                    handler = handler,
+                )
+            }
+            val shouldMarkFailed =
+                hasMediaTransfer ||
+                    msg.deliveryStatus == ChatDeliveryStatus.QUEUED ||
+                    msg.deliveryStatus == ChatDeliveryStatus.PENDING
+            if (shouldMarkFailed) {
+                val cancelMsg =
+                    when {
+                        hasMediaTransfer && msg.direction == ChatDirection.OUTGOING -> "Transfer cancelled • Tap to retry"
+                        hasMediaTransfer -> "Transfer cancelled"
+                        else -> "Auto-retry cancelled • Tap to retry"
+                    }
+                repo.updateQueueState(
+                    messageId = messageId,
+                    status = ChatDeliveryStatus.FAILED,
+                    errorMessage = cancelMsg,
+                    retryAttemptCount = msg.retryAttemptCount,
+                    nextRetryAtMs = 0L,
+                    queueDeadlineMs = msg.queueDeadlineMs,
+                )
+            }
+        }
+
+        private suspend fun cancelMediaPayloadTransfer(
+            repo: ChatRepository,
+            msg: ChatMessageEntity,
+            payloadObj: ChatRichPayload,
+            hasMediaTransfer: Boolean,
+            wasActiveWebRtc: Boolean,
+            handler: P2pFileTransferHandler?,
+        ) {
+            if (payloadObj.mediaId.isNotBlank()) {
+                if (payloadObj.transferMode.equals("BLOB_SERVER", ignoreCase = true) || payloadObj.blobId.isNotBlank()) {
+                    resolvedTransferEngine.cancelTransfer(payloadObj.mediaId)
+                }
+                val isCompleted =
+                    ChatTransferState.normalizeStatus(payloadObj.transferStatus) in ChatTransferState.COMPLETED_STATUSES &&
+                        ChatMediaStore.hasMedia(appContext, payloadObj.mediaId)
+                if (msg.direction == ChatDirection.INCOMING && !isCompleted) {
+                    ChatMediaStore.deleteMedia(appContext, payloadObj.mediaId)
+                }
+            }
+            if (!wasActiveWebRtc && hasMediaTransfer) {
+                val cancelledPayload =
+                    payloadObj.copy(
+                        transferStatus = ChatTransferState.CANCELLED,
+                        bytesTransferred = 0L,
+                        completedChunks = 0,
+                    )
+                repo.updateMessagePayloadJson(
+                    messageId = msg.id,
+                    payloadJson = ChatRichContentCodec.encodePayload(cancelledPayload),
+                )
+                val tid = payloadObj.transferId.ifBlank { payloadObj.mediaId.ifBlank { msg.id } }
+                if (handler != null && msg.targetPeerId.isNotBlank() && payloadObj.blobId.isBlank()) {
+                    serviceScope.launch {
+                        runCatching {
+                            handler.sendCancelSignal(
+                                peerId = msg.targetPeerId,
+                                transferId = tid,
+                                mediaId = payloadObj.mediaId,
+                                messageId = msg.id,
+                                reason = "Cancelled by user",
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -1879,12 +2227,18 @@ class P2pServiceManager
                             } else {
                                 now + msgPolicy.queueTimeoutMinutes * 60_000L
                             }
+                        val nextPollAt =
+                            if (deadline > now) {
+                                minOf(deadline, now + BLOB_UPLOAD_POLL_DELAY_MS)
+                            } else {
+                                now + PEER_WAIT_POLL_DELAY_MS
+                            }
                         repo.updateQueueState(
                             messageId = msg.id,
                             status = ChatDeliveryStatus.QUEUED,
                             errorMessage = reason,
                             retryAttemptCount = msg.retryAttemptCount,
-                            nextRetryAtMs = minOf(deadline, now + BLOB_UPLOAD_POLL_DELAY_MS),
+                            nextRetryAtMs = nextPollAt,
                             queueDeadlineMs = deadline,
                         )
                     }
@@ -2063,56 +2417,197 @@ class P2pServiceManager
             payloadObj: ChatRichPayload?,
             isMediaInProgress: Boolean,
         ): InternalSendResult? {
-            val needsBlobUpload =
+            val needsLargeTransfer =
                 payloadObj != null &&
                     payloadObj.sizeBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES &&
                     payloadObj.blobId.isBlank()
-            if (!needsBlobUpload) return null
+            if (!needsLargeTransfer) return null
 
-            val rawBlobUrl = resolveBlobServerUrl(peer)
-            val validBlobUrl = BlobUrlSecurity.normalizeAndValidate(rawBlobUrl)
-            return if (validBlobUrl == null) {
-                val failReason =
-                    if (rawBlobUrl.isBlank()) {
-                        "File exceeds 1.5 MB inline limit; configure a Blob Server on this peer or Vault"
-                    } else {
-                        "Blob Server URL must use HTTPS (or http://localhost for local testing)"
-                    }
-                val failedPayload = payloadObj.copy(transferStatus = "FAILED")
-                repo.updateMessagePayloadJson(latestBefore.id, ChatRichContentCodec.encodePayload(failedPayload))
-                InternalSendResult(
-                    delivered = false,
-                    isTerminal = true,
-                    errorReason = failReason,
-                )
-            } else {
-                if (!isMediaInProgress) {
-                    val transferKeyBase64 =
-                        payloadObj.blobEncryptionKey.ifBlank {
-                            Base64.getEncoder().encodeToString(DatabaseEncryption.generateTransferKey())
-                        }
-                    val uploadingPayload =
-                        payloadObj.copy(
-                            blobEncryptionKey = transferKeyBase64,
-                            transferStatus = "UPLOADING",
-                        )
-                    repo.updateMessagePayloadJson(latestBefore.id, ChatRichContentCodec.encodePayload(uploadingPayload))
-                    resolvedTransferEngine.enqueueUpload(
-                        mediaId = uploadingPayload.mediaId,
-                        blobUrl = validBlobUrl,
-                        messageId = latestBefore.id,
-                        targetPeerId = latestBefore.targetPeerId,
-                        blobId = P2pMediaTransferEngine.deterministicBlobUuid(uploadingPayload.mediaId),
-                        blobEncryptionKey = transferKeyBase64,
-                        replaceExisting = payloadObj.transferStatus == "FAILED",
+            val handler = p2pFileTransferHandler
+            return when {
+                payloadObj.transferMode == "BLOB_SERVER" && payloadObj.transferStatus == "UPLOADING" -> {
+                    InternalSendResult(
+                        delivered = false,
+                        isTerminal = false,
+                        isWaitingForBackgroundUpload = true,
+                        errorReason = "Uploading attachment to Blob Server...",
                     )
                 }
-                InternalSendResult(
-                    delivered = false,
-                    isTerminal = false,
-                    isWaitingForBackgroundUpload = true,
-                    errorReason = "Uploading attachment to Blob Server...",
-                )
+                handler != null && handler.isTransferActiveForMessage(latestBefore.id) -> {
+                    InternalSendResult(
+                        delivered = false,
+                        isTerminal = false,
+                        isWaitingForBackgroundUpload = true,
+                        errorReason = "Streaming P2P file transfer in progress...",
+                    )
+                }
+                handler != null && isPeerReachableForDirectP2p(peer.peerId) -> {
+                    val transferId = payloadObj.transferId.ifBlank { latestBefore.id.ifBlank { payloadObj.mediaId } }
+                    val negotiatingPayload =
+                        payloadObj.copy(
+                            transferId = transferId,
+                            transferMode = "P2P_WEBRTC",
+                            transferStatus = "NEGOTIATING",
+                            chunkSize = ChatRichLimits.WEBRTC_BLOCK_SIZE_BYTES,
+                        )
+                    repo.updateMessagePayloadJson(
+                        latestBefore.id,
+                        ChatRichContentCodec.encodePayload(negotiatingPayload),
+                    )
+                    val started =
+                        handler.startOutgoingTransfer(
+                            peerId = peer.peerId,
+                            messageId = latestBefore.id,
+                            mediaId = negotiatingPayload.mediaId,
+                            fileName = negotiatingPayload.fileName,
+                            mimeType = negotiatingPayload.mimeType,
+                            messageType = latestBefore.messageType,
+                            caption = latestBefore.body,
+                            sizeBytes = negotiatingPayload.sizeBytes,
+                            sha256 = negotiatingPayload.sha256,
+                            transferId = transferId,
+                        )
+                    if (started) {
+                        InternalSendResult(
+                            delivered = false,
+                            isTerminal = false,
+                            isWaitingForBackgroundUpload = true,
+                            errorReason = "Connecting P2P DataChannel...",
+                        )
+                    } else {
+                        InternalSendResult(
+                            delivered = false,
+                            isTerminal = false,
+                            isWaitingForBackgroundUpload = false,
+                            errorReason = "Transfer session already active; retrying shortly",
+                        )
+                    }
+                }
+                else -> {
+                    startBlobFallbackOrPause(
+                        repo = repo,
+                        latestBefore = latestBefore,
+                        peer = peer,
+                        payloadObj = payloadObj,
+                        isMediaInProgress = isMediaInProgress,
+                        pauseReason = "Paused • Waiting for peer to come online",
+                    )
+                }
+            }
+        }
+
+        private suspend fun startBlobFallbackOrPause(
+            repo: ChatRepository,
+            latestBefore: ChatMessageEntity,
+            peer: P2pPeerConfig?,
+            payloadObj: ChatRichPayload,
+            isMediaInProgress: Boolean,
+            pauseReason: String,
+        ): InternalSendResult {
+            val rawBlobUrl = resolveBlobServerUrl(peer)
+            val validBlobUrl = BlobUrlSecurity.normalizeAndValidate(rawBlobUrl)
+            return when {
+                validBlobUrl != null -> {
+                    if (!isMediaInProgress || payloadObj.transferMode != "BLOB_SERVER") {
+                        val transferKeyBase64 =
+                            payloadObj.blobEncryptionKey.ifBlank {
+                                Base64.getEncoder().encodeToString(DatabaseEncryption.generateTransferKey())
+                            }
+                        val uploadingPayload =
+                            payloadObj.copy(
+                                blobEncryptionKey = transferKeyBase64,
+                                transferMode = "BLOB_SERVER",
+                                transferStatus = "UPLOADING",
+                            )
+                        repo.updateMessagePayloadJson(latestBefore.id, ChatRichContentCodec.encodePayload(uploadingPayload))
+                        resolvedTransferEngine.enqueueUpload(
+                            mediaId = uploadingPayload.mediaId,
+                            blobUrl = validBlobUrl,
+                            messageId = latestBefore.id,
+                            targetPeerId = latestBefore.targetPeerId,
+                            blobId = P2pMediaTransferEngine.deterministicBlobUuid(uploadingPayload.mediaId),
+                            blobEncryptionKey = transferKeyBase64,
+                            replaceExisting = payloadObj.transferStatus == "FAILED",
+                        )
+                    }
+                    InternalSendResult(
+                        delivered = false,
+                        isTerminal = false,
+                        isWaitingForBackgroundUpload = true,
+                        errorReason = "Uploading attachment to Blob Server...",
+                    )
+                }
+                rawBlobUrl.isNotBlank() -> {
+                    val failedPayload = payloadObj.copy(transferStatus = "FAILED")
+                    repo.updateMessagePayloadJson(latestBefore.id, ChatRichContentCodec.encodePayload(failedPayload))
+                    InternalSendResult(
+                        delivered = false,
+                        isTerminal = true,
+                        errorReason = "Blob Server URL must use HTTPS (or http://localhost for local testing)",
+                    )
+                }
+                else -> {
+                    val transferId = payloadObj.transferId.ifBlank { payloadObj.mediaId.ifBlank { latestBefore.id } }
+                    val pausedPayload =
+                        payloadObj.copy(
+                            transferId = transferId,
+                            transferMode = "P2P_WEBRTC",
+                            transferStatus = "PAUSED",
+                        )
+                    repo.updateMessagePayloadJson(latestBefore.id, ChatRichContentCodec.encodePayload(pausedPayload))
+                    InternalSendResult(
+                        delivered = false,
+                        isTerminal = false,
+                        isWaitingForBackgroundUpload = true,
+                        errorReason = pauseReason,
+                    )
+                }
+            }
+        }
+
+        suspend fun handleP2pTransferExhausted(
+            messageId: String,
+            peerId: String,
+            reason: String,
+        ) {
+            withContext(Dispatchers.IO) {
+                val repo = chatRepository ?: return@withContext
+                val msg = repo.getMessageById(messageId) ?: return@withContext
+                val stillActive =
+                    msg.deliveryStatus == ChatDeliveryStatus.PENDING ||
+                        msg.deliveryStatus == ChatDeliveryStatus.QUEUED
+                if (!stillActive) return@withContext
+                val payloadObj = ChatRichContentCodec.parsePayload(msg.payloadJson) ?: return@withContext
+                val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
+                val outcome =
+                    startBlobFallbackOrPause(
+                        repo = repo,
+                        latestBefore = msg,
+                        peer = peer,
+                        payloadObj = payloadObj,
+                        isMediaInProgress = false,
+                        pauseReason = "Paused • ${reason.ifBlank { "Waiting for peer to come online" }}",
+                    )
+                val now = currentTimeMsProvider()
+                if (outcome.isTerminal) {
+                    repo.updateQueueState(
+                        messageId = msg.id,
+                        status = ChatDeliveryStatus.FAILED,
+                        errorMessage = outcome.errorReason,
+                        retryAttemptCount = msg.retryAttemptCount,
+                        nextRetryAtMs = 0L,
+                        queueDeadlineMs = msg.queueDeadlineMs,
+                    )
+                } else {
+                    repo.updateQueueState(
+                        messageId = msg.id,
+                        status = ChatDeliveryStatus.QUEUED,
+                        errorMessage = outcome.errorReason,
+                        retryAttemptCount = msg.retryAttemptCount,
+                        nextRetryAtMs = now + PEER_WAIT_POLL_DELAY_MS,
+                        queueDeadlineMs = msg.queueDeadlineMs,
+                    )
+                }
             }
         }
 
@@ -2537,6 +3032,24 @@ class P2pServiceManager
                 }
                 return 0
             }
+            if (inbound.topic.equals(P2pConstants.FILE_TRANSFER_SIGNAL_TOPIC, ignoreCase = true)) {
+                val powerManager = context.getSystemService(PowerManager::class.java)
+                val wakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ZopHop:P2pFileTransferWakeLock")
+                wakeLock?.acquire(30_000L)
+                try {
+                    val listener = inboundFileTransferSignalListener
+                    if (listener != null) {
+                        listener(inbound)
+                    }
+                } finally {
+                    runCatching {
+                        if (wakeLock?.isHeld == true) {
+                            wakeLock.release()
+                        }
+                    }
+                }
+                return 0
+            }
             val decoded = ChatRichContentCodec.decodeWireBody(inbound.body)
             val messageDecoded =
                 when {
@@ -2860,6 +3373,21 @@ class P2pServiceManager
             val payloadObj = if (needsMedia) ChatRichContentCodec.parsePayload(message.payloadJson) else null
             val hasBlobId = payloadObj != null && payloadObj.blobId.isNotBlank()
             val canReadLocalMedia = needsMedia && payloadObj != null && !hasBlobId
+
+            val declaredTooLarge =
+                canReadLocalMedia && payloadObj.sizeBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES
+            val storedFileSize =
+                if (canReadLocalMedia && !declaredTooLarge && payloadObj.mediaId.isNotBlank()) {
+                    ChatMediaStore.getMediaFile(appContext, payloadObj.mediaId)?.length() ?: 0L
+                } else {
+                    0L
+                }
+            val fileTooLarge =
+                storedFileSize > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES + 4096L
+
+            if (declaredTooLarge || fileTooLarge) {
+                return null
+            }
 
             val mediaBytes =
                 if (canReadLocalMedia && payloadObj.mediaId.isNotBlank()) {
@@ -3320,6 +3848,7 @@ class P2pServiceManager
             private const val MAX_FUTURE_TIMESTAMP_SKEW_MS = 300_000L
             private const val LARGE_PAYLOAD_THRESHOLD_CHARS = 128 * 1024
             private const val BLOB_UPLOAD_POLL_DELAY_MS = 30_000L
+            private const val PEER_WAIT_POLL_DELAY_MS = 60_000L
 
             private fun mapPairingError(error: Throwable?): String {
                 val msg = error?.message ?: "Peer did not respond to live pairing handshake"

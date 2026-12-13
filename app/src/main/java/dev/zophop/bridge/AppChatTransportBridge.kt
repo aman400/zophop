@@ -300,6 +300,10 @@ class AppChatTransportBridge
             p2pServiceManager.cancelQueuedChatMessage(messageId)
         }
 
+        override suspend fun pauseChatTransfer(messageId: String) {
+            p2pServiceManager.pauseChatTransfer(messageId)
+        }
+
         override suspend fun updatePeerDeliveryPolicy(
             peerId: String,
             requireVpnOverride: Boolean?,

@@ -23,6 +23,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -93,15 +95,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -111,6 +116,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -122,6 +128,7 @@ import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatTransferState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -130,6 +137,17 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Base64
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.min
+
+private const val MIN_ZOOM_SCALE = 1f
+private const val MAX_ZOOM_SCALE = 4f
+private const val ZOOM_ACTIVE_THRESHOLD = 1.02f
+private const val DOUBLE_TAP_RESET_THRESHOLD = 1.05f
+private const val PHOTO_DOUBLE_TAP_SCALE = 2.5f
+private const val PDF_DOUBLE_TAP_SCALE = 2.2f
+private const val PDF_RENDER_TARGET_WIDTH_PX = 1620
+private const val PDF_SCROLL_OVERFLOW_EPSILON_PX = 0.5f
 
 @Composable
 fun ChatPhotoAlbumBubbleContent(
@@ -351,6 +369,12 @@ private fun AlbumPhotoTile(
             )
         }
 
+        val isCancelled = ChatTransferState.isCancelled(payload)
+        val isFailed = ChatTransferState.isFailed(payload)
+        val isPaused = ChatTransferState.isPaused(payload)
+        val isActive = ChatTransferState.isActiveTransfer(payload)
+        val showTransferOverlay = isCancelled || isFailed || isPaused || isActive
+
         if (overlayText.isNotBlank()) {
             Box(
                 modifier =
@@ -365,6 +389,48 @@ private fun AlbumPhotoTile(
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                 )
+            }
+        } else if (showTransferOverlay) {
+            val pct =
+                if (payload.totalChunks > 0) {
+                    ((payload.completedChunks * 100) / payload.totalChunks).coerceIn(0, 100)
+                } else {
+                    0
+                }
+            val badgeLabel =
+                when {
+                    isCancelled -> "Cancelled"
+                    isFailed -> "Failed"
+                    isPaused && pct > 0 -> "Paused • $pct%"
+                    isPaused -> "Paused"
+                    pct > 0 -> "$pct%"
+                    else -> "..."
+                }
+            val badgeBg =
+                when {
+                    isCancelled || isFailed -> Color(0xFFB91C1C).copy(alpha = 0.88f)
+                    isPaused -> Color(0xFF92400E).copy(alpha = 0.88f)
+                    else -> Color.Black.copy(alpha = 0.68f)
+                }
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.35f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = badgeBg,
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
             }
         }
     }
@@ -502,31 +568,37 @@ fun ChatPhotoViewerDialog(
                                 )
                             }
                         }
-                        Row {
-                            IconButton(
-                                onClick = { savePhotoAction(currentPayload) },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Download,
-                                    contentDescription = "Save photo",
-                                    tint = Color.White,
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    ChatAttachmentHelper.shareMediaFile(
-                                        context = context,
-                                        mediaId = currentPayload.mediaId,
-                                        fileName = currentPayload.fileName,
-                                        mimeType = currentPayload.mimeType,
+                        val canExportCurrent =
+                            !ChatTransferState.isActiveTransfer(currentPayload) &&
+                                !ChatTransferState.isPaused(currentPayload) &&
+                                !ChatTransferState.isCancelledOrFailed(currentPayload)
+                        if (canExportCurrent) {
+                            Row {
+                                IconButton(
+                                    onClick = { savePhotoAction(currentPayload) },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Download,
+                                        contentDescription = "Save photo",
+                                        tint = Color.White,
                                     )
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Share,
-                                    contentDescription = "Share photo",
-                                    tint = Color.White,
-                                )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        ChatAttachmentHelper.shareMediaFile(
+                                            context = context,
+                                            mediaId = currentPayload.mediaId,
+                                            fileName = currentPayload.fileName,
+                                            mimeType = currentPayload.mimeType,
+                                        )
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Share,
+                                        contentDescription = "Share photo",
+                                        tint = Color.White,
+                                    )
+                                }
                             }
                         }
                     }
@@ -823,53 +895,25 @@ private fun ZoomablePhotoPage(
             }
     }
 
+    val resolvedBitmap = bitmap
     Box(
         modifier =
             Modifier
                 .fillMaxSize()
-                .pointerInput(payload.mediaId, scale) {
-                    detectTapGestures(
-                        onTap = { onTap() },
-                        onDoubleTap = {
-                            if (scale > 1.05f) {
-                                onScaleAndOffsetChange(1f, Offset.Zero)
-                            } else {
-                                onScaleAndOffsetChange(2.5f, Offset.Zero)
-                            }
-                        },
-                    )
-                }
-                .pointerInput(payload.mediaId, scale, offset) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        var currentScale = scale
-                        var currentOffset = offset
-                        do {
-                            val event = awaitPointerEvent()
-                            val activePointers = event.changes.count { it.pressed }
-                            if (activePointers >= 2 || currentScale > 1.02f) {
-                                val zoomChange = event.calculateZoom()
-                                val panChange = event.calculatePan()
-                                val nextScale = (currentScale * zoomChange).coerceIn(1f, 4f)
-                                val nextOffset =
-                                    if (nextScale > 1.02f) {
-                                        currentOffset + panChange
-                                    } else {
-                                        Offset.Zero
-                                    }
-                                currentScale = nextScale
-                                currentOffset = nextOffset
-                                onScaleAndOffsetChange(nextScale, nextOffset)
-                                event.changes.forEach { it.consume() }
-                            }
-                        } while (event.changes.any { it.pressed })
-                    }
-                },
+                .clipToBounds()
+                .photoZoomGestures(
+                    mediaId = payload.mediaId,
+                    scale = scale,
+                    offset = offset,
+                    bitmap = resolvedBitmap,
+                    onTap = onTap,
+                    onScaleAndOffsetChange = onScaleAndOffsetChange,
+                ),
         contentAlignment = Alignment.Center,
     ) {
-        if (bitmap != null) {
+        if (resolvedBitmap != null) {
             Image(
-                bitmap = bitmap!!,
+                bitmap = resolvedBitmap,
                 contentDescription = "Full photo",
                 contentScale = ContentScale.Fit,
                 modifier =
@@ -889,6 +933,269 @@ private fun ZoomablePhotoPage(
             )
         }
     }
+}
+
+internal fun computeZoomedOffset(
+    currentScale: Float,
+    nextScale: Float,
+    currentOffset: Offset,
+    centroid: Offset,
+    pan: Offset,
+    containerSize: IntSize,
+): Offset {
+    if (nextScale <= ZOOM_ACTIVE_THRESHOLD) return Offset.Zero
+    val safeCurrent = currentScale.coerceAtLeast(MIN_ZOOM_SCALE)
+    val centerOffset = Offset(containerSize.width / 2f, containerSize.height / 2f)
+    val focalPoint = centroid - centerOffset
+    val zoomFactor = nextScale / safeCurrent
+    return currentOffset + (focalPoint - currentOffset) * (1f - zoomFactor) + pan
+}
+
+internal fun clampPhotoZoomOffset(
+    offset: Offset,
+    scale: Float,
+    containerSize: IntSize,
+    bitmap: ImageBitmap?,
+): Offset {
+    if (scale <= ZOOM_ACTIVE_THRESHOLD || containerSize.width <= 0 || containerSize.height <= 0) {
+        return Offset.Zero
+    }
+    val containerW = containerSize.width.toFloat()
+    val containerH = containerSize.height.toFloat()
+    val fittedW: Float
+    val fittedH: Float
+    if (bitmap != null && bitmap.width > 0 && bitmap.height > 0) {
+        val fitScale = min(containerW / bitmap.width.toFloat(), containerH / bitmap.height.toFloat())
+        fittedW = bitmap.width * fitScale
+        fittedH = bitmap.height * fitScale
+    } else {
+        fittedW = containerW
+        fittedH = containerH
+    }
+    val maxPanX = ((fittedW * scale - containerW) / 2f).coerceAtLeast(0f)
+    val maxPanY = ((fittedH * scale - containerH) / 2f).coerceAtLeast(0f)
+    return Offset(
+        x = offset.x.coerceIn(-maxPanX, maxPanX),
+        y = offset.y.coerceIn(-maxPanY, maxPanY),
+    )
+}
+
+internal fun clampPdfZoomOffset(
+    offset: Offset,
+    scale: Float,
+    containerSize: IntSize,
+): Offset {
+    if (scale <= ZOOM_ACTIVE_THRESHOLD || containerSize.width <= 0 || containerSize.height <= 0) {
+        return Offset.Zero
+    }
+    val maxPanX = ((containerSize.width * (scale - 1f)) / 2f).coerceAtLeast(0f)
+    val maxPanY = ((containerSize.height * (scale - 1f)) / 2f).coerceAtLeast(0f)
+    return Offset(
+        x = offset.x.coerceIn(-maxPanX, maxPanX),
+        y = offset.y.coerceIn(-maxPanY, maxPanY),
+    )
+}
+
+@Composable
+private fun Modifier.photoZoomGestures(
+    mediaId: String,
+    scale: Float,
+    offset: Offset,
+    bitmap: ImageBitmap?,
+    onTap: () -> Unit,
+    onScaleAndOffsetChange: (Float, Offset) -> Unit,
+): Modifier {
+    val currentScale by rememberUpdatedState(scale)
+    val currentOffset by rememberUpdatedState(offset)
+    val currentBitmap by rememberUpdatedState(bitmap)
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnChange by rememberUpdatedState(onScaleAndOffsetChange)
+
+    return this
+        .pointerInput(mediaId) {
+            detectTapGestures(
+                onTap = { currentOnTap() },
+                onDoubleTap = { tapOffset ->
+                    val bmp = currentBitmap ?: return@detectTapGestures
+                    if (currentScale > DOUBLE_TAP_RESET_THRESHOLD) {
+                        currentOnChange(MIN_ZOOM_SCALE, Offset.Zero)
+                    } else {
+                        val rawOffset =
+                            computeZoomedOffset(
+                                currentScale = MIN_ZOOM_SCALE,
+                                nextScale = PHOTO_DOUBLE_TAP_SCALE,
+                                currentOffset = Offset.Zero,
+                                centroid = tapOffset,
+                                pan = Offset.Zero,
+                                containerSize = size,
+                            )
+                        val clamped = clampPhotoZoomOffset(rawOffset, PHOTO_DOUBLE_TAP_SCALE, size, bmp)
+                        currentOnChange(PHOTO_DOUBLE_TAP_SCALE, clamped)
+                    }
+                },
+            )
+        }
+        .pointerInput(mediaId) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                var localScale = currentScale
+                var localOffset = currentOffset
+                var panAccumulated = Offset.Zero
+                var isTransforming = false
+                val touchSlop = viewConfiguration.touchSlop
+
+                do {
+                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                    val bmp = currentBitmap ?: continue
+                    val activePointers = event.changes.count { it.pressed }
+                    val panChange = event.calculatePan()
+                    if (!isTransforming && activePointers == 1 && localScale > ZOOM_ACTIVE_THRESHOLD) {
+                        panAccumulated += panChange
+                    }
+                    val startedPan =
+                        activePointers == 1 &&
+                            localScale > ZOOM_ACTIVE_THRESHOLD &&
+                            panAccumulated.getDistance() > touchSlop
+                    if (activePointers >= 2 || startedPan) {
+                        isTransforming = true
+                    }
+                    if (!isTransforming) continue
+
+                    val zoomChange = if (activePointers >= 2) event.calculateZoom() else 1f
+                    val rawCentroid =
+                        if (activePointers >= 2) {
+                            event.calculateCentroid(useCurrent = true)
+                        } else {
+                            Offset(size.width / 2f, size.height / 2f)
+                        }
+                    val centroid =
+                        if (rawCentroid == Offset.Unspecified) {
+                            Offset(size.width / 2f, size.height / 2f)
+                        } else {
+                            rawCentroid
+                        }
+                    val nextScale = (localScale * zoomChange).coerceIn(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE)
+                    val rawOffset =
+                        computeZoomedOffset(
+                            currentScale = localScale,
+                            nextScale = nextScale,
+                            currentOffset = localOffset,
+                            centroid = centroid,
+                            pan = panChange,
+                            containerSize = size,
+                        )
+                    val nextOffset = clampPhotoZoomOffset(rawOffset, nextScale, size, bmp)
+                    localScale = nextScale
+                    localOffset = nextOffset
+                    currentOnChange(nextScale, nextOffset)
+                    event.changes.forEach { it.consume() }
+                } while (event.changes.any { it.pressed })
+
+                if (isTransforming && localScale <= ZOOM_ACTIVE_THRESHOLD) {
+                    currentOnChange(MIN_ZOOM_SCALE, Offset.Zero)
+                }
+            }
+        }
+}
+
+@Composable
+private fun Modifier.pdfZoomGestures(
+    mediaId: String,
+    listState: LazyListState,
+    zoomScale: Float,
+    zoomOffset: Offset,
+    onZoomChange: (Float, Offset) -> Unit,
+): Modifier {
+    val currentScale by rememberUpdatedState(zoomScale)
+    val currentOffset by rememberUpdatedState(zoomOffset)
+    val currentOnZoomChange by rememberUpdatedState(onZoomChange)
+
+    return this
+        .pointerInput(mediaId) {
+            detectTapGestures(
+                onDoubleTap = { tapOffset ->
+                    if (currentScale > DOUBLE_TAP_RESET_THRESHOLD) {
+                        currentOnZoomChange(MIN_ZOOM_SCALE, Offset.Zero)
+                    } else {
+                        val rawOffset =
+                            computeZoomedOffset(
+                                currentScale = MIN_ZOOM_SCALE,
+                                nextScale = PDF_DOUBLE_TAP_SCALE,
+                                currentOffset = Offset.Zero,
+                                centroid = tapOffset,
+                                pan = Offset.Zero,
+                                containerSize = size,
+                            )
+                        val clamped = clampPdfZoomOffset(rawOffset, PDF_DOUBLE_TAP_SCALE, size)
+                        currentOnZoomChange(PDF_DOUBLE_TAP_SCALE, clamped)
+                    }
+                },
+            )
+        }
+        .pointerInput(mediaId, listState) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                var localScale = currentScale
+                var localOffset = currentOffset
+                var panAccumulated = Offset.Zero
+                var isTransforming = false
+                val touchSlop = viewConfiguration.touchSlop
+
+                do {
+                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                    val activePointers = event.changes.count { it.pressed }
+                    val panChange = event.calculatePan()
+                    if (!isTransforming && activePointers == 1 && localScale > ZOOM_ACTIVE_THRESHOLD) {
+                        panAccumulated += panChange
+                    }
+                    val startedPan =
+                        activePointers == 1 &&
+                            localScale > ZOOM_ACTIVE_THRESHOLD &&
+                            panAccumulated.getDistance() > touchSlop
+                    if (activePointers >= 2 || startedPan) {
+                        isTransforming = true
+                    }
+                    if (!isTransforming) continue
+
+                    val zoomChange = if (activePointers >= 2) event.calculateZoom() else 1f
+                    val rawCentroid =
+                        if (activePointers >= 2) {
+                            event.calculateCentroid(useCurrent = true)
+                        } else {
+                            Offset(size.width / 2f, size.height / 2f)
+                        }
+                    val centroid =
+                        if (rawCentroid == Offset.Unspecified) {
+                            Offset(size.width / 2f, size.height / 2f)
+                        } else {
+                            rawCentroid
+                        }
+                    val nextScale = (localScale * zoomChange).coerceIn(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE)
+                    val rawOffset =
+                        computeZoomedOffset(
+                            currentScale = localScale,
+                            nextScale = nextScale,
+                            currentOffset = localOffset,
+                            centroid = centroid,
+                            pan = panChange,
+                            containerSize = size,
+                        )
+                    val nextOffset = clampPdfZoomOffset(rawOffset, nextScale, size)
+                    val verticalOverflow = rawOffset.y - nextOffset.y
+                    if (nextScale > ZOOM_ACTIVE_THRESHOLD && abs(verticalOverflow) > PDF_SCROLL_OVERFLOW_EPSILON_PX) {
+                        listState.dispatchRawDelta(verticalOverflow / nextScale)
+                    }
+                    localScale = nextScale
+                    localOffset = nextOffset
+                    currentOnZoomChange(nextScale, nextOffset)
+                    event.changes.forEach { it.consume() }
+                } while (event.changes.any { it.pressed })
+
+                if (isTransforming && localScale <= ZOOM_ACTIVE_THRESHOLD) {
+                    currentOnZoomChange(MIN_ZOOM_SCALE, Offset.Zero)
+                }
+            }
+        }
 }
 
 @Composable
@@ -934,7 +1241,8 @@ fun ChatPdfViewerDialog(
             }
         }
     }
-    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var zoomScale by remember(payload.mediaId) { mutableFloatStateOf(MIN_ZOOM_SCALE) }
+    var zoomOffset by remember(payload.mediaId) { mutableStateOf(Offset.Zero) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -990,46 +1298,52 @@ fun ChatPdfViewerDialog(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(
-                        onClick = {
-                            ChatAttachmentHelper.openFileWithSystemViewer(
-                                context = context,
-                                mediaId = payload.mediaId,
-                                fileName = payload.fileName,
-                                mimeType = payload.mimeType,
+                    val canExportPdf =
+                        !ChatTransferState.isActiveTransfer(payload) &&
+                            !ChatTransferState.isPaused(payload) &&
+                            !ChatTransferState.isCancelledOrFailed(payload)
+                    if (canExportPdf) {
+                        IconButton(
+                            onClick = {
+                                ChatAttachmentHelper.openFileWithSystemViewer(
+                                    context = context,
+                                    mediaId = payload.mediaId,
+                                    fileName = payload.fileName,
+                                    mimeType = payload.mimeType,
+                                )
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = "Open externally",
+                                tint = Color.White,
                             )
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                            contentDescription = "Open externally",
-                            tint = Color.White,
-                        )
-                    }
-                    IconButton(
-                        onClick = { savePdfAction(payload) },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = "Save PDF",
-                            tint = Color.White,
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            ChatAttachmentHelper.shareMediaFile(
-                                context = context,
-                                mediaId = payload.mediaId,
-                                fileName = payload.fileName,
-                                mimeType = payload.mimeType,
+                        }
+                        IconButton(
+                            onClick = { savePdfAction(payload) },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = "Save PDF",
+                                tint = Color.White,
                             )
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = "Share PDF",
-                            tint = Color.White,
-                        )
+                        }
+                        IconButton(
+                            onClick = {
+                                ChatAttachmentHelper.shareMediaFile(
+                                    context = context,
+                                    mediaId = payload.mediaId,
+                                    fileName = payload.fileName,
+                                    mimeType = payload.mimeType,
+                                )
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = "Share PDF",
+                                tint = Color.White,
+                            )
+                        }
                     }
                 }
             }
@@ -1039,13 +1353,17 @@ fun ChatPdfViewerDialog(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .pointerInput(zoomScale) {
-                            detectTapGestures(
-                                onDoubleTap = {
-                                    zoomScale = if (zoomScale > 1.05f) 1f else 1.85f
-                                },
-                            )
-                        },
+                        .clipToBounds()
+                        .pdfZoomGestures(
+                            mediaId = payload.mediaId,
+                            listState = listState,
+                            zoomScale = zoomScale,
+                            zoomOffset = zoomOffset,
+                            onZoomChange = { nextScale, nextOffset ->
+                                zoomScale = nextScale
+                                zoomOffset = nextOffset
+                            },
+                        ),
                 contentAlignment = Alignment.Center,
             ) {
                 val activeSession = session
@@ -1053,12 +1371,15 @@ fun ChatPdfViewerDialog(
                     activeSession != null && activeSession.pageCount > 0 -> {
                         LazyColumn(
                             state = listState,
+                            userScrollEnabled = zoomScale <= ZOOM_ACTIVE_THRESHOLD,
                             modifier =
                                 Modifier
                                     .fillMaxSize()
                                     .graphicsLayer(
                                         scaleX = zoomScale,
                                         scaleY = zoomScale,
+                                        translationX = zoomOffset.x,
+                                        translationY = zoomOffset.y,
                                     ),
                             contentPadding = PaddingValues(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1124,7 +1445,7 @@ private fun PdfRenderedPageCard(
     ) {
         value =
             withContext(Dispatchers.IO) {
-                session.renderPage(pageIndex, targetWidthPx = 1080)?.asImageBitmap()
+                session.renderPage(pageIndex, targetWidthPx = PDF_RENDER_TARGET_WIDTH_PX)?.asImageBitmap()
             }
     }
 
@@ -1668,6 +1989,10 @@ fun ChatUnsupportedFileViewerDialog(
             failureLabel = "Unable to save file",
         )
 
+    val canExportFile =
+        !ChatTransferState.isActiveTransfer(payload) &&
+            !ChatTransferState.isPaused(payload) &&
+            !ChatTransferState.isCancelledOrFailed(payload)
     val ext = remember(payload.fileName) {
         payload.fileName
             .substringAfterLast('.', "")
@@ -1724,21 +2049,23 @@ fun ChatUnsupportedFileViewerDialog(
                             color = Color(0xFF9CA3AF),
                         )
                     }
-                    IconButton(
-                        onClick = {
-                            ChatAttachmentHelper.shareMediaFile(
-                                context = context,
-                                mediaId = payload.mediaId,
-                                fileName = payload.fileName,
-                                mimeType = payload.mimeType,
+                    if (canExportFile) {
+                        IconButton(
+                            onClick = {
+                                ChatAttachmentHelper.shareMediaFile(
+                                    context = context,
+                                    mediaId = payload.mediaId,
+                                    fileName = payload.fileName,
+                                    mimeType = payload.mimeType,
+                                )
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = "Share File",
+                                tint = Color.White,
                             )
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = "Share File",
-                            tint = Color.White,
-                        )
+                        }
                     }
                 }
             }
@@ -1813,72 +2140,79 @@ fun ChatUnsupportedFileViewerDialog(
                         }
 
                         Text(
-                            text = "No in-app preview available for this file type. You can open it using a compatible app on your device, save it to Downloads, or share it.",
+                            text =
+                                if (canExportFile) {
+                                    "No in-app preview available for this file type. You can open it using a compatible app on your device, save it to Downloads, or share it."
+                                } else {
+                                    "This file transfer is not complete yet. Wait for it to finish or retry the transfer before opening, saving, or sharing it."
+                                },
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color(0xFF9CA3AF),
                             textAlign = TextAlign.Center,
                         )
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                        if (canExportFile) {
+                            Spacer(modifier = Modifier.height(8.dp))
 
-                        Button(
-                            onClick = {
-                                ChatAttachmentHelper.openFileWithSystemViewer(
-                                    context = context,
-                                    mediaId = payload.mediaId,
-                                    fileName = payload.fileName,
-                                    mimeType = payload.mimeType,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Open with external app")
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            OutlinedButton(
+                            Button(
                                 onClick = {
-                                    ChatAttachmentHelper.shareMediaFile(
+                                    ChatAttachmentHelper.openFileWithSystemViewer(
                                         context = context,
                                         mediaId = payload.mediaId,
                                         fileName = payload.fileName,
                                         mimeType = payload.mimeType,
                                     )
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Share,
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Share")
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Open with external app")
                             }
 
-                            OutlinedButton(
-                                onClick = { saveMediaAction(payload) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Download,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Save")
+                                OutlinedButton(
+                                    onClick = {
+                                        ChatAttachmentHelper.shareMediaFile(
+                                            context = context,
+                                            mediaId = payload.mediaId,
+                                            fileName = payload.fileName,
+                                            mimeType = payload.mimeType,
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Share,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Share")
+                                }
+
+                                OutlinedButton(
+                                    onClick = { saveMediaAction(payload) },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Save")
+                                }
                             }
                         }
                     }

@@ -14,6 +14,7 @@ import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatThreadSummary
+import dev.zophop.data.ChatTransferState
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.SettingsRepository
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
@@ -46,6 +47,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
@@ -160,6 +162,9 @@ class ChatsViewModel @Inject constructor(
         limitFlow.value = limitFlow.value + increment
     }
 
+    fun getChatMessageCount(chatId: String): Flow<Int> =
+        chatRepository.getMessageCountForChatFlow(chatId)
+
     fun getChatReactions(chatId: String): Flow<List<ChatReactionEntity>> =
         chatRepository.getReactionsForChatFlow(chatId)
 
@@ -253,7 +258,7 @@ class ChatsViewModel @Inject constructor(
     }
 
     fun markAllChatsAsRead() {
-        ChatNotificationHelper.cancelAllChatNotifications(getApplication())
+        ChatNotificationHelper.cancelAllChatNotificationsAsync(getApplication())
         persistentMutationScope.launch {
             withContext(NonCancellable) {
                 chatRepository.markAllChatsAsRead()
@@ -283,7 +288,7 @@ class ChatsViewModel @Inject constructor(
     }
 
     fun deleteChatThread(chatId: String) {
-        ChatNotificationHelper.cancelChatNotifications(
+        ChatNotificationHelper.cancelChatNotificationsAsync(
             getApplication(),
             collectChatNotificationAliases(chatId),
         )
@@ -303,7 +308,7 @@ class ChatsViewModel @Inject constructor(
     }
 
     fun clearAllChats() {
-        ChatNotificationHelper.cancelAllChatNotifications(getApplication())
+        ChatNotificationHelper.cancelAllChatNotificationsAsync(getApplication())
         persistentMutationScope.launch {
             withContext(NonCancellable) {
                 ChatMediaStore.clearAllMedia(getApplication())
@@ -393,53 +398,81 @@ class ChatsViewModel @Inject constructor(
         }
     }
 
-    fun forwardMessages(messageIds: List<String>, targetChatIds: List<String>) {
+    fun forwardMessages(
+        messageIds: List<String>,
+        targetChatIds: List<String>,
+    ) {
         if (messageIds.isEmpty() || targetChatIds.isEmpty()) return
         persistentMutationScope.launch {
-            withContext(NonCancellable) {
-                val messages = chatRepository.getMessagesByIds(messageIds).sortedBy { it.timestamp }
-                if (messages.isEmpty()) return@withContext
-                val allPeers = P2pIdentityStore.getAllPeers(credentialRepository)
+            forwardEligibleMessages(
+                messageIds = messageIds,
+                targetChatIds = targetChatIds,
+            )
+        }
+    }
 
-                targetChatIds.forEach { targetKey ->
-                    val targetPeerConfig = resolvePeerForTargetKey(allPeers, targetKey) ?: return@forEach
-                    val targetChatTitle = targetPeerConfig.name.ifBlank { targetPeerConfig.deviceName }.ifBlank { targetPeerConfig.peerId }
-                    val canonicalChatId = ChatNotificationHelper.normalizeChatKey(targetChatTitle)
-
-                    for (msg in messages) {
-                        val messageType = msg.messageType
-                        val body = msg.body
+    suspend fun forwardEligibleMessages(
+        messageIds: List<String>,
+        targetChatIds: List<String>,
+    ): Int {
+        if (messageIds.isEmpty() || targetChatIds.isEmpty()) return 0
+        return withContext(NonCancellable) {
+            val messages =
+                chatRepository
+                    .getMessagesByIds(messageIds)
+                    .filter { msg ->
+                        if (msg.isDeleted) return@filter false
                         val payload = ChatRichContentCodec.parsePayload(msg.payloadJson)
+                        ChatTransferState.isMediaTransferComplete(msg, payload)
+                    }.sortedBy { it.timestamp }
+            if (messages.isEmpty()) return@withContext 0
+            val allPeers = P2pIdentityStore.getAllPeers(credentialRepository)
+            var forwardedCount = 0
 
-                        if (payload != null && payload.mediaId.isNotBlank()) {
-                            val forwardPayload =
-                                payload.copy(
-                                    blobId = "",
-                                    blobEncryptionKey = "",
-                                    transferStatus = "COMPLETED",
-                                )
-                            chatTransportBridge.sendRichChatMessageToPeer(
-                                peer = targetPeerConfig,
-                                chatId = canonicalChatId,
-                                chatTitle = targetChatTitle,
-                                messageType = messageType,
-                                body = body,
-                                payload = forwardPayload,
-                                mediaBytes = null,
-                                replyTo = null,
+            targetChatIds.forEach { targetKey ->
+                val targetPeerConfig = resolvePeerForTargetKey(allPeers, targetKey) ?: return@forEach
+                val targetChatTitle = targetPeerConfig.name.ifBlank { targetPeerConfig.deviceName }.ifBlank { targetPeerConfig.peerId }
+                val canonicalChatId = ChatNotificationHelper.normalizeChatKey(targetChatTitle)
+
+                for (msg in messages) {
+                    val messageType = msg.messageType
+                    val body = msg.body
+                    val payload = ChatRichContentCodec.parsePayload(msg.payloadJson)
+
+                    if (payload != null && payload.mediaId.isNotBlank()) {
+                        val forwardPayload =
+                            payload.copy(
+                                blobId = "",
+                                blobEncryptionKey = "",
+                                transferId = UUID.randomUUID().toString(),
+                                transferStatus = "COMPLETED",
+                                bytesTransferred = 0L,
+                                completedChunks = 0,
+                                totalChunks = 0,
                             )
-                        } else {
-                            chatTransportBridge.sendDirectChatMessageToPeer(
-                                peer = targetPeerConfig,
-                                chatId = canonicalChatId,
-                                chatTitle = targetChatTitle,
-                                body = body,
-                                replyTo = null,
-                            )
-                        }
+                        chatTransportBridge.sendRichChatMessageToPeer(
+                            peer = targetPeerConfig,
+                            chatId = canonicalChatId,
+                            chatTitle = targetChatTitle,
+                            messageType = messageType,
+                            body = body,
+                            payload = forwardPayload,
+                            mediaBytes = null,
+                            replyTo = null,
+                        )
+                    } else {
+                        chatTransportBridge.sendDirectChatMessageToPeer(
+                            peer = targetPeerConfig,
+                            chatId = canonicalChatId,
+                            chatTitle = targetChatTitle,
+                            body = body,
+                            replyTo = null,
+                        )
                     }
+                    forwardedCount++
                 }
             }
+            forwardedCount
         }
     }
 
@@ -517,6 +550,14 @@ class ChatsViewModel @Inject constructor(
         persistentMutationScope.launch {
             withContext(NonCancellable) {
                 chatTransportBridge.cancelQueuedChatMessage(messageId)
+            }
+        }
+    }
+
+    fun pauseChatTransfer(messageId: String) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatTransportBridge.pauseChatTransfer(messageId)
             }
         }
     }

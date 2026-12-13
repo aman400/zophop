@@ -39,7 +39,7 @@ private const val MAX_PHONE_DIGITS = 15
 private const val MIN_PLAIN_MOBILE_DIGITS = 10
 private const val DEFAULT_CALENDAR_EVENT_DURATION_MS = 3_600_000L
 private const val ENTITY_CACHE_CAPACITY = 256
-private const val MAX_CACHED_ENTITY_TEXT_LENGTH = 2_000
+private const val MAX_CACHED_ENTITY_TEXT_LENGTH = 16_384
 
 private val ISO_DATE_REGEX = Regex("^\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}$")
 private val TIME_ONLY_REGEX = Regex("^\\d{1,2}:\\d{2}(?::\\d{2})?$")
@@ -66,6 +66,14 @@ data class ChatDetectedEntity(
     val start: Int,
     val end: Int,
 )
+
+fun getCachedChatEntities(text: String): List<ChatDetectedEntity>? =
+    when {
+        text.isBlank() -> emptyList()
+        text.length <= MAX_CACHED_ENTITY_TEXT_LENGTH ->
+            synchronized(detectedEntityCache) { detectedEntityCache[text] }
+        else -> null
+    }
 
 private fun hasSchemeMarkerAt(
     text: String,
@@ -95,11 +103,13 @@ private fun mayContainChatEntity(text: String): Boolean {
 
 fun detectChatEntities(text: String): List<ChatDetectedEntity> {
     if (text.isBlank() || !mayContainChatEntity(text)) return emptyList()
-    if (text.length <= MAX_CACHED_ENTITY_TEXT_LENGTH) {
-        synchronized(detectedEntityCache) {
-            detectedEntityCache[text]?.let { return it }
+    val cached =
+        if (text.length <= MAX_CACHED_ENTITY_TEXT_LENGTH) {
+            synchronized(detectedEntityCache) { detectedEntityCache[text] }
+        } else {
+            null
         }
-    }
+    if (cached != null) return cached
     val detected = mutableListOf<ChatDetectedEntity>()
 
     val spannable = SpannableString(text)

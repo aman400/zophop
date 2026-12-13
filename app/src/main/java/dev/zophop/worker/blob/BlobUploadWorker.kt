@@ -78,6 +78,25 @@ internal object BlobUrlSecurity {
     }
 }
 
+internal object BlobWorkerHttpClients {
+    private val sharedBaseClient: OkHttpClient by lazy { OkHttpClient() }
+
+    fun uploadClient(): OkHttpClient =
+        sharedBaseClient
+            .newBuilder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.MINUTES)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+
+    fun downloadClient(): OkHttpClient =
+        sharedBaseClient
+            .newBuilder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.MINUTES)
+            .build()
+}
+
 @HiltWorker
 class BlobUploadWorker
     @AssistedInject
@@ -182,12 +201,7 @@ class BlobUploadWorker
                 }
             }
 
-            val client =
-                OkHttpClient.Builder()
-                    .connectTimeout(30, TimeUnit.SECONDS)
-                    .writeTimeout(5, TimeUnit.MINUTES)
-                    .readTimeout(60, TimeUnit.SECONDS)
-                    .build()
+            val client = BlobWorkerHttpClients.uploadClient()
 
             val outcome =
                 if (stagingFile.length() <= CHUNK_SIZE_BYTES) {

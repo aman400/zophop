@@ -167,4 +167,27 @@ class BlobTransferSecurityAndStoreTest {
             assertEquals(ChatDeliveryStatus.DELIVERED, storedAfterPayloadUpdate.deliveryStatus)
             assertTrue(storedAfterPayloadUpdate.payloadJson.contains("COMPLETED"))
         }
+
+    @Test
+    fun chatMediaStore_decryptToStreamAndFile_supportSmallAndZMedia2Streams() {
+        val smallRaw = ByteArray(12_345) { (it * 11 + 3).toByte() }
+        val largeRaw = ByteArray(DatabaseEncryption.ZMEDIA2_DEFAULT_BLOCK_SIZE + 5_432) { (it * 19 + 1).toByte() }
+
+        assertTrue(ChatMediaStore.saveEncryptedMediaFromStream(context, "stream_small", smallRaw.inputStream()).success)
+        assertTrue(ChatMediaStore.saveEncryptedMediaFromStream(context, "stream_large", largeRaw.inputStream()).success)
+
+        val smallOut = java.io.ByteArrayOutputStream()
+        assertTrue(ChatMediaStore.decryptToStream(context, "stream_small", smallOut))
+        assertArrayEquals(smallRaw, smallOut.toByteArray())
+
+        val largeOutFile = File(context.cacheDir, "decrypt_large_test.bin")
+        try {
+            assertTrue(ChatMediaStore.decryptToFile(context, "stream_large", largeOutFile))
+            assertArrayEquals(largeRaw, largeOutFile.readBytes())
+        } finally {
+            largeOutFile.delete()
+        }
+
+        assertFalse(ChatMediaStore.decryptToStream(context, "missing_media_id", java.io.ByteArrayOutputStream()))
+    }
 }

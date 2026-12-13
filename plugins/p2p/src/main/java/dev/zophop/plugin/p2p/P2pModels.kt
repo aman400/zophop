@@ -38,6 +38,7 @@ object P2pConstants {
     const val DIRECT_CHAT_TOPIC = "chat"
     const val DIRECT_CHAT_BATCH_TOPIC = "chat.batch"
     const val CALL_SIGNAL_TOPIC = "zophop.chat.call"
+    const val FILE_TRANSFER_SIGNAL_TOPIC = "zophop.chat.transfer"
     const val TYPING_SIGNAL_TOPIC = "chat.typing"
     const val CHUNK_SIGNAL_TOPIC = "chat.chunk"
     const val CHUNK_RESUME_TOPIC = "chat.chunk_request"

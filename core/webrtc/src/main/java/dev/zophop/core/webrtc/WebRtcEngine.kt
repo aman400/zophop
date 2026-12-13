@@ -10,8 +10,22 @@ import org.webrtc.audio.JavaAudioDeviceModule
 
 object WebRtcEngine {
     private var factory: PeerConnectionFactory? = null
+    private var dataOnlyFactory: PeerConnectionFactory? = null
     var eglBase: EglBase? = null
         private set
+
+    @Synchronized
+    fun getOrCreateDataOnlyFactory(context: Context): PeerConnectionFactory {
+        dataOnlyFactory?.let { return it }
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                .setEnableInternalTracer(false)
+                .createInitializationOptions(),
+        )
+        return PeerConnectionFactory.builder()
+            .createPeerConnectionFactory()
+            .also { dataOnlyFactory = it }
+    }
 
     @Synchronized
     fun getOrCreateFactory(context: Context): PeerConnectionFactory {

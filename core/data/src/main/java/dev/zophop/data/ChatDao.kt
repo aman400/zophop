@@ -71,6 +71,9 @@ interface ChatDao {
     )
     fun getRecentMessagesForChatFlow(chatId: String, limit: Int): Flow<List<ChatMessageEntity>>
 
+    @Query("SELECT COUNT(*) FROM chat_messages WHERE chatId = :chatId")
+    fun getMessageCountForChatFlow(chatId: String): Flow<Int>
+
     @Query(
         """
         SELECT * FROM chat_messages

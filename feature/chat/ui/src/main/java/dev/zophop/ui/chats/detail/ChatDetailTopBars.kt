@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
@@ -70,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +82,7 @@ import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatTransferState
 import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.ui.chats.ChatAttachmentHelper
 import dev.zophop.ui.chats.ChatDetailSearchTopBar
@@ -100,8 +101,10 @@ internal fun ChatDetailScaffoldTopBar(
     messageCount: Int,
     connectedDevice: ConnectedChatDevice?,
     isPeerTyping: Boolean = false,
+    isPeerTypingProvider: (() -> Boolean)? = null,
     latestWorkflowMessage: ChatMessageEntity?,
     isRefreshingDevice: Boolean,
+    isRefreshingDeviceProvider: (() -> Boolean)? = null,
     textSelectionMessage: ChatMessageEntity?,
     selectedMessages: List<ChatMessageEntity>,
     isSearchInChatActive: Boolean,
@@ -202,8 +205,10 @@ internal fun ChatDetailScaffoldTopBar(
                     messageCount = messageCount,
                     connectedDevice = connectedDevice,
                     isPeerTyping = isPeerTyping,
+                    isPeerTypingProvider = isPeerTypingProvider,
                     latestWorkflowMessage = latestWorkflowMessage,
                     isRefreshingDevice = isRefreshingDevice,
+                    isRefreshingDeviceProvider = isRefreshingDeviceProvider,
                     onRefreshDeviceStatus = onRefreshDeviceStatus,
                     onOpenDeliveryPolicy = onOpenDeliveryPolicy,
                     onStartVoiceCall = onStartVoiceCall,
@@ -293,6 +298,11 @@ internal fun ChatDetailSelectionTopBarSlot(
             }?.takeIf { it.mediaId.isNotBlank() }
 
     val hasNonDeleted = selectedMessages.any { !it.isDeleted }
+    val hasIncompleteOrFailedFile =
+        selectedMessages.any { msg ->
+            !msg.isDeleted && !ChatTransferState.isMediaTransferComplete(msg)
+        }
+    val allowForwardAndShare = hasNonDeleted && !hasIncompleteOrFailedFile
     val hasCopyableText =
         selectedMessages.any {
             !it.isDeleted && !it.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)
@@ -315,13 +325,17 @@ internal fun ChatDetailSelectionTopBarSlot(
             onClearSelectedMessages()
         },
         onShare = {
-            if (hasNonDeleted) {
+            val forwardableIds =
+                selectedMessages
+                    .filter { !it.isDeleted && ChatTransferState.isMediaTransferComplete(it) }
+                    .map { it.id }
+            if (!hasIncompleteOrFailedFile && forwardableIds.isNotEmpty()) {
                 val intent =
                     Intent("dev.zophop.ACTION_FORWARD").apply {
                         setPackage(context.packageName)
                         putStringArrayListExtra(
                             "message_ids",
-                            ArrayList(selectedMessages.filter { !it.isDeleted }.map { it.id }),
+                            ArrayList(forwardableIds),
                         )
                     }
                 context.startActivity(intent)
@@ -329,28 +343,30 @@ internal fun ChatDetailSelectionTopBarSlot(
             onClearSelectedMessages()
         },
         onShareExternally = {
-            if (singleMediaPayload != null && singleMediaPayload.mediaId.isNotBlank()) {
-                ChatAttachmentHelper.shareMediaFile(
-                    context = context,
-                    mediaId = singleMediaPayload.mediaId,
-                    fileName = singleMediaPayload.fileName,
-                    mimeType = singleMediaPayload.mimeType,
-                )
-            } else {
-                shareChatText(
-                    context,
-                    selectedMessages
-                        .filter { !it.isDeleted }
-                        .joinToString("\n\n", transform = ::formatMessageCopyOrShareText),
-                )
+            if (!hasIncompleteOrFailedFile) {
+                if (singleMediaPayload != null && singleMediaPayload.mediaId.isNotBlank()) {
+                    ChatAttachmentHelper.shareMediaFile(
+                        context = context,
+                        mediaId = singleMediaPayload.mediaId,
+                        fileName = singleMediaPayload.fileName,
+                        mimeType = singleMediaPayload.mimeType,
+                    )
+                } else {
+                    shareChatText(
+                        context,
+                        selectedMessages
+                            .filter { !it.isDeleted && ChatTransferState.isMediaTransferComplete(it) }
+                            .joinToString("\n\n", transform = ::formatMessageCopyOrShareText),
+                    )
+                }
             }
             onClearSelectedMessages()
         },
         allowCopy = hasCopyableText,
-        allowCopyAndShare = hasNonDeleted,
+        allowCopyAndShare = allowForwardAndShare,
         onSaveMedia =
-            if (singleMediaPayload != null && isSingleAudio && onSaveMediaMessage != null) {
-                { onSaveMediaMessage(singleMediaPayload) }
+            if (singleMediaPayload != null && isSingleAudio && !hasIncompleteOrFailedFile) {
+                onSaveMediaMessage?.let { saveFn -> { saveFn(singleMediaPayload) } }
             } else {
                 null
             },
@@ -427,7 +443,7 @@ internal fun ChatSelectionTopBar(
                         )
                     }
                 }
-                if (singleMessage?.isRetryableOutgoing() == true) {
+                if (singleMessage?.isResumableOrRetryable() == true) {
                     IconButton(
                         onClick = onRetry,
                         modifier = compactIconButtonModifier,
@@ -469,9 +485,9 @@ internal fun ChatSelectionTopBar(
                         modifier = compactIconButtonModifier,
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            imageVector = Icons.AutoMirrored.Filled.Reply,
                             contentDescription = "Forward message",
-                            modifier = compactIconModifier,
+                            modifier = compactIconModifier.graphicsLayer { scaleX = -1f },
                         )
                     }
                 }
@@ -626,12 +642,17 @@ private fun ChatSelectionOverflowMenu(
                     onMessageInfo()
                 },
             )
-            if (singleMessage.direction == ChatDirection.OUTGOING &&
-                singleMessage.deliveryStatus == ChatDeliveryStatus.QUEUED &&
-                onCancelQueued != null
-            ) {
+            if (singleMessage.isCancellableTransfer() && onCancelQueued != null) {
+                val cancelLabel =
+                    if (singleMessage.direction == ChatDirection.OUTGOING &&
+                        singleMessage.deliveryStatus == ChatDeliveryStatus.QUEUED
+                    ) {
+                        "Stop auto-retry"
+                    } else {
+                        "Cancel transfer"
+                    }
                 DropdownMenuItem(
-                    text = { Text("Stop auto-retry") },
+                    text = { Text(cancelLabel) },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -656,8 +677,10 @@ internal fun ChatDetailTopBar(
     messageCount: Int,
     connectedDevice: ConnectedChatDevice?,
     isPeerTyping: Boolean = false,
+    isPeerTypingProvider: (() -> Boolean)? = null,
     latestWorkflowMessage: ChatMessageEntity?,
     isRefreshingDevice: Boolean,
+    isRefreshingDeviceProvider: (() -> Boolean)? = null,
     onRefreshDeviceStatus: (() -> Unit)?,
     onOpenDeliveryPolicy: (() -> Unit)?,
     onStartVoiceCall: (() -> Unit)? = null,
@@ -671,23 +694,38 @@ internal fun ChatDetailTopBar(
     val context = LocalContext.current
     val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val initials = remember(chatTitle) { computeDetailInitials(chatTitle) }
-    val avatarPath =
-        remember(connectedDevice, chatTitle) {
-            PeerProfileImageStore.resolvePeerImagePath(
-                context = context,
-                pathOrUri = connectedDevice?.peer?.avatarUri.orEmpty(),
-                peerId = connectedDevice?.peer?.peerId.orEmpty(),
-                name = chatTitle,
-            )
+    val peerAvatarUri = connectedDevice?.peer?.avatarUri.orEmpty()
+    val peerId = connectedDevice?.peer?.peerId.orEmpty()
+    val initialAvatarBitmap =
+        remember(peerAvatarUri, peerId, chatTitle) {
+            PeerProfileImageStore
+                .getCachedBitmapForPeer(
+                    pathOrUri = peerAvatarUri,
+                    peerId = peerId,
+                    name = chatTitle,
+                    maxDimPx = 128,
+                )?.asImageBitmap()
         }
-    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, avatarPath) {
+    val avatarBitmap by produceState<ImageBitmap?>(
+        initialValue = initialAvatarBitmap,
+        peerAvatarUri,
+        peerId,
+        chatTitle,
+    ) {
         value =
-            if (avatarPath.isNotBlank()) {
-                withContext(Dispatchers.IO) {
-                    PeerProfileImageStore.loadBitmap(context, avatarPath, maxDimPx = 128)?.asImageBitmap()
+            withContext(Dispatchers.IO) {
+                val path =
+                    PeerProfileImageStore.resolvePeerImagePath(
+                        context = context,
+                        pathOrUri = peerAvatarUri,
+                        peerId = peerId,
+                        name = chatTitle,
+                    )
+                if (path.isNotBlank()) {
+                    PeerProfileImageStore.loadBitmap(context, path, maxDimPx = 128)?.asImageBitmap()
+                } else {
+                    null
                 }
-            } else {
-                null
             }
     }
     val workflowVisual =
@@ -778,7 +816,7 @@ internal fun ChatDetailTopBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (isPeerTyping) {
+                    if (isPeerTypingProvider?.invoke() ?: isPeerTyping) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = "typing",
@@ -857,11 +895,12 @@ internal fun ChatDetailTopBar(
                 }
             }
             if (connectedDevice != null && onRefreshDeviceStatus != null) {
+                val effectiveIsRefreshing = isRefreshingDeviceProvider?.invoke() ?: isRefreshingDevice
                 IconButton(
                     onClick = onRefreshDeviceStatus,
-                    enabled = !isRefreshingDevice,
+                    enabled = !effectiveIsRefreshing,
                 ) {
-                    if (isRefreshingDevice) {
+                    if (effectiveIsRefreshing) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,

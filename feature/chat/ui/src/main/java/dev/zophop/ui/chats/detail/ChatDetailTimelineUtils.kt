@@ -10,6 +10,7 @@ import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatTransferState
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.copyTextToClipboard
 import dev.zophop.ui.chats.isWorkflowMessage
@@ -200,6 +201,38 @@ internal fun ChatMessageEntity.isRetryableOutgoing(): Boolean =
     !isDeleted &&
         direction == ChatDirection.OUTGOING &&
         (deliveryStatus == ChatDeliveryStatus.FAILED || deliveryStatus == ChatDeliveryStatus.QUEUED)
+
+internal fun ChatMessageEntity.isResumableOrRetryable(): Boolean {
+    if (isRetryableOutgoing()) return true
+    if (isDeleted || payloadJson.isBlank()) return false
+    val payload = ChatRichContentCodec.parsePayload(payloadJson)
+    return ChatTransferState.isResumableTransfer(
+        payload = payload,
+        isOutgoing = direction == ChatDirection.OUTGOING,
+    )
+}
+
+internal fun ChatMessageEntity.isCancellableTransfer(): Boolean {
+    if (isDeleted) return false
+    val payload =
+        if (payloadJson.isBlank()) null else ChatRichContentCodec.parsePayload(payloadJson)
+    return ChatTransferState.isActiveTransfer(payload) ||
+        ChatTransferState.isPaused(payload) ||
+        (direction == ChatDirection.OUTGOING && deliveryStatus == ChatDeliveryStatus.QUEUED)
+}
+
+internal fun describeBlockedMediaMessage(
+    message: ChatMessageEntity,
+    payload: ChatRichPayload?,
+): String =
+    when {
+        ChatTransferState.isCancelled(payload) -> "File transfer was cancelled"
+        ChatTransferState.isPaused(payload) -> "Transfer is paused — resume to open"
+        ChatTransferState.isFailed(payload) ||
+            (message.direction == ChatDirection.OUTGOING && message.deliveryStatus == ChatDeliveryStatus.FAILED) ->
+            "File transfer failed — retry to complete"
+        else -> "File transfer is still in progress"
+    }
 
 internal fun computeDetailInitials(title: String): String {
     val parts =
