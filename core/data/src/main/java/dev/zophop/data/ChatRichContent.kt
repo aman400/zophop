@@ -54,7 +54,11 @@ data class ChatRichPayload(
     val sizeBytes: Long = 0L,
     val sha256: String = "",
     val blobId: String = "",
+    // Typical states: COMPLETED, FAILED, CANCELLED, SUCCESS, UPLOADING, DOWNLOADING, IN_PROGRESS, PREPARING, PAUSED
+    // WebRTC Direct P2P specific states: NEGOTIATING, CONNECTING, TRANSFERRING
     val transferStatus: String = "COMPLETED",
+    val transferPort: Int = 0,
+    val transferToken: String = "",
     val completedChunks: Int = 0,
     val totalChunks: Int = 0,
     val chunkSize: Int = 524_288,

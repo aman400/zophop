@@ -2029,30 +2029,31 @@ class P2pServiceManager
                 }
 
                 val payloadObj = ChatRichContentCodec.parsePayload(latestBefore.payloadJson)
-                val isMediaInProgress = payloadObj?.transferStatus == "IN_PROGRESS" || payloadObj?.transferStatus == "UPLOADING"
+                val isMediaInProgress = payloadObj?.transferStatus == "IN_PROGRESS" || payloadObj?.transferStatus == "UPLOADING" || payloadObj?.transferStatus == "NEGOTIATING" || payloadObj?.transferStatus == "TRANSFERRING"
                 val needsBlobUpload = payloadObj != null && payloadObj.sizeBytes > dev.zophop.data.ChatRichLimits.MAX_INLINE_TRANSFER_BYTES && payloadObj.blobId.isBlank()
 
                 if (needsBlobUpload) {
-                    val blobServerUrl = peer.blobServerUrl
-                    if (blobServerUrl.isBlank()) {
-                        return InternalSendResult(
-                            delivered = false,
-                            isTerminal = true,
-                            errorReason = "File exceeds 1.5MB inline limit. Configure Blob Server in Vault to send large files.",
-                        )
-                    }
                     if (!isMediaInProgress) {
-                        // Mark as uploading and enqueue
-                        val uploadingPayload = payloadObj.copy(transferStatus = "UPLOADING")
-                        val updatedMsg = latestBefore.copy(payloadJson = ChatRichContentCodec.encodePayload(uploadingPayload))
+                        // Mark as negotiating and start WebRTC sender service
+                        val negotiatingPayload = payloadObj.copy(transferStatus = "NEGOTIATING")
+                        val updatedMsg = latestBefore.copy(payloadJson = ChatRichContentCodec.encodePayload(negotiatingPayload))
                         repo.saveMessageIfAbsent(updatedMsg)
-                        val transferEngine = dev.zophop.worker.blob.P2pMediaTransferEngine(appContext)
-                        transferEngine.enqueueUpload(uploadingPayload.mediaId, blobServerUrl)
+                        
+                        val intent = android.content.Intent().apply {
+                            setClassName(appContext, "dev.zophop.feature.chat.transfer.WebRtcFileTransferService")
+                            action = "START_SENDER"
+                            putExtra("payload_json", ChatRichContentCodec.encodePayload(negotiatingPayload))
+                        }
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                            appContext.startForegroundService(intent)
+                        } else {
+                            appContext.startService(intent)
+                        }
                     }
                     return InternalSendResult(
                         delivered = false,
                         isTerminal = false,
-                        errorReason = "Uploading to blob server...",
+                        errorReason = "Negotiating direct WebRTC transfer...",
                     )
                 }
 

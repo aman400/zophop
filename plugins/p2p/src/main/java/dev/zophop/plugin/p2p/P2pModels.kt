@@ -196,6 +196,17 @@ data class P2pPullResponse(
 )
 
 @Serializable
+data class P2pFileTransferSignalPacket(
+    val type: String, // "OFFER", "ANSWER", "ICE_CANDIDATE"
+    val mediaId: String,
+    val sizeBytes: Long = 0L,
+    val sdp: String = "",
+    val sdpMid: String = "",
+    val sdpMLineIndex: Int = -1,
+    val candidate: String = "",
+)
+
+@Serializable
 data class P2pInboundMessage(
     val messageId: String,
     val peerId: String,
