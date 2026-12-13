@@ -2029,7 +2029,32 @@ class P2pServiceManager
                 }
 
                 val payloadObj = ChatRichContentCodec.parsePayload(latestBefore.payloadJson)
-                val isMediaInProgress = payloadObj?.transferStatus == "IN_PROGRESS"
+                val isMediaInProgress = payloadObj?.transferStatus == "IN_PROGRESS" || payloadObj?.transferStatus == "UPLOADING"
+                val needsBlobUpload = payloadObj != null && payloadObj.sizeBytes > dev.zophop.data.ChatRichLimits.MAX_INLINE_TRANSFER_BYTES && payloadObj.blobId.isBlank()
+
+                if (needsBlobUpload) {
+                    val blobServerUrl = peer.blobServerUrl
+                    if (blobServerUrl.isBlank()) {
+                        return InternalSendResult(
+                            delivered = false,
+                            isTerminal = true,
+                            errorReason = "File exceeds 1.5MB inline limit. Configure Blob Server in Vault to send large files.",
+                        )
+                    }
+                    if (!isMediaInProgress) {
+                        // Mark as uploading and enqueue
+                        val uploadingPayload = payloadObj.copy(transferStatus = "UPLOADING")
+                        val updatedMsg = latestBefore.copy(payloadJson = ChatRichContentCodec.encodePayload(uploadingPayload))
+                        repo.saveMessageIfAbsent(updatedMsg)
+                        val transferEngine = dev.zophop.worker.blob.P2pMediaTransferEngine(appContext)
+                        transferEngine.enqueueUpload(uploadingPayload.mediaId, blobServerUrl)
+                    }
+                    return InternalSendResult(
+                        delivered = false,
+                        isTerminal = false,
+                        errorReason = "Uploading to blob server...",
+                    )
+                }
 
                 val wireBody =
                     encodeWirePayloadForMessage(latestBefore, peer)
@@ -2758,11 +2783,17 @@ class P2pServiceManager
 
             val hasBlobId = payloadObj != null && payloadObj.blobId.isNotBlank()
             val isMissingMedia = needsMedia && mediaBytes == null && !hasBlobId
+            
+            if (needsMedia && mediaBytes != null && mediaBytes.size > dev.zophop.data.ChatRichLimits.MAX_INLINE_TRANSFER_BYTES) {
+                // If it's too large, it MUST have been uploaded and have a blobId.
+                if (!hasBlobId) return null
+            }
+            
             return if (isMissingMedia) {
                 null // Missing media and not uploaded to blob
             } else {
                 runCatching {
-                    ChatRichContentCodec.encodeOutgoingMessageWireBody(message, mediaBytes)
+                    ChatRichContentCodec.encodeOutgoingMessageWireBody(message, if (hasBlobId) null else mediaBytes)
                 }.getOrNull()
             }
         }
