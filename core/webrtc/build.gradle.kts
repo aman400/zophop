@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace = "dev.zophop.core.webrtc"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         minSdk = 26
@@ -28,5 +28,5 @@ android {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
-    implementation("io.github.webrtc-sdk:android:125.6367.04")
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
 }

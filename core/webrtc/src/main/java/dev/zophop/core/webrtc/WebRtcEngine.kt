@@ -52,7 +52,6 @@ object WebRtcEngine {
         config.rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
         config.continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         config.keyType = PeerConnection.KeyType.ECDSA
-        config.enableDtlsSrtp = true
         config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         return config
     }
