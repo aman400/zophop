@@ -78,6 +78,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -3241,6 +3242,7 @@ private fun ChatSelectionTopBar(
     onSelectText: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
+    onShareExternally: () -> Unit,
     allowCopy: Boolean = true,
     allowCopyAndShare: Boolean = true,
     onSaveMedia: (() -> Unit)? = null,
@@ -3302,6 +3304,14 @@ private fun ChatSelectionTopBar(
                     )
                 }
             }
+            if (allowCopyAndShare) {
+                IconButton(onClick = onShare) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = "Forward message",
+                    )
+                }
+            }
             if (allowCopyAndShare && allowCopy) {
                 IconButton(onClick = onCopy) {
                     Icon(
@@ -3358,16 +3368,17 @@ private fun ChatSelectionTopBar(
                 }
                 if (allowCopyAndShare) {
                     DropdownMenuItem(
-                        text = { Text("Share") },
+                        text = { Text("Share via external app") },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Default.Share,
                                 contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
                         onClick = {
                             showOverflowMenu = false
-                            onShare()
+                            onShareExternally()
                         },
                     )
                 }
@@ -4007,6 +4018,24 @@ private fun ChatDetailSelectionTopBarSlot(
                     putStringArrayListExtra("message_ids", ArrayList(selectedMessages.filter { !it.isDeleted }.map { it.id }))
                 }
                 context.startActivity(intent)
+            }
+            onClearSelectedMessages()
+        },
+        onShareExternally = {
+            if (singleMediaPayload != null && singleMediaPayload.mediaId.isNotBlank()) {
+                ChatAttachmentHelper.shareMediaFile(
+                    context = context,
+                    mediaId = singleMediaPayload.mediaId,
+                    fileName = singleMediaPayload.fileName,
+                    mimeType = singleMediaPayload.mimeType,
+                )
+            } else {
+                shareChatText(
+                    context,
+                    selectedMessages
+                        .filter { !it.isDeleted }
+                        .joinToString("\n\n", transform = ::formatMessageCopyOrShareText),
+                )
             }
             onClearSelectedMessages()
         },
