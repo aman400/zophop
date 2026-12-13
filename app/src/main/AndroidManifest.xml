@@ -83,7 +83,17 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- WhatsApp-style Share Intent Filters for receiving single & multiple photos, videos, files and text -->
+            <!-- Android System Direct Share targets for native System Share sheet (WhatsApp style) -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
+
+        <activity
+            android:name=".ui.ShareActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.ZopHop.Starting">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -101,10 +111,10 @@
                 <data android:mimeType="application/*" />
                 <data android:mimeType="*/*" />
             </intent-filter>
-            <!-- Android System Direct Share targets for native System Share sheet (WhatsApp style) -->
-            <meta-data
-                android:name="android.app.shortcuts"
-                android:resource="@xml/shortcuts" />
+            <intent-filter>
+                <action android:name="dev.zophop.ACTION_FORWARD" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <receiver
