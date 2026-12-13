@@ -410,6 +410,10 @@ class ChatsViewModel @Inject constructor(
                         val payload = ChatRichContentCodec.parsePayload(msg.payloadJson)
 
                         if (payload != null && payload.mediaId.isNotBlank()) {
+                            // By duplicating the original message's payload, the AppChatTransportBridge
+                            // receives mediaBytes = null. It will bypass the media save step, keeping the payload untouched.
+                            // The P2pServiceManager will then read the *already encrypted* file from ChatMediaStore
+                            // when constructing the wire payload because the mediaId points to the same file.
                             chatTransportBridge.sendRichChatMessageToPeer(
                                 peer = targetPeerConfig ?: P2pPeerConfig(peerId = targetChatId, name = targetChatTitle),
                                 chatId = targetChatId,
@@ -417,7 +421,7 @@ class ChatsViewModel @Inject constructor(
                                 messageType = messageType,
                                 body = body,
                                 payload = payload,
-                                mediaBytes = null,
+                                mediaBytes = null, // Do not re-process or re-encrypt
                                 replyTo = null,
                             )
                         } else {
