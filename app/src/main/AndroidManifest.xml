@@ -111,6 +111,13 @@
                 <data android:mimeType="application/*" />
                 <data android:mimeType="*/*" />
             </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ui.ShareForwardActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.ZopHop.Starting">
             <intent-filter>
                 <action android:name="dev.zophop.ACTION_FORWARD" />
                 <category android:name="android.intent.category.DEFAULT" />

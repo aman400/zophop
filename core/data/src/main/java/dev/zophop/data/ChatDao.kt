@@ -15,6 +15,9 @@ interface ChatDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMessageIfAbsent(message: ChatMessageEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMessagesIfAbsent(messages: List<ChatMessageEntity>): List<Long>
+
     @Query(
         """
         SELECT m.chatId AS chatId,
@@ -198,6 +201,19 @@ interface ChatDao {
         messageId: String,
         status: String,
         errorMessage: String = "",
+    )
+
+    @Query("UPDATE chat_messages SET payloadJson = :payloadJson WHERE id = :messageId")
+    suspend fun updatePayloadJson(
+        messageId: String,
+        payloadJson: String,
+    )
+
+    @Query("UPDATE chat_messages SET queueDeadlineMs = :queueDeadlineMs, preconditionIdsJson = :preconditionIdsJson WHERE id = :messageId")
+    suspend fun updateQueueMetadata(
+        messageId: String,
+        queueDeadlineMs: Long,
+        preconditionIdsJson: String,
     )
 
     @Query(

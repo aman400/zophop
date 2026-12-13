@@ -79,6 +79,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -118,6 +119,7 @@ import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.ChatRichPayload
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -627,6 +629,7 @@ internal fun ChatReactionDetailsSheet(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 internal fun ChatRichBubbleContent(
     message: ChatMessageEntity,
@@ -641,6 +644,7 @@ internal fun ChatRichBubbleContent(
     onToggleAudioPlay: (ChatRichPayload) -> Unit = {},
     onSeekAudio: (Float) -> Unit = {},
     onCycleAudioSpeed: () -> Unit = {},
+    isActiveAudio: Boolean? = null,
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -721,6 +725,7 @@ internal fun ChatRichBubbleContent(
                 onTogglePlay = { onToggleAudioPlay(payload) },
                 onSeekFraction = onSeekAudio,
                 onCycleSpeed = onCycleAudioSpeed,
+                isActiveAudio = isActiveAudio,
             )
         ChatMessageType.CONTACT ->
             ChatContactBubbleContent(
@@ -756,6 +761,7 @@ internal fun ChatRichBubbleContent(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 internal fun ChatAudioBubbleContent(
     payload: ChatRichPayload,
@@ -767,8 +773,20 @@ internal fun ChatAudioBubbleContent(
     onTogglePlay: () -> Unit,
     onSeekFraction: (Float) -> Unit,
     onCycleSpeed: () -> Unit,
+    isActiveAudio: Boolean? = null,
 ) {
-    val playbackState = LocalAudioPlaybackState.current
+    val playbackFlow = LocalAudioPlaybackStateFlow.current
+    val emptyPlaybackFlow = remember { MutableStateFlow(AudioPlaybackState()) }
+    val playbackState =
+        if (playbackFlow != null) {
+            val observeFlow =
+                remember(playbackFlow, emptyPlaybackFlow, isActiveAudio) {
+                    if (isActiveAudio == false) emptyPlaybackFlow else playbackFlow
+                }
+            observeFlow.collectAsState().value
+        } else {
+            LocalAudioPlaybackState.current
+        }
     val isActive = payload.mediaId.isNotBlank() && playbackState.activeMediaId == payload.mediaId
     val isPlaying = isActive && playbackState.isPlaying
     val isLoading = isActive && playbackState.isLoading
@@ -1064,18 +1082,28 @@ private fun ChatVideoBubbleContent(
     onOpenViewer: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var isPlaying by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var isPrepared by remember { mutableStateOf(false) }
+    var isPreparingVideo by remember { mutableStateOf(false) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(payload.durationMs) }
     var videoFile by remember { mutableStateOf<File?>(null) }
     var videoViewRef by remember { mutableStateOf<android.widget.VideoView?>(null) }
+    var mediaPlayerRef by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
 
     DisposableEffect(payload.mediaId) {
         onDispose {
+            mediaPlayerRef = null
+            runCatching { videoViewRef?.stopPlayback() }
             runCatching { videoFile?.delete() }
         }
+    }
+
+    LaunchedEffect(isMuted, mediaPlayerRef) {
+        val vol = if (isMuted) 0f else 1f
+        runCatching { mediaPlayerRef?.setVolume(vol, vol) }
     }
 
     LaunchedEffect(isPlaying, isPrepared, videoViewRef) {
@@ -1110,16 +1138,19 @@ private fun ChatVideoBubbleContent(
                         android.widget.VideoView(ctx).apply {
                             setVideoPath(file.absolutePath)
                             setOnPreparedListener { mp ->
+                                mediaPlayerRef = mp
                                 isPrepared = true
                                 if (durationMs <= 0L) {
                                     durationMs = mp.duration.toLong().coerceAtLeast(0L)
                                 }
                                 mp.isLooping = true
-                                if (isMuted) mp.setVolume(0f, 0f) else mp.setVolume(1f, 1f)
+                                val vol = if (isMuted) 0f else 1f
+                                mp.setVolume(vol, vol)
                                 start()
                             }
                             setOnErrorListener { _, _, _ ->
                                 isPlaying = false
+                                mediaPlayerRef = null
                                 true
                             }
                             videoViewRef = this
@@ -1139,100 +1170,41 @@ private fun ChatVideoBubbleContent(
                         .background(Color.Black.copy(alpha = 0.25f))
                         .padding(8.dp)
                 ) {
-                    IconButton(
-                        onClick = {
+                    ChatVideoPlaybackOverlay(
+                        isPlaying = isPlaying,
+                        isMuted = isMuted,
+                        currentPosMs = currentPosMs,
+                        durationMs = durationMs,
+                        onTogglePlay = {
                             isPlaying = !isPlaying
                             if (isPlaying) videoViewRef?.start() else videoViewRef?.pause()
                         },
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(44.dp)
-                            .background(Color.Black.copy(alpha = 0.5f), CircleShape)
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onOpenViewer,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .size(32.dp)
-                            .background(Color.Black.copy(alpha = 0.5f), CircleShape)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Fullscreen,
-                            contentDescription = "Full Screen",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.BottomCenter)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "${ChatRichContentFormatter.formatAudioDuration(currentPosMs)} / ${ChatRichContentFormatter.formatAudioDuration(durationMs)}",
-                                style = TextStyle(fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Medium),
-                            )
-                            IconButton(
-                                onClick = { isMuted = !isMuted },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                                    contentDescription = "Mute Toggle",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-
-                        if (durationMs > 0L) {
-                            Slider(
-                                value = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
-                                onValueChange = { fraction ->
-                                    val targetMs = (fraction * durationMs).toLong()
-                                    currentPosMs = targetMs
-                                    videoViewRef?.seekTo(targetMs.toInt())
-                                },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
-                                    activeTrackColor = Color(0xFF00A884),
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.35f),
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(24.dp)
-                            )
-                        }
-                    }
+                        onToggleMute = { isMuted = !isMuted },
+                        onSeek = { targetMs ->
+                            currentPosMs = targetMs
+                            videoViewRef?.seekTo(targetMs.toInt())
+                        },
+                        onOpenViewer = onOpenViewer,
+                    )
                 }
             } else {
+                val cachedThumb =
+                    remember(payload.mediaId) {
+                        ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX)
+                    }
                 val thumbBitmap by produceState<ImageBitmap?>(
-                    initialValue = null,
+                    initialValue = cachedThumb,
                     key1 = payload.mediaId,
                     key2 = payload.thumbnailBase64,
                 ) {
-                    value = withContext(Dispatchers.IO) {
-                        ChatMediaBitmapCache.loadPayloadBitmap(
-                            context = context,
-                            payload = payload,
-                            maxDimensionPx = ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
-                        )
+                    if (value == null) {
+                        value = withContext(Dispatchers.IO) {
+                            ChatMediaBitmapCache.loadPayloadBitmap(
+                                context = context,
+                                payload = payload,
+                                maxDimensionPx = ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
+                            )
+                        }
                     }
                 }
                 if (thumbBitmap != null) {
@@ -1255,17 +1227,29 @@ private fun ChatVideoBubbleContent(
 
                 Surface(
                     onClick = {
-                        if (videoFile == null) {
-                            videoFile = ChatMediaStore.exportDecryptedToShareCache(
-                                context,
-                                payload.mediaId,
-                                payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
-                            )
-                        }
-                        if (videoFile?.exists() == true) {
+                        if (isPreparingVideo) return@Surface
+                        val existingFile = videoFile
+                        if (existingFile?.exists() == true) {
                             isPlaying = true
                         } else {
-                            Toast.makeText(context, "Video file unavailable", Toast.LENGTH_SHORT).show()
+                            isPreparingVideo = true
+                            coroutineScope.launch {
+                                val exported =
+                                    withContext(Dispatchers.IO) {
+                                        ChatMediaStore.exportDecryptedToShareCache(
+                                            context,
+                                            payload.mediaId,
+                                            payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
+                                        )
+                                    }
+                                isPreparingVideo = false
+                                videoFile = exported
+                                if (exported?.exists() == true) {
+                                    isPlaying = true
+                                } else {
+                                    Toast.makeText(context, "Video file unavailable", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         }
                     },
                     color = Color.Black.copy(alpha = 0.55f),
@@ -1273,12 +1257,20 @@ private fun ChatVideoBubbleContent(
                     modifier = Modifier.size(54.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Play Video",
-                            tint = Color.White,
-                            modifier = Modifier.size(34.dp),
-                        )
+                        if (isPreparingVideo) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Play Video",
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp),
+                            )
+                        }
                     }
                 }
 
@@ -1322,6 +1314,104 @@ private fun ChatVideoBubbleContent(
     }
 }
 
+@Suppress("LongParameterList")
+@Composable
+private fun ChatVideoPlaybackOverlay(
+    isPlaying: Boolean,
+    isMuted: Boolean,
+    currentPosMs: Long,
+    durationMs: Long,
+    onTogglePlay: () -> Unit,
+    onToggleMute: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onOpenViewer: () -> Unit,
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        IconButton(
+            onClick = onTogglePlay,
+            modifier =
+                Modifier
+                    .align(Alignment.Center)
+                    .size(44.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), CircleShape),
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = if (isPlaying) "Pause" else "Play",
+                tint = Color.White,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+
+        IconButton(
+            onClick = onOpenViewer,
+            modifier =
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .size(32.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), CircleShape),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Fullscreen,
+                contentDescription = "Full Screen",
+                tint = Color.White,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter),
+        ) {
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${ChatRichContentFormatter.formatAudioDuration(currentPosMs)} / ${ChatRichContentFormatter.formatAudioDuration(durationMs)}",
+                    style = TextStyle(fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Medium),
+                )
+                IconButton(
+                    onClick = onToggleMute,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                        contentDescription = "Mute Toggle",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            if (durationMs > 0L) {
+                Slider(
+                    value = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
+                    onValueChange = { fraction ->
+                        onSeek((fraction * durationMs).toLong())
+                    },
+                    colors =
+                        SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = Color(0xFF00A884),
+                            inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                        ),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(24.dp),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun ChatPhotoBubbleContent(
     payload: ChatRichPayload,
@@ -1331,19 +1421,25 @@ private fun ChatPhotoBubbleContent(
     onOpenViewer: () -> Unit,
 ) {
     val context = LocalContext.current
+    val initialBitmap =
+        remember(payload.mediaId) {
+            ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX)
+        }
     val previewBitmap by produceState<ImageBitmap?>(
-        initialValue = null,
+        initialValue = initialBitmap,
         key1 = payload.mediaId,
         key2 = payload.thumbnailBase64,
     ) {
-        value =
-            withContext(Dispatchers.IO) {
-                ChatMediaBitmapCache.loadPayloadBitmap(
-                    context = context,
-                    payload = payload,
-                    maxDimensionPx = ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
-                )
-            }
+        if (value == null) {
+            value =
+                withContext(Dispatchers.IO) {
+                    ChatMediaBitmapCache.loadPayloadBitmap(
+                        context = context,
+                        payload = payload,
+                        maxDimensionPx = ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
+                    )
+                }
+        }
     }
 
     val aspect =
@@ -1415,16 +1511,24 @@ private fun ChatFileBubbleContent(
 ) {
     val context = LocalContext.current
     val isPdf = remember(payload.mimeType, payload.fileName) { ChatAttachmentHelper.isPdfAttachment(payload) }
+    val initialPdfPreview =
+        remember(payload.mediaId, isPdf) {
+            if (isPdf) {
+                ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.THUMB_MAX_DIM_PX)
+            } else {
+                null
+            }
+        }
     val pdfPreviewBitmap by produceState<ImageBitmap?>(
-        initialValue = null,
+        initialValue = initialPdfPreview,
         key1 = payload.mediaId,
         key2 = payload.thumbnailBase64,
         key3 = isPdf,
     ) {
-        value =
-            if (!isPdf) {
-                null
-            } else {
+        if (!isPdf) {
+            value = null
+        } else if (value == null) {
+            value =
                 withContext(Dispatchers.IO) {
                     val decodedThumb =
                         payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
@@ -1436,12 +1540,21 @@ private fun ChatFileBubbleContent(
                                 )
                             }.getOrNull()
                         }
-                    decodedThumb
-                        ?: ChatAttachmentHelper
-                            .renderPdfFirstPageBitmap(context, payload.mediaId)
-                            ?.asImageBitmap()
+                    val rendered =
+                        decodedThumb
+                            ?: ChatAttachmentHelper
+                                .renderPdfFirstPageBitmap(context, payload.mediaId)
+                                ?.asImageBitmap()
+                    if (rendered != null && payload.mediaId.isNotBlank()) {
+                        ChatMediaBitmapCache.cacheBitmap(
+                            payload.mediaId,
+                            ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                            rendered,
+                        )
+                    }
+                    rendered
                 }
-            }
+        }
     }
 
     val ext =
@@ -1963,25 +2076,51 @@ internal fun ChatMediaPreviewSendSheet(
 ) {
     var caption by remember { mutableStateOf("") }
     val isPdf = ChatAttachmentHelper.isPdfAttachment(attachment.payload)
-    val previewBitmap =
+    val cachedPreview =
         remember(attachment.payload.mediaId, messageType, isPdf) {
             when {
                 messageType == ChatMessageType.PHOTO ->
-                    ChatMediaBitmapCache.decodeSampledBitmap(
-                        attachment.mediaBytes,
+                    ChatMediaBitmapCache.getCached(
+                        attachment.payload.mediaId,
                         ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
                     )
-                isPdf && attachment.payload.thumbnailBase64.isNotBlank() ->
-                    runCatching {
-                        val bytes = Base64.getDecoder().decode(attachment.payload.thumbnailBase64)
-                        ChatMediaBitmapCache.decodeSampledBitmap(
-                            bytes,
-                            ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
-                        )
-                    }.getOrNull()
+                isPdf ->
+                    ChatMediaBitmapCache.getCached(
+                        attachment.payload.mediaId,
+                        ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                    )
                 else -> null
             }
         }
+    val previewBitmap by produceState<ImageBitmap?>(
+        initialValue = cachedPreview,
+        key1 = attachment.payload.mediaId,
+        key2 = messageType,
+        key3 = isPdf,
+    ) {
+        if (value == null) {
+            value =
+                withContext(Dispatchers.IO) {
+                    when {
+                        messageType == ChatMessageType.PHOTO && attachment.mediaBytes.isNotEmpty() ->
+                            ChatMediaBitmapCache.warmFromBytes(
+                                attachment.payload.mediaId,
+                                attachment.mediaBytes,
+                                ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
+                            )
+                        (messageType == ChatMessageType.PHOTO || isPdf) && attachment.payload.thumbnailBase64.isNotBlank() ->
+                            runCatching {
+                                val bytes = Base64.getDecoder().decode(attachment.payload.thumbnailBase64)
+                                ChatMediaBitmapCache.decodeSampledBitmap(
+                                    bytes,
+                                    ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                                )
+                            }.getOrNull()
+                        else -> null
+                    }
+                }
+        }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier =
@@ -2000,9 +2139,10 @@ internal fun ChatMediaPreviewSendSheet(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            if (previewBitmap != null && messageType == ChatMessageType.PHOTO) {
+            val resolvedPreviewBitmap = previewBitmap
+            if (resolvedPreviewBitmap != null && messageType == ChatMessageType.PHOTO) {
                 Image(
-                    bitmap = previewBitmap,
+                    bitmap = resolvedPreviewBitmap,
                     contentDescription = "Photo preview",
                     contentScale = ContentScale.Fit,
                     modifier =
@@ -2019,9 +2159,9 @@ internal fun ChatMediaPreviewSendSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        if (isPdf && previewBitmap != null) {
+                        if (isPdf && resolvedPreviewBitmap != null) {
                             Image(
-                                bitmap = previewBitmap,
+                                bitmap = resolvedPreviewBitmap,
                                 contentDescription = "PDF page 1 preview",
                                 contentScale = ContentScale.Fit,
                                 modifier =

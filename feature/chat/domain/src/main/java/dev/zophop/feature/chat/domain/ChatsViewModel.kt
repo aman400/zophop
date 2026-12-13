@@ -240,13 +240,13 @@ class ChatsViewModel @Inject constructor(
     }
 
     fun markChatAsRead(chatId: String) {
-        ChatNotificationHelper.cancelChatNotifications(
-            context = getApplication(),
-            identifiers = collectChatNotificationAliases(chatId),
-            preserveActiveBubbles = true,
-        )
         persistentMutationScope.launch {
             withContext(NonCancellable) {
+                ChatNotificationHelper.cancelChatNotifications(
+                    context = getApplication(),
+                    identifiers = collectChatNotificationAliases(chatId),
+                    preserveActiveBubbles = true,
+                )
                 chatTransportBridge.sendReadReceiptsForChat(chatId)
             }
         }
@@ -399,10 +399,12 @@ class ChatsViewModel @Inject constructor(
             withContext(NonCancellable) {
                 val messages = chatRepository.getMessagesByIds(messageIds).sortedBy { it.timestamp }
                 if (messages.isEmpty()) return@withContext
+                val allPeers = P2pIdentityStore.getAllPeers(credentialRepository)
 
-                targetChatIds.forEach { targetChatId ->
-                    val targetPeerConfig = P2pIdentityStore.findPeerByPeerId(credentialRepository, targetChatId)
-                    val targetChatTitle = targetPeerConfig?.name ?: targetChatId
+                targetChatIds.forEach { targetKey ->
+                    val targetPeerConfig = resolvePeerForTargetKey(allPeers, targetKey) ?: return@forEach
+                    val targetChatTitle = targetPeerConfig.name.ifBlank { targetPeerConfig.deviceName }.ifBlank { targetPeerConfig.peerId }
+                    val canonicalChatId = ChatNotificationHelper.normalizeChatKey(targetChatTitle)
 
                     for (msg in messages) {
                         val messageType = msg.messageType
@@ -410,24 +412,26 @@ class ChatsViewModel @Inject constructor(
                         val payload = ChatRichContentCodec.parsePayload(msg.payloadJson)
 
                         if (payload != null && payload.mediaId.isNotBlank()) {
-                            // By duplicating the original message's payload, the AppChatTransportBridge
-                            // receives mediaBytes = null. It will bypass the media save step, keeping the payload untouched.
-                            // The P2pServiceManager will then read the *already encrypted* file from ChatMediaStore
-                            // when constructing the wire payload because the mediaId points to the same file.
+                            val forwardPayload =
+                                payload.copy(
+                                    blobId = "",
+                                    blobEncryptionKey = "",
+                                    transferStatus = "COMPLETED",
+                                )
                             chatTransportBridge.sendRichChatMessageToPeer(
-                                peer = targetPeerConfig ?: P2pPeerConfig(peerId = targetChatId, name = targetChatTitle),
-                                chatId = targetChatId,
+                                peer = targetPeerConfig,
+                                chatId = canonicalChatId,
                                 chatTitle = targetChatTitle,
                                 messageType = messageType,
                                 body = body,
-                                payload = payload,
-                                mediaBytes = null, // Do not re-process or re-encrypt
+                                payload = forwardPayload,
+                                mediaBytes = null,
                                 replyTo = null,
                             )
                         } else {
                             chatTransportBridge.sendDirectChatMessageToPeer(
-                                peer = targetPeerConfig ?: P2pPeerConfig(peerId = targetChatId, name = targetChatTitle),
-                                chatId = targetChatId,
+                                peer = targetPeerConfig,
+                                chatId = canonicalChatId,
                                 chatTitle = targetChatTitle,
                                 body = body,
                                 replyTo = null,
@@ -437,6 +441,20 @@ class ChatsViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    private fun resolvePeerForTargetKey(
+        peers: List<P2pPeerConfig>,
+        targetKey: String,
+    ): P2pPeerConfig? {
+        val cleanKey = targetKey.trim()
+        if (cleanKey.isBlank()) return null
+        val normalizedKey = ChatNotificationHelper.normalizeChatKey(cleanKey)
+        return peers.firstOrNull { it.peerId.equals(cleanKey, ignoreCase = true) }
+            ?: peers.firstOrNull { peer ->
+                val title = peer.name.ifBlank { peer.deviceName }
+                ChatNotificationHelper.normalizeChatKey(title) == normalizedKey
+            }
     }
 
     @Suppress("LongParameterList")

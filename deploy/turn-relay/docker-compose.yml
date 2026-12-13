@@ -193,8 +193,11 @@ services:
     restart: unless-stopped
     mem_limit: 32m
     cpus: "0.20"
+    depends_on:
+      - caddy
     environment:
       BLOB_AUTH_TOKEN: ${BLOB_AUTH_TOKEN:-}
+      BLOB_ALLOW_UNAUTHENTICATED: ${BLOB_ALLOW_UNAUTHENTICATED:-false}
       TZ: ${TZ:-UTC}
     volumes:
       - ./blob_data:/data

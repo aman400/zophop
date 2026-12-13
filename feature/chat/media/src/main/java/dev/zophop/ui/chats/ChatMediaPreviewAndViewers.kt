@@ -300,19 +300,25 @@ private fun AlbumPhotoTile(
     overlayText: String = "",
 ) {
     val context = LocalContext.current
+    val initialCached =
+        remember(payload.mediaId) {
+            ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.THUMB_MAX_DIM_PX)
+        }
     val bitmap by produceState<ImageBitmap?>(
-        initialValue = null,
+        initialValue = initialCached,
         key1 = payload.mediaId,
         key2 = payload.thumbnailBase64,
     ) {
-        value =
-            withContext(Dispatchers.IO) {
-                ChatMediaBitmapCache.loadPayloadBitmap(
-                    context = context,
-                    payload = payload,
-                    maxDimensionPx = ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
-                )
-            }
+        if (value == null) {
+            value =
+                withContext(Dispatchers.IO) {
+                    ChatMediaBitmapCache.loadPayloadBitmap(
+                        context = context,
+                        payload = payload,
+                        maxDimensionPx = ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                    )
+                }
+        }
     }
 
     val tileDescription = payload.fileName.ifBlank { "Album photo" }
@@ -606,6 +612,7 @@ private fun VideoViewerPage(
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var videoFile by remember { mutableStateOf<File?>(null) }
     var videoViewRef by remember { mutableStateOf<android.widget.VideoView?>(null) }
+    var mediaPlayerRef by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
 
     LaunchedEffect(payload.mediaId, isCurrentPage) {
         if (isCurrentPage && videoFile == null) {
@@ -619,8 +626,15 @@ private fun VideoViewerPage(
         }
     }
 
+    LaunchedEffect(isMuted, mediaPlayerRef) {
+        val vol = if (isMuted) 0f else 1f
+        runCatching { mediaPlayerRef?.setVolume(vol, vol) }
+    }
+
     DisposableEffect(payload.mediaId) {
         onDispose {
+            mediaPlayerRef = null
+            runCatching { videoViewRef?.stopPlayback() }
             runCatching { videoFile?.delete() }
         }
     }
@@ -652,16 +666,19 @@ private fun VideoViewerPage(
                     android.widget.VideoView(ctx).apply {
                         setVideoPath(file.absolutePath)
                         setOnPreparedListener { mp ->
+                            mediaPlayerRef = mp
                             isPrepared = true
                             if (durationMs <= 0L) {
                                 durationMs = mp.duration.toLong().coerceAtLeast(0L)
                             }
                             mp.isLooping = true
-                            if (isMuted) mp.setVolume(0f, 0f) else mp.setVolume(1f, 1f)
+                            val vol = if (isMuted) 0f else 1f
+                            mp.setVolume(vol, vol)
                             if (isPlaying) start()
                         }
                         setOnErrorListener { _, _, _ ->
                             isPlaying = false
+                            mediaPlayerRef = null
                             true
                         }
                         videoViewRef = this
@@ -673,12 +690,18 @@ private fun VideoViewerPage(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
+            val initialThumb =
+                remember(payload.mediaId) {
+                    ChatMediaBitmapCache.getCached(payload.mediaId, 720)
+                }
             val thumbBitmap by produceState<ImageBitmap?>(
-                initialValue = null,
+                initialValue = initialThumb,
                 key1 = payload.mediaId,
             ) {
-                value = withContext(Dispatchers.IO) {
-                    ChatMediaBitmapCache.loadPayloadBitmap(context, payload, maxDimensionPx = 720)
+                if (value == null) {
+                    value = withContext(Dispatchers.IO) {
+                        ChatMediaBitmapCache.loadPayloadBitmap(context, payload, maxDimensionPx = 720)
+                    }
                 }
             }
             if (thumbBitmap != null) {
@@ -780,8 +803,13 @@ private fun ZoomablePhotoPage(
     onScaleAndOffsetChange: (Float, Offset) -> Unit,
 ) {
     val context = LocalContext.current
+    val initialBitmap =
+        remember(payload.mediaId) {
+            ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.VIEWER_MAX_DIM_PX)
+                ?: ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX)
+        }
     val bitmap by produceState<ImageBitmap?>(
-        initialValue = null,
+        initialValue = initialBitmap,
         key1 = payload.mediaId,
         key2 = payload.thumbnailBase64,
     ) {
@@ -1145,18 +1173,30 @@ private fun PdfViewerFallbackCard(
     payload: ChatRichPayload,
     onOpenExternally: () -> Unit,
 ) {
-    val thumbBitmap =
-        remember(payload.thumbnailBase64) {
-            payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
-                runCatching {
-                    val bytes = Base64.getDecoder().decode(b64)
-                    ChatMediaBitmapCache.decodeSampledBitmap(
-                        bytes,
-                        ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
-                    )
-                }.getOrNull()
-            }
+    val initialThumb =
+        remember(payload.mediaId) {
+            ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.THUMB_MAX_DIM_PX)
         }
+    val thumbBitmap by produceState<ImageBitmap?>(
+        initialValue = initialThumb,
+        key1 = payload.mediaId,
+        key2 = payload.thumbnailBase64,
+    ) {
+        if (value == null) {
+            value =
+                payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            val bytes = Base64.getDecoder().decode(b64)
+                            ChatMediaBitmapCache.decodeSampledBitmap(
+                                bytes,
+                                ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                            )
+                        }.getOrNull()
+                    }
+                }
+        }
+    }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = Color(0xFF232930),
@@ -1170,9 +1210,10 @@ private fun PdfViewerFallbackCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (thumbBitmap != null) {
+            val resolvedThumb = thumbBitmap
+            if (resolvedThumb != null) {
                 Image(
-                    bitmap = thumbBitmap,
+                    bitmap = resolvedThumb,
                     contentDescription = "PDF page 1 thumbnail",
                     contentScale = ContentScale.Fit,
                     modifier =
@@ -1297,13 +1338,40 @@ fun ChatMultiPhotoSendSheet(
                         .height(176.dp),
             ) { pageIndex ->
                 val item = attachments[pageIndex]
-                val previewBitmap =
+                val cachedPreview =
                     remember(item.payload.mediaId) {
-                        ChatMediaBitmapCache.decodeSampledBitmap(
-                            item.mediaBytes,
+                        ChatMediaBitmapCache.getCached(
+                            item.payload.mediaId,
                             ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
                         )
                     }
+                val previewBitmap by produceState<ImageBitmap?>(
+                    initialValue = cachedPreview,
+                    key1 = item.payload.mediaId,
+                ) {
+                    if (value == null) {
+                        value =
+                            withContext(Dispatchers.IO) {
+                                if (item.mediaBytes.isNotEmpty()) {
+                                    ChatMediaBitmapCache.warmFromBytes(
+                                        item.payload.mediaId,
+                                        item.mediaBytes,
+                                        ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
+                                    )
+                                } else if (item.payload.thumbnailBase64.isNotBlank()) {
+                                    runCatching {
+                                        val bytes = Base64.getDecoder().decode(item.payload.thumbnailBase64)
+                                        ChatMediaBitmapCache.decodeSampledBitmap(
+                                            bytes,
+                                            ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
+                                        )
+                                    }.getOrNull()
+                                } else {
+                                    null
+                                }
+                            }
+                    }
+                }
                 Box(
                     modifier =
                         Modifier
@@ -1314,7 +1382,7 @@ fun ChatMultiPhotoSendSheet(
                 ) {
                     if (previewBitmap != null) {
                         Image(
-                            bitmap = previewBitmap,
+                            bitmap = previewBitmap!!,
                             contentDescription = "Selected photo ${pageIndex + 1}",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize(),
@@ -1339,21 +1407,36 @@ fun ChatMultiPhotoSendSheet(
                     key = { _, item -> item.payload.mediaId },
                 ) { idx, item ->
                     val isActive = idx == pagerState.currentPage
-                    val thumbBitmap =
+                    val cachedThumb =
                         remember(item.payload.mediaId) {
-                            item.payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
-                                runCatching {
-                                    val bytes = Base64.getDecoder().decode(b64)
-                                    ChatMediaBitmapCache.decodeSampledBitmap(
-                                        bytes,
-                                        ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
-                                    )
-                                }.getOrNull()
-                            } ?: ChatMediaBitmapCache.decodeSampledBitmap(
-                                item.mediaBytes,
+                            ChatMediaBitmapCache.getCached(
+                                item.payload.mediaId,
                                 ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
                             )
                         }
+                    val thumbBitmap by produceState<ImageBitmap?>(
+                        initialValue = cachedThumb,
+                        key1 = item.payload.mediaId,
+                    ) {
+                        if (value == null) {
+                            value =
+                                withContext(Dispatchers.IO) {
+                                    item.payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
+                                        runCatching {
+                                            val bytes = Base64.getDecoder().decode(b64)
+                                            ChatMediaBitmapCache.decodeSampledBitmap(
+                                                bytes,
+                                                ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                                            )
+                                        }.getOrNull()
+                                    } ?: ChatMediaBitmapCache.warmFromBytes(
+                                        item.payload.mediaId,
+                                        item.mediaBytes,
+                                        ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                                    )
+                                }
+                        }
+                    }
                     Box(
                         modifier =
                             Modifier
@@ -1373,9 +1456,10 @@ fun ChatMultiPhotoSendSheet(
                                     scope.launch { pagerState.animateScrollToPage(idx) }
                                 },
                     ) {
-                        if (thumbBitmap != null) {
+                        val resolvedThumb = thumbBitmap
+                        if (resolvedThumb != null) {
                             Image(
-                                bitmap = thumbBitmap,
+                                bitmap = resolvedThumb,
                                 contentDescription = "Thumbnail ${idx + 1}",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),

@@ -7,6 +7,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.security.Security
 import java.util.Base64
 import javax.crypto.Cipher
@@ -88,7 +90,7 @@ object DatabaseEncryption {
 
     private fun generateJvmTestKey(): SecretKey {
         val seed = "zophop_secure_app_database_encryption_master_seed_2026".toByteArray(Charsets.UTF_8)
-        val sha256 = java.security.MessageDigest.getInstance("SHA-256")
+        val sha256 = MessageDigest.getInstance("SHA-256")
         val keyBytes = sha256.digest(seed)
         return SecretKeySpec(keyBytes, "AES")
     }
@@ -285,6 +287,151 @@ object DatabaseEncryption {
             totalRead += read
         }
         return if (totalRead == count) buffer else null
+    }
+
+    fun generateTransferKey(): ByteArray =
+        ByteArray(32).apply { SecureRandom().nextBytes(this) }
+
+    fun encryptStreamWithKey(
+        inputStream: java.io.InputStream,
+        outputStream: java.io.OutputStream,
+        rawKey: ByteArray,
+    ): Boolean =
+        try {
+            val iv = ByteArray(GCM_IV_LENGTH).apply { SecureRandom().nextBytes(this) }
+            val cipher = Cipher.getInstance(ALGORITHM)
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(rawKey, "AES"), GCMParameterSpec(GCM_TAG_LENGTH, iv))
+            outputStream.write(MEDIA_MAGIC)
+            outputStream.write(iv)
+            pipeSingleCipherStream(inputStream, outputStream, cipher)
+            true
+        } catch (_: Exception) {
+            false
+        }
+
+    fun reencryptLocalToTransferStream(
+        inputStream: java.io.InputStream,
+        outputStream: java.io.OutputStream,
+        transferKey: ByteArray,
+    ): Boolean =
+        try {
+            val iv = readMediaHeaderIv(inputStream)
+            if (iv != null) {
+                val decryptCipher = Cipher.getInstance(ALGORITHM)
+                decryptCipher.init(Cipher.DECRYPT_MODE, getOrInitSecretKey(), GCMParameterSpec(GCM_TAG_LENGTH, iv))
+
+                val transferIv = ByteArray(GCM_IV_LENGTH).apply { SecureRandom().nextBytes(this) }
+                val encryptCipher = Cipher.getInstance(ALGORITHM)
+                encryptCipher.init(
+                    Cipher.ENCRYPT_MODE,
+                    SecretKeySpec(transferKey, "AES"),
+                    GCMParameterSpec(GCM_TAG_LENGTH, transferIv),
+                )
+                outputStream.write(MEDIA_MAGIC)
+                outputStream.write(transferIv)
+                pipeCipherToCipher(inputStream, outputStream, decryptCipher, encryptCipher, digest = null)
+                true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+    fun reencryptTransferToLocalStream(
+        inputStream: java.io.InputStream,
+        outputStream: java.io.OutputStream,
+        transferKey: ByteArray,
+    ): String? =
+        try {
+            val transferIv = readMediaHeaderIv(inputStream)
+            if (transferIv != null) {
+                val decryptCipher = Cipher.getInstance(ALGORITHM)
+                decryptCipher.init(
+                    Cipher.DECRYPT_MODE,
+                    SecretKeySpec(transferKey, "AES"),
+                    GCMParameterSpec(GCM_TAG_LENGTH, transferIv),
+                )
+
+                val encryptCipher = Cipher.getInstance(ALGORITHM)
+                encryptCipher.init(Cipher.ENCRYPT_MODE, getOrInitSecretKey())
+                val localIv = encryptCipher.iv
+                require(localIv != null && localIv.size == GCM_IV_LENGTH) {
+                    "Expected $GCM_IV_LENGTH-byte GCM IV, got ${localIv?.size}"
+                }
+                outputStream.write(MEDIA_MAGIC)
+                outputStream.write(localIv)
+
+                val digest = MessageDigest.getInstance("SHA-256")
+                pipeCipherToCipher(inputStream, outputStream, decryptCipher, encryptCipher, digest = digest)
+                digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+    private fun readMediaHeaderIv(inputStream: java.io.InputStream): ByteArray? {
+        val magic = readExactBytes(inputStream, MEDIA_MAGIC_LENGTH)
+        val isValidMagic = magic != null && magic.contentEquals(MEDIA_MAGIC)
+        return if (isValidMagic) readExactBytes(inputStream, GCM_IV_LENGTH) else null
+    }
+
+    private fun pipeSingleCipherStream(
+        inputStream: java.io.InputStream,
+        outputStream: java.io.OutputStream,
+        cipher: Cipher,
+    ) {
+        val buffer = ByteArray(64 * 1024)
+        var bytesRead: Int
+        while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+            val outChunk = cipher.update(buffer, 0, bytesRead)
+            if (outChunk != null && outChunk.isNotEmpty()) {
+                outputStream.write(outChunk)
+            }
+        }
+        val finalChunk = cipher.doFinal()
+        if (finalChunk != null && finalChunk.isNotEmpty()) {
+            outputStream.write(finalChunk)
+        }
+        outputStream.flush()
+    }
+
+    private fun pipeCipherToCipher(
+        inputStream: java.io.InputStream,
+        outputStream: java.io.OutputStream,
+        decryptCipher: Cipher,
+        encryptCipher: Cipher,
+        digest: MessageDigest?,
+    ) {
+        val buffer = ByteArray(64 * 1024)
+        var bytesRead: Int
+        while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+            val plain = decryptCipher.update(buffer, 0, bytesRead)
+            writeTransformedPlain(plain, outputStream, encryptCipher, digest)
+        }
+        val finalPlain = decryptCipher.doFinal()
+        writeTransformedPlain(finalPlain, outputStream, encryptCipher, digest)
+        val finalEnc = encryptCipher.doFinal()
+        if (finalEnc != null && finalEnc.isNotEmpty()) {
+            outputStream.write(finalEnc)
+        }
+        outputStream.flush()
+    }
+
+    private fun writeTransformedPlain(
+        plain: ByteArray?,
+        outputStream: java.io.OutputStream,
+        encryptCipher: Cipher,
+        digest: MessageDigest?,
+    ) {
+        if (plain == null || plain.isEmpty()) return
+        digest?.update(plain)
+        val encrypted = encryptCipher.update(plain)
+        if (encrypted != null && encrypted.isNotEmpty()) {
+            outputStream.write(encrypted)
+        }
     }
 
     fun isEncrypted(value: String): Boolean = value.startsWith(PREFIX)

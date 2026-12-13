@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.pm.ShortcutManagerCompat
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.core.ui.ZopHopTheme
 import dev.zophop.data.ChatMessageType
@@ -66,7 +67,9 @@ import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.chats.AttachmentPrepResult
 import dev.zophop.ui.chats.ChatAttachmentHelper
 import dev.zophop.ui.chats.PreparedMediaAttachment
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @AndroidEntryPoint
 class ShareActivity : ComponentActivity() {
@@ -76,48 +79,9 @@ class ShareActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        val action = intent?.action
-        val sharedUris = mutableListOf<Uri>()
-        var sharedText = ""
-        var isForwardAction = false
-        var forwardedMessageIds = emptyList<String>()
-
-        if (action == "dev.zophop.ACTION_FORWARD") {
-            isForwardAction = true
-            forwardedMessageIds = intent.getStringArrayListExtra("message_ids").orEmpty()
-        } else if (action == Intent.ACTION_SEND) {
-            val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
-            }
-            if (streamUri != null) {
-                sharedUris.add(streamUri)
-            }
-            val extraText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
-            if (extraText.isNotBlank()) {
-                sharedText = extraText
-            }
-        } else if (action == Intent.ACTION_SEND_MULTIPLE) {
-            val streamUris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
-            }
-            if (!streamUris.isNullOrEmpty()) {
-                sharedUris.addAll(streamUris.filterNotNull())
-            }
-        }
-
-        if (sharedUris.isEmpty() && sharedText.isBlank() && !isForwardAction) {
+        val parsed = parseShareIntent(intent)
+        if (parsed.uris.isEmpty() && parsed.text.isBlank()) {
             Toast.makeText(this, "No content to share", Toast.LENGTH_SHORT).show()
-            finish()
-            return
-        }
-        if (isForwardAction && forwardedMessageIds.isEmpty()) {
-            Toast.makeText(this, "No messages to forward", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
@@ -125,89 +89,135 @@ class ShareActivity : ComponentActivity() {
         setContent {
             ZopHopTheme {
                 ShareTargetPickerScreen(
-                    uris = sharedUris,
-                    text = sharedText,
-                    isForwardAction = isForwardAction,
-                    forwardedMessageIds = forwardedMessageIds,
+                    uris = parsed.uris,
+                    text = parsed.text,
+                    isForwardAction = false,
+                    forwardedMessageIds = emptyList(),
+                    initialShortcutId = parsed.shortcutId,
                     chatsViewModel = chatsViewModel,
                     onDismiss = { finish() },
                     onShareComplete = { selectedTargets ->
                         if (selectedTargets.size == 1) {
                             val target = selectedTargets.first()
-                            val chatIntent = Intent(this, MainActivity::class.java).apply {
-                                putExtra(ChatNotificationHelper.EXTRA_OPEN_CHAT_ID, target.first)
-                                putExtra(ChatNotificationHelper.EXTRA_OPEN_CHAT_TITLE, target.second)
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                            }
+                            val chatIntent =
+                                Intent(this, MainActivity::class.java).apply {
+                                    putExtra(ChatNotificationHelper.EXTRA_OPEN_CHAT_ID, target.chatId)
+                                    putExtra(ChatNotificationHelper.EXTRA_OPEN_CHAT_TITLE, target.displayName)
+                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                }
                             startActivity(chatIntent)
                         } else {
                             Toast.makeText(this, "Shared to ${selectedTargets.size} chats", Toast.LENGTH_SHORT).show()
                         }
                         finish()
-                    }
+                    },
                 )
             }
         }
     }
 }
 
-private data class ShareRecipientTarget(
+private data class ParsedShareInput(
+    val uris: List<Uri> = emptyList(),
+    val text: String = "",
+    val shortcutId: String = "",
+)
+
+private fun parseShareIntent(intent: Intent?): ParsedShareInput {
+    val action = intent?.action
+    val shortcutId = intent?.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID).orEmpty().trim()
+    val sharedUris = mutableListOf<Uri>()
+    var sharedText = ""
+
+    if (action == Intent.ACTION_SEND) {
+        val streamUri =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+            }
+        if (streamUri != null) {
+            sharedUris.add(streamUri)
+        }
+        sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
+    } else if (action == Intent.ACTION_SEND_MULTIPLE) {
+        val streamUris =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+            }
+        if (!streamUris.isNullOrEmpty()) {
+            sharedUris.addAll(streamUris.filterNotNull())
+        }
+        sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
+    }
+    return ParsedShareInput(uris = sharedUris, text = sharedText, shortcutId = shortcutId)
+}
+
+internal data class ShareRecipientTarget(
+    val peer: P2pPeerConfig,
     val chatId: String,
     val displayName: String,
     val subtitle: String,
-    val isP2pDevice: Boolean,
     val isOnline: Boolean = false,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Suppress("LongParameterList")
 @Composable
-private fun ShareTargetPickerScreen(
+internal fun ShareTargetPickerScreen(
     uris: List<Uri>,
     text: String,
     isForwardAction: Boolean = false,
     forwardedMessageIds: List<String> = emptyList(),
+    initialShortcutId: String = "",
     chatsViewModel: ChatsViewModel,
     onDismiss: () -> Unit,
-    onShareComplete: (List<Pair<String, String>>) -> Unit,
+    onShareComplete: (List<ShareRecipientTarget>) -> Unit,
 ) {
-    val chatThreadsNullable by chatsViewModel.chatThreads.collectAsState(initial = null)
     val connectedDevicesNullable by chatsViewModel.connectedChatDevices.collectAsState(initial = null)
-
-    val isLoading = chatThreadsNullable == null || connectedDevicesNullable == null
-    val chatThreads = chatThreadsNullable.orEmpty()
+    val isLoading = connectedDevicesNullable == null
     val connectedDevices = connectedDevicesNullable.orEmpty()
 
-    val selectedTargets = remember { mutableStateListOf<Pair<String, String>>() }
+    val selectedTargets = remember { mutableStateListOf<ShareRecipientTarget>() }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     var isProcessing by remember { mutableStateOf(false) }
+    var appliedShortcutPreselect by remember { mutableStateOf(false) }
 
-    val recipients = remember(connectedDevices, chatThreads) {
-        val map = LinkedHashMap<String, ShareRecipientTarget>()
-        for (device in connectedDevices) {
-            val key = device.chatId.lowercase().trim()
-            if (key.isNotBlank()) {
-                map[key] = ShareRecipientTarget(
-                    chatId = device.chatId,
-                    displayName = device.displayName,
-                    subtitle = "Paired P2P Device • ${if (device.isOnline) "Online" else "Offline"}",
-                    isP2pDevice = true,
-                    isOnline = device.isOnline,
-                )
+    val recipients =
+        remember(connectedDevices) {
+            connectedDevices.mapNotNull { device ->
+                val cleanChatId = device.chatId.trim()
+                if (cleanChatId.isBlank() || device.peer.peerId.isBlank()) {
+                    null
+                } else {
+                    ShareRecipientTarget(
+                        peer = device.peer,
+                        chatId = cleanChatId,
+                        displayName = device.displayName,
+                        subtitle = "Paired P2P Device • ${if (device.isOnline) "Online" else "Offline"}",
+                        isOnline = device.isOnline,
+                    )
+                }
             }
         }
-        for (thread in chatThreads) {
-            val key = thread.chatId.lowercase().trim()
-            if (key.isNotBlank() && !map.containsKey(key)) {
-                map[key] = ShareRecipientTarget(
-                    chatId = thread.chatId,
-                    displayName = thread.chatTitle,
-                    subtitle = thread.lastBody.ifBlank { thread.chatTitle },
-                    isP2pDevice = false,
-                )
+
+    LaunchedEffect(initialShortcutId, recipients) {
+        if (initialShortcutId.isNotBlank() && !appliedShortcutPreselect && recipients.isNotEmpty()) {
+            val matched =
+                recipients.firstOrNull { target ->
+                    ChatNotificationHelper.shortcutIdForChat(target.peer.peerId) == initialShortcutId ||
+                        ChatNotificationHelper.shortcutIdForChat(target.chatId) == initialShortcutId
+                }
+            if (matched != null && matched !in selectedTargets) {
+                selectedTargets.add(matched)
             }
+            appliedShortcutPreselect = true
         }
-        map.values.toList()
     }
 
     Scaffold(
@@ -216,7 +226,7 @@ private fun ShareTargetPickerScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Send to...",
+                            text = if (isForwardAction) "Forward to..." else "Send to...",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -224,7 +234,7 @@ private fun ShareTargetPickerScreen(
                             Text(
                                 text = "${selectedTargets.size} selected",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
@@ -234,9 +244,10 @@ private fun ShareTargetPickerScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close share picker")
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer
-                )
+                colors =
+                    TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    ),
             )
         },
         floatingActionButton = {
@@ -245,17 +256,26 @@ private fun ShareTargetPickerScreen(
                     onClick = {
                         if (isProcessing) return@FloatingActionButton
                         isProcessing = true
+                        val snapshotTargets = selectedTargets.toList()
                         coroutineScope.launch {
-                            dispatchShareSelection(
-                                context = context,
-                                chatsViewModel = chatsViewModel,
-                                isForwardAction = isForwardAction,
-                                forwardedMessageIds = forwardedMessageIds,
-                                uris = uris,
-                                text = text,
-                                selectedTargets = selectedTargets,
-                            )
-                            onShareComplete(selectedTargets.toList())
+                            val dispatched =
+                                dispatchShareSelection(
+                                    context = context,
+                                    chatsViewModel = chatsViewModel,
+                                    isForwardAction = isForwardAction,
+                                    forwardedMessageIds = forwardedMessageIds,
+                                    uris = uris,
+                                    text = text,
+                                    selectedTargets = snapshotTargets,
+                                )
+                            if (dispatched.errorSummary.isNotBlank()) {
+                                Toast.makeText(context, dispatched.errorSummary, Toast.LENGTH_LONG).show()
+                            }
+                            if (dispatched.sentAny) {
+                                onShareComplete(snapshotTargets)
+                            } else {
+                                isProcessing = false
+                            }
                         }
                     },
                     containerColor = Color(0xFF00A884),
@@ -263,19 +283,24 @@ private fun ShareTargetPickerScreen(
                     shape = CircleShape,
                 ) {
                     if (isProcessing) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                        )
                     } else {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
                     }
                 }
             }
         },
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = MaterialTheme.colorScheme.surface,
     ) { innerPadding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
         ) {
             if (text.isNotBlank()) {
                 Surface(
@@ -296,9 +321,10 @@ private fun ShareTargetPickerScreen(
 
             if (isLoading && recipients.isEmpty()) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(
@@ -307,7 +333,7 @@ private fun ShareTargetPickerScreen(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(32.dp))
                         Text(
-                            text = "Loading recipients...",
+                            text = "Loading paired devices...",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -315,29 +341,34 @@ private fun ShareTargetPickerScreen(
                 }
             } else if (recipients.isEmpty()) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "No active chats or paired P2P devices found",
+                        text = "Pair a P2P device in Chats to share or forward messages",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 24.dp),
                     )
                 }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(bottom = 80.dp)
+                    contentPadding = PaddingValues(bottom = 80.dp),
                 ) {
-                    items(recipients, key = { it.chatId }) { target ->
-                        val pair = target.chatId to target.displayName
+                    items(recipients, key = { it.peer.peerId }) { target ->
                         ShareRecipientRow(
                             target = target,
-                            isSelected = pair in selectedTargets,
+                            isSelected = target in selectedTargets,
                             onToggle = {
-                                if (pair in selectedTargets) selectedTargets.remove(pair) else selectedTargets.add(pair)
+                                if (target in selectedTargets) {
+                                    selectedTargets.remove(target)
+                                } else {
+                                    selectedTargets.add(target)
+                                }
                             },
                         )
                     }
@@ -347,6 +378,16 @@ private fun ShareTargetPickerScreen(
     }
 }
 
+private data class ShareDispatchOutcome(
+    val sentAny: Boolean,
+    val errorSummary: String = "",
+)
+
+private data class PreparedBatchResult(
+    val attachments: List<PreparedMediaAttachment>,
+    val failures: List<String>,
+)
+
 @Suppress("LongParameterList")
 private suspend fun dispatchShareSelection(
     context: Context,
@@ -355,18 +396,30 @@ private suspend fun dispatchShareSelection(
     forwardedMessageIds: List<String>,
     uris: List<Uri>,
     text: String,
-    selectedTargets: List<Pair<String, String>>,
-) {
+    selectedTargets: List<ShareRecipientTarget>,
+): ShareDispatchOutcome {
     if (isForwardAction && forwardedMessageIds.isNotEmpty()) {
         chatsViewModel.forwardMessages(
             messageIds = forwardedMessageIds,
-            targetChatIds = selectedTargets.map { it.first },
+            targetChatIds = selectedTargets.map { it.peer.peerId },
         )
-        return
+        return ShareDispatchOutcome(sentAny = true)
     }
-    val preparedAttachments = prepareSharedAttachments(context, uris)
-    selectedTargets.forEach { (chatId, chatTitle) ->
-        preparedAttachments.forEach { attachment ->
+
+    val prep = prepareSharedAttachments(context, uris)
+    val errorSummary =
+        when {
+            prep.failures.isEmpty() -> ""
+            prep.attachments.isEmpty() && text.isBlank() -> prep.failures.first()
+            else -> "${prep.failures.size} attachment(s) skipped: ${prep.failures.first()}"
+        }
+
+    if (prep.attachments.isEmpty() && text.isBlank()) {
+        return ShareDispatchOutcome(sentAny = false, errorSummary = errorSummary)
+    }
+
+    selectedTargets.forEach { target ->
+        prep.attachments.forEach { attachment ->
             val msgType =
                 when {
                     attachment.payload.mimeType.startsWith("image/", ignoreCase = true) -> ChatMessageType.PHOTO
@@ -374,9 +427,9 @@ private suspend fun dispatchShareSelection(
                     else -> ChatMessageType.FILE
                 }
             chatsViewModel.sendRichChatMessageToPeer(
-                peer = P2pPeerConfig(peerId = chatId, name = chatTitle),
-                chatId = chatId,
-                chatTitle = chatTitle,
+                peer = target.peer,
+                chatId = target.chatId,
+                chatTitle = target.displayName,
                 messageType = msgType,
                 body = "",
                 payload = attachment.payload,
@@ -385,28 +438,37 @@ private suspend fun dispatchShareSelection(
         }
         if (text.isNotBlank()) {
             chatsViewModel.sendDirectChatMessageToPeer(
-                peer = P2pPeerConfig(peerId = chatId, name = chatTitle),
-                chatId = chatId,
-                chatTitle = chatTitle,
+                peer = target.peer,
+                chatId = target.chatId,
+                chatTitle = target.displayName,
                 body = text,
             )
         }
     }
+    return ShareDispatchOutcome(sentAny = true, errorSummary = errorSummary)
 }
 
 private suspend fun prepareSharedAttachments(
     context: Context,
     uris: List<Uri>,
-): List<PreparedMediaAttachment> =
-    uris.mapNotNull { uri ->
-        val mime = context.contentResolver.getType(uri).orEmpty()
-        val result =
-            when {
-                mime.startsWith("image/", ignoreCase = true) -> ChatAttachmentHelper.preparePhotoFromUri(context, uri)
-                mime.startsWith("video/", ignoreCase = true) -> ChatAttachmentHelper.prepareVideoFromUri(context, uri)
-                else -> ChatAttachmentHelper.prepareFileFromUri(context, uri)
+): PreparedBatchResult =
+    withContext(Dispatchers.IO) {
+        val attachments = mutableListOf<PreparedMediaAttachment>()
+        val failures = mutableListOf<String>()
+        for (uri in uris) {
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            val result =
+                when {
+                    mime.startsWith("image/", ignoreCase = true) -> ChatAttachmentHelper.preparePhotoFromUri(context, uri)
+                    mime.startsWith("video/", ignoreCase = true) -> ChatAttachmentHelper.prepareVideoFromUri(context, uri)
+                    else -> ChatAttachmentHelper.prepareFileFromUri(context, uri)
+                }
+            when (result) {
+                is AttachmentPrepResult.Success -> attachments.add(result.value)
+                is AttachmentPrepResult.Failure -> failures.add(result.reason)
             }
-        (result as? AttachmentPrepResult.Success)?.value
+        }
+        PreparedBatchResult(attachments = attachments, failures = failures)
     }
 
 @Composable
@@ -428,14 +490,14 @@ private fun ShareRecipientRow(
             Box(modifier = Modifier.size(48.dp)) {
                 Surface(
                     shape = CircleShape,
-                    color = if (target.isP2pDevice) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+                    color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (target.isP2pDevice) Icons.Default.Devices else Icons.Default.ChatBubble,
+                            imageVector = Icons.Default.Devices,
                             contentDescription = null,
-                            tint = if (target.isP2pDevice) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size(24.dp),
                         )
                     }
@@ -445,10 +507,11 @@ private fun ShareRecipientRow(
                         shape = CircleShape,
                         color = Color(0xFF00A884),
                         border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface),
-                        modifier = Modifier
-                            .size(20.dp)
-                            .align(Alignment.BottomEnd)
-                            .offset(x = 2.dp, y = 2.dp),
+                        modifier =
+                            Modifier
+                                .size(20.dp)
+                                .align(Alignment.BottomEnd)
+                                .offset(x = 2.dp, y = 2.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Default.Check,

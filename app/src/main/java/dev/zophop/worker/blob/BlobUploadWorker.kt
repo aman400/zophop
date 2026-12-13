@@ -1,23 +1,82 @@
 package dev.zophop.worker.blob
 
 import android.content.Context
+import android.util.Log
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatMediaStore
+import dev.zophop.data.ChatRepository
+import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.CredentialRepository
+import dev.zophop.data.DatabaseEncryption
 import dev.zophop.domain.model.CredentialType
+import dev.zophop.p2p.P2pServiceManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import org.json.JSONObject
-import java.util.UUID
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.net.URI
+import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import javax.inject.Provider
+
+private class FileChunkRequestBody(
+    private val file: File,
+    private val offset: Long,
+    private val length: Long,
+    private val mediaType: MediaType?,
+) : RequestBody() {
+    override fun contentType(): MediaType? = mediaType
+
+    override fun contentLength(): Long = length
+
+    override fun writeTo(sink: BufferedSink) {
+        val buffer = ByteArray(64 * 1024)
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(offset)
+            var remaining = length
+            while (remaining > 0L) {
+                val toRead = minOf(remaining, buffer.size.toLong()).toInt()
+                val read = raf.read(buffer, 0, toRead)
+                if (read < 0) break
+                sink.write(buffer, 0, read)
+                remaining -= read
+            }
+        }
+    }
+}
+
+internal object BlobUrlSecurity {
+    fun normalizeAndValidate(rawUrl: String): String? {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        val uri = if (trimmed.isBlank()) null else runCatching { URI.create(trimmed) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val host = uri?.host?.lowercase(Locale.ROOT).orEmpty()
+        val isLocalHost = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        return when {
+            uri == null -> null
+            scheme == "https" && host.isNotBlank() -> trimmed
+            scheme == "http" && isLocalHost -> trimmed
+            else -> null
+        }
+    }
+}
 
 @HiltWorker
 class BlobUploadWorker
@@ -25,114 +84,403 @@ class BlobUploadWorker
     constructor(
         @Assisted private val context: Context,
         @Assisted params: WorkerParameters,
-        private val credentialRepository: CredentialRepository
+        private val credentialRepository: CredentialRepository,
+        private val chatRepository: ChatRepository,
+        private val p2pServiceManagerProvider: Provider<P2pServiceManager>,
     ) : CoroutineWorker(context, params) {
+        private sealed interface UploadOutcome {
+            data class Success(
+                val blobId: String,
+                val encryptionKeyBase64: String,
+            ) : UploadOutcome
 
-        override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-            val mediaId = inputData.getString(KEY_MEDIA_ID) ?: return@withContext Result.failure()
-            val blobUrl = inputData.getString(KEY_BLOB_URL) ?: return@withContext Result.failure()
+            data class TransientFailure(
+                val reason: String,
+            ) : UploadOutcome
 
-            val authCreds = credentialRepository.getAllCredentials()
-                .firstOrNull { it.type == CredentialType.BLOB_AUTH && blobUrl.startsWith(it.dataMap["serverUrl"].orEmpty()) }
-            val authToken = authCreds?.dataMap?.get("token")
+            data class PermanentFailure(
+                val reason: String,
+            ) : UploadOutcome
+        }
 
-            val mediaBytes = ChatMediaStore.readEncryptedMedia(context, mediaId) ?: return@withContext Result.failure()
+        override suspend fun doWork(): Result =
+            withContext(Dispatchers.IO) {
+                val mediaId = inputData.getString(KEY_MEDIA_ID).orEmpty().trim()
+                val rawBlobUrl = inputData.getString(KEY_BLOB_URL).orEmpty()
+                val messageId = inputData.getString(KEY_MESSAGE_ID).orEmpty().trim()
+                val targetPeerId = inputData.getString(KEY_TARGET_PEER_ID).orEmpty().trim()
+                val blobId =
+                    inputData.getString(KEY_BLOB_ID).orEmpty().trim()
+                        .ifBlank { P2pMediaTransferEngine.deterministicBlobUuid(mediaId) }
+                val transferKeyBase64 = resolveTransferKeyBase64()
 
-            val client = OkHttpClient.Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .writeTimeout(5, TimeUnit.MINUTES)
-                .readTimeout(30, TimeUnit.SECONDS)
-                .build()
-
-            val chunkSize = 512 * 1024
-            if (mediaBytes.size <= chunkSize) {
-                // Direct single upload
-                val reqBuilder = Request.Builder()
-                    .url("$blobUrl/upload")
-                    .post(mediaBytes.toRequestBody("application/octet-stream".toMediaTypeOrNull()))
-
-                if (!authToken.isNullOrBlank()) {
-                    reqBuilder.addHeader("Authorization", "Bearer $authToken")
-                }
-
-                try {
-                    val response = client.newCall(reqBuilder.build()).execute()
-                    if (!response.isSuccessful) {
-                        return@withContext if (response.code in 500..599) Result.retry() else Result.failure()
+                val safeUrl = BlobUrlSecurity.normalizeAndValidate(rawBlobUrl)
+                val outcome =
+                    when {
+                        mediaId.isBlank() || transferKeyBase64 == null ->
+                            UploadOutcome.PermanentFailure("Missing mediaId or encryption key")
+                        safeUrl == null ->
+                            UploadOutcome.PermanentFailure(
+                                "Blob server URL must use HTTPS (or http://localhost for local testing)",
+                            )
+                        else -> executeUpload(mediaId, safeUrl, blobId, transferKeyBase64)
                     }
-                    val body = response.body?.string() ?: return@withContext Result.failure()
-                    val json = JSONObject(body)
-                    val blobId = json.getString("blob_id")
-                    android.util.Log.d("BlobUpload", "Uploaded single blobId: $blobId")
-                    return@withContext Result.success()
-                } catch (_: java.io.IOException) {
-                    return@withContext Result.retry()
-                } catch (_: org.json.JSONException) {
-                    return@withContext Result.failure()
-                }
-            }
 
-            // Resumable Chunked Upload
-            val blobId = UUID.randomUUID().toString()
-            val totalChunks = (mediaBytes.size + chunkSize - 1) / chunkSize
-
-            for (i in 0 until totalChunks) {
-                if (isStopped) {
-                    android.util.Log.d("BlobUpload", "Upload cancelled by user for mediaId: $mediaId")
-                    return@withContext Result.failure()
-                }
-
-                val start = i * chunkSize
-                val end = minOf(start + chunkSize, mediaBytes.size)
-                val chunkData = mediaBytes.copyOfRange(start, end)
-
-                val reqBuilder = Request.Builder()
-                    .url("$blobUrl/upload/chunk")
-                    .addHeader("X-Blob-ID", blobId)
-                    .addHeader("X-Chunk-Index", i.toString())
-                    .addHeader("X-Total-Chunks", totalChunks.toString())
-                    .post(chunkData.toRequestBody("application/octet-stream".toMediaTypeOrNull()))
-
-                if (!authToken.isNullOrBlank()) {
-                    reqBuilder.addHeader("Authorization", "Bearer $authToken")
-                }
-
-                try {
-                    val response = client.newCall(reqBuilder.build()).execute()
-                    if (!response.isSuccessful) {
-                        return@withContext Result.retry()
+                when (outcome) {
+                    is UploadOutcome.Success -> {
+                        persistCompletedMetadata(messageId, outcome.blobId, outcome.encryptionKeyBase64)
+                        if (targetPeerId.isNotBlank()) {
+                            runCatching {
+                                p2pServiceManagerProvider.get().syncPendingChatMessages(
+                                    targetPeerId = targetPeerId,
+                                    ignoreBackoff = true,
+                                )
+                            }
+                        }
+                        Result.success()
                     }
-                } catch (_: java.io.IOException) {
-                    return@withContext Result.retry()
+                    is UploadOutcome.TransientFailure -> {
+                        Log.w(TAG, "Transient blob upload error for $mediaId: ${outcome.reason}")
+                        Result.retry()
+                    }
+                    is UploadOutcome.PermanentFailure -> {
+                        Log.e(TAG, "Permanent blob upload failure for $mediaId: ${outcome.reason}")
+                        persistFailedMetadata(messageId, outcome.reason)
+                        Result.failure()
+                    }
                 }
             }
 
-            // Complete upload
-            val completeReqBuilder = Request.Builder()
-                .url("$blobUrl/upload/complete")
-                .addHeader("X-Blob-ID", blobId)
-                .addHeader("X-Total-Chunks", totalChunks.toString())
-                .post("".toRequestBody("application/json".toMediaTypeOrNull()))
-
-            if (!authToken.isNullOrBlank()) {
-                completeReqBuilder.addHeader("Authorization", "Bearer $authToken")
-            }
-
-            try {
-                val response = client.newCall(completeReqBuilder.build()).execute()
-                if (response.isSuccessful) {
-                    android.util.Log.d("BlobUpload", "Completed chunked blobId: $blobId")
-                    Result.success()
+        private fun resolveTransferKeyBase64(): String? {
+            val rawKey = inputData.getString(KEY_ENCRYPTION_KEY).orEmpty().trim()
+            val keyBytes =
+                if (rawKey.isNotBlank()) {
+                    runCatching { Base64.getDecoder().decode(rawKey) }.getOrNull()
                 } else {
-                    Result.retry()
+                    DatabaseEncryption.generateTransferKey()
                 }
-            } catch (_: java.io.IOException) {
-                Result.retry()
+            return keyBytes?.takeIf { it.size == 32 }?.let { Base64.getEncoder().encodeToString(it) }
+        }
+
+        private suspend fun executeUpload(
+            mediaId: String,
+            blobUrl: String,
+            blobId: String,
+            transferKeyBase64: String,
+        ): UploadOutcome {
+            val authToken = resolveAuthToken(blobUrl)
+            val transferKey = Base64.getDecoder().decode(transferKeyBase64)
+            val stagingDir = File(context.cacheDir, STAGING_DIR_NAME).apply { mkdirs() }
+            val stagingFile = File(stagingDir, "$blobId.tx")
+            val reusedStagingFile = stagingFile.exists() && stagingFile.length() > 0L
+
+            if (!reusedStagingFile) {
+                val exported = ChatMediaStore.exportEncryptedForTransfer(context, mediaId, stagingFile, transferKey)
+                if (!exported || !stagingFile.exists() || stagingFile.length() <= 0L) {
+                    stagingFile.delete()
+                    return UploadOutcome.PermanentFailure("Local attachment could not be prepared for upload")
+                }
+            }
+
+            val client =
+                OkHttpClient.Builder()
+                    .connectTimeout(30, TimeUnit.SECONDS)
+                    .writeTimeout(5, TimeUnit.MINUTES)
+                    .readTimeout(60, TimeUnit.SECONDS)
+                    .build()
+
+            val outcome =
+                if (stagingFile.length() <= CHUNK_SIZE_BYTES) {
+                    uploadSingle(client, blobUrl, authToken, stagingFile, transferKeyBase64)
+                } else {
+                    uploadChunked(client, blobUrl, authToken, blobId, stagingFile, reusedStagingFile, transferKeyBase64)
+                }
+
+            if (outcome is UploadOutcome.Success || outcome is UploadOutcome.PermanentFailure) {
+                stagingFile.delete()
+            }
+            return outcome
+        }
+
+        private suspend fun resolveAuthToken(blobUrl: String): String? {
+            val normalizedTarget = blobUrl.trimEnd('/')
+            return credentialRepository.getAllCredentials()
+                .firstOrNull { cred ->
+                    val serverUrl = cred.dataMap["serverUrl"].orEmpty().trim().trimEnd('/')
+                    cred.type == CredentialType.BLOB_AUTH &&
+                        serverUrl.isNotBlank() &&
+                        normalizedTarget.startsWith(serverUrl, ignoreCase = true)
+                }?.dataMap?.get("token")?.trim()?.takeIf { it.isNotBlank() }
+        }
+
+        private fun uploadSingle(
+            client: OkHttpClient,
+            blobUrl: String,
+            authToken: String?,
+            stagingFile: File,
+            transferKeyBase64: String,
+        ): UploadOutcome {
+            val mediaType = "application/octet-stream".toMediaTypeOrNull()
+            val reqBuilder =
+                Request.Builder()
+                    .url("$blobUrl/upload")
+                    .post(stagingFile.asRequestBody(mediaType))
+            if (!authToken.isNullOrBlank()) {
+                reqBuilder.addHeader("Authorization", "Bearer $authToken")
+            }
+
+            return runCatching {
+                client.newCall(reqBuilder.build()).execute().use { response ->
+                    when {
+                        response.isSuccessful -> {
+                            val json = JSONObject(response.body.string())
+                            val serverBlobId = json.optString("blob_id").trim()
+                            if (serverBlobId.isBlank()) {
+                                UploadOutcome.PermanentFailure("Blob server returned empty blob_id")
+                            } else {
+                                UploadOutcome.Success(serverBlobId, transferKeyBase64)
+                            }
+                        }
+                        isRetryableHttpCode(response.code) ->
+                            UploadOutcome.TransientFailure("HTTP ${response.code}")
+                        else ->
+                            UploadOutcome.PermanentFailure("Blob server rejected upload (HTTP ${response.code})")
+                    }
+                }
+            }.getOrElse { err ->
+                if (err is IOException) {
+                    UploadOutcome.TransientFailure(err.message ?: "Network error")
+                } else {
+                    UploadOutcome.PermanentFailure(err.message ?: "Malformed blob server response")
+                }
             }
         }
 
+        @Suppress("LongParameterList")
+        private suspend fun uploadChunked(
+            client: OkHttpClient,
+            blobUrl: String,
+            authToken: String?,
+            blobId: String,
+            stagingFile: File,
+            reusedStagingFile: Boolean,
+            transferKeyBase64: String,
+        ): UploadOutcome {
+            val totalLength = stagingFile.length()
+            val totalChunks = ((totalLength + CHUNK_SIZE_BYTES - 1L) / CHUNK_SIZE_BYTES).toInt()
+            val completedChunks =
+                if (reusedStagingFile) {
+                    val statusResult = fetchUploadStatus(client, blobUrl, authToken, blobId)
+                    if (statusResult.alreadyComplete) {
+                        return UploadOutcome.Success(blobId, transferKeyBase64)
+                    }
+                    statusResult.completedChunks
+                } else {
+                    emptySet()
+                }
+
+            val uploadErr =
+                uploadRemainingChunks(
+                    client = client,
+                    blobUrl = blobUrl,
+                    authToken = authToken,
+                    blobId = blobId,
+                    stagingFile = stagingFile,
+                    totalLength = totalLength,
+                    totalChunks = totalChunks,
+                    completedChunks = completedChunks,
+                )
+            return uploadErr ?: completeChunkedUpload(client, blobUrl, authToken, blobId, totalChunks, transferKeyBase64)
+        }
+
+        private data class UploadStatusInfo(
+            val alreadyComplete: Boolean = false,
+            val completedChunks: Set<Int> = emptySet(),
+        )
+
+        private fun fetchUploadStatus(
+            client: OkHttpClient,
+            blobUrl: String,
+            authToken: String?,
+            blobId: String,
+        ): UploadStatusInfo {
+            val reqBuilder = Request.Builder().url("$blobUrl/upload/status/$blobId").get()
+            if (!authToken.isNullOrBlank()) {
+                reqBuilder.addHeader("Authorization", "Bearer $authToken")
+            }
+            return runCatching {
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        UploadStatusInfo()
+                    } else {
+                        val json = JSONObject(resp.body.string())
+                        val isComplete = json.optBoolean("is_complete", false)
+                        val arr = json.optJSONArray("completed_chunks")
+                        val set = HashSet<Int>()
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                set.add(arr.optInt(i, -1))
+                            }
+                        }
+                        UploadStatusInfo(alreadyComplete = isComplete, completedChunks = set)
+                    }
+                }
+            }.getOrDefault(UploadStatusInfo())
+        }
+
+        @Suppress("LongParameterList")
+        private suspend fun uploadRemainingChunks(
+            client: OkHttpClient,
+            blobUrl: String,
+            authToken: String?,
+            blobId: String,
+            stagingFile: File,
+            totalLength: Long,
+            totalChunks: Int,
+            completedChunks: Set<Int>,
+        ): UploadOutcome? {
+            val mediaType = "application/octet-stream".toMediaTypeOrNull()
+            var failure: UploadOutcome? = null
+            var chunkIdx = 0
+            while (chunkIdx < totalChunks && failure == null) {
+                if (isStopped) {
+                    failure = UploadOutcome.TransientFailure("Upload interrupted")
+                } else if (chunkIdx !in completedChunks) {
+                    val offset = chunkIdx.toLong() * CHUNK_SIZE_BYTES
+                    val length = minOf(CHUNK_SIZE_BYTES, totalLength - offset)
+                    val body = FileChunkRequestBody(stagingFile, offset, length, mediaType)
+                    val reqBuilder =
+                        Request.Builder()
+                            .url("$blobUrl/upload/chunk")
+                            .addHeader("X-Blob-ID", blobId)
+                            .addHeader("X-Chunk-Index", chunkIdx.toString())
+                            .addHeader("X-Total-Chunks", totalChunks.toString())
+                            .post(body)
+                    if (!authToken.isNullOrBlank()) {
+                        reqBuilder.addHeader("Authorization", "Bearer $authToken")
+                    }
+
+                    failure = executeChunkPost(client, reqBuilder.build())
+                    if (failure == null) {
+                        val pct = (((chunkIdx + 1).toFloat() / totalChunks.toFloat()) * 100f).toInt().coerceIn(0, 99)
+                        setProgress(workDataOf(KEY_PROGRESS_PERCENT to pct))
+                    }
+                }
+                chunkIdx++
+            }
+            return failure
+        }
+
+        private fun executeChunkPost(
+            client: OkHttpClient,
+            request: Request,
+        ): UploadOutcome? =
+            try {
+                client.newCall(request).execute().use { response ->
+                    when {
+                        response.isSuccessful -> null
+                        isRetryableHttpCode(response.code) ->
+                            UploadOutcome.TransientFailure("Chunk HTTP ${response.code}")
+                        else ->
+                            UploadOutcome.PermanentFailure("Blob server rejected chunk (HTTP ${response.code})")
+                    }
+                }
+            } catch (ioe: IOException) {
+                UploadOutcome.TransientFailure(ioe.message ?: "Chunk upload network error")
+            }
+
+        @Suppress("LongParameterList")
+        private fun completeChunkedUpload(
+            client: OkHttpClient,
+            blobUrl: String,
+            authToken: String?,
+            blobId: String,
+            totalChunks: Int,
+            transferKeyBase64: String,
+        ): UploadOutcome {
+            val completeReq =
+                Request.Builder()
+                    .url("$blobUrl/upload/complete")
+                    .addHeader("X-Blob-ID", blobId)
+                    .addHeader("X-Total-Chunks", totalChunks.toString())
+                    .post("".toRequestBody("application/json".toMediaTypeOrNull()))
+                    .apply {
+                        if (!authToken.isNullOrBlank()) {
+                            addHeader("Authorization", "Bearer $authToken")
+                        }
+                    }.build()
+
+            return try {
+                client.newCall(completeReq).execute().use { response ->
+                    when {
+                        response.isSuccessful -> {
+                            Log.d(TAG, "Completed chunked blobId: $blobId")
+                            UploadOutcome.Success(blobId, transferKeyBase64)
+                        }
+                        isRetryableHttpCode(response.code) ->
+                            UploadOutcome.TransientFailure("Complete HTTP ${response.code}")
+                        else ->
+                            UploadOutcome.PermanentFailure("Blob assembly rejected (HTTP ${response.code})")
+                    }
+                }
+            } catch (ioe: IOException) {
+                UploadOutcome.TransientFailure(ioe.message ?: "Complete upload network error")
+            }
+        }
+
+        private suspend fun persistCompletedMetadata(
+            messageId: String,
+            blobId: String,
+            transferKeyBase64: String,
+        ) {
+            if (messageId.isBlank()) return
+            val existing = chatRepository.getMessageById(messageId) ?: return
+            val payload = ChatRichContentCodec.parsePayload(existing.payloadJson) ?: return
+            val updated =
+                payload.copy(
+                    blobId = blobId,
+                    blobEncryptionKey = transferKeyBase64,
+                    transferStatus = "COMPLETED",
+                )
+            chatRepository.updateMessagePayloadJson(messageId, ChatRichContentCodec.encodePayload(updated))
+        }
+
+        private suspend fun persistFailedMetadata(
+            messageId: String,
+            reason: String,
+        ) {
+            if (messageId.isBlank()) return
+            val existing = chatRepository.getMessageById(messageId)
+            val payload = existing?.let { ChatRichContentCodec.parsePayload(it.payloadJson) }
+            if (payload != null) {
+                val updated = payload.copy(transferStatus = "FAILED")
+                chatRepository.updateMessagePayloadJson(messageId, ChatRichContentCodec.encodePayload(updated))
+            }
+            if (existing != null) {
+                chatRepository.updateQueueState(
+                    messageId = messageId,
+                    status = ChatDeliveryStatus.FAILED,
+                    errorMessage = "$reason • Tap to retry",
+                    retryAttemptCount = existing.retryAttemptCount,
+                    nextRetryAtMs = 0L,
+                    queueDeadlineMs = existing.queueDeadlineMs,
+                )
+            }
+        }
+
+        private fun isRetryableHttpCode(code: Int): Boolean = code == 408 || code == 429 || code in 500..599
+
         companion object {
+            private const val TAG = "BlobUploadWorker"
+            private const val STAGING_DIR_NAME = "blob_upload_tmp"
+            private const val CHUNK_SIZE_BYTES = 512L * 1024L
+
             const val KEY_MEDIA_ID = "media_id"
             const val KEY_BLOB_URL = "blob_url"
+            const val KEY_MESSAGE_ID = "message_id"
+            const val KEY_TARGET_PEER_ID = "target_peer_id"
+            const val KEY_BLOB_ID = "blob_id"
+            const val KEY_ENCRYPTION_KEY = "encryption_key"
+            const val KEY_PROGRESS_PERCENT = "progress_percent"
         }
     }

@@ -2,10 +2,60 @@ package dev.zophop.data
 
 import android.content.Context
 import java.io.File
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.Locale
+
+data class StreamMediaSaveResult(
+    val success: Boolean,
+    val sizeBytes: Long = 0L,
+    val sha256: String = "",
+    val sizeExceeded: Boolean = false,
+)
 
 object ChatMediaStore {
     private const val MEDIA_DIR_NAME = "chat_media"
     private const val SHARE_CACHE_DIR_NAME = "chat_share"
+
+    private class SizeExceededException : RuntimeException()
+
+    private class CountingDigestInputStream(
+        delegate: InputStream,
+        private val maxBytes: Long,
+    ) : FilterInputStream(delegate) {
+        val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
+        var totalBytes: Long = 0L
+            private set
+        var exceededLimit: Boolean = false
+            private set
+
+        override fun read(): Int {
+            val b = super.read()
+            if (b != -1) {
+                totalBytes += 1L
+                if (totalBytes > maxBytes) {
+                    exceededLimit = true
+                    throw SizeExceededException()
+                }
+                digest.update(b.toByte())
+            }
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val count = super.read(b, off, len)
+            if (count > 0) {
+                totalBytes += count
+                if (totalBytes > maxBytes) {
+                    exceededLimit = true
+                    throw SizeExceededException()
+                }
+                digest.update(b, off, count)
+            }
+            return count
+        }
+    }
 
     private fun mediaDir(context: Context): File =
         File(context.applicationContext.filesDir, MEDIA_DIR_NAME).apply {
@@ -33,24 +83,118 @@ object ChatMediaStore {
         plainBytes: ByteArray,
     ): Boolean {
         if (plainBytes.isEmpty() || plainBytes.size > ChatRichLimits.MAX_ATTACHMENT_BYTES) return false
-        val target = encryptedFileFor(context, mediaId) ?: return false
+        return saveEncryptedMediaFromStream(
+            context = context,
+            mediaId = mediaId,
+            inputStream = plainBytes.inputStream(),
+            maxBytes = ChatRichLimits.MAX_ATTACHMENT_BYTES,
+        ).success
+    }
+
+    fun saveEncryptedMediaFromStream(
+        context: Context,
+        mediaId: String,
+        inputStream: InputStream,
+        maxBytes: Long = ChatRichLimits.MAX_ATTACHMENT_BYTES,
+    ): StreamMediaSaveResult {
+        val target = encryptedFileFor(context, mediaId) ?: return StreamMediaSaveResult(success = false)
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        val counting = CountingDigestInputStream(inputStream, maxBytes)
+        return runCatching {
+            val encrypted =
+                temp.outputStream().use { outStream ->
+                    DatabaseEncryption.encryptStream(counting, outStream)
+                }
+            if (!encrypted || counting.totalBytes <= 0L || counting.exceededLimit) {
+                temp.delete()
+                StreamMediaSaveResult(
+                    success = false,
+                    sizeExceeded = counting.exceededLimit,
+                )
+            } else {
+                replaceTargetAtomically(temp, target)
+                val shaHex = counting.digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
+                StreamMediaSaveResult(
+                    success = true,
+                    sizeBytes = counting.totalBytes,
+                    sha256 = shaHex,
+                )
+            }
+        }.getOrElse { err ->
+            temp.delete()
+            StreamMediaSaveResult(
+                success = false,
+                sizeExceeded = counting.exceededLimit || err is SizeExceededException,
+            )
+        }
+    }
+
+    fun exportEncryptedForTransfer(
+        context: Context,
+        mediaId: String,
+        outFile: File,
+        transferKey: ByteArray,
+    ): Boolean {
+        val source = encryptedFileFor(context, mediaId)
+        val validSource = source != null && source.exists() && source.isFile
+        return if (!validSource) {
+            false
+        } else {
+            runCatching {
+                outFile.parentFile?.let { parent ->
+                    if (!parent.exists()) parent.mkdirs()
+                }
+                source.inputStream().use { inStream ->
+                    outFile.outputStream().use { outStream ->
+                        DatabaseEncryption.reencryptLocalToTransferStream(inStream, outStream, transferKey)
+                    }
+                }
+            }.getOrDefault(false)
+        }
+    }
+
+    fun importEncryptedFromTransfer(
+        context: Context,
+        mediaId: String,
+        transferFile: File,
+        transferKey: ByteArray,
+        expectedSha256: String = "",
+    ): Boolean {
+        val target = encryptedFileFor(context, mediaId)
+        if (target == null || !transferFile.exists() || !transferFile.isFile) return false
+
         val temp = File(target.parentFile, "${target.name}.tmp")
         return runCatching {
-            temp.outputStream().use { outStream ->
-                val success = DatabaseEncryption.encryptStream(plainBytes.inputStream(), outStream)
-                if (!success) return false
-            }
-            if (target.exists()) target.delete()
-            if (!temp.renameTo(target)) {
-                temp.outputStream().use { outStream ->
-                    DatabaseEncryption.encryptStream(plainBytes.inputStream(), outStream)
+            val actualSha =
+                transferFile.inputStream().use { inStream ->
+                    temp.outputStream().use { outStream ->
+                        DatabaseEncryption.reencryptTransferToLocalStream(inStream, outStream, transferKey)
+                    }
                 }
+            val shaMatches =
+                expectedSha256.isBlank() ||
+                    actualSha?.equals(expectedSha256.trim(), ignoreCase = true) == true
+            if (actualSha != null && shaMatches) {
+                replaceTargetAtomically(temp, target)
+                true
+            } else {
                 temp.delete()
+                false
             }
-            true
         }.getOrElse {
             temp.delete()
             false
+        }
+    }
+
+    private fun replaceTargetAtomically(
+        temp: File,
+        target: File,
+    ) {
+        if (target.exists()) target.delete()
+        if (!temp.renameTo(target)) {
+            temp.copyTo(target, overwrite = true)
+            temp.delete()
         }
     }
 

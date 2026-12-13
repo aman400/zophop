@@ -38,11 +38,20 @@ private const val MIN_PHONE_DIGITS = 7
 private const val MAX_PHONE_DIGITS = 15
 private const val MIN_PLAIN_MOBILE_DIGITS = 10
 private const val DEFAULT_CALENDAR_EVENT_DURATION_MS = 3_600_000L
+private const val ENTITY_CACHE_CAPACITY = 256
+private const val MAX_CACHED_ENTITY_TEXT_LENGTH = 2_000
 
 private val ISO_DATE_REGEX = Regex("^\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}$")
 private val TIME_ONLY_REGEX = Regex("^\\d{1,2}:\\d{2}(?::\\d{2})?$")
 private val PHONE_CANDIDATE_REGEX =
     Regex("(?<![\\w.@:/])(?:\\+\\d[\\d\\s().-]{5,18}\\d|\\(?\\d{2,5}\\)?[\\s.-]\\d{2,5}(?:[\\s.-]\\d{2,6})+|[1-9]\\d{9})(?![\\w.@:/])")
+private val INLINE_CODE_REGEX = Regex("`([^`]+)`")
+
+private val detectedEntityCache =
+    object : LinkedHashMap<String, List<ChatDetectedEntity>>(ENTITY_CACHE_CAPACITY, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<ChatDetectedEntity>>?): Boolean =
+            size > ENTITY_CACHE_CAPACITY
+    }
 
 enum class ChatEntityType {
     URL,
@@ -58,8 +67,39 @@ data class ChatDetectedEntity(
     val end: Int,
 )
 
+private fun hasSchemeMarkerAt(
+    text: String,
+    index: Int,
+): Boolean =
+    text[index] == ':' &&
+        index + 2 < text.length &&
+        text[index + 1] == '/' &&
+        text[index + 2] == '/'
+
+private fun mayContainChatEntity(text: String): Boolean {
+    var digits = 0
+    var candidate = false
+    var i = 0
+    while (i < text.length && !candidate) {
+        val ch = text[i]
+        if (ch == '.' || ch == '@' || hasSchemeMarkerAt(text, i)) {
+            candidate = true
+        } else if (ch in '0'..'9') {
+            digits++
+            candidate = digits >= MIN_PHONE_DIGITS
+        }
+        i++
+    }
+    return candidate
+}
+
 fun detectChatEntities(text: String): List<ChatDetectedEntity> {
-    if (text.isBlank()) return emptyList()
+    if (text.isBlank() || !mayContainChatEntity(text)) return emptyList()
+    if (text.length <= MAX_CACHED_ENTITY_TEXT_LENGTH) {
+        synchronized(detectedEntityCache) {
+            detectedEntityCache[text]?.let { return it }
+        }
+    }
     val detected = mutableListOf<ChatDetectedEntity>()
 
     val spannable = SpannableString(text)
@@ -97,7 +137,13 @@ fun detectChatEntities(text: String): List<ChatDetectedEntity> {
         )
     }
 
-    return detected.sortedBy { it.start }
+    val sorted = if (detected.size <= 1) detected.toList() else detected.sortedBy { it.start }
+    if (text.length <= MAX_CACHED_ENTITY_TEXT_LENGTH) {
+        synchronized(detectedEntityCache) {
+            detectedEntityCache[text] = sorted
+        }
+    }
+    return sorted
 }
 
 private fun classifySpanEntity(
@@ -190,8 +236,7 @@ internal fun buildChatMessageAnnotatedText(
         append(body)
 
         if (hasCodeBlocks) {
-            val codeRegex = Regex("`([^`]+)`")
-            for (match in codeRegex.findAll(body)) {
+            for (match in INLINE_CODE_REGEX.findAll(body)) {
                 val start = match.range.first
                 val end = match.range.last + 1
                 addStyle(

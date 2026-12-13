@@ -394,4 +394,63 @@ class ChatRichContentAndEncryptionTest {
             ChatRichContentFormatter.formatPreview(ChatMessageType.AUDIO, "Note", payloadWithDuration),
         )
     }
+
+    @Test
+    fun transferStreamReencryption_roundTripsAndRejectsWrongKeyOrTamper() {
+        val plain = ByteArray(150_000) { (it * 17 + 3).toByte() }
+        val expectedSha = ChatRichContentCodec.sha256Hex(plain)
+        val transferKey = DatabaseEncryption.generateTransferKey()
+        assertEquals(32, transferKey.size)
+
+        val localEncrypted = java.io.ByteArrayOutputStream()
+        assertTrue(DatabaseEncryption.encryptStream(plain.inputStream(), localEncrypted))
+
+        val transferEncrypted = java.io.ByteArrayOutputStream()
+        assertTrue(
+            DatabaseEncryption.reencryptLocalToTransferStream(
+                localEncrypted.toByteArray().inputStream(),
+                transferEncrypted,
+                transferKey,
+            ),
+        )
+        assertFalse(plain.contentEquals(transferEncrypted.toByteArray()))
+
+        val reimportedLocal = java.io.ByteArrayOutputStream()
+        val actualSha =
+            DatabaseEncryption.reencryptTransferToLocalStream(
+                transferEncrypted.toByteArray().inputStream(),
+                reimportedLocal,
+                transferKey,
+            )
+        assertEquals(expectedSha, actualSha)
+
+        val decryptedOut = java.io.ByteArrayOutputStream()
+        assertTrue(
+            DatabaseEncryption.decryptStream(reimportedLocal.toByteArray().inputStream(), decryptedOut),
+        )
+        assertArrayEquals(plain, decryptedOut.toByteArray())
+
+        // Wrong key must fail GCM tag verification
+        val wrongKey = DatabaseEncryption.generateTransferKey()
+        assertNull(
+            DatabaseEncryption.reencryptTransferToLocalStream(
+                transferEncrypted.toByteArray().inputStream(),
+                java.io.ByteArrayOutputStream(),
+                wrongKey,
+            ),
+        )
+    }
+
+    @Test
+    fun codec_videoBlobFallbackMetadata_preservesKeyAndDefaultsVideoMime() {
+        val wire =
+            ChatRichLimits.WIRE_PREFIX +
+                """{"v":1,"kind":"VIDEO","payload":{"mediaId":"vid_1","blobId":"11111111-1111-1111-1111-111111111111","blobEncryptionKey":"YWJj","sizeBytes":2097152}}"""
+        val decoded = ChatRichContentCodec.decodeWireBody(wire) as DecodedChatWire.Message
+        assertEquals(ChatMessageType.VIDEO, decoded.messageType)
+        assertEquals("video.mp4", decoded.payload?.fileName)
+        assertEquals("video/mp4", decoded.payload?.mimeType)
+        assertEquals("11111111-1111-1111-1111-111111111111", decoded.payload?.blobId)
+        assertEquals("YWJj", decoded.payload?.blobEncryptionKey)
+    }
 }

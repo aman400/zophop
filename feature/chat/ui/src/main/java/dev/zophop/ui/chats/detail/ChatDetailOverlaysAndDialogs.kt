@@ -1,0 +1,494 @@
+package dev.zophop.ui.chats.detail
+
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatMessageType
+import dev.zophop.data.ChatReactionEntity
+import dev.zophop.data.ChatRichContentCodec
+import dev.zophop.data.ChatRichPayload
+import dev.zophop.domain.engine.executors.ChatNotificationHelper
+import dev.zophop.ui.chats.ChatAttachmentPickerSheet
+import dev.zophop.ui.chats.ChatContactSendSheet
+import dev.zophop.ui.chats.ChatDetectedEntity
+import dev.zophop.ui.chats.ChatEntityActionDialog
+import dev.zophop.ui.chats.ChatFullEmojiPickerSheet
+import dev.zophop.ui.chats.ChatLocationSendSheet
+import dev.zophop.ui.chats.ChatMediaPreviewSendSheet
+import dev.zophop.ui.chats.ChatMessageInfoDialog
+import dev.zophop.ui.chats.ChatMultiPhotoSendSheet
+import dev.zophop.ui.chats.ChatPdfViewerDialog
+import dev.zophop.ui.chats.ChatPhotoViewerDialog
+import dev.zophop.ui.chats.ChatReactionDetailsSheet
+import dev.zophop.ui.chats.ChatUnsupportedFileViewerDialog
+import dev.zophop.ui.chats.PreparedMediaAttachment
+import dev.zophop.ui.chats.shareChatText
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+@Suppress("LongParameterList")
+@Composable
+internal fun ChatDetailRichOverlays(
+    messages: List<ChatMessageEntity>,
+    showEmojiPickerForMessage: ChatMessageEntity?,
+    reactionDetailsForMessage: ChatMessageEntity?,
+    reactionsByMessageId: Map<String, List<ChatReactionEntity>>,
+    viewerPhotoMessage: Pair<ChatMessageEntity, ChatRichPayload>?,
+    viewerPdfMessage: Pair<ChatMessageEntity, ChatRichPayload>?,
+    viewerUnsupportedMessage: Pair<ChatMessageEntity, ChatRichPayload>?,
+    showAttachmentPicker: Boolean,
+    pendingMediaPreview: Pair<String, PreparedMediaAttachment>?,
+    pendingMultiPhotos: List<PreparedMediaAttachment>,
+    pendingContactSheet: ChatRichPayload?,
+    pendingLocationSheet: ChatRichPayload?,
+    onToggleReaction: ((ChatMessageEntity, String) -> Unit)?,
+    onClearSelection: () -> Unit,
+    onDismissEmojiPicker: () -> Unit,
+    onDismissReactionDetails: () -> Unit,
+    onDismissPhotoViewer: () -> Unit,
+    onDismissPdfViewer: () -> Unit,
+    onDismissUnsupportedViewer: () -> Unit,
+    onPickPhoto: (append: Boolean) -> Unit,
+    onTakePhoto: () -> Unit,
+    onRecordVideo: () -> Unit = {},
+    onPickFile: () -> Unit,
+    onPickContact: () -> Unit,
+    onShareLocation: () -> Unit,
+    onDismissAttachmentPicker: () -> Unit,
+    onSendMedia: (String, String, PreparedMediaAttachment) -> Unit,
+    onDismissMediaPreview: () -> Unit,
+    onRemoveMultiPhotoAt: (Int) -> Unit,
+    onSendMultiPhotos: (String) -> Unit,
+    onDismissMultiPhotos: () -> Unit,
+    onSendContact: (ChatRichPayload) -> Unit,
+    onDismissContactSheet: () -> Unit,
+    onRefreshLocation: () -> Unit,
+    onSendLocation: (ChatRichPayload, String) -> Unit,
+    onDismissLocationSheet: () -> Unit,
+) {
+    showEmojiPickerForMessage?.let { targetMsg ->
+        ChatFullEmojiPickerSheet(
+            onPickEmoji = { emoji ->
+                onToggleReaction?.invoke(targetMsg, emoji)
+                onClearSelection()
+            },
+            onDismiss = onDismissEmojiPicker,
+        )
+    }
+
+    reactionDetailsForMessage?.let { targetMsg ->
+        ChatReactionDetailsSheet(
+            reactions = reactionsByMessageId[targetMsg.id].orEmpty(),
+            onToggleSelfEmoji = { emoji -> onToggleReaction?.invoke(targetMsg, emoji) },
+            onDismiss = onDismissReactionDetails,
+        )
+    }
+
+    viewerPhotoMessage?.let { (msg, payload) ->
+        val galleryPhotos =
+            remember(messages) {
+                messages.mapNotNull { candidate ->
+                    if (!candidate.isDeleted &&
+                        (candidate.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
+                            candidate.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true))
+                    ) {
+                        ChatRichContentCodec.parsePayload(candidate.payloadJson)?.let { parsed ->
+                            candidate to parsed
+                        }
+                    } else {
+                        null
+                    }
+                }
+            }
+        val viewerList =
+            if (galleryPhotos.isNotEmpty()) {
+                galleryPhotos.map { (m, p) -> p to m.body }
+            } else {
+                listOf(payload to msg.body)
+            }
+        val initialIdx = galleryPhotos.indexOfFirst { it.first.id == msg.id }.coerceAtLeast(0)
+        ChatPhotoViewerDialog(
+            photos = viewerList,
+            initialIndex = initialIdx,
+            onDismiss = onDismissPhotoViewer,
+        )
+    }
+
+    viewerPdfMessage?.let { (msg, payload) ->
+        ChatPdfViewerDialog(
+            payload = payload,
+            caption = msg.body,
+            onDismiss = onDismissPdfViewer,
+        )
+    }
+
+    viewerUnsupportedMessage?.let { (msg, payload) ->
+        ChatUnsupportedFileViewerDialog(
+            payload = payload,
+            caption = msg.body,
+            onDismiss = onDismissUnsupportedViewer,
+        )
+    }
+
+    if (showAttachmentPicker) {
+        ChatAttachmentPickerSheet(
+            onPickPhoto = { onPickPhoto(false) },
+            onTakePhoto = onTakePhoto,
+            onRecordVideo = onRecordVideo,
+            onPickFile = onPickFile,
+            onPickContact = onPickContact,
+            onShareLocation = onShareLocation,
+            onDismiss = onDismissAttachmentPicker,
+        )
+    }
+
+    pendingMediaPreview?.let { (msgType, attachment) ->
+        ChatMediaPreviewSendSheet(
+            messageType = msgType,
+            attachment = attachment,
+            onSend = { caption -> onSendMedia(msgType, caption, attachment) },
+            onDismiss = onDismissMediaPreview,
+        )
+    }
+
+    if (pendingMultiPhotos.isNotEmpty()) {
+        ChatMultiPhotoSendSheet(
+            attachments = pendingMultiPhotos,
+            onAddMore = { onPickPhoto(true) },
+            onRemoveAt = onRemoveMultiPhotoAt,
+            onSend = onSendMultiPhotos,
+            onDismiss = onDismissMultiPhotos,
+        )
+    }
+
+    pendingContactSheet?.let { initialContact ->
+        ChatContactSendSheet(
+            initialPayload = initialContact,
+            onPickFromPhone = onPickContact,
+            onSend = onSendContact,
+            onDismiss = onDismissContactSheet,
+        )
+    }
+
+    pendingLocationSheet?.let { initialLocation ->
+        ChatLocationSendSheet(
+            initialPayload = initialLocation,
+            onRefreshCurrentLocation = onRefreshLocation,
+            onSend = onSendLocation,
+            onDismiss = onDismissLocationSheet,
+        )
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+internal fun ChatDetailBackHandler(
+    isBubbleMode: Boolean,
+    hasActiveEntity: Boolean,
+    hasInfoMessage: Boolean,
+    hasTextSelection: Boolean,
+    hasSelectedMessages: Boolean,
+    isSearchActive: Boolean,
+    isEmojiKeyboardOpen: Boolean,
+    isVoiceRecording: Boolean,
+    onClearActiveEntity: () -> Unit,
+    onClearInfoMessage: () -> Unit,
+    onClearTextSelection: () -> Unit,
+    onClearSelectedMessages: () -> Unit,
+    onCloseSearch: () -> Unit,
+    onCloseEmojiKeyboard: () -> Unit,
+    onCancelVoiceRecording: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val hasUiBackState =
+        hasActiveEntity ||
+            hasInfoMessage ||
+            hasTextSelection ||
+            hasSelectedMessages ||
+            isSearchActive ||
+            isEmojiKeyboardOpen ||
+            isVoiceRecording
+    BackHandler(enabled = !isBubbleMode || hasUiBackState) {
+        when {
+            isVoiceRecording -> onCancelVoiceRecording()
+            hasActiveEntity -> onClearActiveEntity()
+            hasInfoMessage -> onClearInfoMessage()
+            hasTextSelection -> onClearTextSelection()
+            hasSelectedMessages -> onClearSelectedMessages()
+            isSearchActive -> onCloseSearch()
+            isEmojiKeyboardOpen -> onCloseEmojiKeyboard()
+            else -> onBack()
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+internal fun ChatDetailDialogs(
+    context: Context,
+    chatTitle: String,
+    activeEntityForAction: ChatDetectedEntity?,
+    infoMessage: ChatMessageEntity?,
+    showDeleteChatDialog: Boolean,
+    pendingDeleteMessages: List<ChatMessageEntity> = emptyList(),
+    canDeleteForEveryone: Boolean = false,
+    onDismissEntityDialog: () -> Unit,
+    onDismissInfoDialog: () -> Unit,
+    onSelectTextFromInfo: (String) -> Unit,
+    onDismissDeleteDialog: () -> Unit,
+    onConfirmDeleteChat: () -> Unit,
+    onDismissDeleteMessagesDialog: () -> Unit = {},
+    onConfirmDeleteForMe: () -> Unit = {},
+    onConfirmDeleteForEveryone: () -> Unit = {},
+) {
+    activeEntityForAction?.let { entity ->
+        ChatEntityActionDialog(
+            entity = entity,
+            context = context,
+            onDismiss = onDismissEntityDialog,
+        )
+    }
+
+    infoMessage?.let { msg ->
+        val fallbackBody = formatMessageCopyOrShareText(msg)
+        ChatMessageInfoDialog(
+            message = msg,
+            context = context,
+            onSelectText = { onSelectTextFromInfo(msg.id) },
+            onCopy = { copyMessagesToClipboard(context, listOf(fallbackBody)) },
+            onShare = { shareChatText(context, fallbackBody) },
+            onDismiss = onDismissInfoDialog,
+        )
+    }
+
+    if (showDeleteChatDialog) {
+        AlertDialog(
+            onDismissRequest = onDismissDeleteDialog,
+            title = { Text("Delete Conversation?") },
+            text = { Text("Delete '$chatTitle' and all stored messages in this thread?") },
+            confirmButton = {
+                TextButton(
+                    onClick = onConfirmDeleteChat,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissDeleteDialog) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (pendingDeleteMessages.isNotEmpty()) {
+        ChatDeleteMessagesDialog(
+            count = pendingDeleteMessages.size,
+            canDeleteForEveryone = canDeleteForEveryone,
+            onDeleteForEveryone = onConfirmDeleteForEveryone,
+            onDeleteForMe = onConfirmDeleteForMe,
+            onDismiss = onDismissDeleteMessagesDialog,
+        )
+    }
+}
+
+@Composable
+internal fun ChatDeleteMessagesDialog(
+    count: Int,
+    canDeleteForEveryone: Boolean,
+    onDeleteForEveryone: () -> Unit,
+    onDeleteForMe: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val titleText = if (count == 1) "Delete message?" else "Delete $count messages?"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(titleText) },
+        text = {
+            Text(
+                text =
+                    if (canDeleteForEveryone) {
+                        "Delete for everyone removes the message for both devices, or delete only from this device."
+                    } else {
+                        "Remove the selected message${if (count == 1) "" else "s"} from this device?"
+                    },
+            )
+        },
+        confirmButton = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.End,
+            ) {
+                if (canDeleteForEveryone) {
+                    TextButton(
+                        onClick = onDeleteForEveryone,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) {
+                        Text("Delete for everyone")
+                    }
+                }
+                TextButton(
+                    onClick = onDeleteForMe,
+                    colors =
+                        if (canDeleteForEveryone) {
+                            ButtonDefaults.textButtonColors()
+                        } else {
+                            ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        },
+                ) {
+                    Text("Delete for me")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+            }
+        },
+    )
+}
+
+@Composable
+internal fun ChatNotificationSuppressorEffect(
+    context: Context,
+    chatAliases: Set<String>,
+    peerId: String,
+    onMarkAsRead: () -> Unit,
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentAliases by rememberUpdatedState(chatAliases)
+    val currentPeerId by rememberUpdatedState(peerId)
+    val currentOnMarkAsRead by rememberUpdatedState(onMarkAsRead)
+
+    LaunchedEffect(lifecycleOwner, chatAliases, peerId) {
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            withContext(Dispatchers.IO) {
+                ChatNotificationHelper.setActiveOpenChat(chatAliases, peerId)
+                ChatNotificationHelper.cancelChatNotifications(
+                    context = context,
+                    identifiers = chatAliases,
+                    preserveActiveBubbles = true,
+                )
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val receiver =
+            object : BroadcastReceiver() {
+                override fun onReceive(
+                    ctx: Context?,
+                    intent: Intent?,
+                ) {
+                    if (intent?.action != ChatNotificationHelper.ACTION_SHOW_CHAT_NOTIFICATION) return
+                    val incomingChatId = intent.getStringExtra(ChatNotificationHelper.EXTRA_CHAT_ID).orEmpty()
+                    val incomingPeerId = intent.getStringExtra(ChatNotificationHelper.EXTRA_PEER_ID).orEmpty()
+                    val normalizedAliases =
+                        currentAliases.map(ChatNotificationHelper::normalizeChatKey).toSet()
+                    val matchesChat =
+                        incomingChatId.isNotBlank() &&
+                            normalizedAliases.contains(ChatNotificationHelper.normalizeChatKey(incomingChatId))
+                    val matchesPeer =
+                        incomingPeerId.isNotBlank() &&
+                            currentPeerId.isNotBlank() &&
+                            incomingPeerId.equals(currentPeerId, ignoreCase = true)
+                    if (matchesChat || matchesPeer) {
+                        resultCode = Activity.RESULT_CANCELED
+                        abortBroadcast()
+                        ChatNotificationHelper.cancelChatNotifications(
+                            context = ctx ?: context,
+                            identifiers = currentAliases + incomingChatId,
+                            preserveActiveBubbles = true,
+                        )
+                        currentOnMarkAsRead()
+                    }
+                }
+            }
+
+        var isRegistered = false
+        val registerSuppressor = {
+            if (!isRegistered) {
+                val filter =
+                    IntentFilter(ChatNotificationHelper.ACTION_SHOW_CHAT_NOTIFICATION).apply {
+                        priority = ChatNotificationHelper.FOREGROUND_RECEIVER_PRIORITY
+                    }
+                ContextCompat.registerReceiver(
+                    context,
+                    receiver,
+                    filter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                isRegistered = true
+            }
+            ChatNotificationHelper.setActiveOpenChat(currentAliases, currentPeerId)
+            ChatNotificationHelper.cancelChatNotifications(
+                context = context,
+                identifiers = currentAliases,
+                preserveActiveBubbles = true,
+            )
+        }
+        val unregisterSuppressor = {
+            ChatNotificationHelper.clearActiveOpenChat()
+            if (isRegistered) {
+                runCatching { context.unregisterReceiver(receiver) }
+                isRegistered = false
+            }
+        }
+
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            registerSuppressor()
+        } else if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            ChatNotificationHelper.setActiveOpenChat(currentAliases, currentPeerId)
+            ChatNotificationHelper.cancelChatNotifications(
+                context = context,
+                identifiers = currentAliases,
+                preserveActiveBubbles = true,
+            )
+        }
+
+        val observer =
+            LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START -> {
+                        ChatNotificationHelper.setActiveOpenChat(currentAliases, currentPeerId)
+                        ChatNotificationHelper.cancelChatNotifications(
+                            context = context,
+                            identifiers = currentAliases,
+                            preserveActiveBubbles = true,
+                        )
+                    }
+                    Lifecycle.Event.ON_RESUME -> registerSuppressor()
+                    Lifecycle.Event.ON_PAUSE -> unregisterSuppressor()
+                    else -> Unit
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            unregisterSuppressor()
+        }
+    }
+}

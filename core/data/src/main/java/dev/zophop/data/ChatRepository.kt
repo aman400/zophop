@@ -68,6 +68,20 @@ interface ChatRepository {
 
     suspend fun saveMessages(messages: List<ChatMessageEntity>) {}
 
+    suspend fun saveMessagesIfAbsent(messages: List<ChatMessageEntity>): List<ChatMessageEntity> =
+        messages.filter { saveMessageIfAbsent(it) }
+
+    suspend fun updateMessagePayloadJson(
+        messageId: String,
+        payloadJson: String,
+    ) {}
+
+    suspend fun updateMessageQueueMetadata(
+        messageId: String,
+        queueDeadlineMs: Long,
+        preconditionIdsJson: String,
+    ) {}
+
     @Suppress("LongParameterList")
     suspend fun updateQueueState(
         messageId: String,
@@ -303,6 +317,30 @@ class RoomChatRepository(
         if (messages.isEmpty()) return
         val encryptedList = messages.map { it.encryptedForStorage() }
         chatDao.insertMessages(encryptedList)
+    }
+
+    override suspend fun saveMessagesIfAbsent(messages: List<ChatMessageEntity>): List<ChatMessageEntity> {
+        if (messages.isEmpty()) return emptyList()
+        val encryptedList = messages.map { it.encryptedForStorage() }
+        val rowIds = chatDao.insertMessagesIfAbsent(encryptedList)
+        return messages.filterIndexed { index, _ -> rowIds.getOrNull(index) != -1L }
+    }
+
+    override suspend fun updateMessagePayloadJson(
+        messageId: String,
+        payloadJson: String,
+    ) {
+        if (messageId.isBlank()) return
+        chatDao.updatePayloadJson(messageId, encryptField(payloadJson))
+    }
+
+    override suspend fun updateMessageQueueMetadata(
+        messageId: String,
+        queueDeadlineMs: Long,
+        preconditionIdsJson: String,
+    ) {
+        if (messageId.isBlank()) return
+        chatDao.updateQueueMetadata(messageId, queueDeadlineMs, preconditionIdsJson)
     }
 
     override suspend fun updateQueueState(

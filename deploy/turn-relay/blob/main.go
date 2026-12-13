@@ -2,26 +2,43 @@ package main
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
 )
 
-var (
-	dataDir   = os.Getenv("BLOB_DATA_DIR")
-	authToken = os.Getenv("BLOB_AUTH_TOKEN")
-	ttlDays   = 7
+const (
+	defaultMaxSingleUploadBytes = 16 * 1024 * 1024 // 16 MiB
+	defaultMaxChunkBytes        = 4 * 1024 * 1024  // 4 MiB
+	defaultMaxTotalChunks       = 4096             // up to 2 GiB with 512 KiB chunks
+	defaultTTLDays              = 7
 )
+
+type blobConfig struct {
+	DataDir              string
+	Port                 string
+	AuthToken            string
+	AllowUnauthenticated bool
+	MaxSingleUploadBytes int64
+	MaxChunkBytes        int64
+	MaxTotalChunks       int
+	TTLDays              int
+}
 
 type uploadResponse struct {
 	BlobID string `json:"blob_id"`
@@ -29,199 +46,340 @@ type uploadResponse struct {
 }
 
 type statusResponse struct {
-	BlobID          string  `json:"blob_id"`
-	CompletedChunks []int   `json:"completed_chunks"`
-	TotalChunks     int     `json:"total_chunks"`
-	IsComplete      bool    `json:"is_complete"`
+	BlobID          string `json:"blob_id"`
+	CompletedChunks []int  `json:"completed_chunks"`
+	TotalChunks     int    `json:"total_chunks"`
+	IsComplete      bool   `json:"is_complete"`
 }
 
-func main() {
+func loadConfig() blobConfig {
+	dataDir := strings.TrimSpace(os.Getenv("BLOB_DATA_DIR"))
 	if dataDir == "" {
 		dataDir = "/data"
 	}
-
-	if err := os.MkdirAll(dataDir, 0755); err != nil {
-		log.Fatalf("Failed to create data dir: %v", err)
-	}
-
-	go cleanupLoop()
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/upload", handleUpload)
-	mux.HandleFunc("/upload/chunk", handleUploadChunk)
-	mux.HandleFunc("/upload/complete", handleUploadComplete)
-	mux.HandleFunc("/upload/status/", handleUploadStatus)
-	mux.HandleFunc("/download/", handleDownload)
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("ok"))
-	})
-
-	port := os.Getenv("PORT")
+	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
 		port = "8081"
 	}
+	return blobConfig{
+		DataDir:              dataDir,
+		Port:                 port,
+		AuthToken:            strings.TrimSpace(os.Getenv("BLOB_AUTH_TOKEN")),
+		AllowUnauthenticated: envBool("BLOB_ALLOW_UNAUTHENTICATED", false),
+		MaxSingleUploadBytes: defaultMaxSingleUploadBytes,
+		MaxChunkBytes:        defaultMaxChunkBytes,
+		MaxTotalChunks:       defaultMaxTotalChunks,
+		TTLDays:              defaultTTLDays,
+	}
+}
 
-	log.Printf("Starting lightweight resumable blob server on port %s, data dir: %s", port, dataDir)
-	if err := http.ListenAndServe(":"+port, mux); err != nil {
+func envBool(key string, fallback bool) bool {
+	switch strings.TrimSpace(strings.ToLower(os.Getenv(key))) {
+	case "true", "1", "yes":
+		return true
+	case "false", "0", "no":
+		return false
+	default:
+		return fallback
+	}
+}
+
+func main() {
+	healthcheckFlag := flag.Bool("healthcheck", false, "run local healthcheck probe and exit")
+	allowUnauthFlag := flag.Bool("allow-unauthenticated", false, "explicitly permit running without BLOB_AUTH_TOKEN")
+	flag.Parse()
+
+	cfg := loadConfig()
+	if *allowUnauthFlag {
+		cfg.AllowUnauthenticated = true
+	}
+
+	if *healthcheckFlag {
+		os.Exit(runHealthcheck(cfg.Port))
+	}
+
+	if cfg.AuthToken == "" && !cfg.AllowUnauthenticated {
+		log.Fatalf("Refusing to start with empty BLOB_AUTH_TOKEN (set BLOB_AUTH_TOKEN or pass -allow-unauthenticated / BLOB_ALLOW_UNAUTHENTICATED=true)")
+	}
+
+	if err := os.MkdirAll(cfg.DataDir, 0755); err != nil {
+		log.Fatalf("Failed to create data dir: %v", err)
+	}
+
+	stopCleaner := make(chan struct{})
+	go cleanupLoop(cfg, stopCleaner)
+
+	server := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           newBlobMux(cfg),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		close(stopCleaner)
+		_ = server.Close()
+	}()
+
+	log.Printf("Starting lightweight resumable blob server on port %s, data dir: %s (auth=%v)", cfg.Port, cfg.DataDir, cfg.AuthToken != "")
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("Server failed: %v", err)
 	}
 }
 
-func checkAuth(r *http.Request) bool {
-	if authToken == "" {
-		return true
+func runHealthcheck(port string) int {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:" + port + "/health")
+	if err != nil {
+		return 1
 	}
-	authHeader := r.Header.Get("Authorization")
-	return authHeader == "Bearer "+authToken
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return 0
+	}
+	return 1
 }
 
-func handleUpload(w http.ResponseWriter, r *http.Request) {
+func newBlobMux(cfg blobConfig) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/upload", func(w http.ResponseWriter, r *http.Request) {
+		handleUpload(cfg, w, r)
+	})
+	mux.HandleFunc("/upload/chunk", func(w http.ResponseWriter, r *http.Request) {
+		handleUploadChunk(cfg, w, r)
+	})
+	mux.HandleFunc("/upload/complete", func(w http.ResponseWriter, r *http.Request) {
+		handleUploadComplete(cfg, w, r)
+	})
+	mux.HandleFunc("/upload/status/", func(w http.ResponseWriter, r *http.Request) {
+		handleUploadStatus(cfg, w, r)
+	})
+	mux.HandleFunc("/download/", func(w http.ResponseWriter, r *http.Request) {
+		handleDownload(cfg, w, r)
+	})
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	return mux
+}
+
+func checkAuth(cfg blobConfig, r *http.Request) bool {
+	if cfg.AuthToken == "" {
+		return cfg.AllowUnauthenticated
+	}
+	expected := "Bearer " + cfg.AuthToken
+	actual := r.Header.Get("Authorization")
+	if len(actual) != len(expected) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) == 1
+}
+
+func isValidBlobID(blobID string) bool {
+	if len(blobID) != 36 {
+		return false
+	}
+	parsed, err := uuid.Parse(blobID)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(parsed.String(), blobID)
+}
+
+func handleUpload(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !checkAuth(r) {
+	if !checkAuth(cfg, r) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
 	blobID := uuid.New().String()
-	destPath := filepath.Join(dataDir, blobID)
+	tmpPath := filepath.Join(cfg.DataDir, blobID+".uploading")
+	destPath := filepath.Join(cfg.DataDir, blobID)
 
-	file, err := os.Create(destPath)
+	file, err := os.Create(tmpPath)
 	if err != nil {
 		log.Printf("Failed to create file: %v", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
-	defer file.Close()
 
-	size, err := io.Copy(file, r.Body)
-	if err != nil {
-		log.Printf("Failed to write file: %v", err)
-		os.Remove(destPath)
+	limitedBody := http.MaxBytesReader(w, r.Body, cfg.MaxSingleUploadBytes)
+	size, copyErr := io.Copy(file, limitedBody)
+	closeErr := file.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(tmpPath)
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(copyErr, &maxBytesErr) {
+			http.Error(w, "Payload too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		log.Printf("Failed to write file: %v", copyErr)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		log.Printf("Failed to finalize upload: %v", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(uploadResponse{BlobID: blobID, Size: size})
+	_ = json.NewEncoder(w).Encode(uploadResponse{BlobID: blobID, Size: size})
 }
 
-func handleUploadChunk(w http.ResponseWriter, r *http.Request) {
+func handleUploadChunk(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !checkAuth(r) {
+	if !checkAuth(cfg, r) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	blobID := r.Header.Get("X-Blob-ID")
-	chunkIdxStr := r.Header.Get("X-Chunk-Index")
-	if blobID == "" || chunkIdxStr == "" {
-		http.Error(w, "Missing X-Blob-ID or X-Chunk-Index header", http.StatusBadRequest)
+	blobID := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Blob-ID")))
+	chunkIdxStr := strings.TrimSpace(r.Header.Get("X-Chunk-Index"))
+	if !isValidBlobID(blobID) || chunkIdxStr == "" {
+		http.Error(w, "Invalid or missing X-Blob-ID or X-Chunk-Index header", http.StatusBadRequest)
 		return
 	}
 
 	chunkIdx, err := strconv.Atoi(chunkIdxStr)
-	if err != nil || chunkIdx < 0 {
+	if err != nil || chunkIdx < 0 || chunkIdx >= cfg.MaxTotalChunks {
 		http.Error(w, "Invalid X-Chunk-Index", http.StatusBadRequest)
 		return
 	}
 
-	partPath := filepath.Join(dataDir, fmt.Sprintf("%s.part_%d", blobID, chunkIdx))
-	file, err := os.Create(partPath)
+	tmpPath := filepath.Join(cfg.DataDir, fmt.Sprintf("%s.part_%d.tmp", blobID, chunkIdx))
+	partPath := filepath.Join(cfg.DataDir, fmt.Sprintf("%s.part_%d", blobID, chunkIdx))
+	file, err := os.Create(tmpPath)
 	if err != nil {
 		log.Printf("Failed to create part file: %v", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
-	defer file.Close()
 
-	size, err := io.Copy(file, r.Body)
-	if err != nil {
-		log.Printf("Failed to write part file: %v", err)
-		os.Remove(partPath)
+	limitedBody := http.MaxBytesReader(w, r.Body, cfg.MaxChunkBytes)
+	size, copyErr := io.Copy(file, limitedBody)
+	closeErr := file.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(tmpPath)
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(copyErr, &maxBytesErr) {
+			http.Error(w, "Chunk too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		log.Printf("Failed to write part file: %v", copyErr)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	if err := os.Rename(tmpPath, partPath); err != nil {
+		_ = os.Remove(tmpPath)
+		log.Printf("Failed to finalize part file: %v", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(uploadResponse{BlobID: blobID, Size: size})
+	_ = json.NewEncoder(w).Encode(uploadResponse{BlobID: blobID, Size: size})
 }
 
-func handleUploadComplete(w http.ResponseWriter, r *http.Request) {
+func handleUploadComplete(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !checkAuth(r) {
+	if !checkAuth(cfg, r) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	blobID := r.Header.Get("X-Blob-ID")
-	totalChunksStr := r.Header.Get("X-Total-Chunks")
-	if blobID == "" || totalChunksStr == "" {
-		http.Error(w, "Missing headers", http.StatusBadRequest)
+	blobID := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Blob-ID")))
+	totalChunksStr := strings.TrimSpace(r.Header.Get("X-Total-Chunks"))
+	if !isValidBlobID(blobID) || totalChunksStr == "" {
+		http.Error(w, "Invalid or missing headers", http.StatusBadRequest)
 		return
 	}
 
 	totalChunks, err := strconv.Atoi(totalChunksStr)
-	if err != nil || totalChunks <= 0 {
+	if err != nil || totalChunks <= 0 || totalChunks > cfg.MaxTotalChunks {
 		http.Error(w, "Invalid X-Total-Chunks", http.StatusBadRequest)
 		return
 	}
 
-	destPath := filepath.Join(dataDir, blobID)
-	destFile, err := os.Create(destPath)
+	tmpPath := filepath.Join(cfg.DataDir, blobID+".assembling")
+	destPath := filepath.Join(cfg.DataDir, blobID)
+	destFile, err := os.Create(tmpPath)
 	if err != nil {
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
-	defer destFile.Close()
 
 	hasher := sha256.New()
 	multiWriter := io.MultiWriter(destFile, hasher)
 
 	for i := 0; i < totalChunks; i++ {
-		partPath := filepath.Join(dataDir, fmt.Sprintf("%s.part_%d", blobID, i))
-		partFile, err := os.Open(partPath)
-		if err != nil {
-			os.Remove(destPath)
+		partPath := filepath.Join(cfg.DataDir, fmt.Sprintf("%s.part_%d", blobID, i))
+		partFile, openErr := os.Open(partPath)
+		if openErr != nil {
+			_ = destFile.Close()
+			_ = os.Remove(tmpPath)
 			http.Error(w, fmt.Sprintf("Missing chunk %d", i), http.StatusBadRequest)
 			return
 		}
 
-		_, err = io.Copy(multiWriter, partFile)
-		partFile.Close()
-		if err != nil {
-			os.Remove(destPath)
+		_, copyErr := io.Copy(multiWriter, partFile)
+		_ = partFile.Close()
+		if copyErr != nil {
+			_ = destFile.Close()
+			_ = os.Remove(tmpPath)
 			http.Error(w, "Failed reassembling file", http.StatusInternalServerError)
 			return
 		}
 	}
 
-	// Clean up parts
-	for i := 0; i < totalChunks; i++ {
-		partPath := filepath.Join(dataDir, fmt.Sprintf("%s.part_%d", blobID, i))
-		os.Remove(partPath)
+	if err := destFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		http.Error(w, "Failed finalizing file", http.StatusInternalServerError)
+		return
 	}
 
-	stat, _ := destFile.Stat()
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		http.Error(w, "Failed storing assembled file", http.StatusInternalServerError)
+		return
+	}
+
+	for i := 0; i < totalChunks; i++ {
+		partPath := filepath.Join(cfg.DataDir, fmt.Sprintf("%s.part_%d", blobID, i))
+		_ = os.Remove(partPath)
+	}
+
+	stat, statErr := os.Stat(destPath)
+	if statErr != nil {
+		http.Error(w, "Failed reading assembled file info", http.StatusInternalServerError)
+		return
+	}
 	finalSha256 := hex.EncodeToString(hasher.Sum(nil))
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"blob_id": blobID,
 		"size":    stat.Size(),
 		"sha256":  finalSha256,
@@ -229,17 +387,28 @@ func handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func handleUploadStatus(w http.ResponseWriter, r *http.Request) {
+func handleUploadStatus(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	blobID := filepath.Base(r.URL.Path)
-	destPath := filepath.Join(dataDir, blobID)
+	if !checkAuth(cfg, r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	rawBlobID := strings.TrimPrefix(r.URL.Path, "/upload/status/")
+	blobID := strings.ToLower(strings.TrimSpace(rawBlobID))
+	if !isValidBlobID(blobID) {
+		http.Error(w, "Invalid blob id", http.StatusBadRequest)
+		return
+	}
+
+	destPath := filepath.Join(cfg.DataDir, blobID)
 	if _, err := os.Stat(destPath); err == nil {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(statusResponse{
+		_ = json.NewEncoder(w).Encode(statusResponse{
 			BlobID:     blobID,
 			IsComplete: true,
 		})
@@ -247,13 +416,13 @@ func handleUploadStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	completed := []int{}
-	entries, err := os.ReadDir(dataDir)
+	entries, err := os.ReadDir(cfg.DataDir)
 	if err == nil {
 		prefix := fmt.Sprintf("%s.part_", blobID)
 		for _, entry := range entries {
-			if strings.HasPrefix(entry.Name(), prefix) {
+			if strings.HasPrefix(entry.Name(), prefix) && !strings.HasSuffix(entry.Name(), ".tmp") {
 				idxStr := strings.TrimPrefix(entry.Name(), prefix)
-				if idx, err := strconv.Atoi(idxStr); err == nil {
+				if idx, convErr := strconv.Atoi(idxStr); convErr == nil {
 					completed = append(completed, idx)
 				}
 			}
@@ -261,33 +430,32 @@ func handleUploadStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(statusResponse{
+	_ = json.NewEncoder(w).Encode(statusResponse{
 		BlobID:          blobID,
 		CompletedChunks: completed,
 		IsComplete:      false,
 	})
 }
 
-func handleDownload(w http.ResponseWriter, r *http.Request) {
+func handleDownload(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	pathParts := strings.Split(r.URL.Path, "/")
-	if len(pathParts) < 3 || pathParts[2] == "" {
-		http.Error(w, "Bad request", http.StatusBadRequest)
+	if !checkAuth(cfg, r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	blobID := filepath.Base(pathParts[2])
-	if blobID == "." || blobID == "/" {
-		http.Error(w, "Bad request", http.StatusBadRequest)
+	rawBlobID := strings.TrimPrefix(r.URL.Path, "/download/")
+	blobID := strings.ToLower(strings.TrimSpace(rawBlobID))
+	if !isValidBlobID(blobID) {
+		http.Error(w, "Invalid blob id", http.StatusBadRequest)
 		return
 	}
 
-	destPath := filepath.Join(dataDir, blobID)
-
+	destPath := filepath.Join(cfg.DataDir, blobID)
 	file, err := os.Open(destPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -300,33 +468,42 @@ func handleDownload(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 
 	stat, err := file.Stat()
-	if err == nil {
-		w.Header().Set("Content-Length", fmt.Sprintf("%d", stat.Size()))
+	if err != nil {
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Cache-Control", "public, max-age=31536000")
 
-	io.Copy(w, file)
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", stat.Size()))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "private, max-age=31536000")
+
+	_, _ = io.Copy(w, file)
 }
 
-func cleanupLoop() {
-	ttlDuration := time.Duration(ttlDays) * 24 * time.Hour
+func cleanupLoop(cfg blobConfig, stopCh <-chan struct{}) {
+	ttlDuration := time.Duration(cfg.TTLDays) * 24 * time.Hour
 	ticker := time.NewTicker(1 * time.Hour)
-	for {
-		<-ticker.C
-		entries, err := os.ReadDir(dataDir)
-		if err != nil {
-			log.Printf("Cleanup error: failed to read dir: %v", err)
-			continue
-		}
+	defer ticker.Stop()
 
-		cutoff := time.Now().Add(-ttlDuration)
-		for _, entry := range entries {
-			info, err := entry.Info()
-			if err == nil && info.ModTime().Before(cutoff) {
-				path := filepath.Join(dataDir, entry.Name())
-				os.Remove(path)
-				log.Printf("Cleanup: removed expired file/part %s", entry.Name())
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			entries, err := os.ReadDir(cfg.DataDir)
+			if err != nil {
+				log.Printf("Cleanup error: failed to read dir: %v", err)
+				continue
+			}
+
+			cutoff := time.Now().Add(-ttlDuration)
+			for _, entry := range entries {
+				info, err := entry.Info()
+				if err == nil && info.ModTime().Before(cutoff) {
+					path := filepath.Join(cfg.DataDir, entry.Name())
+					_ = os.Remove(path)
+					log.Printf("Cleanup: removed expired file/part %s", entry.Name())
+				}
 			}
 		}
 	}

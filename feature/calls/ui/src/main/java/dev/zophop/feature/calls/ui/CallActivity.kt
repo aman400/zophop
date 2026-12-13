@@ -348,8 +348,9 @@ class CallActivity : ComponentActivity() {
 
     private fun releaseProximityLock() {
         if (proximityWakeLock?.isHeld == true) {
-            proximityWakeLock?.release()
+            runCatching { proximityWakeLock?.release() }
         }
+        proximityWakeLock = null
     }
 
     override fun onDestroy() {

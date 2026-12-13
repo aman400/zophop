@@ -61,9 +61,14 @@ enum class VoiceRecordUiMode {
 class ChatAudioRecorder(
     context: Context,
     private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val appContext = context.applicationContext ?: context
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val stateLock = Any()
+
+    @Volatile
+    private var activeSessionToken: Long = 0L
 
     private val _snapshot = MutableStateFlow(AudioRecordingSnapshot())
     val snapshot: StateFlow<AudioRecordingSnapshot> = _snapshot.asStateFlow()
@@ -77,103 +82,152 @@ class ChatAudioRecorder(
     private var audioFocusRequest: AudioFocusRequest? = null
     private var onLimitReachedCallback: ((AttachmentPrepResult<PreparedMediaAttachment>) -> Unit)? = null
 
+    fun prepareStartToken(): Long =
+        synchronized(stateLock) {
+            activeSessionToken += 1L
+            activeSessionToken
+        }
+
+    suspend fun startAsync(
+        sessionToken: Long = prepareStartToken(),
+        onAutoLimitReached: ((AttachmentPrepResult<PreparedMediaAttachment>) -> Unit)? = null,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            startInternal(sessionToken, onAutoLimitReached)
+        }
+
     fun start(
         onAutoLimitReached: ((AttachmentPrepResult<PreparedMediaAttachment>) -> Unit)? = null,
-    ): Result<Unit> {
-        cancel()
-        val tmpDir = File(appContext.cacheDir, TMP_VOICE_DIR).apply { if (!exists()) mkdirs() }
-        val file = File(tmpDir, "voice_${UUID.randomUUID()}.m4a")
-        val mediaRecorder = createMediaRecorder(appContext)
-        return runCatching {
-            mediaRecorder.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioChannels(1)
-                setAudioSamplingRate(AUDIO_SAMPLE_RATE_HZ)
-                setAudioEncodingBitRate(AUDIO_BITRATE_BPS)
-                setMaxFileSize(ChatRichLimits.MAX_AUDIO_ATTACHMENT_BYTES.toLong())
-                setMaxDuration(MAX_RECORDING_DURATION_MS.toInt())
-                setOutputFile(file.absolutePath)
-                setOnInfoListener { _, what, _ ->
-                    if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED ||
-                        what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED
-                    ) {
-                        handleLimitReached()
-                    }
-                }
-                prepare()
-                start()
+    ): Result<Unit> = startInternal(prepareStartToken(), onAutoLimitReached)
+
+    private fun startInternal(
+        sessionToken: Long,
+        onAutoLimitReached: ((AttachmentPrepResult<PreparedMediaAttachment>) -> Unit)? = null,
+    ): Result<Unit> =
+        synchronized(stateLock) {
+            if (sessionToken != activeSessionToken) {
+                return@synchronized Result.success(Unit)
             }
-            requestTransientAudioFocus()
-            recorder = mediaRecorder
-            outputFile = file
-            onLimitReachedCallback = onAutoLimitReached
-            accumulatedDurationMs = 0L
-            activeSegmentStartElapsedMs = SystemClock.elapsedRealtime()
-            collectedAmplitudes.clear()
-            _snapshot.value = AudioRecordingSnapshot(isRecording = true, isPaused = false, elapsedMs = 0L)
-            startMeterLoop()
-        }.onFailure {
-            runCatching { mediaRecorder.reset() }
-            runCatching { mediaRecorder.release() }
-            file.delete()
-            abandonAudioFocus()
-            recorder = null
-            outputFile = null
-            _snapshot.value = AudioRecordingSnapshot()
+            cancelLocked(invalidateToken = false)
+            val tmpDir = File(appContext.cacheDir, TMP_VOICE_DIR).apply { if (!exists()) mkdirs() }
+            val file = File(tmpDir, "voice_${UUID.randomUUID()}.m4a")
+            val mediaRecorder = createMediaRecorder(appContext)
+            runCatching {
+                mediaRecorder.apply {
+                    setAudioSource(MediaRecorder.AudioSource.MIC)
+                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioChannels(1)
+                    setAudioSamplingRate(AUDIO_SAMPLE_RATE_HZ)
+                    setAudioEncodingBitRate(AUDIO_BITRATE_BPS)
+                    setMaxFileSize(ChatRichLimits.MAX_AUDIO_ATTACHMENT_BYTES.toLong())
+                    setMaxDuration(MAX_RECORDING_DURATION_MS.toInt())
+                    setOutputFile(file.absolutePath)
+                    setOnInfoListener { _, what, _ ->
+                        if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED ||
+                            what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED
+                        ) {
+                            handleLimitReached()
+                        }
+                    }
+                    prepare()
+                    start()
+                }
+                requestTransientAudioFocus()
+                recorder = mediaRecorder
+                outputFile = file
+                onLimitReachedCallback = onAutoLimitReached
+                accumulatedDurationMs = 0L
+                activeSegmentStartElapsedMs = SystemClock.elapsedRealtime()
+                collectedAmplitudes.clear()
+                _snapshot.value = AudioRecordingSnapshot(isRecording = true, isPaused = false, elapsedMs = 0L)
+                startMeterLoop()
+            }.onFailure {
+                runCatching { mediaRecorder.reset() }
+                runCatching { mediaRecorder.release() }
+                file.delete()
+                abandonAudioFocus()
+                recorder = null
+                outputFile = null
+                _snapshot.value = AudioRecordingSnapshot()
+            }
         }
-    }
 
-    fun pause(): Boolean {
-        val rec = recorder ?: return false
-        if (!_snapshot.value.isRecording || _snapshot.value.isPaused) return false
-        return runCatching {
-            rec.pause()
-            accumulatedDurationMs = currentElapsedMs()
-            meterJob?.cancel()
-            meterJob = null
-            abandonAudioFocus()
-            _snapshot.value =
-                _snapshot.value.copy(
-                    isPaused = true,
-                    elapsedMs = accumulatedDurationMs,
-                )
-            true
-        }.getOrDefault(false)
-    }
+    suspend fun pauseAndReadPreviewAsync(): Pair<ByteArray, Long>? =
+        withContext(ioDispatcher) {
+            if (pause()) readPausedPreviewBytes() else null
+        }
 
-    fun resume(): Boolean {
-        val rec = recorder ?: return false
-        if (!_snapshot.value.isRecording || !_snapshot.value.isPaused) return false
-        return runCatching {
-            requestTransientAudioFocus()
-            rec.resume()
-            activeSegmentStartElapsedMs = SystemClock.elapsedRealtime()
-            _snapshot.value = _snapshot.value.copy(isPaused = false)
-            startMeterLoop()
-            true
-        }.getOrDefault(false)
-    }
+    fun pause(): Boolean =
+        synchronized(stateLock) {
+            val rec = recorder ?: return false
+            if (!_snapshot.value.isRecording || _snapshot.value.isPaused) return false
+            runCatching {
+                rec.pause()
+                accumulatedDurationMs = currentElapsedMs()
+                meterJob?.cancel()
+                meterJob = null
+                abandonAudioFocus()
+                _snapshot.value =
+                    _snapshot.value.copy(
+                        isPaused = true,
+                        elapsedMs = accumulatedDurationMs,
+                    )
+                true
+            }.getOrDefault(false)
+        }
 
-    fun readPausedPreviewBytes(): Pair<ByteArray, Long>? {
-        val file = outputFile ?: return null
-        if (!file.exists()) return null
-        val bytes = runCatching { file.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
-        return bytes to _snapshot.value.elapsedMs
-    }
+    suspend fun resumeAsync(): Boolean =
+        withContext(ioDispatcher) {
+            resume()
+        }
+
+    fun resume(): Boolean =
+        synchronized(stateLock) {
+            val rec = recorder ?: return false
+            if (!_snapshot.value.isRecording || !_snapshot.value.isPaused) return false
+            runCatching {
+                requestTransientAudioFocus()
+                rec.resume()
+                activeSegmentStartElapsedMs = SystemClock.elapsedRealtime()
+                _snapshot.value = _snapshot.value.copy(isPaused = false)
+                startMeterLoop()
+                true
+            }.getOrDefault(false)
+        }
+
+    fun readPausedPreviewBytes(): Pair<ByteArray, Long>? =
+        synchronized(stateLock) {
+            val file = outputFile ?: return null
+            if (!file.exists()) return null
+            val bytes = runCatching { file.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+            bytes to _snapshot.value.elapsedMs
+        }
+
+    suspend fun finishAndPrepareAsync(): AttachmentPrepResult<PreparedMediaAttachment> =
+        withContext(ioDispatcher) {
+            finishAndPrepare()
+        }
 
     fun finishAndPrepare(): AttachmentPrepResult<PreparedMediaAttachment> {
-        meterJob?.cancel()
-        meterJob = null
-        val totalElapsed = currentElapsedMs()
-        val rec = recorder
-        val file = outputFile
-        recorder = null
-        outputFile = null
-        onLimitReachedCallback = null
-        abandonAudioFocus()
-        _snapshot.value = AudioRecordingSnapshot()
+        val totalElapsed: Long
+        val rec: MediaRecorder?
+        val file: File?
+        val amplitudesSnapshot: List<Int>
+        synchronized(stateLock) {
+            activeSessionToken += 1L
+            meterJob?.cancel()
+            meterJob = null
+            totalElapsed = currentElapsedMs()
+            rec = recorder
+            file = outputFile
+            amplitudesSnapshot = collectedAmplitudes.toList()
+            recorder = null
+            outputFile = null
+            onLimitReachedCallback = null
+            abandonAudioFocus()
+            _snapshot.value = AudioRecordingSnapshot()
+        }
 
         if (rec == null || file == null) {
             return AttachmentPrepResult.Failure("No active voice recording")
@@ -190,13 +244,37 @@ class ChatAudioRecorder(
             if (stopResult.isFailure || !file.exists()) {
                 AttachmentPrepResult.Failure("Voice recording could not be saved")
             } else {
-                buildPreparedAttachment(file, totalElapsed)
+                buildPreparedAttachment(file, totalElapsed, amplitudesSnapshot)
             }
         file.delete()
         return result
     }
 
+    suspend fun cancelAsync() {
+        withContext(ioDispatcher) {
+            cancel()
+        }
+    }
+
     fun cancel() {
+        val cleanup =
+            synchronized(stateLock) {
+                cancelLocked(invalidateToken = true)
+            }
+        val rec = cleanup.first
+        val file = cleanup.second
+        if (rec != null) {
+            runCatching { rec.stop() }
+            runCatching { rec.reset() }
+            runCatching { rec.release() }
+        }
+        file?.delete()
+    }
+
+    private fun cancelLocked(invalidateToken: Boolean): Pair<MediaRecorder?, File?> {
+        if (invalidateToken) {
+            activeSessionToken += 1L
+        }
         meterJob?.cancel()
         meterJob = null
         onLimitReachedCallback = null
@@ -208,12 +286,7 @@ class ChatAudioRecorder(
         collectedAmplitudes.clear()
         abandonAudioFocus()
         _snapshot.value = AudioRecordingSnapshot()
-        if (rec != null) {
-            runCatching { rec.stop() }
-            runCatching { rec.reset() }
-            runCatching { rec.release() }
-        }
-        file?.delete()
+        return rec to file
     }
 
     fun release() {
@@ -221,19 +294,24 @@ class ChatAudioRecorder(
     }
 
     private fun handleLimitReached() {
-        val callback = onLimitReachedCallback
+        val callback = synchronized(stateLock) { onLimitReachedCallback }
         _snapshot.value = _snapshot.value.copy(reachedLimit = true)
         if (callback != null) {
-            val prepared = finishAndPrepare()
-            callback(prepared)
+            scope.launch(ioDispatcher) {
+                val prepared = finishAndPrepare()
+                callback(prepared)
+            }
         } else {
-            pause()
+            scope.launch(ioDispatcher) {
+                pause()
+            }
         }
     }
 
     private fun buildPreparedAttachment(
         file: File,
         fallbackElapsedMs: Long,
+        amplitudesSnapshot: List<Int>,
     ): AttachmentPrepResult<PreparedMediaAttachment> {
         val bytes = runCatching { file.readBytes() }.getOrNull()
         return when {
@@ -245,7 +323,7 @@ class ChatAudioRecorder(
                 val measuredDuration = probeAudioDurationMs(file)
                 val finalDuration =
                     if (measuredDuration > 0L) measuredDuration else fallbackElapsedMs.coerceAtLeast(0L)
-                val waveform = downsampleWaveform(collectedAmplitudes, TARGET_WAVEFORM_BARS)
+                val waveform = downsampleWaveform(amplitudesSnapshot, TARGET_WAVEFORM_BARS)
                 val payload =
                     ChatRichPayload(
                         mediaId = UUID.randomUUID().toString(),
@@ -288,13 +366,17 @@ class ChatAudioRecorder(
     private fun startMeterLoop() {
         meterJob?.cancel()
         meterJob =
-            scope.launch {
+            scope.launch(ioDispatcher) {
                 while (isActive && _snapshot.value.isRecording && !_snapshot.value.isPaused) {
-                    val rawAmp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+                    val rawAmp = synchronized(stateLock) { runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0) }
                     val normalized = normalizeAmplitude(rawAmp)
-                    collectedAmplitudes.add(normalized)
-                    val elapsed = currentElapsedMs()
-                    val recent = collectedAmplitudes.takeLast(LIVE_BAR_COUNT)
+                    val elapsed: Long
+                    val recent: List<Int>
+                    synchronized(stateLock) {
+                        collectedAmplitudes.add(normalized)
+                        elapsed = currentElapsedMs()
+                        recent = collectedAmplitudes.takeLast(LIVE_BAR_COUNT)
+                    }
                     _snapshot.value =
                         _snapshot.value.copy(
                             elapsedMs = elapsed,
@@ -496,7 +578,7 @@ class ChatAudioPlayerController(
     }
 
     fun release() {
-        stopInternal(resetSpeed = true)
+        stopInternal(resetSpeed = true, asyncRelease = false)
         controllerScope.cancel()
     }
 
@@ -651,13 +733,19 @@ class ChatAudioPlayerController(
                     val dur =
                         runCatching { mediaPlayer?.duration?.takeIf { it > 0 }?.toLong() }
                             .getOrNull() ?: _playbackState.value.durationMs
-                    _playbackState.value = _playbackState.value.copy(positionMs = pos, durationMs = dur)
+                    val current = _playbackState.value
+                    if (current.positionMs != pos || current.durationMs != dur) {
+                        _playbackState.value = current.copy(positionMs = pos, durationMs = dur)
+                    }
                     delay(PROGRESS_POLL_INTERVAL_MS)
                 }
             }
     }
 
-    private fun stopInternal(resetSpeed: Boolean) {
+    private fun stopInternal(
+        resetSpeed: Boolean,
+        asyncRelease: Boolean = true,
+    ) {
         loadJob?.cancel()
         loadJob = null
         progressJob?.cancel()
@@ -665,8 +753,15 @@ class ChatAudioPlayerController(
         val player = mediaPlayer
         mediaPlayer = null
         if (player != null) {
-            runCatching { player.stop() }
-            runCatching { player.release() }
+            if (asyncRelease) {
+                controllerScope.launch(ioDispatcher) {
+                    runCatching { player.stop() }
+                    runCatching { player.release() }
+                }
+            } else {
+                runCatching { player.stop() }
+                runCatching { player.release() }
+            }
         }
         abandonAudioFocus()
         val preservedSpeed = if (resetSpeed) 1.0f else _playbackState.value.speed

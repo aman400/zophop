@@ -54,6 +54,7 @@ data class ChatRichPayload(
     val sizeBytes: Long = 0L,
     val sha256: String = "",
     val blobId: String = "",
+    val blobEncryptionKey: String = "",
     // Typical states: COMPLETED, FAILED, CANCELLED, SUCCESS, UPLOADING, DOWNLOADING, IN_PROGRESS, PREPARING, PAUSED
     // WebRTC Direct P2P specific states: NEGOTIATING, CONNECTING, TRANSFERRING
     val transferStatus: String = "COMPLETED",
@@ -333,12 +334,14 @@ object ChatRichContentCodec {
                 val fallbackName =
                     when (kind) {
                         ChatMessageType.PHOTO -> "photo.jpg"
+                        ChatMessageType.VIDEO -> "video.mp4"
                         ChatMessageType.AUDIO -> "voice.m4a"
                         else -> "file.bin"
                     }
                 val fallbackMime =
                     when (kind) {
                         ChatMessageType.PHOTO -> "image/jpeg"
+                        ChatMessageType.VIDEO -> "video/mp4"
                         ChatMessageType.AUDIO -> "audio/mp4"
                         else -> "application/octet-stream"
                     }
@@ -347,6 +350,8 @@ object ChatRichContentCodec {
                         mediaId = sanitizeMediaId(rawPayload.mediaId),
                         fileName = sanitizeFileName(rawPayload.fileName.ifBlank { fallbackName }),
                         mimeType = rawPayload.mimeType.trim().take(120).ifBlank { fallbackMime },
+                        blobId = rawPayload.blobId.trim().take(128),
+                        blobEncryptionKey = rawPayload.blobEncryptionKey.trim().take(128),
                         width = rawPayload.width.coerceIn(0, 16_384),
                         height = rawPayload.height.coerceIn(0, 16_384),
                         sizeBytes = mediaBytes?.size?.toLong() ?: rawPayload.sizeBytes.coerceAtLeast(0L),

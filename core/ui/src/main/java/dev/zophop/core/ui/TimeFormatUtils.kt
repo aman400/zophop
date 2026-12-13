@@ -25,6 +25,23 @@ fun rememberUse24HourTime(): Boolean {
     return resolveUse24HourTime(timeFormat = timeFormat, context = context)
 }
 
+private val cachedDateFormats =
+    object : ThreadLocal<MutableMap<String, SimpleDateFormat>>() {
+        override fun initialValue(): MutableMap<String, SimpleDateFormat> = HashMap(8)
+    }
+
+fun formatWithCachedPattern(
+    epochMillis: Long,
+    pattern: String,
+    locale: Locale = Locale.getDefault(),
+): String {
+    if (epochMillis <= 0L) return ""
+    val key = "$pattern|${locale.toLanguageTag()}"
+    val map = cachedDateFormats.get() ?: HashMap<String, SimpleDateFormat>(8).also { cachedDateFormats.set(it) }
+    val formatter = map.getOrPut(key) { SimpleDateFormat(pattern, locale) }
+    return formatter.format(Date(epochMillis))
+}
+
 fun formatClockTime(
     epochMillis: Long,
     use24Hour: Boolean = false,
@@ -39,7 +56,7 @@ fun formatClockTime(
             includeSeconds -> "h:mm:ss a"
             else -> "h:mm a"
         }
-    return SimpleDateFormat(pattern, locale).format(Date(epochMillis))
+    return formatWithCachedPattern(epochMillis, pattern, locale)
 }
 
 fun formatShortDateTime(
@@ -58,7 +75,7 @@ fun formatShortDateTime(
             includeSeconds -> "h:mm:ss a"
             else -> "h:mm a"
         }
-    return SimpleDateFormat("MMM $dayPattern, $timePattern", locale).format(Date(epochMillis))
+    return formatWithCachedPattern(epochMillis, "MMM $dayPattern, $timePattern", locale)
 }
 
 fun formatFullDateTime(
@@ -76,5 +93,5 @@ fun formatFullDateTime(
             includeSeconds -> "h:mm:ss a"
             else -> "h:mm a"
         }
-    return SimpleDateFormat("MMM d, yyyy$separator$timePattern", locale).format(Date(epochMillis))
+    return formatWithCachedPattern(epochMillis, "MMM d, yyyy$separator$timePattern", locale)
 }

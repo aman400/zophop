@@ -16,7 +16,9 @@ import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichLimits
+import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.CredentialRepository
+import dev.zophop.data.DatabaseEncryption
 import dev.zophop.data.DecodedChatWire
 import dev.zophop.data.PreconditionRepository
 import dev.zophop.data.SettingsRepository
@@ -36,6 +38,7 @@ import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.engine.toJsonString
 import dev.zophop.domain.engine.toNodeExecutionSteps
 import dev.zophop.domain.model.AppJson
+import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.Precondition
 import dev.zophop.domain.model.PreconditionFailurePolicy
 import dev.zophop.domain.model.RetryStrategy
@@ -72,6 +75,8 @@ import dev.zophop.worker.ChatSyncWorker
 import dev.zophop.worker.ExecutionStepLogSync
 import dev.zophop.worker.PendingExecutionContextStore
 import dev.zophop.worker.WorkflowQueueManager
+import dev.zophop.worker.blob.BlobUrlSecurity
+import dev.zophop.worker.blob.P2pMediaTransferEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -92,6 +97,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
@@ -147,6 +153,7 @@ class P2pServiceManager
         private val chatRepository: ChatRepository? = null,
         private val preconditionRepository: PreconditionRepository? = null,
         private val preconditionEvaluator: PreconditionEvaluator? = null,
+        private val p2pMediaTransferEngine: P2pMediaTransferEngine? = null,
     ) {
         private val appContext = context.applicationContext ?: context
         private val syncMutex = Mutex()
@@ -166,6 +173,9 @@ class P2pServiceManager
         internal var p2pClient = P2pClient()
         private val resolvedEvaluator: PreconditionEvaluator by lazy {
             preconditionEvaluator ?: PreconditionEvaluator(appContext, credentialRepository = credentialRepository)
+        }
+        private val resolvedTransferEngine: P2pMediaTransferEngine by lazy {
+            p2pMediaTransferEngine ?: P2pMediaTransferEngine(appContext)
         }
 
         @androidx.annotation.VisibleForTesting
@@ -1194,7 +1204,7 @@ class P2pServiceManager
             val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
             val msgEnvelopes =
                 queued.mapNotNull { msg ->
-                    val wireBody = encodeWirePayloadForMessage(msg, peer) ?: return@mapNotNull null
+                    val wireBody = encodeWirePayloadForMessage(msg) ?: return@mapNotNull null
                     P2pClient.createSignedEncryptedEnvelope(
                         peer = peer,
                         localIdentity = localIdentity,
@@ -1554,7 +1564,11 @@ class P2pServiceManager
             serviceScope.launch {
                 val prepared = prepareMessageForQueue(message)
                 if (prepared.queueDeadlineMs != message.queueDeadlineMs || prepared.preconditionIdsJson != message.preconditionIdsJson) {
-                    repo.saveMessageIfAbsent(prepared)
+                    repo.updateMessageQueueMetadata(
+                        messageId = prepared.id,
+                        queueDeadlineMs = prepared.queueDeadlineMs,
+                        preconditionIdsJson = prepared.preconditionIdsJson,
+                    )
                 }
                 syncPendingChatMessages(targetPeerId = prepared.targetPeerId, ignoreBackoff = true)
             }
@@ -1805,7 +1819,7 @@ class P2pServiceManager
             batchMessages: List<ChatMessageEntity>,
             settings: AppSettings,
         ): Boolean {
-            val wireItems = batchMessages.mapNotNull { encodeWirePayloadForMessage(it, peer) }
+            val wireItems = batchMessages.mapNotNull { encodeWirePayloadForMessage(it) }
             if (wireItems.size != batchMessages.size) return false
 
             val batchPayload = dev.zophop.plugin.p2p.P2pBatchWirePayload(items = wireItems)
@@ -1857,14 +1871,31 @@ class P2pServiceManager
                 val sendOutcome = syncOutgoingMessageInternal(repo, msg, peer, msgPolicy)
                 if (sendOutcome.delivered) continue
                 val reason = sendOutcome.errorReason
-                if (sendOutcome.isTerminal) {
-                    markBatchFailed(repo, listOf(msg), reason)
-                } else {
-                    dueMessages.drop(idx).forEach { restMsg ->
-                        val restPolicy = resolveEffectivePolicy(peer, settings, restMsg.preconditionIdsJson)
-                        applyTransientQueueFailure(repo, restMsg, restPolicy, reason, now)
+                when {
+                    sendOutcome.isWaitingForBackgroundUpload -> {
+                        val deadline =
+                            if (msg.queueDeadlineMs > 0L) {
+                                msg.queueDeadlineMs
+                            } else {
+                                now + msgPolicy.queueTimeoutMinutes * 60_000L
+                            }
+                        repo.updateQueueState(
+                            messageId = msg.id,
+                            status = ChatDeliveryStatus.QUEUED,
+                            errorMessage = reason,
+                            retryAttemptCount = msg.retryAttemptCount,
+                            nextRetryAtMs = minOf(deadline, now + BLOB_UPLOAD_POLL_DELAY_MS),
+                            queueDeadlineMs = deadline,
+                        )
                     }
-                    break
+                    sendOutcome.isTerminal -> markBatchFailed(repo, listOf(msg), reason)
+                    else -> {
+                        dueMessages.drop(idx).forEach { restMsg ->
+                            val restPolicy = resolveEffectivePolicy(peer, settings, restMsg.preconditionIdsJson)
+                            applyTransientQueueFailure(repo, restMsg, restPolicy, reason, now)
+                        }
+                        break
+                    }
                 }
             }
         }
@@ -2010,43 +2041,79 @@ class P2pServiceManager
         private data class InternalSendResult(
             val delivered: Boolean,
             val isTerminal: Boolean = false,
+            val isWaitingForBackgroundUpload: Boolean = false,
             val errorReason: String = "",
         )
+
+        private suspend fun resolveBlobServerUrl(peer: P2pPeerConfig?): String {
+            val peerUrl = peer?.blobServerUrl?.trim().orEmpty()
+            if (peerUrl.isNotBlank()) return peerUrl
+            return credentialRepository.getAllCredentials()
+                .firstOrNull { it.type == CredentialType.BLOB_AUTH && !it.dataMap["serverUrl"].isNullOrBlank() }
+                ?.dataMap
+                ?.get("serverUrl")
+                ?.trim()
+                .orEmpty()
+        }
 
         private suspend fun maybeStartLargeTransferNegotiation(
             repo: ChatRepository,
             latestBefore: ChatMessageEntity,
-            payloadObj: dev.zophop.data.ChatRichPayload?,
+            peer: P2pPeerConfig,
+            payloadObj: ChatRichPayload?,
             isMediaInProgress: Boolean,
         ): InternalSendResult? {
             val needsBlobUpload =
                 payloadObj != null &&
-                    payloadObj.sizeBytes > dev.zophop.data.ChatRichLimits.MAX_INLINE_TRANSFER_BYTES &&
+                    payloadObj.sizeBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES &&
                     payloadObj.blobId.isBlank()
             if (!needsBlobUpload) return null
 
-            if (!isMediaInProgress) {
-                val negotiatingPayload = payloadObj.copy(transferStatus = "NEGOTIATING")
-                val updatedMsg = latestBefore.copy(payloadJson = ChatRichContentCodec.encodePayload(negotiatingPayload))
-                repo.saveMessageIfAbsent(updatedMsg)
-
-                val intent =
-                    android.content.Intent().apply {
-                        setClassName(appContext, "dev.zophop.feature.chat.transfer.WebRtcFileTransferService")
-                        action = "START_SENDER"
-                        putExtra("payload_json", ChatRichContentCodec.encodePayload(negotiatingPayload))
+            val rawBlobUrl = resolveBlobServerUrl(peer)
+            val validBlobUrl = BlobUrlSecurity.normalizeAndValidate(rawBlobUrl)
+            return if (validBlobUrl == null) {
+                val failReason =
+                    if (rawBlobUrl.isBlank()) {
+                        "File exceeds 1.5 MB inline limit; configure a Blob Server on this peer or Vault"
+                    } else {
+                        "Blob Server URL must use HTTPS (or http://localhost for local testing)"
                     }
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                    appContext.startForegroundService(intent)
-                } else {
-                    appContext.startService(intent)
+                val failedPayload = payloadObj.copy(transferStatus = "FAILED")
+                repo.updateMessagePayloadJson(latestBefore.id, ChatRichContentCodec.encodePayload(failedPayload))
+                InternalSendResult(
+                    delivered = false,
+                    isTerminal = true,
+                    errorReason = failReason,
+                )
+            } else {
+                if (!isMediaInProgress) {
+                    val transferKeyBase64 =
+                        payloadObj.blobEncryptionKey.ifBlank {
+                            Base64.getEncoder().encodeToString(DatabaseEncryption.generateTransferKey())
+                        }
+                    val uploadingPayload =
+                        payloadObj.copy(
+                            blobEncryptionKey = transferKeyBase64,
+                            transferStatus = "UPLOADING",
+                        )
+                    repo.updateMessagePayloadJson(latestBefore.id, ChatRichContentCodec.encodePayload(uploadingPayload))
+                    resolvedTransferEngine.enqueueUpload(
+                        mediaId = uploadingPayload.mediaId,
+                        blobUrl = validBlobUrl,
+                        messageId = latestBefore.id,
+                        targetPeerId = latestBefore.targetPeerId,
+                        blobId = P2pMediaTransferEngine.deterministicBlobUuid(uploadingPayload.mediaId),
+                        blobEncryptionKey = transferKeyBase64,
+                        replaceExisting = payloadObj.transferStatus == "FAILED",
+                    )
                 }
+                InternalSendResult(
+                    delivered = false,
+                    isTerminal = false,
+                    isWaitingForBackgroundUpload = true,
+                    errorReason = "Uploading attachment to Blob Server...",
+                )
             }
-            return InternalSendResult(
-                delivered = false,
-                isTerminal = false,
-                errorReason = "Negotiating direct WebRTC transfer...",
-            )
         }
 
         private suspend fun syncOutgoingMessageInternal(
@@ -2074,6 +2141,7 @@ class P2pServiceManager
                     maybeStartLargeTransferNegotiation(
                         repo = repo,
                         latestBefore = latestBefore,
+                        peer = peer,
                         payloadObj = payloadObj,
                         isMediaInProgress = isMediaInProgress,
                     )
@@ -2082,7 +2150,7 @@ class P2pServiceManager
                 }
 
                 val wireBody =
-                    encodeWirePayloadForMessage(latestBefore, peer)
+                    encodeWirePayloadForMessage(latestBefore)
                         ?: return InternalSendResult(
                             delivered = false,
                             isTerminal = !isMediaInProgress,
@@ -2782,7 +2850,7 @@ class P2pServiceManager
                 }
         }
 
-        private fun encodeWirePayloadForMessage(message: ChatMessageEntity, peer: P2pPeerConfig? = null): String? {
+        private fun encodeWirePayloadForMessage(message: ChatMessageEntity): String? {
             val type = message.messageType.ifBlank { ChatMessageType.TEXT }
             val needsMedia =
                 type == ChatMessageType.PHOTO ||
@@ -2790,32 +2858,24 @@ class P2pServiceManager
                     type == ChatMessageType.AUDIO ||
                     type == ChatMessageType.VIDEO
             val payloadObj = if (needsMedia) ChatRichContentCodec.parsePayload(message.payloadJson) else null
+            val hasBlobId = payloadObj != null && payloadObj.blobId.isNotBlank()
+            val canReadLocalMedia = needsMedia && payloadObj != null && !hasBlobId
 
             val mediaBytes =
-                if (needsMedia && payloadObj != null) {
-                    val mediaId = payloadObj.mediaId
-                    if (mediaId.isBlank()) {
-                        null
-                    } else if (payloadObj.blobId.isNotBlank() && peer?.blobServerUrl?.isNotBlank() == true) {
-                        // Already uploaded to blob server, don't read bytes into memory
-                        null
-                    } else {
-                        ChatMediaStore.readDecryptedMedia(appContext, mediaId)
-                    }
+                if (canReadLocalMedia && payloadObj.mediaId.isNotBlank()) {
+                    ChatMediaStore.readDecryptedMedia(appContext, payloadObj.mediaId)
                 } else {
                     null
                 }
 
-            val hasBlobId = payloadObj != null && payloadObj.blobId.isNotBlank()
             val isMissingMedia = needsMedia && mediaBytes == null && !hasBlobId
+            val isTooLargeForInline =
+                needsMedia &&
+                    mediaBytes != null &&
+                    mediaBytes.size > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES
 
-            if (needsMedia && mediaBytes != null && mediaBytes.size > dev.zophop.data.ChatRichLimits.MAX_INLINE_TRANSFER_BYTES) {
-                // If it's too large, it MUST have been uploaded and have a blobId.
-                if (!hasBlobId) return null
-            }
-
-            return if (isMissingMedia) {
-                null // Missing media and not uploaded to blob
+            return if (isMissingMedia || isTooLargeForInline) {
+                null
             } else {
                 runCatching {
                     ChatRichContentCodec.encodeOutgoingMessageWireBody(message, if (hasBlobId) null else mediaBytes)
@@ -2926,8 +2986,40 @@ class P2pServiceManager
                 )
             }
 
+            val prepared = buildInboundEntitiesAndDownloads(inbound, decodedMessages, chatId, displayName)
+            val insertedEntities =
+                if (prepared.entities.isEmpty()) {
+                    emptyList()
+                } else {
+                    repo.saveMessagesIfAbsent(prepared.entities)
+                }
+            val lastInsertedEntity = insertedEntities.lastOrNull() ?: return
+
+            enqueueInboundBlobDownloads(insertedEntities, prepared.pendingDownloads, peer)
+            val unread = runCatching { repo.getUnreadMessagesForChat(chatId, limit = 10) }.getOrNull().orEmpty()
+            ChatNotificationHelper.dispatchChatNotification(
+                context = appContext,
+                mode = ChatNotifyMode.HIGH,
+                chatId = chatId,
+                displayTitle = displayName,
+                latestMessage = lastInsertedEntity,
+                unreadMessages = unread,
+            )
+        }
+
+        private data class PreparedInboundBatch(
+            val entities: List<ChatMessageEntity>,
+            val pendingDownloads: List<Pair<ChatMessageEntity, ChatRichPayload>>,
+        )
+
+        private fun buildInboundEntitiesAndDownloads(
+            inbound: P2pInboundMessage,
+            decodedMessages: List<DecodedChatWire.Message>,
+            chatId: String,
+            displayName: String,
+        ): PreparedInboundBatch {
             val entitiesToSave = mutableListOf<ChatMessageEntity>()
-            var lastInsertedEntity: ChatMessageEntity? = null
+            val pendingBlobDownloads = mutableListOf<Pair<ChatMessageEntity, ChatRichPayload>>()
 
             for ((idx, decoded) in decodedMessages.withIndex()) {
                 val payload = decoded.payload
@@ -2938,11 +3030,19 @@ class P2pServiceManager
                         Log.w(TAG, "Failed saving inbound encrypted media ${payload.mediaId}")
                     }
                 }
-                val msgId = if (inbound.messageId.isNotBlank()) {
-                    if (decodedMessages.size > 1) "${inbound.messageId}_$idx" else inbound.messageId
-                } else {
-                    generateShortWorkflowId(12)
-                }
+                val msgId =
+                    if (inbound.messageId.isNotBlank()) {
+                        if (decodedMessages.size > 1) "${inbound.messageId}_$idx" else inbound.messageId
+                    } else {
+                        generateShortWorkflowId(12)
+                    }
+                val hasPendingBlob = payload != null && payload.blobId.isNotBlank() && payload.mediaId.isNotBlank()
+                val effectivePayload =
+                    if (hasPendingBlob && mediaBytes == null) {
+                        payload.copy(transferStatus = "DOWNLOADING")
+                    } else {
+                        payload
+                    }
                 val entity =
                     ChatMessageEntity(
                         id = msgId,
@@ -2958,40 +3058,40 @@ class P2pServiceManager
                         targetPeerId = inbound.peerId,
                         deliveryStatus = ChatDeliveryStatus.DELIVERED,
                         messageType = decoded.messageType,
-                        payloadJson = ChatRichContentCodec.encodePayload(payload),
+                        payloadJson = ChatRichContentCodec.encodePayload(effectivePayload),
                         replyToMessageId = decoded.replyTo?.messageId.orEmpty(),
                         replyToSender = decoded.replyTo?.sender.orEmpty(),
                         replyToPreview = decoded.replyTo?.preview.orEmpty(),
                         replyToType = decoded.replyTo?.messageType.orEmpty(),
                     )
                 entitiesToSave.add(entity)
+                if (effectivePayload != null && hasPendingBlob && mediaBytes == null) {
+                    pendingBlobDownloads.add(entity to effectivePayload)
+                }
+            }
+            return PreparedInboundBatch(entitiesToSave, pendingBlobDownloads)
+        }
 
-                if (payload != null && payload.blobId.isNotBlank()) {
-                    val transferEngine = dev.zophop.worker.blob.P2pMediaTransferEngine(appContext)
-                    transferEngine.enqueueDownload(
+        private suspend fun enqueueInboundBlobDownloads(
+            insertedEntities: List<ChatMessageEntity>,
+            pendingBlobDownloads: List<Pair<ChatMessageEntity, ChatRichPayload>>,
+            peer: P2pPeerConfig?,
+        ) {
+            if (pendingBlobDownloads.isEmpty()) return
+            val insertedIds = insertedEntities.mapTo(HashSet()) { it.id }
+            val resolvedBlobUrl = resolveBlobServerUrl(peer)
+            for ((entity, payload) in pendingBlobDownloads) {
+                if (entity.id in insertedIds) {
+                    resolvedTransferEngine.enqueueDownload(
                         mediaId = payload.mediaId,
                         blobId = payload.blobId,
-                        blobUrl = peer?.blobServerUrl ?: "",
+                        blobUrl = resolvedBlobUrl,
+                        messageId = entity.id,
+                        blobEncryptionKey = payload.blobEncryptionKey,
+                        expectedSha256 = payload.sha256,
                     )
                 }
             }
-
-            if (entitiesToSave.isEmpty()) return
-
-            repo.saveMessages(entitiesToSave)
-            lastInsertedEntity = entitiesToSave.lastOrNull()
-
-            if (lastInsertedEntity == null) return
-
-            val unread = runCatching { repo.getUnreadMessagesForChat(chatId, limit = 10) }.getOrNull().orEmpty()
-            ChatNotificationHelper.dispatchChatNotification(
-                context = appContext,
-                mode = ChatNotifyMode.HIGH,
-                chatId = chatId,
-                displayTitle = displayName,
-                latestMessage = lastInsertedEntity,
-                unreadMessages = unread,
-            )
         }
 
         private fun dispatchInboundWorkflows(
@@ -3219,6 +3319,7 @@ class P2pServiceManager
             private const val HELLO_ANNOUNCE_COOLDOWN_MS = 15_000L
             private const val MAX_FUTURE_TIMESTAMP_SKEW_MS = 300_000L
             private const val LARGE_PAYLOAD_THRESHOLD_CHARS = 128 * 1024
+            private const val BLOB_UPLOAD_POLL_DELAY_MS = 30_000L
 
             private fun mapPairingError(error: Throwable?): String {
                 val msg = error?.message ?: "Peer did not respond to live pairing handshake"

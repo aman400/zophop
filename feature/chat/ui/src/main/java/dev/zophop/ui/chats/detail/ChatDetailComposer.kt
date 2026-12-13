@@ -1,0 +1,706 @@
+package dev.zophop.ui.chats.detail
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.zophop.data.ChatMessageEntity
+import dev.zophop.ui.chats.ChatAudioPlayerController
+import dev.zophop.ui.chats.ChatAudioRecorder
+import dev.zophop.ui.chats.ChatComposerReplyBanner
+import dev.zophop.ui.chats.ChatEmojiPickerView
+import dev.zophop.ui.chats.ChatVoiceLockedComposerBarHost
+import dev.zophop.ui.chats.ChatVoiceRecordingHoldBarHost
+import dev.zophop.ui.chats.ChatWindowPalette
+import dev.zophop.ui.chats.VoiceRecordUiMode
+import dev.zophop.ui.chats.deleteGraphemeBeforeSelection
+import dev.zophop.ui.chats.insertTextAtSelection
+
+@Suppress("LongParameterList")
+@Composable
+internal fun ChatDetailComposerHost(
+    chatId: String,
+    palette: ChatWindowPalette,
+    isDark: Boolean,
+    replyTargetMessage: ChatMessageEntity?,
+    isEmojiKeyboardOpen: Boolean,
+    voiceRecordMode: VoiceRecordUiMode,
+    canSendRichMessage: Boolean,
+    hasPausedPreview: Boolean,
+    audioRecorder: ChatAudioRecorder,
+    audioPlayerController: ChatAudioPlayerController,
+    keyboardController: SoftwareKeyboardController?,
+    onSendTypingSignal: ((Boolean) -> Unit)?,
+    onDismissReply: () -> Unit,
+    onEmojiKeyboardOpenChange: (Boolean) -> Unit,
+    onOpenAttachmentPicker: () -> Unit,
+    onOpenQuickCamera: () -> Unit,
+    onSendTextMessage: (String, ChatMessageEntity?) -> Unit,
+    onStartVoiceRecording: () -> Boolean,
+    onCancelVoiceRecording: () -> Unit,
+    onLockVoiceRecording: () -> Unit,
+    onReleaseVoiceRecording: () -> Unit,
+    onClickLockVoiceRecording: () -> Unit,
+    onDeleteLockedRecording: () -> Unit,
+    onToggleLockedPauseResume: () -> Unit,
+    onToggleDraftPreview: () -> Unit,
+    onSeekDraftPreview: (Float) -> Unit,
+    onSendLockedRecording: () -> Unit,
+) {
+    var draftFieldValue by rememberSaveable(chatId, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(""))
+    }
+    val composerFocusRequester = remember { FocusRequester() }
+    val holdCancelFraction = remember(chatId) { mutableFloatStateOf(0f) }
+    val holdLockFraction = remember(chatId) { mutableFloatStateOf(0f) }
+    val lastReplyTargetHolder = remember(chatId) { RefHolder<ChatMessageEntity?>(null) }
+
+    if (replyTargetMessage != null) {
+        lastReplyTargetHolder.value = replyTargetMessage
+    }
+
+    if (onSendTypingSignal != null) {
+        LaunchedEffect(chatId, onSendTypingSignal) {
+            var lastSentActive = false
+            var lastActiveSignalAtMs = 0L
+            snapshotFlow { draftFieldValue.text.isNotEmpty() to draftFieldValue.text.length }
+                .collect { (isTypingNow, _) ->
+                    val now = System.currentTimeMillis()
+                    if (isTypingNow) {
+                        if (!lastSentActive || now - lastActiveSignalAtMs >= 2500L) {
+                            onSendTypingSignal(true)
+                            lastSentActive = true
+                            lastActiveSignalAtMs = now
+                        }
+                    } else if (lastSentActive) {
+                        onSendTypingSignal(false)
+                        lastSentActive = false
+                        lastActiveSignalAtMs = 0L
+                    }
+                }
+        }
+    }
+
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
+                    ),
+                ),
+    ) {
+        AnimatedVisibility(
+            visible = replyTargetMessage != null,
+            enter =
+                expandVertically(
+                    expandFrom = Alignment.Bottom,
+                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                ) + fadeIn(tween(150)),
+            exit =
+                shrinkVertically(
+                    shrinkTowards = Alignment.Bottom,
+                    animationSpec = tween(120),
+                ) + fadeOut(tween(100)),
+        ) {
+            lastReplyTargetHolder.value?.let { replyMsg ->
+                ChatComposerReplyBanner(
+                    replyTo = replyMsg,
+                    palette = palette,
+                    onDismiss = onDismissReply,
+                )
+            }
+        }
+        if (voiceRecordMode == VoiceRecordUiMode.LOCKED) {
+            ChatVoiceLockedComposerBarHost(
+                snapshotFlow = audioRecorder.snapshot,
+                playbackStateFlow = audioPlayerController.playbackState,
+                hasPausedPreview = hasPausedPreview,
+                fieldBgColor = palette.composerFieldBg,
+                accentColor = palette.accent,
+                onAccentColor = palette.onAccent,
+                textColor = palette.incomingText,
+                metaColor = palette.incomingMeta,
+                onDeleteRecording = onDeleteLockedRecording,
+                onTogglePauseResume = onToggleLockedPauseResume,
+                onToggleDraftPreview = onToggleDraftPreview,
+                onSeekDraftPreview = onSeekDraftPreview,
+                onSendRecording = onSendLockedRecording,
+            )
+        } else {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                WhatsAppReplyComposerBar(
+                    palette = palette,
+                    draftValue = draftFieldValue,
+                    onDraftValueChange = { updated -> draftFieldValue = updated },
+                    isEmojiKeyboardOpen = isEmojiKeyboardOpen,
+                    onToggleEmojiKeyboard = {
+                        if (isEmojiKeyboardOpen) {
+                            onEmojiKeyboardOpenChange(false)
+                            composerFocusRequester.requestFocus()
+                            keyboardController?.show()
+                        } else {
+                            keyboardController?.hide()
+                            onEmojiKeyboardOpenChange(true)
+                        }
+                    },
+                    onTextFieldTapped = {
+                        if (isEmojiKeyboardOpen) {
+                            onEmojiKeyboardOpenChange(false)
+                            keyboardController?.show()
+                        }
+                    },
+                    focusRequester = composerFocusRequester,
+                    onAttachClick =
+                        if (canSendRichMessage) {
+                            {
+                                onEmojiKeyboardOpenChange(false)
+                                onOpenAttachmentPicker()
+                            }
+                        } else {
+                            null
+                        },
+                    onCameraClick =
+                        if (canSendRichMessage) {
+                            {
+                                onEmojiKeyboardOpenChange(false)
+                                onOpenQuickCamera()
+                            }
+                        } else {
+                            null
+                        },
+                    onSendClick = {
+                        val textToSend = draftFieldValue.text.trim()
+                        if (textToSend.isBlank()) return@WhatsAppReplyComposerBar
+                        val replyMsg = replyTargetMessage
+                        draftFieldValue = TextFieldValue("")
+                        onDismissReply()
+                        onSendTextMessage(textToSend, replyMsg)
+                    },
+                    canRecordVoice = canSendRichMessage,
+                    isHoldRecording = voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING,
+                    onStartVoiceRecording = onStartVoiceRecording,
+                    onHoldDragProgress = { cancelFrac, lockFrac ->
+                        holdCancelFraction.floatValue = cancelFrac
+                        holdLockFraction.floatValue = lockFrac
+                    },
+                    onCancelVoiceRecording = {
+                        holdCancelFraction.floatValue = 0f
+                        holdLockFraction.floatValue = 0f
+                        onCancelVoiceRecording()
+                    },
+                    onLockVoiceRecording = {
+                        holdCancelFraction.floatValue = 0f
+                        holdLockFraction.floatValue = 0f
+                        onLockVoiceRecording()
+                    },
+                    onReleaseVoiceRecording = {
+                        holdCancelFraction.floatValue = 0f
+                        holdLockFraction.floatValue = 0f
+                        onReleaseVoiceRecording()
+                    },
+                    onClickLockVoiceRecording = onClickLockVoiceRecording,
+                )
+                if (voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING) {
+                    ChatVoiceRecordingHoldBarHost(
+                        palette = palette,
+                        snapshotFlow = audioRecorder.snapshot,
+                        cancelFractionState = holdCancelFraction,
+                        lockFractionState = holdLockFraction,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+            }
+        }
+        AnimatedVisibility(
+            visible = isEmojiKeyboardOpen && voiceRecordMode == VoiceRecordUiMode.IDLE,
+            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(tween(150)),
+            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
+        ) {
+            WhatsAppEmojiKeyboardPanel(
+                palette = palette,
+                isDark = isDark,
+                canDelete = draftFieldValue.text.isNotEmpty(),
+                onEmojiSelected = { emoji ->
+                    draftFieldValue = insertTextAtSelection(draftFieldValue, emoji)
+                },
+                onBackspaceClick = {
+                    draftFieldValue = deleteGraphemeBeforeSelection(draftFieldValue)
+                },
+                onSwitchToKeyboard = {
+                    onEmojiKeyboardOpenChange(false)
+                    composerFocusRequester.requestFocus()
+                    keyboardController?.show()
+                },
+            )
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun WhatsAppReplyComposerBar(
+    palette: ChatWindowPalette,
+    draftValue: TextFieldValue,
+    onDraftValueChange: (TextFieldValue) -> Unit,
+    isEmojiKeyboardOpen: Boolean,
+    onToggleEmojiKeyboard: () -> Unit,
+    onTextFieldTapped: () -> Unit,
+    focusRequester: FocusRequester,
+    onAttachClick: (() -> Unit)? = null,
+    onCameraClick: (() -> Unit)? = null,
+    onSendClick: () -> Unit,
+    canRecordVoice: Boolean = false,
+    isHoldRecording: Boolean = false,
+    onStartVoiceRecording: () -> Boolean = { false },
+    onHoldDragProgress: (cancelFraction: Float, lockFraction: Float) -> Unit = { _, _ -> },
+    onCancelVoiceRecording: () -> Unit = {},
+    onLockVoiceRecording: () -> Unit = {},
+    onReleaseVoiceRecording: () -> Unit = {},
+    onClickLockVoiceRecording: () -> Unit = {},
+) {
+    val hasDraft = draftValue.text.isNotBlank()
+    val showMicMode = !hasDraft && canRecordVoice
+
+    val textFieldInteractionSource = remember { MutableInteractionSource() }
+    val latestOnTextFieldTapped by rememberUpdatedState(onTextFieldTapped)
+    LaunchedEffect(textFieldInteractionSource) {
+        textFieldInteractionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Release) {
+                latestOnTextFieldTapped()
+            }
+        }
+    }
+    val sendScale by
+        animateFloatAsState(
+            targetValue = if (hasDraft || showMicMode) 1f else 0.94f,
+            animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+            label = "SendButtonScale",
+        )
+    val sendContainerColor by
+        animateColorAsState(
+            targetValue =
+                if (hasDraft || showMicMode) {
+                    palette.accent
+                } else {
+                    palette.accent.copy(alpha = 0.38f)
+                },
+            animationSpec = tween(180),
+            label = "SendButtonColor",
+        )
+    val fieldBorderColor by
+        animateColorAsState(
+            targetValue = if (hasDraft) palette.accent.copy(alpha = 0.35f) else palette.incomingBorder,
+            animationSpec = tween(200),
+            label = "ComposerFieldBorder",
+        )
+
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = palette.composerFieldBg,
+            border = BorderStroke(0.5.dp, fieldBorderColor),
+            tonalElevation = 2.dp,
+            shadowElevation = 1.dp,
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .graphicsLayer { alpha = if (isHoldRecording) 0f else 1f },
+        ) {
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                IconButton(
+                    onClick = onToggleEmojiKeyboard,
+                    modifier =
+                        Modifier
+                            .padding(start = 6.dp, bottom = 8.dp)
+                            .size(40.dp),
+                ) {
+                    Icon(
+                        imageVector =
+                            if (isEmojiKeyboardOpen) {
+                                Icons.Default.Keyboard
+                            } else {
+                                Icons.Outlined.EmojiEmotions
+                            },
+                        contentDescription =
+                            if (isEmojiKeyboardOpen) {
+                                "Switch to keyboard"
+                            } else {
+                                "Open emoji picker"
+                            },
+                        tint = if (isEmojiKeyboardOpen) palette.accent else palette.incomingMeta,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                OutlinedTextField(
+                    value = draftValue,
+                    onValueChange = onDraftValueChange,
+                    interactionSource = textFieldInteractionSource,
+                    placeholder = {
+                        Text(
+                            text = "Message",
+                            color = palette.incomingMeta,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    singleLine = false,
+                    minLines = 1,
+                    maxLines = 4,
+                    colors =
+                        OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedTextColor = palette.incomingText,
+                            unfocusedTextColor = palette.incomingText,
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
+                        ),
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .focusRequester(focusRequester),
+                )
+                if (onAttachClick != null || onCameraClick != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier =
+                            Modifier
+                                .defaultMinSize(minHeight = 56.dp)
+                                .padding(end = 6.dp),
+                    ) {
+                        if (onAttachClick != null) {
+                            IconButton(
+                                onClick = onAttachClick,
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AttachFile,
+                                    contentDescription = "Attach media or share",
+                                    tint = palette.incomingMeta,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = !hasDraft && onCameraClick != null,
+                            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.75f),
+                            exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.75f),
+                        ) {
+                            IconButton(
+                                onClick = { onCameraClick?.invoke() },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CameraAlt,
+                                    contentDescription = "Quick camera",
+                                    tint = palette.incomingMeta,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (showMicMode) {
+            ChatComposerMicButton(
+                containerColor = sendContainerColor,
+                onAccentColor = palette.onAccent,
+                scale = sendScale,
+                isHoldRecording = isHoldRecording,
+                onStartVoiceRecording = onStartVoiceRecording,
+                onHoldDragProgress = onHoldDragProgress,
+                onCancelVoiceRecording = onCancelVoiceRecording,
+                onLockVoiceRecording = onLockVoiceRecording,
+                onReleaseVoiceRecording = onReleaseVoiceRecording,
+                onClickLockVoiceRecording = onClickLockVoiceRecording,
+            )
+        } else {
+            FilledIconButton(
+                onClick = onSendClick,
+                enabled = hasDraft,
+                colors =
+                    IconButtonDefaults.filledIconButtonColors(
+                        containerColor = sendContainerColor,
+                        contentColor = palette.onAccent,
+                        disabledContainerColor = sendContainerColor,
+                        disabledContentColor = palette.onAccent.copy(alpha = 0.78f),
+                    ),
+                modifier =
+                    Modifier
+                        .padding(bottom = 4.dp)
+                        .size(48.dp)
+                        .graphicsLayer {
+                            scaleX = sendScale
+                            scaleY = sendScale
+                        }.testTag("chat_send_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Send,
+                    contentDescription = "Send message",
+                )
+            }
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun ChatComposerMicButton(
+    containerColor: Color,
+    onAccentColor: Color,
+    scale: Float,
+    isHoldRecording: Boolean,
+    onStartVoiceRecording: () -> Boolean,
+    onHoldDragProgress: (cancelFraction: Float, lockFraction: Float) -> Unit,
+    onCancelVoiceRecording: () -> Unit,
+    onLockVoiceRecording: () -> Unit,
+    onReleaseVoiceRecording: () -> Unit,
+    onClickLockVoiceRecording: () -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val cancelThresholdPx = with(density) { 96.dp.toPx() }
+    val lockThresholdPx = with(density) { 72.dp.toPx() }
+
+    val latestStartRec by rememberUpdatedState(onStartVoiceRecording)
+    val latestDragProgress by rememberUpdatedState(onHoldDragProgress)
+    val latestCancelRec by rememberUpdatedState(onCancelVoiceRecording)
+    val latestLockRec by rememberUpdatedState(onLockVoiceRecording)
+    val latestReleaseRec by rememberUpdatedState(onReleaseVoiceRecording)
+
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = onAccentColor,
+        modifier =
+            Modifier
+                .padding(bottom = 4.dp)
+                .size(48.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = if (isHoldRecording) 0f else 1f
+                }.semantics {
+                    contentDescription = "Record voice message"
+                    onClick(label = "Lock voice recording") {
+                        onClickLockVoiceRecording()
+                        true
+                    }
+                }.pointerInput(cancelThresholdPx, lockThresholdPx) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        if (!latestStartRec()) return@awaitEachGesture
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var outcomeLocked = false
+                        var outcomeCanceled = false
+                        var tracking = true
+                        while (tracking) {
+                            val event = awaitPointerEvent()
+                            val change =
+                                event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                            if (change == null || !change.pressed) {
+                                change?.consume()
+                                tracking = false
+                            } else {
+                                val delta = change.position - change.previousPosition
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                change.consume()
+                                val cancelFrac = (-totalDx / cancelThresholdPx).coerceIn(0f, 1f)
+                                val lockFrac = (-totalDy / lockThresholdPx).coerceIn(0f, 1f)
+                                latestDragProgress(cancelFrac, lockFrac)
+                                if (cancelFrac >= 1f) {
+                                    outcomeCanceled = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    latestCancelRec()
+                                    tracking = false
+                                } else if (lockFrac >= 1f) {
+                                    outcomeLocked = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    latestLockRec()
+                                    tracking = false
+                                }
+                            }
+                        }
+                        if (!outcomeLocked && !outcomeCanceled) {
+                            latestReleaseRec()
+                        }
+                    }
+                }.testTag("chat_mic_button"),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Default.Mic,
+                contentDescription = null,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WhatsAppEmojiKeyboardPanel(
+    palette: ChatWindowPalette,
+    isDark: Boolean,
+    canDelete: Boolean,
+    onEmojiSelected: (String) -> Unit,
+    onBackspaceClick: () -> Unit,
+    onSwitchToKeyboard: () -> Unit,
+) {
+    Surface(
+        color = palette.composerFieldBg,
+        tonalElevation = 2.dp,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("chat_emoji_keyboard_panel"),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(thickness = 0.5.dp, color = palette.incomingBorder)
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Emoji",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.incomingMeta,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    IconButton(
+                        onClick = onSwitchToKeyboard,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Keyboard,
+                            contentDescription = "Open keyboard",
+                            tint = palette.incomingMeta,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onBackspaceClick,
+                        enabled = canDelete,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Backspace,
+                            contentDescription = "Delete emoji or character",
+                            tint = if (canDelete) palette.incomingText else palette.incomingMeta.copy(alpha = 0.4f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+            ChatEmojiPickerView(
+                isDark = isDark,
+                onEmojiPicked = onEmojiSelected,
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(260.dp),
+            )
+        }
+    }
+}

@@ -40,11 +40,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -61,19 +63,21 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
 
 @Composable
 internal fun ChatVoiceLifecycleEffect(
     voiceRecordMode: VoiceRecordUiMode,
-    isRecordingPaused: Boolean,
+    snapshotFlow: StateFlow<AudioRecordingSnapshot>,
     onPauseAudioPlayback: () -> Unit,
     onPauseLockedRecording: () -> Unit,
     onCancelHoldRecording: () -> Unit,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestMode by rememberUpdatedState(voiceRecordMode)
-    val latestPaused by rememberUpdatedState(isRecordingPaused)
+    val latestSnapshotFlow by rememberUpdatedState(snapshotFlow)
     val latestPausePlayback by rememberUpdatedState(onPauseAudioPlayback)
     val latestPauseLocked by rememberUpdatedState(onPauseLockedRecording)
     val latestCancelHold by rememberUpdatedState(onCancelHoldRecording)
@@ -87,7 +91,7 @@ internal fun ChatVoiceLifecycleEffect(
                         latestPausePlayback()
                         if (latestMode == VoiceRecordUiMode.HOLD_RECORDING) {
                             latestCancelHold()
-                        } else if (latestMode == VoiceRecordUiMode.LOCKED && !latestPaused) {
+                        } else if (latestMode == VoiceRecordUiMode.LOCKED && !latestSnapshotFlow.value.isPaused) {
                             latestPauseLocked()
                         }
                     }
@@ -97,6 +101,24 @@ internal fun ChatVoiceLifecycleEffect(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+}
+
+@Composable
+internal fun ChatVoiceRecordingHoldBarHost(
+    palette: ChatWindowPalette,
+    snapshotFlow: StateFlow<AudioRecordingSnapshot>,
+    cancelFractionState: State<Float>,
+    lockFractionState: State<Float>,
+    modifier: Modifier = Modifier,
+) {
+    val snapshot by snapshotFlow.collectAsState()
+    ChatVoiceRecordingHoldBar(
+        palette = palette,
+        snapshot = snapshot,
+        cancelFraction = cancelFractionState.value,
+        lockFraction = lockFractionState.value,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -198,7 +220,7 @@ internal fun ChatVoiceRecordingHoldBar(
                             modifier =
                                 Modifier
                                     .size(10.dp)
-                                    .alpha(dotAlpha)
+                                    .graphicsLayer { alpha = dotAlpha }
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.error),
                         )
@@ -215,7 +237,9 @@ internal fun ChatVoiceRecordingHoldBar(
                         modifier =
                             Modifier
                                 .offset { IntOffset(slideOffsetPx, 0) }
-                                .alpha((1f - cancelFraction * 0.65f).coerceIn(0.25f, 1f)),
+                                .graphicsLayer {
+                                    alpha = (1f - cancelFraction * 0.65f).coerceIn(0.25f, 1f)
+                                },
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
@@ -277,6 +301,52 @@ internal fun ChatVoiceRecordingHoldBar(
             }
         }
     }
+}
+
+@Suppress("LongParameterList")
+@Composable
+internal fun ChatVoiceLockedComposerBarHost(
+    snapshotFlow: StateFlow<AudioRecordingSnapshot>,
+    playbackStateFlow: StateFlow<AudioPlaybackState>,
+    hasPausedPreview: Boolean,
+    onDeleteRecording: () -> Unit,
+    onTogglePauseResume: () -> Unit,
+    onToggleDraftPreview: () -> Unit,
+    onSeekDraftPreview: (Float) -> Unit,
+    onSendRecording: () -> Unit,
+    modifier: Modifier = Modifier,
+    fieldBgColor: Color = MaterialTheme.colorScheme.surface,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    onAccentColor: Color = MaterialTheme.colorScheme.onPrimary,
+    textColor: Color = MaterialTheme.colorScheme.onSurface,
+    metaColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    val snapshot by snapshotFlow.collectAsState()
+    val emptyPlaybackFlow = remember { MutableStateFlow(AudioPlaybackState()) }
+    val playbackState by remember(playbackStateFlow, emptyPlaybackFlow, snapshot.isPaused, hasPausedPreview) {
+        if (snapshot.isPaused && hasPausedPreview) {
+            playbackStateFlow
+        } else {
+            emptyPlaybackFlow
+        }
+    }.collectAsState()
+
+    ChatVoiceLockedComposerBar(
+        snapshot = snapshot,
+        playbackState = playbackState,
+        hasPausedPreview = hasPausedPreview,
+        onDeleteRecording = onDeleteRecording,
+        onTogglePauseResume = onTogglePauseResume,
+        onToggleDraftPreview = onToggleDraftPreview,
+        onSeekDraftPreview = onSeekDraftPreview,
+        onSendRecording = onSendRecording,
+        modifier = modifier,
+        fieldBgColor = fieldBgColor,
+        accentColor = accentColor,
+        onAccentColor = onAccentColor,
+        textColor = textColor,
+        metaColor = metaColor,
+    )
 }
 
 @Suppress("LongParameterList")
@@ -373,7 +443,9 @@ fun ChatVoiceLockedComposerBar(
                         modifier =
                             Modifier
                                 .size(10.dp)
-                                .alpha(if (snapshot.isPaused) 0.45f else dotAlpha)
+                                .graphicsLayer {
+                                    alpha = if (snapshot.isPaused) 0.45f else dotAlpha
+                                }
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.error),
                     )
