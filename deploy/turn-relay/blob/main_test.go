@@ -57,7 +57,7 @@ func TestInvalidBlobIDRejected(t *testing.T) {
 	handler := newBlobMux(cfg)
 
 	badIDs := []string{
-		"../../etc/passwd",
+		"..\\..\\etc\\passwd",
 		"not-a-uuid",
 		"1234",
 	}
@@ -78,6 +78,23 @@ func TestInvalidBlobIDRejected(t *testing.T) {
 		if statusRR.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 for bad status blob id %q, got %d", id, statusRR.Code)
 		}
+	}
+
+	// Verify direct handler rejection even when http.ServeMux would otherwise canonicalize "../".
+	dlReq := httptest.NewRequest(http.MethodGet, "/download/../../etc/passwd", nil)
+	dlReq.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	dlRR := httptest.NewRecorder()
+	handleDownload(cfg, dlRR, dlReq)
+	if dlRR.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 from handleDownload for dot-dot traversal, got %d", dlRR.Code)
+	}
+
+	stReq := httptest.NewRequest(http.MethodGet, "/upload/status/../../etc/passwd", nil)
+	stReq.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	stRR := httptest.NewRecorder()
+	handleUploadStatus(cfg, stRR, stReq)
+	if stRR.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 from handleUploadStatus for dot-dot traversal, got %d", stRR.Code)
 	}
 }
 

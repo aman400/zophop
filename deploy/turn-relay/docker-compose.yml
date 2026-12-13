@@ -187,8 +187,7 @@ services:
 
   # 6. Ultra-Lightweight ZopHop Blob Server for Hybrid P2P Large File Transfers
   blob-server:
-    build:
-      context: ./blob
+    image: ghcr.io/aman400/blob-server:latest
     container_name: blob-server
     restart: unless-stopped
     mem_limit: 32m

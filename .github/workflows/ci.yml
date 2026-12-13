@@ -58,3 +58,43 @@ jobs:
         with:
           name: test-reports
           path: '**/build/reports/tests/'
+
+  relay-and-blob:
+    name: Test & Build WSS Relay and Blob Server
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+          cache-dependency-path: deploy/turn-relay/**/go.mod
+
+      - name: Run WSS Relay Tests
+        working-directory: deploy/turn-relay/relay
+        run: go test -v -race ./...
+
+      - name: Run Blob Server Tests
+        working-directory: deploy/turn-relay/blob
+        run: go test -v -race ./...
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Verify WSS Relay Docker Build
+        uses: docker/build-push-action@v6
+        with:
+          context: deploy/turn-relay/relay
+          file: deploy/turn-relay/relay/Dockerfile
+          push: false
+
+      - name: Verify Blob Server Docker Build
+        uses: docker/build-push-action@v6
+        with:
+          context: deploy/turn-relay/blob
+          file: deploy/turn-relay/blob/Dockerfile
+          push: false

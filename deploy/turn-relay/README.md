@@ -2,7 +2,8 @@
 
 This directory provides a lightweight **Docker Compose** setup for running:
 - **`coturn`** as a private **STUN/TURN/TURNS media relay server** for ZopHop P2P audio and video calls,
-- **`wss-relay`** as a tiny zero-knowledge **E2EE WebSocket signaling relay** (`/p2p/v1/relay`) behind Caddy for off-LAN / CGNAT call & chat signaling without Tailscale or 3rd-party push apps, and
+- **`wss-relay`** as a tiny zero-knowledge **E2EE WebSocket signaling relay** (`/p2p/v1/relay`) behind Caddy for off-LAN / CGNAT call & chat signaling without Tailscale or 3rd-party push apps,
+- **`blob-server`** as a lightweight resumable **encrypted blob server** behind Caddy for hybrid P2P large file transfers, and
 - **`caddy`** + **`cert-sync`** for automatic Let's Encrypt TLS provisioning and `coturn` certificate renewal restarts.
 
 It is tuned specifically for **1 GB RAM / 1 vCPU** servers (steady-state RSS across all 4 containers is typically **~45–70 MB**, capped at `320 MB` combined with rotated logs and a narrow UDP relay port range).
@@ -92,7 +93,7 @@ cp turnserver.conf.example turnserver.conf
 
 ## Step 3: Start & Monitor
 
-`wss-relay` uses the prebuilt multi-arch image (`ghcr.io/aman400/wss-relay:latest`, `linux/amd64` & `linux/arm64`) published to GitHub Packages on every release tag, so no Go toolchain or image build is needed on your 1 GB VPS:
+`wss-relay` (`ghcr.io/aman400/wss-relay:latest`) and `blob-server` (`ghcr.io/aman400/blob-server:latest`) use prebuilt multi-arch images (`linux/amd64` & `linux/arm64`) published to GitHub Packages on every release tag, so no Go toolchain or image build is needed on your 1 GB VPS:
 
 ```bash
 docker compose pull

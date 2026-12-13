@@ -78,7 +78,7 @@ GitHub Actions will automatically:
 3. Build and sign the main app (`ZopHop-v3.9.0.apk`) and external plugin APKs (`ZopHop-Telegram-Plugin-v3.9.0.apk`, `ZopHop-SMTP-Plugin-v3.9.0.apk`).
 4. Build release AAR libraries (`zophop-plugin-api-v3.9.0.aar` and `zophop-core-model-v3.9.0.aar`).
 5. Create a GitHub Release and attach all `.apk` and `.aar` assets.
-6. Run [`.github/workflows/wss-relay-release.yml`](.github/workflows/wss-relay-release.yml) to test and publish the multi-arch `ghcr.io/aman400/wss-relay` container image (`:latest` and version tags) to GitHub Packages (GHCR).
+6. Run [`.github/workflows/wss-relay-release.yml`](.github/workflows/wss-relay-release.yml) and [`.github/workflows/blob-server-release.yml`](.github/workflows/blob-server-release.yml) to test and publish the multi-arch `ghcr.io/aman400/wss-relay` and `ghcr.io/aman400/blob-server` container images (`:latest` and version tags) to GitHub Packages (GHCR).
 
 Once the release tag is pushed, **JitPack** (`jitpack.yml`) builds and serves `com.github.aman400.zophop:plugin-api` and `com.github.aman400.zophop:core-model` publicly without authentication.
 
