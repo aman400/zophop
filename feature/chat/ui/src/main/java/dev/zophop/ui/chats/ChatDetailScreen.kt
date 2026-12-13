@@ -4000,20 +4000,13 @@ private fun ChatDetailSelectionTopBarSlot(
             onClearSelectedMessages()
         },
         onShare = {
-            if (singleMediaPayload != null && singleMediaPayload.mediaId.isNotBlank()) {
-                ChatAttachmentHelper.shareMediaFile(
-                    context = context,
-                    mediaId = singleMediaPayload.mediaId,
-                    fileName = singleMediaPayload.fileName,
-                    mimeType = singleMediaPayload.mimeType,
-                )
-            } else {
-                shareChatText(
-                    context,
-                    selectedMessages
-                        .filter { !it.isDeleted }
-                        .joinToString("\n\n", transform = ::formatMessageCopyOrShareText),
-                )
+            if (hasNonDeleted) {
+                val intent = Intent().apply {
+                    setClassName(context, "dev.zophop.ui.ShareActivity")
+                    action = "dev.zophop.ACTION_FORWARD"
+                    putStringArrayListExtra("message_ids", ArrayList(selectedMessages.filter { !it.isDeleted }.map { it.id }))
+                }
+                context.startActivity(intent)
             }
             onClearSelectedMessages()
         },

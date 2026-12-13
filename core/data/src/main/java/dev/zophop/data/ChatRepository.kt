@@ -39,6 +39,8 @@ interface ChatRepository {
 
     suspend fun getMessageById(messageId: String): ChatMessageEntity? = null
 
+    suspend fun getMessagesByIds(messageIds: List<String>): List<ChatMessageEntity> = emptyList()
+
     suspend fun getPendingOutgoingMessages(): List<ChatMessageEntity> = emptyList()
 
     suspend fun getRetryableOutgoingMessages(): List<ChatMessageEntity> = getPendingOutgoingMessages()
@@ -252,6 +254,9 @@ class RoomChatRepository(
 
     override suspend fun getMessageById(messageId: String): ChatMessageEntity? =
         chatDao.getMessageById(messageId)?.decryptedForDomain()
+
+    override suspend fun getMessagesByIds(messageIds: List<String>): List<ChatMessageEntity> =
+        chatDao.getMessagesByIds(messageIds).map { it.decryptedForDomain() }
 
     override suspend fun getPendingOutgoingMessages(): List<ChatMessageEntity> =
         chatDao.getPendingOutgoingMessages().map { it.decryptedForDomain() }

@@ -393,6 +393,48 @@ class ChatsViewModel @Inject constructor(
         }
     }
 
+    fun forwardMessages(messageIds: List<String>, targetChatIds: List<String>) {
+        if (messageIds.isEmpty() || targetChatIds.isEmpty()) return
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                val messages = chatRepository.getMessagesByIds(messageIds).sortedBy { it.timestamp }
+                if (messages.isEmpty()) return@withContext
+
+                targetChatIds.forEach { targetChatId ->
+                    val targetPeerConfig = P2pIdentityStore.findPeerByPeerId(credentialRepository, targetChatId)
+                    val targetChatTitle = targetPeerConfig?.name ?: targetChatId
+
+                    for (msg in messages) {
+                        val messageType = msg.messageType
+                        val body = msg.body
+                        val payload = ChatRichContentCodec.parsePayload(msg.payloadJson)
+
+                        if (payload != null && payload.mediaId.isNotBlank()) {
+                            chatTransportBridge.sendRichChatMessageToPeer(
+                                peer = targetPeerConfig ?: P2pPeerConfig(peerId = targetChatId, name = targetChatTitle),
+                                chatId = targetChatId,
+                                chatTitle = targetChatTitle,
+                                messageType = messageType,
+                                body = body,
+                                payload = payload,
+                                mediaBytes = null,
+                                replyTo = null,
+                            )
+                        } else {
+                            chatTransportBridge.sendDirectChatMessageToPeer(
+                                peer = targetPeerConfig ?: P2pPeerConfig(peerId = targetChatId, name = targetChatTitle),
+                                chatId = targetChatId,
+                                chatTitle = targetChatTitle,
+                                body = body,
+                                replyTo = null,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @Suppress("LongParameterList")
     fun sendPhotoAlbumToPeer(
         peer: P2pPeerConfig,

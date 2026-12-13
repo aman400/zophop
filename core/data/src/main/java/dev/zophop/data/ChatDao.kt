@@ -91,6 +91,9 @@ interface ChatDao {
     @Query("SELECT * FROM chat_messages WHERE id = :messageId LIMIT 1")
     suspend fun getMessageById(messageId: String): ChatMessageEntity?
 
+    @Query("SELECT * FROM chat_messages WHERE id IN (:messageIds)")
+    suspend fun getMessagesByIds(messageIds: List<String>): List<ChatMessageEntity>
+
     @Query("SELECT * FROM chat_messages WHERE direction = 'OUTGOING' AND deliveryStatus = 'PENDING' ORDER BY timestamp ASC, rowid ASC")
     suspend fun getPendingOutgoingMessages(): List<ChatMessageEntity>
 

@@ -80,8 +80,13 @@ class ShareActivity : ComponentActivity() {
         val action = intent?.action
         val sharedUris = mutableListOf<Uri>()
         var sharedText = ""
+        var isForwardAction = false
+        var forwardedMessageIds = emptyList<String>()
 
-        if (action == Intent.ACTION_SEND) {
+        if (action == "dev.zophop.ACTION_FORWARD") {
+            isForwardAction = true
+            forwardedMessageIds = intent.getStringArrayListExtra("message_ids").orEmpty()
+        } else if (action == Intent.ACTION_SEND) {
             val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
             } else {
@@ -107,8 +112,13 @@ class ShareActivity : ComponentActivity() {
             }
         }
 
-        if (sharedUris.isEmpty() && sharedText.isBlank()) {
+        if (sharedUris.isEmpty() && sharedText.isBlank() && !isForwardAction) {
             Toast.makeText(this, "No content to share", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        if (isForwardAction && forwardedMessageIds.isEmpty()) {
+            Toast.makeText(this, "No messages to forward", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
@@ -118,6 +128,8 @@ class ShareActivity : ComponentActivity() {
                 ShareTargetPickerScreen(
                     uris = sharedUris,
                     text = sharedText,
+                    isForwardAction = isForwardAction,
+                    forwardedMessageIds = forwardedMessageIds,
                     chatsViewModel = chatsViewModel,
                     onDismiss = { finish() },
                     onShareComplete = { selectedTargets ->
@@ -153,6 +165,8 @@ private data class ShareRecipientTarget(
 private fun ShareTargetPickerScreen(
     uris: List<Uri>,
     text: String,
+    isForwardAction: Boolean = false,
+    forwardedMessageIds: List<String> = emptyList(),
     chatsViewModel: ChatsViewModel,
     onDismiss: () -> Unit,
     onShareComplete: (List<Pair<String, String>>) -> Unit,
@@ -233,55 +247,62 @@ private fun ShareTargetPickerScreen(
                         if (isProcessing) return@FloatingActionButton
                         isProcessing = true
                         coroutineScope.launch {
-                            val preparedAttachments = mutableListOf<PreparedMediaAttachment>()
-                            for (uri in uris) {
-                                val mime = context.contentResolver.getType(uri).orEmpty()
-                                when {
-                                    mime.startsWith("image/", ignoreCase = true) -> {
-                                        when (val res = ChatAttachmentHelper.preparePhotoFromUri(context, uri)) {
-                                            is AttachmentPrepResult.Success -> preparedAttachments += res.value
-                                            else -> {}
+                            if (isForwardAction && forwardedMessageIds.isNotEmpty()) {
+                                chatsViewModel.forwardMessages(
+                                    messageIds = forwardedMessageIds,
+                                    targetChatIds = selectedTargets.map { it.first },
+                                )
+                            } else {
+                                val preparedAttachments = mutableListOf<PreparedMediaAttachment>()
+                                for (uri in uris) {
+                                    val mime = context.contentResolver.getType(uri).orEmpty()
+                                    when {
+                                        mime.startsWith("image/", ignoreCase = true) -> {
+                                            when (val res = ChatAttachmentHelper.preparePhotoFromUri(context, uri)) {
+                                                is AttachmentPrepResult.Success -> preparedAttachments += res.value
+                                                else -> {}
+                                            }
                                         }
-                                    }
-                                    mime.startsWith("video/", ignoreCase = true) -> {
-                                        when (val res = ChatAttachmentHelper.prepareVideoFromUri(context, uri)) {
-                                            is AttachmentPrepResult.Success -> preparedAttachments += res.value
-                                            else -> {}
+                                        mime.startsWith("video/", ignoreCase = true) -> {
+                                            when (val res = ChatAttachmentHelper.prepareVideoFromUri(context, uri)) {
+                                                is AttachmentPrepResult.Success -> preparedAttachments += res.value
+                                                else -> {}
+                                            }
                                         }
-                                    }
-                                    else -> {
-                                        when (val res = ChatAttachmentHelper.prepareFileFromUri(context, uri)) {
-                                            is AttachmentPrepResult.Success -> preparedAttachments += res.value
-                                            else -> {}
+                                        else -> {
+                                            when (val res = ChatAttachmentHelper.prepareFileFromUri(context, uri)) {
+                                                is AttachmentPrepResult.Success -> preparedAttachments += res.value
+                                                else -> {}
+                                            }
                                         }
                                     }
                                 }
-                            }
-
-                            selectedTargets.forEach { (chatId, chatTitle) ->
-                                preparedAttachments.forEach { attachment ->
-                                    val msgType = when {
-                                        attachment.payload.mimeType.startsWith("image/", ignoreCase = true) -> ChatMessageType.PHOTO
-                                        attachment.payload.mimeType.startsWith("video/", ignoreCase = true) -> ChatMessageType.VIDEO
-                                        else -> ChatMessageType.FILE
+    
+                                selectedTargets.forEach { (chatId, chatTitle) ->
+                                    preparedAttachments.forEach { attachment ->
+                                        val msgType = when {
+                                            attachment.payload.mimeType.startsWith("image/", ignoreCase = true) -> ChatMessageType.PHOTO
+                                            attachment.payload.mimeType.startsWith("video/", ignoreCase = true) -> ChatMessageType.VIDEO
+                                            else -> ChatMessageType.FILE
+                                        }
+                                        chatsViewModel.sendRichChatMessageToPeer(
+                                            peer = P2pPeerConfig(peerId = chatId, name = chatTitle),
+                                            chatId = chatId,
+                                            chatTitle = chatTitle,
+                                            messageType = msgType,
+                                            body = "",
+                                            payload = attachment.payload,
+                                            mediaBytes = attachment.mediaBytes,
+                                        )
                                     }
-                                    chatsViewModel.sendRichChatMessageToPeer(
-                                        peer = P2pPeerConfig(peerId = chatId, name = chatTitle),
-                                        chatId = chatId,
-                                        chatTitle = chatTitle,
-                                        messageType = msgType,
-                                        body = "",
-                                        payload = attachment.payload,
-                                        mediaBytes = attachment.mediaBytes,
-                                    )
-                                }
-                                if (text.isNotBlank()) {
-                                    chatsViewModel.sendDirectChatMessageToPeer(
-                                        peer = P2pPeerConfig(peerId = chatId, name = chatTitle),
-                                        chatId = chatId,
-                                        chatTitle = chatTitle,
-                                        body = text,
-                                    )
+                                    if (text.isNotBlank()) {
+                                        chatsViewModel.sendDirectChatMessageToPeer(
+                                            peer = P2pPeerConfig(peerId = chatId, name = chatTitle),
+                                            chatId = chatId,
+                                            chatTitle = chatTitle,
+                                            body = text,
+                                        )
+                                    }
                                 }
                             }
                             onShareComplete(selectedTargets.toList())
