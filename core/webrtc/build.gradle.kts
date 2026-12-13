@@ -7,7 +7,7 @@ android {
     compileSdk {
         version =
             release(37) {
-                minorApiLevel = 1
+                minorApiLevel = 2
             }
     }
 
@@ -33,5 +33,5 @@ android {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
-    api("io.github.webrtc-sdk:android:150.7871.10")
+    api(libs.webrtc)
 }
