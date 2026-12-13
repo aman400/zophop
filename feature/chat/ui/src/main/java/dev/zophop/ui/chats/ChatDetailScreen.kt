@@ -4012,9 +4012,8 @@ private fun ChatDetailSelectionTopBarSlot(
         },
         onShare = {
             if (hasNonDeleted) {
-                val intent = Intent().apply {
-                    setClassName(context, "dev.zophop.ui.ShareActivity")
-                    action = "dev.zophop.ACTION_FORWARD"
+                val intent = Intent("dev.zophop.ACTION_FORWARD").apply {
+                    setPackage(context.packageName)
                     putStringArrayListExtra("message_ids", ArrayList(selectedMessages.filter { !it.isDeleted }.map { it.id }))
                 }
                 context.startActivity(intent)
