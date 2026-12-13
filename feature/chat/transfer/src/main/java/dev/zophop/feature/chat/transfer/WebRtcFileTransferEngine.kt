@@ -128,7 +128,7 @@ class WebRtcFileTransferEngine(
                 }
 
                 // Throttle sending if buffered amount > 256KB to avoid native memory crashes
-                while ((dataChannel?.bufferedAmount ?: 0L) > 256_000L) {
+                while ((dataChannel?.bufferedAmount() ?: 0L) > 256_000L) {
                     delay(10)
                 }
 
