@@ -38,4 +38,6 @@ dependencies {
     implementation(project(":plugins:p2p"))
     
     implementation(libs.androidx.core.ktx)
+    
+    testImplementation(libs.junit)
 }

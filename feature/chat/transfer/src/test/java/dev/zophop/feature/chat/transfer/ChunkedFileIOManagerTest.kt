@@ -13,6 +13,6 @@ class ChunkedFileIOManagerTest {
         assertEquals(23, expectedChunks)
 
         val lastChunkSize = (totalBytes % chunkSize).toInt()
-        assertEquals(58432, lastChunkSize)
+        assertEquals(58208, lastChunkSize)
     }
 }

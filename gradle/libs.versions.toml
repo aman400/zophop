@@ -30,7 +30,7 @@ hilt = "2.61"
 hiltExt = "1.4.0"
 streamWebrtc = "1.3.10"
 coreTelecom = "1.1.0"
-media3 = "1.5.1"
+media3 = "1.11.1"
 
 [libraries]
 webrtc = { module = "io.github.webrtc-sdk:android", version.ref = "webrtc" }
