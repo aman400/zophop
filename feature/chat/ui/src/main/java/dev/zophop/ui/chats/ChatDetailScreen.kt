@@ -122,6 +122,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -3255,83 +3256,124 @@ private fun ChatSelectionTopBar(
 ) {
     val singleMessage = selectedMessages.singleOrNull()
     var showOverflowMenu by remember { mutableStateOf(false) }
-    TopAppBar(
-        title = {
-            Text(
-                text = "${selectedMessages.size} selected",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-        },
-        navigationIcon = {
-            IconButton(onClick = onClearSelection) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Clear selection",
+    val compactIconButtonModifier = Modifier.size(34.dp)
+    val compactIconModifier = Modifier.size(20.dp)
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 34.dp) {
+        TopAppBar(
+            title = {
+                Text(
+                    text = "${selectedMessages.size} selected",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            }
-        },
-        actions = {
-            if (singleMessage != null && !singleMessage.isDeleted && onReply != null) {
-                IconButton(onClick = onReply) {
+            },
+            navigationIcon = {
+                IconButton(
+                    onClick = onClearSelection,
+                    modifier = compactIconButtonModifier,
+                ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Reply,
-                        contentDescription = "Reply to message",
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Clear selection",
+                        modifier = compactIconModifier,
                     )
                 }
-            }
-            if (singleMessage?.isRetryableOutgoing() == true) {
-                IconButton(onClick = onRetry) {
+            },
+            actions = {
+                if (singleMessage != null && !singleMessage.isDeleted && onReply != null) {
+                    IconButton(
+                        onClick = onReply,
+                        modifier = compactIconButtonModifier,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Reply,
+                            contentDescription = "Reply to message",
+                            modifier = compactIconModifier,
+                        )
+                    }
+                }
+                if (singleMessage?.isRetryableOutgoing() == true) {
+                    IconButton(
+                        onClick = onRetry,
+                        modifier = compactIconButtonModifier,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Retry message",
+                            modifier = compactIconModifier,
+                        )
+                    }
+                }
+                if (singleMessage != null && !singleMessage.isDeleted && singleMessage.body.isNotBlank()) {
+                    IconButton(
+                        onClick = onSelectText,
+                        modifier = compactIconButtonModifier,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SelectAll,
+                            contentDescription = "Select text",
+                            modifier = compactIconModifier,
+                        )
+                    }
+                }
+                if (onSaveMedia != null) {
+                    IconButton(
+                        onClick = onSaveMedia,
+                        modifier = compactIconButtonModifier,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Save to Downloads",
+                            modifier = compactIconModifier,
+                        )
+                    }
+                }
+                if (allowCopyAndShare) {
+                    IconButton(
+                        onClick = onShare,
+                        modifier = compactIconButtonModifier,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = "Forward message",
+                            modifier = compactIconModifier,
+                        )
+                    }
+                }
+                if (allowCopyAndShare && allowCopy) {
+                    IconButton(
+                        onClick = onCopy,
+                        modifier = compactIconButtonModifier,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = "Copy message",
+                            modifier = compactIconModifier,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = compactIconButtonModifier,
+                ) {
                     Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Retry message",
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = "Delete message",
+                        modifier = compactIconModifier,
                     )
                 }
-            }
-            if (singleMessage != null && !singleMessage.isDeleted && singleMessage.body.isNotBlank()) {
-                IconButton(onClick = onSelectText) {
+                IconButton(
+                    onClick = { showOverflowMenu = true },
+                    modifier = compactIconButtonModifier,
+                ) {
                     Icon(
-                        imageVector = Icons.Default.SelectAll,
-                        contentDescription = "Select text",
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "More message actions",
+                        modifier = compactIconModifier,
                     )
                 }
-            }
-            if (onSaveMedia != null) {
-                IconButton(onClick = onSaveMedia) {
-                    Icon(
-                        imageVector = Icons.Default.Download,
-                        contentDescription = "Save to Downloads",
-                    )
-                }
-            }
-            if (allowCopyAndShare) {
-                IconButton(onClick = onShare) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = "Forward message",
-                    )
-                }
-            }
-            if (allowCopyAndShare && allowCopy) {
-                IconButton(onClick = onCopy) {
-                    Icon(
-                        imageVector = Icons.Default.ContentCopy,
-                        contentDescription = "Copy message",
-                    )
-                }
-            }
-            IconButton(onClick = onDelete) {
-                Icon(
-                    imageVector = Icons.Default.DeleteOutline,
-                    contentDescription = "Delete message",
-                )
-            }
-            IconButton(onClick = { showOverflowMenu = true }) {
-                Icon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = "More message actions",
-                )
-            }
             DropdownMenu(
                 expanded = showOverflowMenu,
                 onDismissRequest = { showOverflowMenu = false },
@@ -3436,7 +3478,8 @@ private fun ChatSelectionTopBar(
             TopAppBarDefaults.topAppBarColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             ),
-    )
+        )
+    }
 }
 
 @Suppress("LongParameterList", "CyclomaticComplexMethod")
@@ -3983,11 +4026,14 @@ private fun ChatDetailSelectionTopBarSlot(
 ) {
     val single = selectedMessages.singleOrNull()
     val isSingleAudio = single?.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)
-    val singleMediaPayload =
-        single
-            ?.takeIf { !it.isDeleted && isSingleAudio }
-            ?.let { ChatRichContentCodec.parsePayload(it.payloadJson) }
-            ?.takeIf { it.mediaId.isNotBlank() }
+    
+    val singleMediaPayload = single?.takeIf { !it.isDeleted }?.let { msg ->
+        val type = msg.messageType.uppercase()
+        if (type == ChatMessageType.AUDIO || type == ChatMessageType.PHOTO || type == ChatMessageType.VIDEO || type == ChatMessageType.FILE || type == ChatMessageType.CONTACT || type == ChatMessageType.LOCATION) {
+            ChatRichContentCodec.parsePayload(msg.payloadJson)
+        } else null
+    }?.takeIf { it.mediaId.isNotBlank() }
+
     val hasNonDeleted = selectedMessages.any { !it.isDeleted }
     val hasCopyableText =
         selectedMessages.any {

@@ -1872,6 +1872,12 @@ class ChatsUiAndIntegrationTest {
             composeTestRule.onNodeWithText("Messages").assertIsDisplayed()
             composeTestRule.onNodeWithText("DeployBot: Alpha canary rollout ready").performClick()
             composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                composeTestRule
+                    .onAllNodes(hasScrollAction())
+                    .fetchSemanticsNodes()
+                    .size == 1
+            }
 
             composeTestRule
                 .onNode(hasScrollAction())
@@ -2468,7 +2474,7 @@ class ChatsUiAndIntegrationTest {
         composeTestRule.onNodeWithText("Canary rollback finished").performTouchInput { longClick() }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithContentDescription("More message actions").performClick()
-        composeTestRule.onNodeWithText("Share").performClick()
+        composeTestRule.onNodeWithText("Share via external app").performClick()
         composeTestRule.waitForIdle()
         val shareChooser = shadowApp.nextStartedActivity
         assertNotNull(shareChooser)
