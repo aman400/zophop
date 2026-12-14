@@ -19,6 +19,8 @@ object PeerProfileImageStore {
             ): Int = ((value.width.toLong() * value.height.toLong() * BYTES_PER_PIXEL) / 1024L).toInt().coerceAtLeast(1)
         }
 
+    private val resolvedPathCache = LruCache<String, String>(256)
+
     fun savePeerImage(
         context: Context,
         peerId: String,
@@ -31,8 +33,9 @@ object PeerProfileImageStore {
         val filename = "${cleanPeerId}_${typeLabel}_${System.currentTimeMillis()}.jpg"
         val file = File(dir, filename)
 
-        dir.listFiles { _, name -> name.startsWith("${cleanPeerId}_${typeLabel}_") }?.forEach {
-            runCatching { it.delete() }
+        dir.listFiles { _, name -> name.startsWith("${cleanPeerId}_${typeLabel}_") }?.forEach { oldFile ->
+            evictCacheForPath(oldFile.absolutePath)
+            runCatching { oldFile.delete() }
         }
 
         runCatching {
@@ -41,6 +44,9 @@ object PeerProfileImageStore {
                     input.copyTo(output)
                 }
             }
+        }
+        synchronized(resolvedPathCache) {
+            resolvedPathCache.evictAll()
         }
         return if (file.exists() && file.length() > 0) file.absolutePath else ""
     }
@@ -54,6 +60,71 @@ object PeerProfileImageStore {
             runCatching { file.delete() }
         }
         evictCacheForPath(path)
+        synchronized(resolvedPathCache) {
+            resolvedPathCache.evictAll()
+        }
+    }
+
+    fun getCachedBitmapForPeer(
+        pathOrUri: String = "",
+        peerId: String = "",
+        name: String = "",
+        maxDimPx: Int = 512,
+        isCover: Boolean = false,
+    ): Bitmap? {
+        val lookupKey = "$pathOrUri|$peerId|$name|$isCover"
+        val cachedPath = synchronized(resolvedPathCache) { resolvedPathCache.get(lookupKey) }
+        val candidatePath = cachedPath?.takeIf { it.isNotBlank() } ?: pathOrUri.takeIf { it.isNotBlank() }
+        return if (candidatePath != null) {
+            synchronized(bitmapCache) { bitmapCache.get("$candidatePath@$maxDimPx") }
+        } else {
+            null
+        }
+    }
+
+    @Suppress("ReturnCount")
+    fun resolvePeerImagePath(
+        context: Context,
+        pathOrUri: String = "",
+        peerId: String = "",
+        name: String = "",
+        isCover: Boolean = false,
+    ): String {
+        val lookupKey = "$pathOrUri|$peerId|$name|$isCover"
+        val cached = synchronized(resolvedPathCache) { resolvedPathCache.get(lookupKey) }
+        if (cached != null) return cached
+
+        val resolved = resolvePeerImagePathUncached(context, pathOrUri, peerId, name, isCover)
+        synchronized(resolvedPathCache) {
+            resolvedPathCache.put(lookupKey, resolved)
+        }
+        return resolved
+    }
+
+    @Suppress("ReturnCount")
+    private fun resolvePeerImagePathUncached(
+        context: Context,
+        pathOrUri: String,
+        peerId: String,
+        name: String,
+        isCover: Boolean,
+    ): String {
+        if (pathOrUri.isNotBlank()) {
+            val file = File(pathOrUri)
+            if (file.exists() && file.length() > 0) return file.absolutePath
+        }
+        val dir = File(context.filesDir, "peer_profiles")
+        if (!dir.exists()) return ""
+        val typeLabel = if (isCover) "cover" else "avatar"
+        val candidates = listOfNotNull(peerId, name).filter { it.isNotBlank() }
+        for (cand in candidates) {
+            val cleanId = cand.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "_")
+            val found = dir.listFiles { _, fileName -> fileName.startsWith("${cleanId}_${typeLabel}_") }?.firstOrNull()
+            if (found != null && found.exists() && found.length() > 0) {
+                return found.absolutePath
+            }
+        }
+        return ""
     }
 
     fun loadBitmap(

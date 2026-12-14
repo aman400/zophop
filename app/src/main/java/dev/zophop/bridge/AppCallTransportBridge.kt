@@ -3,6 +3,7 @@ package dev.zophop.bridge
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.zophop.data.ChatDeliveryStatus
@@ -84,6 +85,12 @@ class AppCallTransportBridge
 
         override suspend fun resolvePeerProfileImages(peerId: String): Pair<String, String> {
             val peer = p2pServiceManager.getPeerConfig(peerId)
+                ?: p2pServiceManager.getAllPeers().firstOrNull {
+                    it.peerId.equals(peerId, ignoreCase = true) ||
+                        it.name.equals(peerId, ignoreCase = true) ||
+                        it.deviceName.equals(peerId, ignoreCase = true) ||
+                        ChatNotificationHelper.normalizeChatKey(it.name) == ChatNotificationHelper.normalizeChatKey(peerId)
+                }
             return (peer?.avatarUri.orEmpty()) to (peer?.coverUri.orEmpty())
         }
 
@@ -180,6 +187,12 @@ class AppCallTransportBridge
                 }
             }
             return delivered
+        }
+
+        override fun isNativeCallActive(): Boolean {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+            return audioManager.mode == AudioManager.MODE_IN_CALL ||
+                audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
         }
 
         override suspend fun onNetworkChangedRefresh() {

@@ -135,6 +135,7 @@ class ChatsViewModelTest {
             viewModel.retryChatMessage("msg_2")
             viewModel.retryQueuedChatMessages("pixel 8")
             viewModel.cancelQueuedChatMessage("msg_3")
+            viewModel.pauseChatTransfer("msg_4")
             viewModel.updatePeerDeliveryPolicy("peer-42", true, false, listOf("prec_1"), 7)
             ChatsViewModel.awaitPendingMutationsForTest()
 
@@ -144,6 +145,7 @@ class ChatsViewModelTest {
             assertEquals(listOf("msg_2"), bridge.retriedMessageIds)
             assertEquals(listOf<String?>("pixel 8"), bridge.retriedQueueChats)
             assertEquals(listOf("msg_3"), bridge.cancelledMessageIds)
+            assertEquals(listOf("msg_4"), bridge.pausedMessageIds)
             assertEquals("peer-42", bridge.lastPolicyPeerId)
         }
 
@@ -158,6 +160,138 @@ class ChatsViewModelTest {
             assertEquals(1, chatRepo.renameCalls.size)
             assertEquals("work phone", chatRepo.renameCalls.single().first)
             assertEquals("Work Phone", chatRepo.renameCalls.single().second)
+        }
+
+    @Test
+    fun forwardMessages_generatesUniqueTransferIdsAndResetsProgressPerPeer() =
+        runBlocking {
+            credRepo.credentialsFlow.value =
+                listOf(
+                    Credential(
+                        id = "c1",
+                        name = "Alice",
+                        type = CredentialType.P2P_PEER,
+                        dataMap = mapOf("peerId" to "peer-alice"),
+                    ),
+                    Credential(
+                        id = "c2",
+                        name = "Bob",
+                        type = CredentialType.P2P_PEER,
+                        dataMap = mapOf("peerId" to "peer-bob"),
+                    ),
+                )
+            val originalPayload =
+                ChatRichPayload(
+                    mediaId = "media-1",
+                    fileName = "big.zip",
+                    sizeBytes = 10_000_000L,
+                    transferId = "old-transfer-id",
+                    transferMode = "P2P_WEBRTC",
+                    transferStatus = "COMPLETED",
+                    bytesTransferred = 10_000_000L,
+                    completedChunks = 40,
+                    totalChunks = 40,
+                )
+            chatRepo.storedMessages["src_1"] =
+                ChatMessageEntity(
+                    id = "src_1",
+                    chatId = "alice",
+                    chatTitle = "Alice",
+                    sender = "Alice",
+                    body = "",
+                    timestamp = 1_000L,
+                    messageType = dev.zophop.data.ChatMessageType.FILE,
+                    payloadJson = dev.zophop.data.ChatRichContentCodec.encodePayload(originalPayload),
+                )
+
+            viewModel.forwardMessages(listOf("src_1"), listOf("alice", "bob"))
+            ChatsViewModel.awaitPendingMutationsForTest()
+
+            assertEquals(2, bridge.sentRichPayloads.size)
+            val alicePayload = bridge.sentRichPayloads[0]
+            val bobPayload = bridge.sentRichPayloads[1]
+            assertTrue(alicePayload.transferId.isNotBlank())
+            assertTrue(bobPayload.transferId.isNotBlank())
+            assertTrue(alicePayload.transferId != "old-transfer-id")
+            assertTrue(alicePayload.transferId != bobPayload.transferId)
+            assertEquals(0L, alicePayload.bytesTransferred)
+            assertEquals(0, alicePayload.completedChunks)
+            assertEquals(0, alicePayload.totalChunks)
+        }
+
+    @Test
+    fun forwardEligibleMessages_filtersOutIncompletePausedCancelledAndFailedFiles() =
+        runBlocking {
+            credRepo.credentialsFlow.value =
+                listOf(
+                    Credential(
+                        id = "c1",
+                        name = "Alice",
+                        type = CredentialType.P2P_PEER,
+                        dataMap = mapOf("peerId" to "peer-alice"),
+                    ),
+                )
+
+            fun mediaMsg(
+                id: String,
+                status: String,
+                deliveryStatus: String = dev.zophop.data.ChatDeliveryStatus.DELIVERED,
+            ): ChatMessageEntity =
+                ChatMessageEntity(
+                    id = id,
+                    chatId = "alice",
+                    chatTitle = "Alice",
+                    sender = "Alice",
+                    body = "",
+                    timestamp = 1_000L,
+                    deliveryStatus = deliveryStatus,
+                    messageType = dev.zophop.data.ChatMessageType.FILE,
+                    payloadJson =
+                        dev.zophop.data.ChatRichContentCodec.encodePayload(
+                            ChatRichPayload(
+                                mediaId = "media-$id",
+                                fileName = "$id.zip",
+                                sizeBytes = 5_000_000L,
+                                transferStatus = status,
+                                completedChunks = if (status == "COMPLETED") 5 else 2,
+                                totalChunks = 5,
+                            ),
+                        ),
+                )
+
+            chatRepo.storedMessages["m_downloading"] = mediaMsg("m_downloading", "DOWNLOADING")
+            chatRepo.storedMessages["m_paused"] = mediaMsg("m_paused", "PAUSED")
+            chatRepo.storedMessages["m_cancelled"] = mediaMsg("m_cancelled", "CANCELLED")
+            chatRepo.storedMessages["m_failed"] =
+                mediaMsg("m_failed", "FAILED", dev.zophop.data.ChatDeliveryStatus.FAILED)
+            chatRepo.storedMessages["m_text"] =
+                ChatMessageEntity(
+                    id = "m_text",
+                    chatId = "alice",
+                    chatTitle = "Alice",
+                    sender = "Alice",
+                    body = "Valid text",
+                    timestamp = 2_000L,
+                )
+
+            // Only blocked files -> 0 forwarded
+            val blockedOnlyCount =
+                viewModel.forwardEligibleMessages(
+                    messageIds = listOf("m_downloading", "m_paused", "m_cancelled", "m_failed"),
+                    targetChatIds = listOf("alice"),
+                )
+            assertEquals(0, blockedOnlyCount)
+            assertTrue(bridge.sentRichPayloads.isEmpty())
+
+            // Mixed selection -> only valid text forwards
+            val mixedCount =
+                viewModel.forwardEligibleMessages(
+                    messageIds = listOf("m_cancelled", "m_paused", "m_text"),
+                    targetChatIds = listOf("alice"),
+                )
+            assertEquals(1, mixedCount)
+            assertEquals(listOf("Valid text"), bridge.sentBodies)
+            assertTrue(bridge.sentRichPayloads.isEmpty())
         }
 
     private class FakeChatTransportBridge : ChatTransportBridge {
@@ -179,6 +313,8 @@ class ChatsViewModelTest {
         val retriedMessageIds = mutableListOf<String>()
         val retriedQueueChats = mutableListOf<String?>()
         val cancelledMessageIds = mutableListOf<String>()
+        val pausedMessageIds = mutableListOf<String>()
+        val sentRichPayloads = mutableListOf<ChatRichPayload>()
         var lastPolicyPeerId: String? = null
 
         override suspend fun syncListenerState(forceRestart: Boolean) = Unit
@@ -212,7 +348,9 @@ class ChatsViewModelTest {
             payload: ChatRichPayload,
             mediaBytes: ByteArray?,
             replyTo: ChatMessageEntity?,
-        ) = Unit
+        ) {
+            sentRichPayloads += payload
+        }
 
         override suspend fun sendPhotoAlbumToPeer(
             peer: P2pPeerConfig,
@@ -247,6 +385,10 @@ class ChatsViewModelTest {
             cancelledMessageIds += messageId
         }
 
+        override suspend fun pauseChatTransfer(messageId: String) {
+            pausedMessageIds += messageId
+        }
+
         override suspend fun updatePeerDeliveryPolicy(
             peerId: String,
             requireVpnOverride: Boolean?,
@@ -277,8 +419,12 @@ class ChatsViewModelTest {
         val threadsFlow = MutableStateFlow<List<ChatThreadSummary>>(emptyList())
         val distinctPeerChatIds = mutableMapOf<String, List<String>>()
         val renameCalls = mutableListOf<Pair<String, String>>()
+        val storedMessages = mutableMapOf<String, ChatMessageEntity>()
 
         override suspend fun saveMessage(message: ChatMessageEntity) = Unit
+
+        override suspend fun getMessagesByIds(messageIds: List<String>): List<ChatMessageEntity> =
+            messageIds.mapNotNull { storedMessages[it] }
 
         override fun getChatThreadsFlow(): Flow<List<ChatThreadSummary>> = threadsFlow
 

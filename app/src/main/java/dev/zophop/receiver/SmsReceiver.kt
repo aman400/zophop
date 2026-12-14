@@ -52,7 +52,7 @@ class SmsReceiver : BroadcastReceiver() {
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
         Log.i("SmsReceiver", "SMS_RECEIVED broadcast received by SmsReceiver")
         val (sender, fullBody) = extractSmsData(intent) ?: run {
-            Log.w("SmsReceiver", "extractSmsData returned null (globalWorkflowsEnabled may be false or empty body)")
+            Log.w("SmsReceiver", "extractSmsData returned null (empty sender or body)")
             return
         }
         Log.i("SmsReceiver", "Processing incoming SMS, body length: ${fullBody.length}")
@@ -63,7 +63,12 @@ class SmsReceiver : BroadcastReceiver() {
             }
         CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler).launch {
             try {
-                processSmsWorkflows(context, sender, fullBody)
+                val settings = settingsRepository.getSettings()
+                if (!settings.globalWorkflowsEnabled) {
+                    Log.i("SmsReceiver", "Global workflows disabled; ignoring incoming SMS")
+                } else {
+                    processSmsWorkflows(context, sender, fullBody, settings)
+                }
             } catch (e: Exception) {
                 Log.e("SmsReceiver", "Error processing SMS workflows: ${e.message}", e)
             } finally {
@@ -72,12 +77,8 @@ class SmsReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun extractSmsData(intent: Intent): Pair<String, String>? {
-        val isEnabled = settingsRepository.getSettings().globalWorkflowsEnabled
-        if (!isEnabled) return null
-
-        return parseSmsMessages(intent) ?: parseFallbackSmsExtras(intent)
-    }
+    private fun extractSmsData(intent: Intent): Pair<String, String>? =
+        parseSmsMessages(intent) ?: parseFallbackSmsExtras(intent)
 
     private fun parseSmsMessages(intent: Intent): Pair<String, String>? {
         val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
@@ -95,7 +96,12 @@ class SmsReceiver : BroadcastReceiver() {
         return if (!sender.isNullOrBlank() && !body.isNullOrBlank()) sender to body else null
     }
 
-    private suspend fun processSmsWorkflows(context: Context, sender: String, fullBody: String) {
+    private suspend fun processSmsWorkflows(
+        context: Context,
+        sender: String,
+        fullBody: String,
+        settings: dev.zophop.data.AppSettings,
+    ) {
         dev.zophop.domain.engine.plugin.BuiltInPluginRegistry.discoverBundledModules()
 
         val activeWorkflows = workflowRepository.getActiveWorkflows()
@@ -113,7 +119,6 @@ class SmsReceiver : BroadcastReceiver() {
             }
         val executionScope = CoroutineScope(Dispatchers.IO + SupervisorJob() + executionHandler)
 
-        val settings = settingsRepository.getSettings()
         val showWorkflowNotifications = settings.showWorkflowNotifications
         val maxParallel = settings.maxParallelExecutions.coerceIn(1, 10)
         val maxQueueSize = settings.maxExecutionQueueSize.coerceIn(5, 100)

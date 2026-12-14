@@ -59,6 +59,7 @@ object ChatContextualActionEngine {
     private const val DIRECT_PREFIX_OTP_BONUS = 50
     private const val DIRECT_SUFFIX_OTP_BONUS = 20
     private const val HYPHEN_OTP_BONUS = 10
+    private const val MAX_OS_CLASSIFIER_TEXT_LENGTH = 512
 
     private val OTP_CONTEXT_REGEX =
         Regex(
@@ -175,6 +176,22 @@ object ChatContextualActionEngine {
         return finalizeActions(actions, maxActions)
     }
 
+    fun mayNeedOsClassifier(
+        body: String,
+        fastActions: List<ChatContextualAction>? = null,
+    ): Boolean {
+        val trimmed = body.trim()
+        if (trimmed.length < MIN_BODY_LENGTH || trimmed.length > MAX_OS_CLASSIFIER_TEXT_LENGTH) return false
+        val hasMaps = fastActions?.any { it.type == ChatContextualActionType.OPEN_MAPS } == true
+        val hasCalendar = fastActions?.any { it.type == ChatContextualActionType.ADD_CALENDAR_EVENT } == true
+        val needsAddressLookup =
+            !hasMaps &&
+                trimmed.length >= MIN_ADDRESS_LENGTH &&
+                ((trimmed.any { it.isDigit() } && trimmed.contains(' ')) || trimmed.contains(','))
+        val needsCalendarLookup = !hasCalendar && EVENT_CUE_REGEX.containsMatchIn(trimmed)
+        return needsAddressLookup || needsCalendarLookup
+    }
+
     suspend fun extractContextualActions(
         context: Context,
         body: String,
@@ -183,54 +200,53 @@ object ChatContextualActionEngine {
         workflowName: String = "",
         direction: String = ChatDirection.INCOMING,
         maxActions: Int = MAX_CONTEXTUAL_ACTIONS_DEFAULT,
-    ): List<ChatContextualAction> {
-        val trimmed = body.trim()
-        if (trimmed.length < MIN_BODY_LENGTH) return emptyList()
+    ): List<ChatContextualAction> =
+        withContext(Dispatchers.Default) {
+            val trimmed = body.trim()
+            if (trimmed.length < MIN_BODY_LENGTH) return@withContext emptyList()
 
-        val urls = extractUrls(trimmed)
-        val fastActions =
-            extractFastActions(
-                body = trimmed,
-                sender = sender,
-                topic = topic,
-                workflowName = workflowName,
-                direction = direction,
-                maxActions = maxActions,
-            ).toMutableList()
+            val urls = extractUrls(trimmed)
+            val fastActions =
+                extractFastActions(
+                    body = trimmed,
+                    sender = sender,
+                    topic = topic,
+                    workflowName = workflowName,
+                    direction = direction,
+                    maxActions = maxActions,
+                ).toMutableList()
 
-        val hasMaps = fastActions.any { it.type == ChatContextualActionType.OPEN_MAPS }
-        val hasCalendar = fastActions.any { it.type == ChatContextualActionType.ADD_CALENDAR_EVENT }
-        val needsOsClassifier = !hasMaps || (!hasCalendar && EVENT_CUE_REGEX.containsMatchIn(trimmed))
-        val osEntities =
-            if (needsOsClassifier && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                withTimeoutOrNull(TEXT_CLASSIFIER_TIMEOUT_MS.milliseconds) {
-                    withContext(Dispatchers.Default) {
+            val hasMaps = fastActions.any { it.type == ChatContextualActionType.OPEN_MAPS }
+            val hasCalendar = fastActions.any { it.type == ChatContextualActionType.ADD_CALENDAR_EVENT }
+            val needsOsClassifier = mayNeedOsClassifier(trimmed, fastActions)
+            val osEntities =
+                if (needsOsClassifier && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    withTimeoutOrNull(TEXT_CLASSIFIER_TIMEOUT_MS.milliseconds) {
                         classifyWithOsTextClassifier(context, trimmed)
                     }
+                } else {
+                    null
                 }
-            } else {
-                null
+
+            if (osEntities != null) {
+                if (!hasMaps && osEntities.addresses.isNotEmpty()) {
+                    extractMapsAction(
+                        body = trimmed,
+                        urls = urls,
+                        classifierAddresses = osEntities.addresses,
+                    )?.let(fastActions::add)
+                }
+                if (!hasCalendar && osEntities.dateTexts.isNotEmpty() && EVENT_CUE_REGEX.containsMatchIn(trimmed)) {
+                    buildCalendarAction(
+                        body = trimmed,
+                        dateSnippet = osEntities.dateTexts.first(),
+                        beginMillis = parseBestEffortMillis(osEntities.dateTexts.first()),
+                    ).let(fastActions::add)
+                }
             }
 
-        if (osEntities != null) {
-            if (!hasMaps && osEntities.addresses.isNotEmpty()) {
-                extractMapsAction(
-                    body = trimmed,
-                    urls = urls,
-                    classifierAddresses = osEntities.addresses,
-                )?.let(fastActions::add)
-            }
-            if (!hasCalendar && osEntities.dateTexts.isNotEmpty() && EVENT_CUE_REGEX.containsMatchIn(trimmed)) {
-                buildCalendarAction(
-                    body = trimmed,
-                    dateSnippet = osEntities.dateTexts.first(),
-                    beginMillis = parseBestEffortMillis(osEntities.dateTexts.first()),
-                ).let(fastActions::add)
-            }
+            finalizeActions(fastActions, maxActions)
         }
-
-        return finalizeActions(fastActions, maxActions)
-    }
 
     private fun finalizeActions(
         raw: List<ChatContextualAction>,

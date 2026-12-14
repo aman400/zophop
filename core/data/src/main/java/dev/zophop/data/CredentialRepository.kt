@@ -2,10 +2,14 @@ package dev.zophop.data
 
 import dev.zophop.domain.model.Credential
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 
 interface CredentialRepository {
     fun getAllCredentialsFlow(): Flow<List<Credential>>
+
+    suspend fun getAllCredentials(): List<Credential> =
+        getAllCredentialsFlow().firstOrNull().orEmpty()
 
     suspend fun getCredentialById(id: String): Credential?
 

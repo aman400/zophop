@@ -355,7 +355,7 @@ internal fun ChatMessageInfoDialog(
     context: Context,
     onSelectText: () -> Unit,
     onCopy: () -> Unit,
-    onShare: () -> Unit,
+    onShare: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     val use24Hour = rememberUse24HourTime()
@@ -505,19 +505,21 @@ internal fun ChatMessageInfoDialog(
                             )
                             Text(" Copy", maxLines = 1)
                         }
-                        TextButton(
-                            onClick = {
-                                onShare()
-                                onDismiss()
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(" Share", maxLines = 1)
+                        if (onShare != null) {
+                            TextButton(
+                                onClick = {
+                                    onShare()
+                                    onDismiss()
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(" Share", maxLines = 1)
+                            }
                         }
                     }
                 }

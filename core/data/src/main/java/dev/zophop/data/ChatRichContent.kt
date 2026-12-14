@@ -11,17 +11,20 @@ object ChatMessageType {
     const val PHOTO = "PHOTO"
     const val FILE = "FILE"
     const val AUDIO = "AUDIO"
+    const val VIDEO = "VIDEO"
     const val CONTACT = "CONTACT"
     const val LOCATION = "LOCATION"
     const val CALL = "CALL"
 }
 
 object ChatRichLimits {
-    const val MAX_ATTACHMENT_BYTES = 1_572_864 // 1.5 MiB initial limit
+    const val MAX_ATTACHMENT_BYTES = 1_073_741_824L // 1 GiB limit for background chunked transfer support
+    const val MAX_INLINE_TRANSFER_BYTES = 1_572_864 // 1.5 MiB inline Base64 limit for direct P2P wire packets
+    const val WEBRTC_BLOCK_SIZE_BYTES = 262_144 // 256 KiB storage & integrity block size for WebRTC transfers
+    const val WEBRTC_FRAME_SIZE_BYTES = 16_384 // 16 KiB SCTP wire frame size for WebRTC DataChannel
     const val MAX_AUDIO_ATTACHMENT_BYTES = 720_000 // ~703 KB keeps Base64 + JSON within 1 MiB WSS relay frames
     const val MAX_AUDIO_DURATION_MS = 10L * 60L * 1000L
     const val MAX_AUDIO_WAVEFORM_SAMPLES = 64
-    const val MAX_INLINE_TRANSFER_BYTES = MAX_ATTACHMENT_BYTES
     const val MAX_THUMBNAIL_BYTES = 24 * 1024
     const val MAX_CAPTION_LENGTH = 4096
     const val MAX_FILENAME_LENGTH = 180
@@ -52,6 +55,19 @@ data class ChatRichPayload(
     val height: Int = 0,
     val sizeBytes: Long = 0L,
     val sha256: String = "",
+    val blobId: String = "",
+    val blobEncryptionKey: String = "",
+    // Typical states: COMPLETED, FAILED, CANCELLED, SUCCESS, UPLOADING, DOWNLOADING, IN_PROGRESS, PREPARING, PAUSED
+    // WebRTC Direct P2P specific states: NEGOTIATING, CONNECTING, TRANSFERRING
+    val transferStatus: String = "COMPLETED",
+    val transferId: String = "",
+    val transferMode: String = "",
+    val bytesTransferred: Long = 0L,
+    val transferPort: Int = 0,
+    val transferToken: String = "",
+    val completedChunks: Int = 0,
+    val totalChunks: Int = 0,
+    val chunkSize: Int = 524_288,
     val thumbnailBase64: String = "",
     val displayName: String = "",
     val phones: List<ChatContactField> = emptyList(),
@@ -126,9 +142,34 @@ sealed interface DecodedChatWire {
 }
 
 object ChatRichContentCodec {
+    private const val PAYLOAD_CACHE_CAPACITY = 256
+    private const val MAX_CACHED_PAYLOAD_JSON_CHARS = 4_096
+    private val payloadCacheLock = Any()
+    private val parsedPayloadCache =
+        object : LinkedHashMap<String, ChatRichPayload>(PAYLOAD_CACHE_CAPACITY, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ChatRichPayload>?): Boolean =
+                size > PAYLOAD_CACHE_CAPACITY
+        }
+
     fun parsePayload(payloadJson: String): ChatRichPayload? {
         if (payloadJson.isBlank()) return null
-        return runCatching { AppJson.decodeFromString<ChatRichPayload>(payloadJson) }.getOrNull()
+        val canCache = payloadJson.length <= MAX_CACHED_PAYLOAD_JSON_CHARS
+        val cached =
+            if (canCache) {
+                synchronized(payloadCacheLock) { parsedPayloadCache[payloadJson] }
+            } else {
+                null
+            }
+        return cached
+            ?: runCatching { AppJson.decodeFromString<ChatRichPayload>(payloadJson) }
+                .getOrNull()
+                ?.also { parsed ->
+                    if (canCache) {
+                        synchronized(payloadCacheLock) {
+                            parsedPayloadCache[payloadJson] = parsed
+                        }
+                    }
+                }
     }
 
     fun encodePayload(payload: ChatRichPayload?): String {
@@ -148,8 +189,8 @@ object ChatRichContentCodec {
         val payload = parsePayload(message.payloadJson)
         val inlineBase64 =
             if (mediaBytes != null && mediaBytes.isNotEmpty()) {
-                require(mediaBytes.size <= ChatRichLimits.MAX_ATTACHMENT_BYTES) {
-                    "Attachment exceeds ${ChatRichLimits.MAX_ATTACHMENT_BYTES} bytes limit"
+                require(mediaBytes.size <= ChatRichLimits.MAX_INLINE_TRANSFER_BYTES) {
+                    "Attachment exceeds ${ChatRichLimits.MAX_INLINE_TRANSFER_BYTES} bytes limit"
                 }
                 Base64.getEncoder().encodeToString(mediaBytes)
             } else {
@@ -288,7 +329,7 @@ object ChatRichContentCodec {
                     replyTo = cleanReply,
                     mediaBytes = null,
                 )
-            ChatMessageType.PHOTO, ChatMessageType.FILE, ChatMessageType.AUDIO ->
+            ChatMessageType.PHOTO, ChatMessageType.FILE, ChatMessageType.AUDIO, ChatMessageType.VIDEO ->
                 decodeMediaPacket(kind, packet, cleanText, cleanReply)
             ChatMessageType.CONTACT -> decodeContactPacket(packet, cleanText, cleanReply)
             ChatMessageType.LOCATION -> decodeLocationPacket(packet, cleanText, cleanReply)
@@ -323,12 +364,14 @@ object ChatRichContentCodec {
                 val fallbackName =
                     when (kind) {
                         ChatMessageType.PHOTO -> "photo.jpg"
+                        ChatMessageType.VIDEO -> "video.mp4"
                         ChatMessageType.AUDIO -> "voice.m4a"
                         else -> "file.bin"
                     }
                 val fallbackMime =
                     when (kind) {
                         ChatMessageType.PHOTO -> "image/jpeg"
+                        ChatMessageType.VIDEO -> "video/mp4"
                         ChatMessageType.AUDIO -> "audio/mp4"
                         else -> "application/octet-stream"
                     }
@@ -337,6 +380,15 @@ object ChatRichContentCodec {
                         mediaId = sanitizeMediaId(rawPayload.mediaId),
                         fileName = sanitizeFileName(rawPayload.fileName.ifBlank { fallbackName }),
                         mimeType = rawPayload.mimeType.trim().take(120).ifBlank { fallbackMime },
+                        blobId = rawPayload.blobId.trim().take(128),
+                        blobEncryptionKey = rawPayload.blobEncryptionKey.trim().take(128),
+                        transferStatus = rawPayload.transferStatus.trim().take(32).ifBlank { "COMPLETED" },
+                        transferId = rawPayload.transferId.trim().take(64),
+                        transferMode = rawPayload.transferMode.trim().take(32),
+                        bytesTransferred = rawPayload.bytesTransferred.coerceAtLeast(0L),
+                        completedChunks = rawPayload.completedChunks.coerceAtLeast(0),
+                        totalChunks = rawPayload.totalChunks.coerceAtLeast(0),
+                        chunkSize = rawPayload.chunkSize.coerceIn(1024, 1_048_576),
                         width = rawPayload.width.coerceIn(0, 16_384),
                         height = rawPayload.height.coerceIn(0, 16_384),
                         sizeBytes = mediaBytes?.size?.toLong() ?: rawPayload.sizeBytes.coerceAtLeast(0L),
@@ -375,18 +427,18 @@ object ChatRichContentCodec {
         if (inlineDataBase64.isBlank()) return MediaDecodeResult()
         val estimatedBytes = (inlineDataBase64.length * 3L) / 4L
         val decoded =
-            if (estimatedBytes > ChatRichLimits.MAX_ATTACHMENT_BYTES + 64L) {
+            if (estimatedBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES + 64L) {
                 null
             } else {
                 runCatching { Base64.getDecoder().decode(inlineDataBase64) }.getOrNull()
             }
         val error =
             when {
-                estimatedBytes > ChatRichLimits.MAX_ATTACHMENT_BYTES + 64L ->
-                    "Attachment exceeds ${ChatRichLimits.MAX_ATTACHMENT_BYTES} bytes limit"
+                estimatedBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES + 64L ->
+                    "Attachment exceeds ${ChatRichLimits.MAX_INLINE_TRANSFER_BYTES} bytes limit"
                 decoded == null -> "Malformed attachment Base64"
-                decoded.size > ChatRichLimits.MAX_ATTACHMENT_BYTES ->
-                    "Attachment exceeds ${ChatRichLimits.MAX_ATTACHMENT_BYTES} bytes limit"
+                decoded.size > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES ->
+                    "Attachment exceeds ${ChatRichLimits.MAX_INLINE_TRANSFER_BYTES} bytes limit"
                 expectedSha256.isNotBlank() && !sha256Hex(decoded).equals(expectedSha256.trim(), ignoreCase = true) ->
                     "Attachment SHA-256 verification failed"
                 else -> null
@@ -519,6 +571,8 @@ object ChatRichContentFormatter {
         return when (normalizedType) {
             ChatMessageType.PHOTO ->
                 if (trimmedBody.isNotBlank()) "📷 $trimmedBody" else "📷 Photo"
+            ChatMessageType.VIDEO ->
+                if (trimmedBody.isNotBlank()) "🎥 $trimmedBody" else "🎥 Video"
             ChatMessageType.FILE -> {
                 val name = payload?.fileName?.ifBlank { null } ?: "File"
                 if (trimmedBody.isNotBlank()) "📎 $name • $trimmedBody" else "📎 $name"
@@ -632,6 +686,127 @@ object ChatRichContentFormatter {
             }
             payload.emails.forEach { field ->
                 if (field.value.isNotBlank()) add(field.value)
+            }
+        }
+    }
+}
+
+object ChatTransferState {
+    const val PREPARING = "PREPARING"
+    const val NEGOTIATING = "NEGOTIATING"
+    const val CONNECTING = "CONNECTING"
+    const val UPLOADING = "UPLOADING"
+    const val DOWNLOADING = "DOWNLOADING"
+    const val IN_PROGRESS = "IN_PROGRESS"
+    const val TRANSFERRING = "TRANSFERRING"
+    const val RECONNECTING = "RECONNECTING"
+    const val PAUSED = "PAUSED"
+    const val CANCELLED = "CANCELLED"
+    const val CANCELED = "CANCELED"
+    const val FAILED = "FAILED"
+    const val COMPLETED = "COMPLETED"
+    const val SUCCESS = "SUCCESS"
+
+    val ACTIVE_STATUSES: Set<String> =
+        setOf(
+            PREPARING,
+            NEGOTIATING,
+            CONNECTING,
+            UPLOADING,
+            DOWNLOADING,
+            IN_PROGRESS,
+            TRANSFERRING,
+            RECONNECTING,
+        )
+
+    val TERMINAL_FAILURE_STATUSES: Set<String> = setOf(FAILED, CANCELLED, CANCELED)
+    val COMPLETED_STATUSES: Set<String> = setOf(COMPLETED, SUCCESS)
+    val RESUMABLE_STATUSES: Set<String> = setOf(PAUSED, FAILED, CANCELLED, CANCELED)
+    val MEDIA_FILE_MESSAGE_TYPES: Set<String> =
+        setOf(
+            ChatMessageType.PHOTO,
+            ChatMessageType.VIDEO,
+            ChatMessageType.FILE,
+            ChatMessageType.AUDIO,
+        )
+
+    fun normalizeStatus(raw: String): String = raw.trim().uppercase(Locale.ROOT)
+
+    fun isActiveTransfer(payload: ChatRichPayload?): Boolean {
+        if (payload == null) return false
+        val status = normalizeStatus(payload.transferStatus)
+        return when {
+            status in ACTIVE_STATUSES -> true
+            status == PAUSED || status in TERMINAL_FAILURE_STATUSES || status in COMPLETED_STATUSES -> false
+            else -> payload.totalChunks > 0 && payload.completedChunks < payload.totalChunks
+        }
+    }
+
+    fun isPaused(payload: ChatRichPayload?): Boolean =
+        payload != null && normalizeStatus(payload.transferStatus) == PAUSED
+
+    fun isCancelled(payload: ChatRichPayload?): Boolean {
+        val status = payload?.transferStatus?.let(::normalizeStatus).orEmpty()
+        return status == CANCELLED || status == CANCELED
+    }
+
+    fun isFailed(payload: ChatRichPayload?): Boolean =
+        payload != null && normalizeStatus(payload.transferStatus) == FAILED
+
+    fun isCancelledOrFailed(payload: ChatRichPayload?): Boolean =
+        isCancelled(payload) || isFailed(payload)
+
+    fun isPausableTransfer(
+        payload: ChatRichPayload?,
+        isOutgoing: Boolean,
+    ): Boolean {
+        if (!isActiveTransfer(payload) || payload == null) return false
+        val mode = normalizeStatus(payload.transferMode)
+        return when {
+            mode == "BLOB_SERVER" -> isOutgoing
+            mode == "P2P_WEBRTC" -> true
+            payload.sizeBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES && payload.blobId.isBlank() -> true
+            else -> false
+        }
+    }
+
+    fun isResumableTransfer(
+        payload: ChatRichPayload?,
+        isOutgoing: Boolean,
+    ): Boolean {
+        if (payload == null) return false
+        val status = normalizeStatus(payload.transferStatus)
+        if (status !in RESUMABLE_STATUSES) return false
+        return isOutgoing ||
+            payload.sizeBytes > ChatRichLimits.MAX_INLINE_TRANSFER_BYTES ||
+            payload.blobId.isNotBlank() ||
+            normalizeStatus(payload.transferMode) in setOf("P2P_WEBRTC", "BLOB_SERVER")
+    }
+
+    fun isMediaTransferComplete(
+        message: ChatMessageEntity,
+        parsedPayload: ChatRichPayload? =
+            if (message.payloadJson.isBlank()) null else ChatRichContentCodec.parsePayload(message.payloadJson),
+    ): Boolean {
+        val msgType = message.messageType.trim().uppercase(Locale.ROOT)
+        return when {
+            message.isDeleted -> false
+            msgType !in MEDIA_FILE_MESSAGE_TYPES -> true
+            parsedPayload == null || parsedPayload.mediaId.isBlank() -> false
+            else -> {
+                val status = normalizeStatus(parsedPayload.transferStatus)
+                val hasBadStatus =
+                    status in ACTIVE_STATUSES ||
+                        status == PAUSED ||
+                        status in TERMINAL_FAILURE_STATUSES
+                val hasIncompleteChunks =
+                    status !in COMPLETED_STATUSES &&
+                        parsedPayload.totalChunks > 0 &&
+                        parsedPayload.completedChunks < parsedPayload.totalChunks
+                val outgoingFailed =
+                    message.direction == ChatDirection.OUTGOING &&
+                        message.deliveryStatus == ChatDeliveryStatus.FAILED
+                !hasBadStatus && !hasIncompleteChunks && !outgoingFailed
             }
         }
     }

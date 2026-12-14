@@ -8,6 +8,7 @@ import dagger.hilt.android.HiltAndroidApp
 import dev.zophop.data.ChatMediaStore
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.feature.calls.domain.CallCoordinator
+import dev.zophop.feature.chat.transfer.FileTransferCoordinator
 import dev.zophop.network.ConnectivityMonitor
 import dev.zophop.worker.WorkflowQueueManager
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -32,6 +33,9 @@ class ZopHopApplication :
 
     @Inject
     lateinit var callCoordinator: CallCoordinator
+
+    @Inject
+    lateinit var fileTransferCoordinator: FileTransferCoordinator
 
     private val appExceptionHandler =
         CoroutineExceptionHandler { _, throwable ->

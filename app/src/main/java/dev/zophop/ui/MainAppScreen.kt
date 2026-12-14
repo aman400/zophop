@@ -124,6 +124,7 @@ import dev.zophop.ui.chats.findConnectedDeviceForChat
 import dev.zophop.ui.credentials.CredentialSortDropdownMenu
 import dev.zophop.ui.credentials.CredentialSortOption
 import dev.zophop.ui.credentials.CredentialsScreen
+import dev.zophop.ui.p2p.P2pPairingBottomSheet
 import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyBottomSheet
 import dev.zophop.ui.preconditions.PreconditionCategoryFilter
 import dev.zophop.ui.preconditions.PreconditionEditorScreen
@@ -145,8 +146,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.milliseconds
 
 enum class AppTab {
-    WORKFLOWS,
     CHATS,
+    WORKFLOWS,
     PRECONDITIONS,
     CREDENTIALS,
     SETTINGS,
@@ -266,7 +267,7 @@ fun MainAppScreen(
             onDispose { resolvedChatsViewModel.dispose() }
         }
     }
-    var selectedTab by rememberSaveable { mutableStateOf(AppTab.WORKFLOWS) }
+    var selectedTab by rememberSaveable { mutableStateOf(AppTab.CHATS) }
     var activeEditingWorkflow by remember { mutableStateOf<Workflow?>(null) }
     var activeLogsWorkflow by remember { mutableStateOf<Workflow?>(null) }
     var activeLogsInitialTab by rememberSaveable { mutableIntStateOf(0) }
@@ -274,6 +275,7 @@ fun MainAppScreen(
     var showAddPreconditionScreen by remember { mutableStateOf(false) }
     var activeCreatePreconditionCallback by remember { mutableStateOf<((PreconditionEntity) -> Unit)?>(null) }
     var showNewChatScreen by remember { mutableStateOf(false) }
+    var showP2pPairingSheet by remember { mutableStateOf(false) }
     var activeChatThread by remember { mutableStateOf<ChatOpenTarget?>(null) }
     var isChatSearchActive by rememberSaveable { mutableStateOf(false) }
     var chatSearchQuery by rememberSaveable { mutableStateOf("") }
@@ -296,6 +298,8 @@ fun MainAppScreen(
     var credentialSortOption by rememberSaveable { mutableStateOf(CredentialSortOption.NAME_ASC) }
     var isSettingsSearchActive by rememberSaveable { mutableStateOf(false) }
     var settingsSearchQuery by rememberSaveable { mutableStateOf("") }
+
+    val pendingIncomingShare by viewModel.pendingIncomingShare.collectAsState()
 
     val workflowControls =
         WorkflowControlsState(
@@ -417,6 +421,17 @@ fun MainAppScreen(
     val chatThreads = chatThreadsNullable.orEmpty()
     val unreadChatCount by resolvedChatsViewModel.unreadChatCount.collectAsState()
     val connectedChatDevices by resolvedChatsViewModel.connectedChatDevices.collectAsState()
+
+    if (showP2pPairingSheet) {
+        P2pPairingBottomSheet(
+            viewModel = viewModel,
+            onDismiss = { showP2pPairingSheet = false },
+        )
+    }
+
+    if (pendingIncomingShare != null) {
+        // Fallback for MainAppScreen. Real implementation is in ShareActivity
+    }
     val activeExecutionState by viewModel.activeExecutionState.collectAsState()
     val targetExecutingWorkflowId by viewModel.targetExecutingWorkflowId.collectAsState()
     val selectedChatToOpen by viewModel.selectedChatToOpen.collectAsState()
@@ -661,6 +676,7 @@ fun MainAppScreen(
                                 showNewChatScreen = false
                                 activeChatThread = ChatOpenTarget(device.chatId, device.displayName)
                             },
+                            onOpenPairing = { showP2pPairingSheet = true },
                             onBack = { showNewChatScreen = false },
                         )
                     }
@@ -1615,18 +1631,6 @@ private fun MainBottomNavigationBar(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         NavigationBarItem(
-            selected = selectedTab == AppTab.WORKFLOWS,
-            onClick = { onTabSelected(AppTab.WORKFLOWS) },
-            label = { Text("Workflows", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.AccountTree,
-                    contentDescription = "Workflows",
-                )
-            },
-            colors = itemColors,
-        )
-        NavigationBarItem(
             selected = selectedTab == AppTab.CHATS,
             onClick = { onTabSelected(AppTab.CHATS) },
             label = { Text("Chats", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
@@ -1648,6 +1652,18 @@ private fun MainBottomNavigationBar(
                         contentDescription = "Chats",
                     )
                 }
+            },
+            colors = itemColors,
+        )
+        NavigationBarItem(
+            selected = selectedTab == AppTab.WORKFLOWS,
+            onClick = { onTabSelected(AppTab.WORKFLOWS) },
+            label = { Text("Workflows", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.AccountTree,
+                    contentDescription = "Workflows",
+                )
             },
             colors = itemColors,
         )

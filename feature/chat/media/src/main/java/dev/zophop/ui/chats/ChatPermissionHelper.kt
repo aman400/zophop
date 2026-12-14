@@ -70,6 +70,7 @@ data class ChatPermissionRationaleState(
 
 class ChatAttachmentPermissionController(
     val requestCamera: () -> Unit,
+    val requestCameraForVideo: () -> Unit = {},
     val requestMicrophone: () -> Unit = {},
     val requestLocation: () -> Unit,
     val requestContacts: () -> Unit,
@@ -85,6 +86,7 @@ class ChatAttachmentPermissionController(
 @Composable
 fun rememberChatAttachmentPermissionController(
     onLaunchCamera: () -> Unit,
+    onLaunchCameraVideo: () -> Unit = {},
     onMicrophoneGranted: () -> Unit = {},
     onFetchCurrentLocation: () -> Unit,
     onLaunchContactPicker: () -> Unit,
@@ -100,6 +102,7 @@ fun rememberChatAttachmentPermissionController(
     var pendingLegacyStorageRetryKind by remember { mutableStateOf<ChatPermissionKind?>(null) }
 
     val latestLaunchCamera by rememberUpdatedState(onLaunchCamera)
+    val latestLaunchCameraVideo by rememberUpdatedState(onLaunchCameraVideo)
     val latestMicrophoneGranted by rememberUpdatedState(onMicrophoneGranted)
     val latestFetchLocation by rememberUpdatedState(onFetchCurrentLocation)
     val latestLaunchContactPicker by rememberUpdatedState(onLaunchContactPicker)
@@ -271,6 +274,18 @@ fun rememberChatAttachmentPermissionController(
                     kind = ChatPermissionKind.CAMERA,
                     permissions = listOf(Manifest.permission.CAMERA),
                     onGranted = latestLaunchCamera,
+                    onShowRationale = { rationaleState = it },
+                    onLaunchPrompt = launchCameraPrompt,
+                )
+            },
+            requestCameraForVideo = {
+                requestOrRationaleForKind(
+                    isGranted = hasCameraPermission(context),
+                    activity = activity,
+                    uiPrefs = uiPrefs,
+                    kind = ChatPermissionKind.CAMERA,
+                    permissions = listOf(Manifest.permission.CAMERA),
+                    onGranted = latestLaunchCameraVideo,
                     onShowRationale = { rationaleState = it },
                     onLaunchPrompt = launchCameraPrompt,
                 )

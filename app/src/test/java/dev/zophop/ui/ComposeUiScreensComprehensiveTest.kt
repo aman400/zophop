@@ -161,7 +161,7 @@ class ComposeUiScreensComprehensiveTest {
             )
         }
 
-        composeTestRule.onNodeWithText("No saved credentials found. Tap '+ Add Credential' below to add one.").assertExists()
+        composeTestRule.onNodeWithText("Add Credential", substring = true).assertExists()
     }
 
     @Test

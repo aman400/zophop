@@ -24,7 +24,6 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -606,7 +605,12 @@ class ChatsUiAndIntegrationTest {
             }
 
             viewModel.openChatThread("bank alerts", "Bank Alerts")
-            composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(timeoutMillis = 3_000L) {
+                composeTestRule
+                    .onAllNodes(hasText("Tap notification opened chat!"))
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
 
             composeTestRule.onNodeWithText("Tap notification opened chat!").assertExists()
             viewModel.cancelViewModelScopeForTest()
@@ -1872,6 +1876,12 @@ class ChatsUiAndIntegrationTest {
             composeTestRule.onNodeWithText("Messages").assertIsDisplayed()
             composeTestRule.onNodeWithText("DeployBot: Alpha canary rollout ready").performClick()
             composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                composeTestRule
+                    .onAllNodes(hasScrollAction())
+                    .fetchSemanticsNodes()
+                    .size == 1
+            }
 
             composeTestRule
                 .onNode(hasScrollAction())
@@ -2468,7 +2478,7 @@ class ChatsUiAndIntegrationTest {
         composeTestRule.onNodeWithText("Canary rollback finished").performTouchInput { longClick() }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithContentDescription("More message actions").performClick()
-        composeTestRule.onNodeWithText("Share").performClick()
+        composeTestRule.onNodeWithText("Share via external app").performClick()
         composeTestRule.waitForIdle()
         val shareChooser = shadowApp.nextStartedActivity
         assertNotNull(shareChooser)
@@ -2614,6 +2624,9 @@ class ChatsUiAndIntegrationTest {
             )
         }
         composeTestRule.waitForIdle()
+        composeTestRule.waitUntil(3_000L) {
+            composeTestRule.onAllNodesWithText("ZopHop Release 3.3").fetchSemanticsNodes().isNotEmpty()
+        }
 
         assertEquals(listOf("https://zophop.dev/release"), requestedUrls)
         composeTestRule.onNodeWithText("ZopHop Release 3.3").assertIsDisplayed()
@@ -2855,6 +2868,9 @@ class ChatsUiAndIntegrationTest {
             )
         }
         composeTestRule.waitForIdle()
+        composeTestRule.waitUntil(3_000L) {
+            composeTestRule.onAllNodesWithText("Copy OTP 482910").fetchSemanticsNodes().isNotEmpty()
+        }
 
         composeTestRule.onNodeWithText("Copy OTP 482910").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
@@ -2931,14 +2947,20 @@ class ChatsUiAndIntegrationTest {
 
         val shadowApp = Shadows.shadowOf(application)
 
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("contextual_action_OPEN_MAPS"))
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Drop pin: 12.971599, 77.594566"))
+        composeTestRule.waitUntil(3_000L) {
+            composeTestRule.onAllNodesWithTag("contextual_action_OPEN_MAPS").fetchSemanticsNodes().isNotEmpty()
+        }
         composeTestRule.onNodeWithTag("contextual_action_OPEN_MAPS").performClick()
         val mapsIntent = shadowApp.nextStartedActivity
         assertNotNull(mapsIntent)
         assertEquals(Intent.ACTION_VIEW, mapsIntent.action)
         assertTrue(mapsIntent.dataString.orEmpty().startsWith("geo:12.971599,77.594566"))
 
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("contextual_action_SAVE_CONTACT"))
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Name: Anita Sharma\nPhone: +91 98765 43210"))
+        composeTestRule.waitUntil(3_000L) {
+            composeTestRule.onAllNodesWithTag("contextual_action_SAVE_CONTACT").fetchSemanticsNodes().isNotEmpty()
+        }
         composeTestRule.onNodeWithTag("contextual_action_SAVE_CONTACT").performClick()
         val contactIntent = shadowApp.nextStartedActivity
         assertNotNull(contactIntent)
@@ -2946,14 +2968,20 @@ class ChatsUiAndIntegrationTest {
         assertEquals("Anita Sharma", contactIntent.getStringExtra(ContactsContract.Intents.Insert.NAME))
         assertEquals("+91 98765 43210", contactIntent.getStringExtra(ContactsContract.Intents.Insert.PHONE))
 
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("contextual_action_ADD_CALENDAR_EVENT"))
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Project meeting scheduled on 2026-12-20 at 14:30"))
+        composeTestRule.waitUntil(3_000L) {
+            composeTestRule.onAllNodesWithTag("contextual_action_ADD_CALENDAR_EVENT").fetchSemanticsNodes().isNotEmpty()
+        }
         composeTestRule.onNodeWithTag("contextual_action_ADD_CALENDAR_EVENT").performClick()
         val calendarIntent = shadowApp.nextStartedActivity
         assertNotNull(calendarIntent)
         assertEquals(Intent.ACTION_INSERT, calendarIntent.action)
         assertEquals(CalendarContract.Events.CONTENT_URI, calendarIntent.data)
 
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("contextual_action_OPEN_LINK"))
+        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Docs: https://zophop.dev/guide"))
+        composeTestRule.waitUntil(3_000L) {
+            composeTestRule.onAllNodesWithTag("contextual_action_OPEN_LINK").fetchSemanticsNodes().isNotEmpty()
+        }
         composeTestRule.onNodeWithTag("contextual_action_OPEN_LINK").performClick()
         val linkIntent = shadowApp.nextStartedActivity
         assertNotNull(linkIntent)
@@ -3514,7 +3542,7 @@ class ChatsUiAndIntegrationTest {
         val posted = shadowNm.getNotification(ChatNotificationHelper.notificationIdForChat("pixel 9"))
         assertNotNull(posted)
 
-        val expectedShortcutId = ChatNotificationHelper.shortcutIdForChat("pixel 9")
+        val expectedShortcutId = ChatNotificationHelper.shortcutIdForChat("peer-pixel-9")
         assertEquals(expectedShortcutId, posted!!.shortcutId)
         assertEquals(expectedShortcutId, NotificationCompat.getLocusId(posted)?.id)
 

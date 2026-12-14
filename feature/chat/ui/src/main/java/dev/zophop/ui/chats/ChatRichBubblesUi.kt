@@ -1,6 +1,10 @@
 package dev.zophop.ui.chats
 
+import android.graphics.drawable.Drawable
 import android.view.ContextThemeWrapper
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -48,6 +52,8 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
@@ -56,6 +62,10 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -66,15 +76,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -89,6 +105,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,14 +119,22 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.emoji2.emojipicker.EmojiPickerView
 import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.data.ChatContactField
+import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatTransferState
+import dev.zophop.ui.chats.detail.describeBlockedMediaMessage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Base64
 import java.util.Locale
 
@@ -345,12 +374,25 @@ internal fun ChatQuickReactionBar(
     }
 }
 
+internal class ChatEmojiPickerReuseHolder {
+    var picker: EmojiPickerView? = null
+    var isDark: Boolean = false
+    var onEmojiPicked: (String) -> Unit = {}
+
+    fun clear() {
+        (picker?.parent as? ViewGroup)?.removeView(picker)
+        picker = null
+        onEmojiPicked = {}
+    }
+}
+
 @Composable
 internal fun ChatEmojiPickerView(
     isDark: Boolean,
     onEmojiPicked: (String) -> Unit,
     modifier: Modifier = Modifier,
     gridColumns: Int = 9,
+    reuseHolder: ChatEmojiPickerReuseHolder? = null,
 ) {
     val latestOnPicked by rememberUpdatedState(onEmojiPicked)
     val themeRes =
@@ -362,11 +404,29 @@ internal fun ChatEmojiPickerView(
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
-            val themedContext = ContextThemeWrapper(ctx, themeRes)
-            EmojiPickerView(themedContext).apply {
-                emojiGridColumns = gridColumns
-                setOnEmojiPickedListener { item ->
-                    latestOnPicked(item.emoji)
+            val reusable = reuseHolder?.picker?.takeIf { reuseHolder.isDark == isDark }
+            if (reusable != null) {
+                (reusable.parent as? ViewGroup)?.removeView(reusable)
+                reusable.emojiGridColumns = gridColumns
+                reuseHolder.onEmojiPicked = latestOnPicked
+                reusable
+            } else {
+                val themedContext = ContextThemeWrapper(ctx, themeRes)
+                EmojiPickerView(themedContext).apply {
+                    emojiGridColumns = gridColumns
+                    setOnEmojiPickedListener { item ->
+                        if (reuseHolder != null) {
+                            reuseHolder.onEmojiPicked(item.emoji)
+                        } else {
+                            latestOnPicked(item.emoji)
+                        }
+                    }
+                    if (reuseHolder != null) {
+                        (reuseHolder.picker?.parent as? ViewGroup)?.removeView(reuseHolder.picker)
+                        reuseHolder.picker = this
+                        reuseHolder.isDark = isDark
+                        reuseHolder.onEmojiPicked = latestOnPicked
+                    }
                 }
             }
         },
@@ -374,8 +434,13 @@ internal fun ChatEmojiPickerView(
             if (picker.emojiGridColumns != gridColumns) {
                 picker.emojiGridColumns = gridColumns
             }
-            picker.setOnEmojiPickedListener { item ->
-                latestOnPicked(item.emoji)
+            if (reuseHolder != null) {
+                reuseHolder.onEmojiPicked = onEmojiPicked
+            }
+        },
+        onRelease = { view ->
+            if (reuseHolder != null) {
+                (view.parent as? ViewGroup)?.removeView(view)
             }
         },
     )
@@ -611,6 +676,7 @@ internal fun ChatReactionDetailsSheet(
     }
 }
 
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 internal fun ChatRichBubbleContent(
     message: ChatMessageEntity,
@@ -625,8 +691,20 @@ internal fun ChatRichBubbleContent(
     onToggleAudioPlay: (ChatRichPayload) -> Unit = {},
     onSeekAudio: (Float) -> Unit = {},
     onCycleAudioSpeed: () -> Unit = {},
+    onPauseTransfer: (() -> Unit)? = null,
+    onCancelTransfer: (() -> Unit)? = null,
+    onResumeTransfer: (() -> Unit)? = null,
+    isActiveAudio: Boolean? = null,
+    isSelectionInterceptActive: Boolean = false,
+    onSelectionInterceptClick: (() -> Unit)? = null,
+    onBubbleLongClick: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val isMediaReady = ChatTransferState.isMediaTransferComplete(message, payload)
+    val blockedReason = remember(message.id, payload, message.deliveryStatus) {
+        describeBlockedMediaMessage(message, payload)
+    }
     when (message.messageType.uppercase(Locale.ROOT)) {
         ChatMessageType.PHOTO ->
             ChatPhotoBubbleContent(
@@ -634,30 +712,125 @@ internal fun ChatRichBubbleContent(
                 caption = message.body,
                 textColor = textColor,
                 metaColor = metaColor,
-                onOpenViewer = onOpenPhotoViewer,
-            )
-        ChatMessageType.FILE ->
-            ChatFileBubbleContent(
-                payload = payload,
-                caption = message.body,
-                textColor = textColor,
-                metaColor = metaColor,
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
-                isDark = isDark,
-                onOpenFile = {
-                    if (ChatAttachmentHelper.isPdfAttachment(payload)) {
-                        onOpenPdfViewer()
+                errorMessage = message.errorMessage,
+                onPauseTransfer = onPauseTransfer,
+                onCancelTransfer = onCancelTransfer,
+                onResumeTransfer = onResumeTransfer,
+                onLongClick = onBubbleLongClick,
+                onOpenViewer = {
+                    if (isSelectionInterceptActive && onSelectionInterceptClick != null) {
+                        onSelectionInterceptClick()
+                    } else if (!isMediaReady) {
+                        Toast.makeText(context, blockedReason, Toast.LENGTH_SHORT).show()
                     } else {
-                        ChatAttachmentHelper.openFileWithSystemViewer(
-                            context = context,
-                            mediaId = payload.mediaId,
-                            fileName = payload.fileName,
-                            mimeType = payload.mimeType,
-                        )
+                        onOpenPhotoViewer()
                     }
                 },
             )
+        ChatMessageType.VIDEO ->
+            ChatVideoBubbleContent(
+                payload = payload,
+                caption = message.body,
+                textColor = textColor,
+                accentColor = accentColor,
+                isOutgoing = isOutgoing,
+                errorMessage = message.errorMessage,
+                isMediaReady = isMediaReady,
+                onPauseTransfer = onPauseTransfer,
+                onCancelTransfer = onCancelTransfer,
+                onResumeTransfer = onResumeTransfer,
+                onLongClick = onBubbleLongClick,
+                onOpenViewer = {
+                    if (isSelectionInterceptActive && onSelectionInterceptClick != null) {
+                        onSelectionInterceptClick()
+                    } else if (!isMediaReady) {
+                        Toast.makeText(context, blockedReason, Toast.LENGTH_SHORT).show()
+                    } else {
+                        onOpenPhotoViewer()
+                    }
+                },
+            )
+        ChatMessageType.FILE ->
+            if (payload.mimeType.startsWith("video/", ignoreCase = true)) {
+                ChatVideoBubbleContent(
+                    payload = payload,
+                    caption = message.body,
+                    textColor = textColor,
+                    accentColor = accentColor,
+                    isOutgoing = isOutgoing,
+                    errorMessage = message.errorMessage,
+                    isMediaReady = isMediaReady,
+                    onPauseTransfer = onPauseTransfer,
+                    onCancelTransfer = onCancelTransfer,
+                    onResumeTransfer = onResumeTransfer,
+                    onLongClick = onBubbleLongClick,
+                    onOpenViewer = {
+                        if (isSelectionInterceptActive && onSelectionInterceptClick != null) {
+                            onSelectionInterceptClick()
+                        } else if (!isMediaReady) {
+                            Toast.makeText(context, blockedReason, Toast.LENGTH_SHORT).show()
+                        } else {
+                            onOpenPhotoViewer()
+                        }
+                    },
+                )
+            } else {
+                var isExporting by remember(payload.mediaId) { mutableStateOf(false) }
+
+                ChatFileBubbleContent(
+                    payload = payload,
+                    caption = message.body,
+                    textColor = textColor,
+                    metaColor = metaColor,
+                    accentColor = accentColor,
+                    isOutgoing = isOutgoing,
+                    isDark = isDark,
+                    isExporting = isExporting,
+                    errorMessage = message.errorMessage,
+                    onPauseTransfer = onPauseTransfer,
+                    onCancelTransfer = onCancelTransfer,
+                    onResumeTransfer = onResumeTransfer,
+                    onLongClick = onBubbleLongClick,
+                    onOpenFile = {
+                        if (isSelectionInterceptActive && onSelectionInterceptClick != null) {
+                            onSelectionInterceptClick()
+                            return@ChatFileBubbleContent
+                        }
+                        if (!isMediaReady) {
+                            Toast.makeText(context, blockedReason, Toast.LENGTH_SHORT).show()
+                            return@ChatFileBubbleContent
+                        }
+                        if (isExporting) return@ChatFileBubbleContent
+                        if (ChatAttachmentHelper.isPdfAttachment(payload)) {
+                            onOpenPdfViewer()
+                        } else {
+                            isExporting = true
+                            coroutineScope.launch {
+                                val exported = withContext(Dispatchers.IO) {
+                                    ChatMediaStore.exportDecryptedToShareCache(
+                                        context,
+                                        payload.mediaId,
+                                        payload.fileName,
+                                    )
+                                }
+                                isExporting = false
+                                if (exported != null) {
+                                    ChatAttachmentHelper.openExportedFileWithSystemViewer(
+                                        context = context,
+                                        exported = exported,
+                                        fileName = payload.fileName,
+                                        mimeType = payload.mimeType,
+                                    )
+                                } else {
+                                    Toast.makeText(context, "Attachment unavailable on device", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    },
+                )
+            }
         ChatMessageType.AUDIO ->
             ChatAudioBubbleContent(
                 payload = payload,
@@ -666,9 +839,23 @@ internal fun ChatRichBubbleContent(
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
                 isDark = isDark,
-                onTogglePlay = { onToggleAudioPlay(payload) },
+                errorMessage = message.errorMessage,
+                isMediaReady = isMediaReady,
+                onTogglePlay = {
+                    if (isSelectionInterceptActive && onSelectionInterceptClick != null) {
+                        onSelectionInterceptClick()
+                    } else if (!isMediaReady) {
+                        Toast.makeText(context, blockedReason, Toast.LENGTH_SHORT).show()
+                    } else {
+                        onToggleAudioPlay(payload)
+                    }
+                },
                 onSeekFraction = onSeekAudio,
                 onCycleSpeed = onCycleAudioSpeed,
+                onPauseTransfer = onPauseTransfer,
+                onCancelTransfer = onCancelTransfer,
+                onResumeTransfer = onResumeTransfer,
+                isActiveAudio = isActiveAudio,
             )
         ChatMessageType.CONTACT ->
             ChatContactBubbleContent(
@@ -689,6 +876,7 @@ internal fun ChatRichBubbleContent(
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
                 isDark = isDark,
+                onLongClick = onBubbleLongClick,
                 onOpenMaps = { ChatAttachmentHelper.openLocationInMaps(context, payload) },
             )
         ChatMessageType.CALL ->
@@ -704,6 +892,7 @@ internal fun ChatRichBubbleContent(
     }
 }
 
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 internal fun ChatAudioBubbleContent(
     payload: ChatRichPayload,
@@ -712,12 +901,29 @@ internal fun ChatAudioBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
+    errorMessage: String = "",
+    isMediaReady: Boolean = true,
     onTogglePlay: () -> Unit,
     onSeekFraction: (Float) -> Unit,
     onCycleSpeed: () -> Unit,
+    onPauseTransfer: (() -> Unit)? = null,
+    onCancelTransfer: (() -> Unit)? = null,
+    onResumeTransfer: (() -> Unit)? = null,
+    isActiveAudio: Boolean? = null,
 ) {
-    val playbackState = LocalAudioPlaybackState.current
-    val isActive = payload.mediaId.isNotBlank() && playbackState.activeMediaId == payload.mediaId
+    val playbackFlow = LocalAudioPlaybackStateFlow.current
+    val emptyPlaybackFlow = remember { MutableStateFlow(AudioPlaybackState()) }
+    val playbackState =
+        if (playbackFlow != null) {
+            val observeFlow =
+                remember(playbackFlow, emptyPlaybackFlow, isActiveAudio) {
+                    if (isActiveAudio == false) emptyPlaybackFlow else playbackFlow
+                }
+            observeFlow.collectAsState().value
+        } else {
+            LocalAudioPlaybackState.current
+        }
+    val isActive = isMediaReady && payload.mediaId.isNotBlank() && playbackState.activeMediaId == payload.mediaId
     val isPlaying = isActive && playbackState.isPlaying
     val isLoading = isActive && playbackState.isLoading
     val effectiveDurationMs =
@@ -744,6 +950,10 @@ internal fun ChatAudioBubbleContent(
         } else {
             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
         }
+    val hasTransferOverlay =
+        ChatTransferState.isActiveTransfer(payload) ||
+            ChatTransferState.isPaused(payload) ||
+            ChatTransferState.isCancelledOrFailed(payload)
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -753,105 +963,120 @@ internal fun ChatAudioBubbleContent(
                 .fillMaxWidth()
                 .testTag("chat_audio_bubble_${payload.mediaId}"),
     ) {
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = accentColor.copy(alpha = 0.16f),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier =
                     Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = payload.mediaId.isNotBlank(), onClick = onTogglePlay)
-                        .testTag("audio_bubble_play_${payload.mediaId}"),
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = accentColor,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause voice message" else "Play voice message",
-                            tint = accentColor,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                ChatVoiceWaveformBars(
-                    samples = payload.waveformSamples,
-                    progressFraction = progressFraction,
-                    activeColor = accentColor,
-                    inactiveColor = metaColor.copy(alpha = 0.30f),
-                    onSeekFraction = if (isActive && effectiveDurationMs > 0L) onSeekFraction else null,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .height(26.dp),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = timeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = textColor.copy(alpha = 0.85f),
-                    )
-                    if (payload.sizeBytes > 0L && !isActive) {
-                        Text(
-                            text = ChatRichContentFormatter.formatByteSize(payload.sizeBytes),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 10.sp,
-                            color = metaColor,
-                        )
-                    }
-                }
-            }
-
-            if (isActive) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = CircleShape,
                     color = accentColor.copy(alpha = 0.16f),
                     modifier =
                         Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(onClick = onCycleSpeed)
-                            .testTag("audio_bubble_speed_${payload.mediaId}"),
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = payload.mediaId.isNotBlank(), onClick = onTogglePlay)
+                            .testTag("audio_bubble_play_${payload.mediaId}"),
                 ) {
-                    Text(
-                        text = ChatAudioPlayerController.formatSpeedLabel(playbackState.speed),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = accentColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = accentColor,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause voice message" else "Play voice message",
+                                tint = if (isMediaReady) accentColor else metaColor.copy(alpha = 0.5f),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ChatVoiceWaveformBars(
+                        samples = payload.waveformSamples,
+                        progressFraction = progressFraction,
+                        activeColor = accentColor,
+                        inactiveColor = metaColor.copy(alpha = 0.30f),
+                        onSeekFraction = if (isActive && effectiveDurationMs > 0L) onSeekFraction else null,
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .height(26.dp),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = timeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = textColor.copy(alpha = 0.85f),
+                        )
+                        if (payload.sizeBytes > 0L && !isActive) {
+                            Text(
+                                text = ChatRichContentFormatter.formatByteSize(payload.sizeBytes),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = metaColor,
+                            )
+                        }
+                    }
+                }
+
+                if (isActive) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = accentColor.copy(alpha = 0.16f),
+                        modifier =
+                            Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onCycleSpeed)
+                                .testTag("audio_bubble_speed_${payload.mediaId}"),
+                    ) {
+                        Text(
+                            text = ChatAudioPlayerController.formatSpeedLabel(playbackState.speed),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = accentColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = "Voice message",
+                        tint = accentColor.copy(alpha = 0.78f),
+                        modifier =
+                            Modifier
+                                .padding(end = 2.dp)
+                                .size(18.dp),
                     )
                 }
-            } else {
-                Icon(
-                    imageVector = Icons.Default.Mic,
-                    contentDescription = "Voice message",
-                    tint = accentColor.copy(alpha = 0.78f),
-                    modifier =
-                        Modifier
-                            .padding(end = 2.dp)
-                            .size(18.dp),
+            }
+            if (hasTransferOverlay) {
+                ChatTransferProgressOverlay(
+                    payload = payload,
+                    accentColor = accentColor,
+                    isOutgoing = isOutgoing,
+                    errorMessage = errorMessage,
+                    compact = false,
+                    onPauseTransfer = onPauseTransfer,
+                    onCancelTransfer = onCancelTransfer,
+                    onResumeTransfer = onResumeTransfer,
+                    modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
                 )
             }
         }
@@ -941,27 +1166,658 @@ private fun ChatCallBubbleContent(
     }
 }
 
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
+@Composable
+internal fun ChatTransferProgressOverlay(
+    payload: ChatRichPayload,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+    isOutgoing: Boolean = true,
+    errorMessage: String = "",
+    compact: Boolean = false,
+    onPauseTransfer: (() -> Unit)? = null,
+    onCancelTransfer: (() -> Unit)? = null,
+    onResumeTransfer: (() -> Unit)? = null,
+) {
+    val isTransferring = ChatTransferState.isActiveTransfer(payload)
+    val isPaused = ChatTransferState.isPaused(payload)
+    val isCancelled = ChatTransferState.isCancelled(payload)
+    val isFailed = ChatTransferState.isFailed(payload)
+    val hasOverlayState = isTransferring || isPaused || isCancelled || isFailed
+    if (!hasOverlayState) return
+
+    val progress =
+        if (isTransferring || isPaused) {
+            when {
+                payload.sizeBytes > 0L && payload.bytesTransferred > 0L ->
+                    (payload.bytesTransferred.toFloat() / payload.sizeBytes.toFloat()).coerceIn(0f, 1f)
+                payload.totalChunks > 0 ->
+                    (payload.completedChunks.toFloat() / payload.totalChunks.toFloat()).coerceIn(0f, 1f)
+                else -> 0f
+            }
+        } else {
+            0f
+        }
+    val canPause =
+        isTransferring && ChatTransferState.isPausableTransfer(payload, isOutgoing)
+    val canResumeOrRetry =
+        (isPaused || isCancelled || isFailed) &&
+            ChatTransferState.isResumableTransfer(payload, isOutgoing)
+    val canCancel = isTransferring || isPaused
+
+    val normalizedStatus = ChatTransferState.normalizeStatus(payload.transferStatus)
+    val isConnectingStatus =
+        normalizedStatus == ChatTransferState.NEGOTIATING ||
+            normalizedStatus == ChatTransferState.CONNECTING
+    val statusLabel =
+        when {
+            isCancelled -> "Cancelled"
+            isFailed -> "Failed"
+            isPaused ->
+                if (progress > 0f) {
+                    "Paused • ${(progress * 100).toInt()}%"
+                } else {
+                    "Paused"
+                }
+            normalizedStatus == ChatTransferState.RECONNECTING && progress <= 0f -> "Reconnecting..."
+            isConnectingStatus && progress <= 0f -> "Connecting..."
+            normalizedStatus == ChatTransferState.PREPARING && progress <= 0f -> "Preparing..."
+            else -> "${(progress * 100).toInt()}%"
+        }
+    val containerColor =
+        when {
+            isCancelled || isFailed -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f)
+            isPaused -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f)
+            else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+        }
+    val contentTint =
+        when {
+            isCancelled || isFailed -> MaterialTheme.colorScheme.onErrorContainer
+            isPaused -> MaterialTheme.colorScheme.onSecondaryContainer
+            else -> accentColor
+        }
+    val cleanReason =
+        errorMessage
+            .removeSuffix("• Tap to retry")
+            .removeSuffix("• Tap to resume")
+            .trim()
+    val showReasonLine =
+        !compact &&
+            (isCancelled || isFailed || isPaused) &&
+            cleanReason.isNotBlank() &&
+            !cleanReason.equals(statusLabel, ignoreCase = true)
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = containerColor,
+        modifier = modifier.padding(4.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                when {
+                    isCancelled || isFailed -> {
+                        Icon(
+                            imageVector = Icons.Default.ErrorOutline,
+                            contentDescription = null,
+                            tint = contentTint,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    isPaused -> {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(20.dp)) {
+                            if (progress > 0f) {
+                                CircularProgressIndicator(
+                                    progress = { progress },
+                                    color = contentTint,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.Pause,
+                                contentDescription = null,
+                                tint = contentTint,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    }
+                    else -> {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(20.dp)) {
+                            if (progress > 0f) {
+                                CircularProgressIndicator(
+                                    progress = { progress },
+                                    color = contentTint,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                CircularProgressIndicator(
+                                    color = contentTint,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = contentTint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (!compact) Modifier.weight(1f, fill = false) else Modifier,
+                )
+                if (canPause && onPauseTransfer != null) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier =
+                            Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .semantics {
+                                    contentDescription = "Pause transfer"
+                                    role = Role.Button
+                                }
+                                .clickable(onClick = onPauseTransfer),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Pause,
+                            contentDescription = null,
+                            tint = contentTint,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (canResumeOrRetry && onResumeTransfer != null) {
+                    val actionDesc = if (isPaused) "Resume transfer" else "Retry transfer"
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier =
+                            Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .semantics {
+                                    contentDescription = actionDesc
+                                    role = Role.Button
+                                }
+                                .clickable(onClick = onResumeTransfer),
+                    ) {
+                        Icon(
+                            imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Refresh,
+                            contentDescription = null,
+                            tint = contentTint,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (canCancel && onCancelTransfer != null) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier =
+                            Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .semantics {
+                                    contentDescription = "Cancel transfer"
+                                    role = Role.Button
+                                }
+                                .clickable(onClick = onCancelTransfer),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = null,
+                            tint = contentTint,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+            if (showReasonLine) {
+                Text(
+                    text = cleanReason,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    color = contentTint.copy(alpha = 0.85f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
+@Composable
+private fun ChatVideoBubbleContent(
+    payload: ChatRichPayload,
+    caption: String,
+    textColor: Color,
+    accentColor: Color = Color(0xFF00A884),
+    isOutgoing: Boolean = true,
+    errorMessage: String = "",
+    isMediaReady: Boolean = true,
+    onPauseTransfer: (() -> Unit)? = null,
+    onCancelTransfer: (() -> Unit)? = null,
+    onResumeTransfer: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
+    onOpenViewer: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var isPlaying by remember { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(false) }
+    var isPrepared by remember { mutableStateOf(false) }
+    var isPreparingVideo by remember { mutableStateOf(false) }
+    var currentPosMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(payload.durationMs) }
+    var videoFile by remember { mutableStateOf<File?>(null) }
+    var videoViewRef by remember { mutableStateOf<android.widget.VideoView?>(null) }
+    var mediaPlayerRef by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+
+    DisposableEffect(payload.mediaId) {
+        onDispose {
+            mediaPlayerRef = null
+            runCatching { videoViewRef?.stopPlayback() }
+            runCatching { videoFile?.delete() }
+        }
+    }
+
+    LaunchedEffect(isMediaReady) {
+        if (!isMediaReady && isPlaying) {
+            isPlaying = false
+            runCatching { videoViewRef?.pause() }
+        }
+    }
+
+    LaunchedEffect(isMuted, mediaPlayerRef) {
+        val vol = if (isMuted) 0f else 1f
+        runCatching { mediaPlayerRef?.setVolume(vol, vol) }
+    }
+
+    LaunchedEffect(isPlaying, isPrepared, videoViewRef) {
+        if (isPlaying && isPrepared && videoViewRef != null) {
+            while (isActive) {
+                runCatching {
+                    val pos = videoViewRef?.currentPosition?.toLong() ?: 0L
+                    currentPosMs = pos.coerceAtLeast(0L)
+                }
+                delay(250)
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 190.dp, max = 250.dp)
+                .background(Color.Black)
+                .clip(RoundedCornerShape(12.dp))
+                .combinedClickable(
+                    enabled = !isMediaReady,
+                    onClick = onOpenViewer,
+                    onLongClick = onLongClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            val file = videoFile
+            val canRenderVideoView = isMediaReady && isPlaying && file != null
+            if (canRenderVideoView && file.exists()) {
+                AndroidView(
+                    factory = { ctx ->
+                        android.widget.VideoView(ctx).apply {
+                            setVideoPath(file.absolutePath)
+                            setOnPreparedListener { mp ->
+                                mediaPlayerRef = mp
+                                isPrepared = true
+                                if (durationMs <= 0L) {
+                                    durationMs = mp.duration.toLong().coerceAtLeast(0L)
+                                }
+                                mp.isLooping = true
+                                val vol = if (isMuted) 0f else 1f
+                                mp.setVolume(vol, vol)
+                                start()
+                            }
+                            setOnErrorListener { _, _, _ ->
+                                isPlaying = false
+                                mediaPlayerRef = null
+                                true
+                            }
+                            videoViewRef = this
+                        }
+                    },
+                    update = { vv ->
+                        videoViewRef = vv
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .combinedClickable(onClick = onOpenViewer, onLongClick = onLongClick),
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.25f))
+                        .padding(8.dp)
+                ) {
+                    ChatVideoPlaybackOverlay(
+                        isPlaying = isPlaying,
+                        isMuted = isMuted,
+                        currentPosMs = currentPosMs,
+                        durationMs = durationMs,
+                        onTogglePlay = {
+                            isPlaying = !isPlaying
+                            if (isPlaying) videoViewRef?.start() else videoViewRef?.pause()
+                        },
+                        onToggleMute = { isMuted = !isMuted },
+                        onSeek = { targetMs ->
+                            currentPosMs = targetMs
+                            videoViewRef?.seekTo(targetMs.toInt())
+                        },
+                        onOpenViewer = onOpenViewer,
+                    )
+                }
+            } else {
+                val cachedThumb =
+                    remember(payload.mediaId) {
+                        ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX)
+                    }
+                val thumbBitmap by produceState<ImageBitmap?>(
+                    initialValue = cachedThumb,
+                    key1 = payload.mediaId,
+                    key2 = payload.thumbnailBase64,
+                ) {
+                    if (value == null) {
+                        value = withContext(Dispatchers.IO) {
+                            ChatMediaBitmapCache.loadPayloadBitmap(
+                                context = context,
+                                payload = payload,
+                                maxDimensionPx = ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
+                            )
+                        }
+                    }
+                }
+                if (thumbBitmap != null) {
+                    Image(
+                        bitmap = thumbBitmap!!,
+                        contentDescription = "Video Thumbnail",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .combinedClickable(onClick = onOpenViewer, onLongClick = onLongClick),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Videocam,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.size(56.dp)
+                    )
+                }
+
+                if (isMediaReady) {
+                    Surface(
+                        onClick = {
+                            if (isPreparingVideo) return@Surface
+                            val existingFile = videoFile
+                            if (existingFile?.exists() == true) {
+                                isPlaying = true
+                            } else {
+                                isPreparingVideo = true
+                                coroutineScope.launch {
+                                    val exported =
+                                        withContext(Dispatchers.IO) {
+                                            ChatMediaStore.exportDecryptedToShareCache(
+                                                context,
+                                                payload.mediaId,
+                                                payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
+                                            )
+                                        }
+                                    isPreparingVideo = false
+                                    videoFile = exported
+                                    if (exported?.exists() == true) {
+                                        isPlaying = true
+                                    } else {
+                                        Toast.makeText(context, "Video file unavailable", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        },
+                        color = Color.Black.copy(alpha = 0.55f),
+                        shape = CircleShape,
+                        modifier = Modifier.size(54.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isPreparingVideo) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = "Play Video",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(34.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (payload.durationMs > 0L) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(4.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Videocam,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = ChatRichContentFormatter.formatAudioDuration(payload.durationMs),
+                                style = TextStyle(fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Medium),
+                            )
+                        }
+                    }
+                }
+
+                ChatTransferProgressOverlay(
+                    payload = payload,
+                    accentColor = accentColor,
+                    isOutgoing = isOutgoing,
+                    errorMessage = errorMessage,
+                    compact = true,
+                    onPauseTransfer = onPauseTransfer,
+                    onCancelTransfer = onCancelTransfer,
+                    onResumeTransfer = onResumeTransfer,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                )
+            }
+        }
+
+        if (caption.isNotBlank()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = caption,
+                style = TextStyle(fontSize = 14.sp, color = textColor),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun ChatVideoPlaybackOverlay(
+    isPlaying: Boolean,
+    isMuted: Boolean,
+    currentPosMs: Long,
+    durationMs: Long,
+    onTogglePlay: () -> Unit,
+    onToggleMute: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onOpenViewer: () -> Unit,
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        IconButton(
+            onClick = onTogglePlay,
+            modifier =
+                Modifier
+                    .align(Alignment.Center)
+                    .size(44.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), CircleShape),
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = if (isPlaying) "Pause" else "Play",
+                tint = Color.White,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+
+        IconButton(
+            onClick = onOpenViewer,
+            modifier =
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .size(32.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), CircleShape),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Fullscreen,
+                contentDescription = "Full Screen",
+                tint = Color.White,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter),
+        ) {
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${ChatRichContentFormatter.formatAudioDuration(currentPosMs)} / ${ChatRichContentFormatter.formatAudioDuration(durationMs)}",
+                    style = TextStyle(fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Medium),
+                )
+                IconButton(
+                    onClick = onToggleMute,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                        contentDescription = "Mute Toggle",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            if (durationMs > 0L) {
+                Slider(
+                    value = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
+                    onValueChange = { fraction ->
+                        onSeek((fraction * durationMs).toLong())
+                    },
+                    colors =
+                        SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = Color(0xFF00A884),
+                            inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                        ),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(24.dp),
+                )
+            }
+        }
+    }
+}
+
+@Suppress("LongParameterList")
 @Composable
 private fun ChatPhotoBubbleContent(
     payload: ChatRichPayload,
     caption: String,
     textColor: Color,
     metaColor: Color,
+    accentColor: Color = Color(0xFF00A884),
+    isOutgoing: Boolean = true,
+    errorMessage: String = "",
+    onPauseTransfer: (() -> Unit)? = null,
+    onCancelTransfer: (() -> Unit)? = null,
+    onResumeTransfer: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     onOpenViewer: () -> Unit,
 ) {
     val context = LocalContext.current
+    val initialBitmap =
+        remember(payload.mediaId) {
+            ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX)
+        }
     val previewBitmap by produceState<ImageBitmap?>(
-        initialValue = null,
+        initialValue = initialBitmap,
         key1 = payload.mediaId,
         key2 = payload.thumbnailBase64,
     ) {
+        if (value == null) {
+            value =
+                withContext(Dispatchers.IO) {
+                    ChatMediaBitmapCache.loadPayloadBitmap(
+                        context = context,
+                        payload = payload,
+                        maxDimensionPx = ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
+                    )
+                }
+        }
+    }
+
+    val animatedDrawable by produceState<Drawable?>(
+        initialValue = null,
+        key1 = payload.mediaId,
+        key2 = payload.mimeType,
+    ) {
         value =
-            withContext(Dispatchers.IO) {
-                ChatMediaBitmapCache.loadPayloadBitmap(
-                    context = context,
-                    payload = payload,
-                    maxDimensionPx = ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
-                )
+            if (ChatMediaBitmapCache.isAnimatedCandidate(payload)) {
+                withContext(Dispatchers.IO) {
+                    ChatMediaBitmapCache.loadAnimatedDrawable(context, payload)
+                }
+            } else {
+                null
             }
     }
 
@@ -971,6 +1827,10 @@ private fun ChatPhotoBubbleContent(
         } else {
             4f / 3f
         }
+    val isStickerOrGif =
+        payload.mimeType.equals("image/webp", ignoreCase = true) ||
+            payload.mimeType.equals("image/png", ignoreCase = true) ||
+            payload.mimeType.equals("image/gif", ignoreCase = true)
 
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Box(
@@ -980,11 +1840,24 @@ private fun ChatPhotoBubbleContent(
                     .aspectRatio(aspect)
                     .heightIn(max = 260.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable(onClick = onOpenViewer),
+                    .background(
+                        if (isStickerOrGif && (previewBitmap != null || animatedDrawable != null)) {
+                            Color.Transparent
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                    )
+                    .combinedClickable(onClick = onOpenViewer, onLongClick = onLongClick),
             contentAlignment = Alignment.Center,
         ) {
-            if (previewBitmap != null) {
+            if (animatedDrawable != null) {
+                ChatAnimatedMediaDrawableView(
+                    drawable = animatedDrawable!!,
+                    contentDescription = "Photo attachment",
+                    scaleType = ImageView.ScaleType.CENTER_CROP,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (previewBitmap != null) {
                 Image(
                     bitmap = previewBitmap!!,
                     contentDescription = "Photo attachment",
@@ -1009,6 +1882,17 @@ private fun ChatPhotoBubbleContent(
                     )
                 }
             }
+            ChatTransferProgressOverlay(
+                payload = payload,
+                accentColor = accentColor,
+                isOutgoing = isOutgoing,
+                errorMessage = errorMessage,
+                compact = true,
+                onPauseTransfer = onPauseTransfer,
+                onCancelTransfer = onCancelTransfer,
+                onResumeTransfer = onResumeTransfer,
+                modifier = Modifier.align(Alignment.TopEnd),
+            )
         }
         if (caption.isNotBlank()) {
             Text(
@@ -1020,6 +1904,7 @@ private fun ChatPhotoBubbleContent(
     }
 }
 
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 private fun ChatFileBubbleContent(
     payload: ChatRichPayload,
@@ -1029,20 +1914,34 @@ private fun ChatFileBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
+    isExporting: Boolean = false,
+    errorMessage: String = "",
+    onPauseTransfer: (() -> Unit)? = null,
+    onCancelTransfer: (() -> Unit)? = null,
+    onResumeTransfer: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     onOpenFile: () -> Unit,
 ) {
     val context = LocalContext.current
     val isPdf = remember(payload.mimeType, payload.fileName) { ChatAttachmentHelper.isPdfAttachment(payload) }
+    val initialPdfPreview =
+        remember(payload.mediaId, isPdf) {
+            if (isPdf) {
+                ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.THUMB_MAX_DIM_PX)
+            } else {
+                null
+            }
+        }
     val pdfPreviewBitmap by produceState<ImageBitmap?>(
-        initialValue = null,
+        initialValue = initialPdfPreview,
         key1 = payload.mediaId,
         key2 = payload.thumbnailBase64,
         key3 = isPdf,
     ) {
-        value =
-            if (!isPdf) {
-                null
-            } else {
+        if (!isPdf) {
+            value = null
+        } else if (value == null) {
+            value =
                 withContext(Dispatchers.IO) {
                     val decodedThumb =
                         payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
@@ -1054,12 +1953,21 @@ private fun ChatFileBubbleContent(
                                 )
                             }.getOrNull()
                         }
-                    decodedThumb
-                        ?: ChatAttachmentHelper
-                            .renderPdfFirstPageBitmap(context, payload.mediaId)
-                            ?.asImageBitmap()
+                    val rendered =
+                        decodedThumb
+                            ?: ChatAttachmentHelper
+                                .renderPdfFirstPageBitmap(context, payload.mediaId)
+                                ?.asImageBitmap()
+                    if (rendered != null && payload.mediaId.isNotBlank()) {
+                        ChatMediaBitmapCache.cacheBitmap(
+                            payload.mediaId,
+                            ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                            rendered,
+                        )
+                    }
+                    rendered
                 }
-            }
+        }
     }
 
     val ext =
@@ -1094,7 +2002,7 @@ private fun ChatFileBubbleContent(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenFile),
+                    .combinedClickable(onClick = onOpenFile, onLongClick = onLongClick),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (isPdf) {
@@ -1168,17 +2076,25 @@ private fun ChatFileBubbleContent(
                         modifier = Modifier.size(40.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector =
-                                    if (isPdf) {
-                                        Icons.Default.PictureAsPdf
-                                    } else {
-                                        Icons.AutoMirrored.Filled.InsertDriveFile
-                                    },
-                                contentDescription = null,
-                                tint = iconTint,
-                                modifier = Modifier.size(20.dp),
-                            )
+                            if (isExporting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = iconTint,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector =
+                                        if (isPdf) {
+                                            Icons.Default.PictureAsPdf
+                                        } else {
+                                            Icons.AutoMirrored.Filled.InsertDriveFile
+                                        },
+                                    contentDescription = null,
+                                    tint = iconTint,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
                     Column(
@@ -1199,6 +2115,24 @@ private fun ChatFileBubbleContent(
                             color = metaColor,
                         )
                     }
+                }
+                val hasFileTransferOverlay =
+                    ChatTransferState.isActiveTransfer(payload) ||
+                        ChatTransferState.isPaused(payload) ||
+                        ChatTransferState.isCancelledOrFailed(payload)
+                if (hasFileTransferOverlay) {
+                    val iconTint = if (isPdf) Color(0xFFDC2626) else accentColor
+                    ChatTransferProgressOverlay(
+                        payload = payload,
+                        accentColor = iconTint,
+                        isOutgoing = isOutgoing,
+                        errorMessage = errorMessage,
+                        compact = false,
+                        onPauseTransfer = onPauseTransfer,
+                        onCancelTransfer = onCancelTransfer,
+                        onResumeTransfer = onResumeTransfer,
+                        modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
+                    )
                 }
             }
         }
@@ -1308,6 +2242,7 @@ private fun ChatContactBubbleContent(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun ChatLocationBubbleContent(
     payload: ChatRichPayload,
@@ -1317,6 +2252,7 @@ private fun ChatLocationBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
+    onLongClick: (() -> Unit)? = null,
     onOpenMaps: () -> Unit,
 ) {
     val cardBg =
@@ -1334,7 +2270,7 @@ private fun ChatLocationBubbleContent(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenMaps),
+                    .combinedClickable(onClick = onOpenMaps, onLongClick = onLongClick),
         ) {
             Column(
                 modifier = Modifier.padding(10.dp),
@@ -1416,6 +2352,7 @@ private fun ChatLocationBubbleContent(
 internal fun ChatAttachmentPickerSheet(
     onPickPhoto: () -> Unit,
     onTakePhoto: () -> Unit,
+    onRecordVideo: () -> Unit = {},
     onPickFile: () -> Unit,
     onPickContact: () -> Unit,
     onShareLocation: () -> Unit,
@@ -1457,12 +2394,12 @@ internal fun ChatAttachmentPickerSheet(
                     },
                 )
                 AttachmentOptionTile(
-                    icon = Icons.AutoMirrored.Filled.InsertDriveFile,
-                    label = "File (≤1.5 MB)",
-                    tint = Color(0xFF2563EB),
+                    icon = Icons.Default.Videocam,
+                    label = "Video",
+                    tint = Color(0xFFE11D48),
                     onClick = {
                         onDismiss()
-                        onPickFile()
+                        onRecordVideo()
                     },
                 )
             }
@@ -1470,6 +2407,15 @@ internal fun ChatAttachmentPickerSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
+                AttachmentOptionTile(
+                    icon = Icons.AutoMirrored.Filled.InsertDriveFile,
+                    label = "File",
+                    tint = Color(0xFF2563EB),
+                    onClick = {
+                        onDismiss()
+                        onPickFile()
+                    },
+                )
                 AttachmentOptionTile(
                     icon = Icons.Default.Contacts,
                     label = "Contact",
@@ -1559,25 +2505,51 @@ internal fun ChatMediaPreviewSendSheet(
 ) {
     var caption by remember { mutableStateOf("") }
     val isPdf = ChatAttachmentHelper.isPdfAttachment(attachment.payload)
-    val previewBitmap =
+    val cachedPreview =
         remember(attachment.payload.mediaId, messageType, isPdf) {
             when {
                 messageType == ChatMessageType.PHOTO ->
-                    ChatMediaBitmapCache.decodeSampledBitmap(
-                        attachment.mediaBytes,
+                    ChatMediaBitmapCache.getCached(
+                        attachment.payload.mediaId,
                         ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
                     )
-                isPdf && attachment.payload.thumbnailBase64.isNotBlank() ->
-                    runCatching {
-                        val bytes = Base64.getDecoder().decode(attachment.payload.thumbnailBase64)
-                        ChatMediaBitmapCache.decodeSampledBitmap(
-                            bytes,
-                            ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
-                        )
-                    }.getOrNull()
+                isPdf ->
+                    ChatMediaBitmapCache.getCached(
+                        attachment.payload.mediaId,
+                        ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                    )
                 else -> null
             }
         }
+    val previewBitmap by produceState<ImageBitmap?>(
+        initialValue = cachedPreview,
+        key1 = attachment.payload.mediaId,
+        key2 = messageType,
+        key3 = isPdf,
+    ) {
+        if (value == null) {
+            value =
+                withContext(Dispatchers.IO) {
+                    when {
+                        messageType == ChatMessageType.PHOTO && attachment.mediaBytes.isNotEmpty() ->
+                            ChatMediaBitmapCache.warmFromBytes(
+                                attachment.payload.mediaId,
+                                attachment.mediaBytes,
+                                ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
+                            )
+                        (messageType == ChatMessageType.PHOTO || isPdf) && attachment.payload.thumbnailBase64.isNotBlank() ->
+                            runCatching {
+                                val bytes = Base64.getDecoder().decode(attachment.payload.thumbnailBase64)
+                                ChatMediaBitmapCache.decodeSampledBitmap(
+                                    bytes,
+                                    ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                                )
+                            }.getOrNull()
+                        else -> null
+                    }
+                }
+        }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier =
@@ -1596,9 +2568,10 @@ internal fun ChatMediaPreviewSendSheet(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            if (previewBitmap != null && messageType == ChatMessageType.PHOTO) {
+            val resolvedPreviewBitmap = previewBitmap
+            if (resolvedPreviewBitmap != null && messageType == ChatMessageType.PHOTO) {
                 Image(
-                    bitmap = previewBitmap,
+                    bitmap = resolvedPreviewBitmap,
                     contentDescription = "Photo preview",
                     contentScale = ContentScale.Fit,
                     modifier =
@@ -1615,9 +2588,9 @@ internal fun ChatMediaPreviewSendSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        if (isPdf && previewBitmap != null) {
+                        if (isPdf && resolvedPreviewBitmap != null) {
                             Image(
-                                bitmap = previewBitmap,
+                                bitmap = resolvedPreviewBitmap,
                                 contentDescription = "PDF page 1 preview",
                                 contentScale = ContentScale.Fit,
                                 modifier =

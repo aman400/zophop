@@ -142,6 +142,50 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleIntent(intent: android.content.Intent?) {
+        val action = intent?.action
+        if (action == android.content.Intent.ACTION_SEND || action == android.content.Intent.ACTION_SEND_MULTIPLE) {
+            val sharedUris = mutableListOf<android.net.Uri>()
+            var sharedText = ""
+
+            if (action == android.content.Intent.ACTION_SEND) {
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM) as? android.net.Uri
+                }
+                if (streamUri != null) {
+                    sharedUris.add(streamUri)
+                }
+                val extraText = intent.getStringExtra(android.content.Intent.EXTRA_TEXT).orEmpty().trim()
+                if (extraText.isNotBlank()) {
+                    sharedText = extraText
+                }
+            } else {
+                val streamUris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM)
+                }
+                if (!streamUris.isNullOrEmpty()) {
+                    sharedUris.addAll(streamUris.filterNotNull())
+                }
+            }
+
+            val directChatId = intent.getStringExtra(ChatNotificationHelper.EXTRA_OPEN_CHAT_ID).orEmpty()
+            val directChatTitle = intent.getStringExtra(ChatNotificationHelper.EXTRA_OPEN_CHAT_TITLE).orEmpty()
+
+            if (directChatId.isNotBlank()) {
+                viewModel.openChatThread(directChatId, directChatTitle.ifBlank { directChatId })
+            }
+
+            if (sharedUris.isNotEmpty() || sharedText.isNotBlank()) {
+                viewModel.handleIncomingShare(sharedUris, sharedText)
+                return
+            }
+        }
+
         val workflowId = intent?.getStringExtra("open_workflow_id")
         val notificationId = intent?.getIntExtra("notification_id", -1) ?: -1
         val chatNotificationId = intent?.getIntExtra(ChatNotificationHelper.EXTRA_CHAT_NOTIFICATION_ID, -1) ?: -1

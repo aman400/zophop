@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ZopHop Release Guide — APKs, Telegram &amp; SMTP Plugins &amp; JitPack SDK</title>
-  <meta name="description" content="Build signed ZopHop release APKs, Telegram &amp; SMTP external plugin APKs, Plugin SDK AARs, and distribute public SDK artifacts via JitPack and GitHub Releases.">
+  <title>ZopHop Release Guide — APKs, Telegram &amp; SMTP Plugins, GHCR Docker &amp; JitPack SDK</title>
+  <meta name="description" content="Download or build signed ZopHop release APKs, Telegram &amp; SMTP external plugin APKs, Plugin SDK AARs, multi-arch GHCR Docker images (wss-relay &amp; blob-server), and JitPack Maven coordinates.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700;900&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -44,30 +44,39 @@
         <input type="search" id="sidebarSearch" class="sidebar-search" placeholder="Filter release guide...">
         <div class="sidebar-group-title">Publishing Pipeline</div>
         <ul class="sidebar-nav">
-          <li><a href="#artifacts" class="sidebar-link active" data-keywords="apk aar maven download">Release Artifacts</a></li>
+          <li><a href="#artifacts" class="sidebar-link active" data-keywords="apk aar maven download ghcr docker">Release Artifacts</a></li>
           <li><a href="#local-build" class="sidebar-link" data-keywords="keystore keytool assembleRelease local">1. Local Signed Build</a></li>
           <li><a href="#github-actions" class="sidebar-link" data-keywords="ci workflow tag secrets github_token">2. Automated GitHub Release</a></li>
-          <li><a href="#jitpack" class="sidebar-link" data-keywords="jitpack maven sdk publish">3. JitPack SDK Distribution</a></li>
+          <li><a href="#docker-ghcr" class="sidebar-link" data-keywords="docker ghcr blob-server wss-relay coturn caddy ntfy compose">3. GHCR Docker Images &amp; Compose</a></li>
+          <li><a href="#jitpack" class="sidebar-link" data-keywords="jitpack maven sdk publish">4. JitPack SDK Distribution</a></li>
         </ul>
       </aside>
 
       <main class="docs-content">
         <div class="doc-hero" id="artifacts">
           <span class="section-tag">CI/CD &amp; Distribution</span>
-          <h1 class="section-title">Signed Releases, External APKs &amp; JitPack SDK</h1>
+          <h1 class="section-title">Signed Releases, Docker Images &amp; JitPack SDK</h1>
           <p class="section-subtitle" style="margin-bottom: 18px;">
-            Every release tag triggers <code>.github/workflows/release.yml</code> to test, sign, and attach APKs and SDK AARs to GitHub Releases. Public Maven artifacts are served automatically from release tags via JitPack.
+            Every release tag triggers <code>.github/workflows/release.yml</code>, <code>wss-relay-release.yml</code>, and <code>blob-server-release.yml</code> to test, sign APKs/AARs, attach them to GitHub Releases, and publish multi-arch container images to GitHub Packages (GHCR). Public Maven artifacts are served automatically via JitPack.
           </p>
+
+          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom: 20px;">
+            <a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-v1.0.0.apk" target="_blank" class="btn btn-primary btn-sm app-apk-link">Download <span class="app-apk-name">ZopHop-v1.0.0.apk</span></a>
+            <a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-Telegram-Plugin-v1.0.0.apk" target="_blank" class="btn btn-secondary btn-sm app-telegram-apk-link">Telegram Plugin APK</a>
+            <a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-SMTP-Plugin-v1.0.0.apk" target="_blank" class="btn btn-secondary btn-sm app-smtp-apk-link">SMTP Plugin APK</a>
+          </div>
 
           <div class="table-container" style="margin-bottom:0;">
             <table>
-              <thead><tr><th>Artifact</th><th>Output File / Coordinate</th><th>Purpose</th></tr></thead>
+              <thead><tr><th>Artifact</th><th>Output File / Image / Coordinate</th><th>Purpose</th></tr></thead>
               <tbody>
-                <tr><td><strong>Main App APK</strong></td><td><code class="app-apk-name">ZopHop-v1.0.0.apk</code></td><td>Primary Android automation host app (<code>dev.zophop</code>)</td></tr>
-                <tr><td><strong>Telegram Plugin APK</strong></td><td><code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</code></td><td>Official external AIDL plugin for Telegram Bot notifications</td></tr>
-                <tr><td><strong>SMTP Email Plugin APK</strong></td><td><code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</code></td><td>Official external AIDL plugin for STARTTLS/SMTPS/Plain email delivery</td></tr>
-                <tr><td><strong>Plugin API AAR</strong></td><td><code class="app-plugin-api-aar">zophop-plugin-api-v1.0.0.aar</code></td><td>AIDL contracts, manifests, adapters &amp; log formatters</td></tr>
-                <tr><td><strong>Core Model AAR</strong></td><td><code class="app-core-model-aar">zophop-core-model-v1.0.0.aar</code></td><td>Domain models &amp; safe JSON helpers</td></tr>
+                <tr><td><strong>Main App APK</strong></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-v1.0.0.apk" target="_blank" class="app-apk-link"><code class="app-apk-name">ZopHop-v1.0.0.apk</code></a></td><td>Primary Android automation host app (<code>dev.zophop</code>)</td></tr>
+                <tr><td><strong>Telegram Plugin APK</strong></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-Telegram-Plugin-v1.0.0.apk" target="_blank" class="app-telegram-apk-link"><code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</code></a></td><td>Official external AIDL plugin for Telegram Bot notifications</td></tr>
+                <tr><td><strong>SMTP Email Plugin APK</strong></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-SMTP-Plugin-v1.0.0.apk" target="_blank" class="app-smtp-apk-link"><code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</code></a></td><td>Official external AIDL plugin for STARTTLS/SMTPS/Plain email delivery</td></tr>
+                <tr><td><strong>Plugin API AAR</strong></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/zophop-plugin-api-v1.0.0.aar" target="_blank" class="app-plugin-api-link"><code class="app-plugin-api-aar">zophop-plugin-api-v1.0.0.aar</code></a></td><td>AIDL contracts, manifests, adapters, SSRF/ReDoS guards &amp; log formatters</td></tr>
+                <tr><td><strong>Core Model AAR</strong></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/zophop-core-model-v1.0.0.aar" target="_blank" class="app-core-model-link"><code class="app-core-model-aar">zophop-core-model-v1.0.0.aar</code></a></td><td>Domain models &amp; safe JSON helpers</td></tr>
+                <tr><td><strong>Blob Server Image</strong> <span class="pill sky">GHCR</span></td><td><code>ghcr.io/aman400/blob-server:latest</code></td><td>Multi-arch (<code>amd64</code>/<code>arm64</code>) resumable encrypted blob server for &gt;1.5 MiB fallback transfers</td></tr>
+                <tr><td><strong>WSS Relay Image</strong> <span class="pill sky">GHCR</span></td><td><code>ghcr.io/aman400/wss-relay:latest</code></td><td>Multi-arch (<code>amd64</code>/<code>arm64</code>) zero-knowledge WebSocket signaling relay (<code>/p2p/v1/relay</code>)</td></tr>
                 <tr><td><strong>JitPack (Public, No Token)</strong></td><td><code>com.github.aman400.zophop:plugin-api:<span class="app-version-v">v1.0.0</span></code> &amp; <code>core-model</code></td><td>Zero-auth public Maven consumption via <code>https://jitpack.io</code></td></tr>
               </tbody>
             </table>
@@ -99,7 +108,7 @@ core/model/build/outputs/aar/<span class="app-core-model-aar">zophop-core-model-
         </section>
 
         <section class="doc-section" id="github-actions">
-          <h2>2. Automated GitHub Release &amp; JitPack Distribution</h2>
+          <h2>2. Automated GitHub Release &amp; Signing Secrets</h2>
           <h3>Step A: Required Signing Secrets</h3>
           <p>GitHub Actions requires production keystore secrets to sign <code class="app-apk-name">ZopHop-v1.0.0.apk</code>, <code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</code>, and <code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</code> (the workflow fails rather than publishing unsigned APKs if required secrets are missing). Base64-encode <code>release.keystore</code> and add these Repository Secrets under <strong>Settings → Secrets and variables → Actions</strong>:</p>
           <div class="code-box"><span class="code-label">Shell</span>base64 -i release.keystore -o keystore_base64.txt</div>
@@ -111,7 +120,7 @@ core/model/build/outputs/aar/<span class="app-core-model-aar">zophop-core-model-
           </ul>
           <div class="alert alert-note">
             <span>ℹ️</span>
-            <div>No extra tokens are needed for GitHub Releases — the workflow automatically uses the built-in <code>GITHUB_TOKEN</code> (<code>contents: write</code>).</div>
+            <div>No extra tokens are needed for GitHub Releases or GHCR packages — the workflows automatically use the built-in <code>GITHUB_TOKEN</code> (<code>contents: write</code> and <code>packages: write</code>).</div>
           </div>
 
           <h3>Step B: Sync Docs &amp; Push Release Tag</h3>
@@ -121,11 +130,28 @@ VERSION="${VERSION:-1.0.0}"
 
 git tag -a "v$VERSION" -m "ZopHop v$VERSION Release"
 git push origin "v$VERSION"</div>
-          <p>GitHub Actions automatically runs <code>./gradlew ktlintCheck detekt test --stacktrace</code>, builds &amp; signs all APKs/AARs, and attaches them to a GitHub Release. JitPack then builds and serves <code>com.github.aman400.zophop:plugin-api</code> and <code>com.github.aman400.zophop:core-model</code> publicly from the release tag.</p>
+          <p>Tag pushes automatically trigger:</p>
+          <ul>
+            <li><code>.github/workflows/release.yml</code> — Runs <code>./gradlew ktlintCheck detekt test</code>, builds &amp; signs all APKs/AARs, and creates the GitHub Release.</li>
+            <li><code>.github/workflows/wss-relay-release.yml</code> — Runs <code>go test -v -race ./...</code> and pushes multi-arch <code>ghcr.io/aman400/wss-relay</code> tags.</li>
+            <li><code>.github/workflows/blob-server-release.yml</code> — Runs <code>go test -v -race ./...</code> and pushes multi-arch <code>ghcr.io/aman400/blob-server</code> tags.</li>
+          </ul>
+        </section>
+
+        <section class="doc-section" id="docker-ghcr">
+          <h2>3. Multi-Arch GHCR Docker Images &amp; Self-Hosted Stack</h2>
+          <p><code>deploy/turn-relay/docker-compose.yml</code> pulls prebuilt <code>linux/amd64</code> &amp; <code>linux/arm64</code> images for <code>wss-relay</code> and <code>blob-server</code> directly from GitHub Container Registry alongside <code>caddy</code>, <code>cert-sync</code>, <code>coturn</code>, and <code>ntfy</code> — tuned for a <strong>1 GB RAM / 1 vCPU</strong> VPS.</p>
+          <div class="code-box"><span class="code-label">deploy/turn-relay</span>cd deploy/turn-relay
+cp .env.example .env
+cp turnserver.conf.example turnserver.conf
+# Configure TURN_DOMAIN, NTFY_DOMAIN, BLOB_DOMAIN, RELAY_AUTH_TOKEN, and BLOB_AUTH_TOKEN in .env
+docker compose pull
+docker compose up -d</div>
+          <p>See <code>deploy/turn-relay/README.md</code> or <a href="manual.html#setup">User Manual §10</a> for firewall ports, Let's Encrypt TLS automation, and configuring <code>BLOB_AUTH</code> in ZopHop's Vault.</p>
         </section>
 
         <section class="doc-section" id="jitpack">
-          <h2>3. Public SDK Distribution via JitPack</h2>
+          <h2>4. Public SDK Distribution via JitPack</h2>
           <p><code>jitpack.yml</code> automatically builds and publishes <code>:core:model</code> and <code>:core:plugin-api</code> whenever a tag is requested on <code>https://jitpack.io</code>. To verify the JitPack publication locally in <code>~/.m2</code>:</p>
           <div class="code-box"><span class="code-label">Local JitPack Verification</span>./gradlew -Pjitpack=true \
   :core:model:publishReleasePublicationToMavenLocal \

@@ -116,6 +116,8 @@ class WorkflowNavbarSearchFilterSortTest {
             )
         }
 
+        composeTestRule.onNodeWithText("Workflows").performClick()
+
         composeTestRule.waitUntil(timeoutMillis = 3_000L) {
             runCatching {
                 composeTestRule.onNodeWithText("Zeta Webhook Flow").assertExists()

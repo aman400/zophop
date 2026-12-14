@@ -38,7 +38,10 @@ object P2pConstants {
     const val DIRECT_CHAT_TOPIC = "chat"
     const val DIRECT_CHAT_BATCH_TOPIC = "chat.batch"
     const val CALL_SIGNAL_TOPIC = "zophop.chat.call"
+    const val FILE_TRANSFER_SIGNAL_TOPIC = "zophop.chat.transfer"
     const val TYPING_SIGNAL_TOPIC = "chat.typing"
+    const val CHUNK_SIGNAL_TOPIC = "chat.chunk"
+    const val CHUNK_RESUME_TOPIC = "chat.chunk_request"
 }
 
 @Serializable
@@ -98,6 +101,7 @@ data class P2pPairRequest(
     val senderVpnEndpoint: String = "",
     val senderLanEndpoint: String = "",
     val senderListenPort: Int = 0,
+    val senderBlobServerUrl: String = "",
     val pairingToken: String = "",
     val proposedSharedSecret: String = "",
     val timestamp: Long,
@@ -114,6 +118,7 @@ data class P2pPairResponse(
     val pinSha256: String,
     val vpnEndpoint: String = "",
     val lanEndpoint: String = "",
+    val blobServerUrl: String = "",
     val keyVersion: Int = 1,
     val sharedSecretRotated: Boolean = false,
 )
@@ -192,6 +197,17 @@ data class P2pPullResponse(
 )
 
 @Serializable
+data class P2pFileTransferSignalPacket(
+    val type: String, // "OFFER", "ANSWER", "ICE_CANDIDATE"
+    val mediaId: String,
+    val sizeBytes: Long = 0L,
+    val sdp: String = "",
+    val sdpMid: String = "",
+    val sdpMLineIndex: Int = -1,
+    val candidate: String = "",
+)
+
+@Serializable
 data class P2pInboundMessage(
     val messageId: String,
     val peerId: String,
@@ -218,6 +234,21 @@ data class P2pTypingSignalPayload(
 )
 
 @Serializable
+data class P2pChunkPayload(
+    val mediaId: String,
+    val chunkIndex: Int,
+    val totalChunks: Int,
+    val chunkSha256: String = "",
+    val chunkDataBase64: String = "",
+)
+
+@Serializable
+data class P2pChunkResumeRequest(
+    val mediaId: String,
+    val missingChunkIndexes: List<Int> = emptyList(),
+)
+
+@Serializable
 data class P2pPairingPayload(
     val version: Int = P2pConstants.PROTOCOL_VERSION,
     val peerId: String,
@@ -225,6 +256,7 @@ data class P2pPairingPayload(
     val pinSha256: String,
     val vpnEndpoint: String = "",
     val lanEndpoint: String = "",
+    val blobServerUrl: String = "",
     val port: Int = P2pConstants.DEFAULT_PORT,
     val sharedSecret: String = "",
     val pairingToken: String = "",
@@ -243,6 +275,7 @@ data class P2pPairingPayload(
                 "pin" to pinSha256,
                 "vpn" to vpnEndpoint,
                 "lan" to lanEndpoint,
+                "blob" to blobServerUrl,
                 ("port" to port.toString()).takeIf { includePort },
                 "secret" to sharedSecret,
                 "token" to pairingToken,
@@ -279,6 +312,7 @@ data class P2pPairingPayload(
                     pinSha256 = pin,
                     vpnEndpoint = query["vpn"].orEmpty().trim(),
                     lanEndpoint = query["lan"].orEmpty().trim(),
+                    blobServerUrl = query["blob"].orEmpty().trim(),
                     port = query["port"]?.toIntOrNull()?.coerceIn(P2pConstants.MIN_PORT, P2pConstants.MAX_PORT)
                         ?: P2pConstants.DEFAULT_PORT,
                     sharedSecret = query["secret"].orEmpty().trim(),
@@ -347,6 +381,7 @@ data class P2pPeerConfig(
     val deviceName: String = "",
     val primaryEndpoint: String = "",
     val fallbackEndpoint: String = "",
+    val blobServerUrl: String = "",
     val pinSha256: String = "",
     val previousPinSha256: String = "",
     val sharedSecret: String = "",

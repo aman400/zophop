@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ZopHop Plugin SDK — AIDL Bridges, Models &amp; Slack Plugin Guide</title>
-  <meta name="description" content="Build external ZopHop workflow plugins using com.github.aman400.zophop:plugin-api (via JitPack). Complete reference for INodePluginService.aidl, NodePluginModule, NodeExecutor, HttpCredentialAdapter, NodePluginManifest, Vault injection, and a full Slack Notification Plugin example.">
+  <title>ZopHop Plugin SDK — AIDL Bridges, Security Helpers &amp; Slack Plugin Guide</title>
+  <meta name="description" content="Build external ZopHop workflow plugins using com.github.aman400.zophop:plugin-api (via JitPack). Complete reference for INodePluginService.aidl, NodePluginModule, NodeExecutor, HttpCredentialAdapter, NodePluginManifest, Vault injection, UrlSecurityValidator, RegexSafety, and a full Slack Notification Plugin example.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700;900&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -52,16 +52,17 @@
 
         <div class="sidebar-group-title">Bridges &amp; Contracts</div>
         <ul class="sidebar-nav">
-          <li><a href="#bridges" class="sidebar-link" data-keywords="aidl inodepluginservice nodepluginmodule nodeexecutor httpcredentialadapter">3. Interfaces &amp; AIDL Bridges</a></li>
+          <li><a href="#bridges" class="sidebar-link" data-keywords="aidl inodepluginservice nodepluginmodule nodeexecutor nodepluginexecutor httpcredentialadapter">3. Interfaces &amp; AIDL Bridges</a></li>
           <li><a href="#models" class="sidebar-link" data-keywords="manifest configfieldspec credentialspec category serialization">4. SDK Data Models</a></li>
-          <li><a href="#context-logs" class="sidebar-link" data-keywords="_cred_ vault executioncontext interpolate executionlogformatter">5. Vault Injection &amp; Logs</a></li>
-          <li><a href="#security" class="sidebar-link" data-keywords="binder callinguid signature permission exported">6. Security &amp; Caller Verification</a></li>
+          <li><a href="#context-logs" class="sidebar-link" data-keywords="_cred_ vault executioncontext interpolate executionlogformatter redact">5. Vault Injection &amp; Logs</a></li>
+          <li><a href="#security" class="sidebar-link" data-keywords="binder callinguid signature permission exported plugin_ipc urlsecurityvalidator regexsafety redos ssrf">6. Security, SSRF &amp; ReDoS Guards</a></li>
         </ul>
 
-        <div class="sidebar-group-title">Complete Example</div>
+        <div class="sidebar-group-title">Guides &amp; Reference</div>
         <ul class="sidebar-nav">
           <li><a href="#slack-example" class="sidebar-link" data-keywords="slack webhook bot api example tutorial">7. Slack Plugin Tutorial</a></li>
-          <li><a href="#testing-plugins" class="sidebar-link" data-keywords="logcat mockwebserver debug test">8. Testing &amp; Debugging</a></li>
+          <li><a href="#official-plugins" class="sidebar-link" data-keywords="telegram smtp official external apk">8. Official External Plugins</a></li>
+          <li><a href="#testing-plugins" class="sidebar-link" data-keywords="logcat mockwebserver debug test">9. Testing &amp; Debugging</a></li>
         </ul>
       </aside>
 
@@ -89,7 +90,7 @@
               <svg viewBox="0 0 1000 250" width="100%" height="250" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <rect x="240" y="14" width="520" height="58" rx="12" fill="#111827" stroke="#10b981" stroke-width="2"/>
                 <text x="500" y="38" text-anchor="middle" fill="#d1fae5" font-family="Roboto, sans-serif" font-weight="700" font-size="14">UnifiedPluginRegistry (Host App)</text>
-                <text x="500" y="58" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="12">Merges Built-In + External • Feeds Node Catalog &amp; CredentialSpecRegistry</text>
+                <text x="500" y="58" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="12">Merges Built-In + External &bull; Feeds Node Catalog &amp; CredentialSpecRegistry</text>
 
                 <path d="M 380 72 L 235 122" stroke="#10b981" stroke-width="2.5"/>
                 <path d="M 620 72 L 765 122" stroke="#38bdf8" stroke-width="2.5"/>
@@ -97,12 +98,12 @@
                 <rect x="35" y="122" width="400" height="108" rx="14" fill="#111827" stroke="#10b981" stroke-width="2"/>
                 <text x="235" y="150" text-anchor="middle" fill="#34d399" font-family="Roboto, sans-serif" font-weight="700" font-size="13">BuiltInPluginRegistry (In-Process SPI)</text>
                 <text x="235" y="176" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="12">ServiceLoader / META-INF/services NodePluginModule</text>
-                <text x="235" y="200" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="12">createExecutor() • getHttpCredentialAdapters()</text>
+                <text x="235" y="200" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="12">createExecutor() &bull; getHttpCredentialAdapters()</text>
 
                 <rect x="565" y="122" width="400" height="108" rx="14" fill="#111827" stroke="#38bdf8" stroke-width="2"/>
                 <text x="765" y="150" text-anchor="middle" fill="#7dd3fc" font-family="Roboto, sans-serif" font-weight="700" font-size="13">ExternalPluginRegistry &amp; Executor (AIDL IPC)</text>
                 <text x="765" y="176" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="12">Queries ACTION_NODE_SERVICE (5s discovery, 15s exec)</text>
-                <text x="765" y="200" text-anchor="middle" fill="#fbbf24" font-family="Roboto, sans-serif" font-size="12">Injects _cred_* from Vault • Merges outputDataMap</text>
+                <text x="765" y="200" text-anchor="middle" fill="#fbbf24" font-family="Roboto, sans-serif" font-size="12">Injects _cred_* from Vault &bull; Merges outputDataMap</text>
               </svg>
             </div>
           </div>
@@ -111,7 +112,7 @@
             <li><strong>Intent Query</strong>: ZopHop queries <code>PackageManager</code> for <code>dev.zophop.plugin.ACTION_NODE_SERVICE</code>, skipping itself and user-disabled plugin packages.</li>
             <li><strong>Manifest Exchange (5s timeout)</strong>: ZopHop calls <code>getPluginApiVersion()</code> and <code>getManifests()</code> returning <code>Parcelable</code> <code>NodePluginManifest</code> descriptors.</li>
             <li><strong>Credential Registration</strong>: <code>CredentialSpecRegistry</code> indexes any attached <code>credentialSpec</code> so users can create secrets in ZopHop's Encrypted Vault.</li>
-            <li><strong>Execution &amp; Output Propagation (15s timeout)</strong>: <code>ExternalPluginExecutor</code> injects Vault fields as <code>_cred_&lt;key&gt;</code> into <code>inputContextJson</code>, invokes <code>executeNode(...)</code>, and writes returned <code>outputDataMap</code> keys back into <code>ExecutionContext</code>.</li>
+            <li><strong>Execution &amp; Output Propagation (15s timeout)</strong>: <code>ExternalPluginExecutor</code> strips any incoming <code>_cred_*</code> keys from context, injects scoped Vault fields as <code>_cred_&lt;key&gt;</code> into <code>inputContextJson</code>, invokes <code>executeNode(...)</code>, redacts sensitive secrets from logs/errors, and writes returned <code>outputDataMap</code> keys back into <code>ExecutionContext</code>.</li>
           </ol>
         </section>
 
@@ -215,8 +216,8 @@ interface INodePluginService {
           </div>
 
           <div class="tab-panel" id="br-executor">
-            <p>Clean coroutine interface sharing logic across unit tests, bundled plugins, and AIDL services:</p>
-            <div class="code-box"><span class="code-label">NodeExecutor.kt</span>sealed class NodeExecutionResult {
+            <p>Clean coroutine interfaces sharing logic across unit tests, bundled SPI modules, and AIDL services:</p>
+            <div class="code-box"><span class="code-label">NodeExecutionResult.kt / NodePluginExecutor.kt</span>sealed class NodeExecutionResult {
     data class Success(
         val outputPort: String = "main",
         val logMessage: String = "Node executed successfully",
@@ -232,6 +233,16 @@ interface NodeExecutor {
         context: ExecutionContext,
         appContext: Context?,
     ): NodeExecutionResult
+}
+
+// Lightweight standalone interface (also in core:plugin-api)
+interface NodePluginExecutor {
+    val manifest: NodePluginManifest
+    suspend fun execute(
+        nodeId: String,
+        configJson: String,
+        inputDataMap: Map&lt;String, String&gt;,
+    ): PluginExecutionResult
 }</div>
           </div>
 
@@ -265,7 +276,7 @@ interface NodeExecutor {
                 <tr><td><code>requiredCredentialType</code> / <code>credentialSpec</code></td><td><code>String?</code> / <code>CredentialSpec?</code></td><td>Auto-registers a custom Vault credential type and links it to this node.</td></tr>
                 <tr><td><code>supportsCredentials</code></td><td><code>Boolean</code></td><td>Displays the Vault credential selector in the Node Editor.</td></tr>
                 <tr><td><code>configSchema</code></td><td><code>List&lt;ConfigFieldSpec&gt;</code></td><td>Declarative UI form fields rendered automatically by ZopHop.</td></tr>
-                <tr><td><code>outputVariables</code></td><td><code>List&lt;String&gt;</code></td><td>Keys written to context — exposed as clickable <code>${var}</code> chips in downstream nodes!</td></tr>
+                <tr><td><code>outputVariables</code></td><td><code>List&lt;String&gt;</code></td><td>Keys written to context — exposed as clickable <code>${var}</code> chips in downstream nodes.</td></tr>
                 <tr><td><code>defaultConfigJson</code></td><td><code>String?</code></td><td>Default JSON configuration populated on node creation.</td></tr>
               </tbody>
             </table>
@@ -276,7 +287,7 @@ interface NodeExecutor {
             <li><code>ConfigFieldSpec.TextField(key, label, tooltip, placeholder, singleLine, minLines, isTestField, isSecret)</code> — Set <code>isSecret = true</code> to mask sensitive fields.</li>
             <li><code>ConfigFieldSpec.DropdownField(key, label, tooltip, options: List&lt;Pair&lt;String, String&gt;&gt;)</code> — Dropdown selector storing option keys.</li>
             <li><code>ConfigFieldSpec.CodeTemplateField(key, label, tooltip, minLines, singleLine, maxLength)</code> — Multi-line template editor with automatic <code>${variable}</code> quick-insert chips.</li>
-            <li><code>CredentialSpec(typeId, displayName, description, fields)</code> — Registers custom Vault forms. <code>CredentialType.isCompatibleWith(...)</code> also permits generic <code>BEARER_TOKEN</code> as a fallback.</li>
+            <li><code>CredentialSpec(typeId, displayName, description, fields)</code> — Registers custom Vault forms. <code>CredentialType.isCompatibleWith(...)</code> also permits generic <code>BEARER_TOKEN</code> as a fallback for custom auth types.</li>
             <li><code>core:model</code> helpers: <code>WorkflowNode</code>, <code>WorkflowConnection</code>, <code>AppJson</code>, <code>parseJsonObjectSafe(...)</code>, and null-safe <code>optString</code> / <code>optBoolean</code> / <code>optInt</code> extensions.</li>
           </ul>
         </section>
@@ -285,9 +296,9 @@ interface NodeExecutor {
         <section class="doc-section" id="context-logs">
           <h2>5. Credential Injection, Context &amp; Structured Logs</h2>
           <ol>
-            <li><strong>Vault Injection (<code>_cred_*</code>)</strong>: When a user attaches a Vault credential to your node, ZopHop copies every key-value pair in <code>credential.dataMap</code> into <code>inputContextJson</code> prefixed with <code>_cred_</code> (e.g., <code>botToken</code> → <code>_cred_botToken</code>, generic Bearer → <code>_cred_token</code>).</li>
+            <li><strong>Vault Injection (<code>_cred_*</code>)</strong>: When a user attaches a Vault credential to your node, <code>ExternalPluginExecutor</code> copies every key-value pair in <code>credential.dataMap</code> into <code>inputContextJson</code> prefixed with <code>_cred_</code> (e.g., <code>botToken</code> → <code>_cred_botToken</code>, generic Bearer → <code>_cred_token</code>).</li>
             <li><strong>Context Interpolation</strong>: Reconstruct <code>ExecutionContext</code> from <code>inputContextJson</code> and call <code>context.interpolate(template)</code> to expand <code>${var}</code> and <code>{var}</code> placeholders.</li>
-            <li><strong>Redacted Logs</strong>: Use <code>ExecutionLogFormatter.formatHeadersBlock(...)</code> and <code>ExecutionLogFormatter.buildStructuredLog(...)</code> so ZopHop's Complete Execution Log modal displays collapsible sections with <code>Authorization</code>, tokens, and cookies automatically masked.</li>
+            <li><strong>Redacted Logs</strong>: Use <code>ExecutionLogFormatter.formatHeadersBlock(...)</code>, <code>redactUrl(...)</code>, and <code>buildStructuredLog(...)</code> so ZopHop's Complete Execution Log modal displays collapsible sections with <code>Authorization</code>, tokens, query secrets, Telegram bot tokens, and cookies automatically masked.</li>
           </ol>
           <div class="code-box"><span class="code-label">Context &amp; Logging</span>val inputMap = mutableMapOf&lt;String, Any&gt;()
 for ((k, v) in parseJsonObjectSafe(inputContextJson)) inputMap[k] = v.optString()
@@ -300,16 +311,45 @@ val log = ExecutionLogFormatter.buildStructuredLog(
 )</div>
         </section>
 
-        <!-- Section 6: Security -->
+        <!-- Section 6: Security, SSRF & ReDoS Guards -->
         <section class="doc-section" id="security">
-          <h2>6. Security, Caller Verification &amp; Permissions</h2>
-          <p>Because your plugin <code>Service</code> uses <code>android:exported="true"</code>, always verify <code>Binder.getCallingUid()</code> inside <code>executeNode(...)</code> so third-party apps cannot abuse your service:</p>
-          <div class="code-box"><span class="code-label">Caller Verification</span>private fun isTrustedZopHopCaller(): Boolean {
+          <h2>6. Security, Caller Verification, SSRF &amp; ReDoS Guards</h2>
+          <p><code>core:plugin-api</code> ships hardened security primitives alongside IPC caller verification:</p>
+
+          <div class="grid-2" style="margin:14px 0;">
+            <div class="subcard">
+              <h4 style="margin-top:0;"><code>UrlSecurityValidator</code> (SSRF Protection)</h4>
+              <ul class="card-list">
+                <li><strong>Strict URL Validation</strong>: <code>isValidUrl(url, allowInsecurePrivateHttp)</code> enforces HTTPS by default and rejects embedded <code>user:pass@host</code> credentials, metadata/link-local IPs (<code>169.254.0.0/16</code>, <code>fe80::/10</code>), multicast, unspecified addresses, and obfuscated integer/octal/hex hosts.</li>
+                <li><strong>DNS Rebinding Protection</strong>: Attach <code>UrlSecurityValidator.createSsrfDns()</code> to your <code>OkHttpClient.Builder</code> for dynamic webhook URLs.</li>
+              </ul>
+            </div>
+            <div class="subcard">
+              <h4 style="margin-top:0;"><code>RegexSafety</code> (ReDoS Protection)</h4>
+              <ul class="card-list">
+                <li><strong>Structural Hazard Checks</strong>: <code>validatePattern(pattern)</code> and <code>safeCompile(pattern)</code> reject oversized patterns (&gt;512 chars), backreferences, and nested quantifiers like <code>(a+)+</code>.</li>
+                <li><strong>Bounded Execution</strong>: Wrap inputs in <code>BoundedCharSequence(input)</code> to cap character reads (default 200,000) and raise <code>RegexTimeoutException</code> instead of hanging threads.</li>
+              </ul>
+            </div>
+          </div>
+
+          <h3>IPC Caller Verification Patterns</h3>
+          <p>Because your plugin <code>Service</code> uses <code>android:exported="true"</code>, verify the caller UID &amp; signature inside <code>getPluginApiVersion()</code>, <code>getManifests()</code>, and <code>executeNode(...)</code>:</p>
+          <div class="code-box"><span class="code-label">Caller Verification</span>// Option 1: Official / co-signed plugins (declare signature permission dev.zophop.permission.PLUGIN_IPC)
+private fun isTrustedCoSignedCaller(): Boolean {
+    val callingUid = Binder.getCallingUid()
+    val myUid = Process.myUid()
+    if (callingUid == myUid) return true
+    return packageManager.checkSignatures(myUid, callingUid) == PackageManager.SIGNATURE_MATCH
+}
+
+// Option 2: Third-party community APKs (verify package name AND signing certificate SHA-256)
+private fun isTrustedZopHopCaller(): Boolean {
     val callingUid = Binder.getCallingUid()
     if (callingUid == Process.myUid()) return true
     val packages = packageManager.getPackagesForUid(callingUid) ?: return false
     return packages.any { it == "dev.zophop" || it == "dev.zophop.debug" }
-    // For production release plugins, also verify SigningInfo SHA-256 or checkSignatures().
+    // Production recommendation: also verify PackageManager.GET_SIGNING_CERTIFICATES SHA-256!
 }</div>
         </section>
 
@@ -603,9 +643,24 @@ class SlackNodePluginService : Service() {
           </div>
         </section>
 
-        <!-- Section 8: Testing & Debugging -->
+        <!-- Section 8: Official External Plugins -->
+        <section class="doc-section" id="official-plugins">
+          <h2>8. Official Reference Plugins in This Repository</h2>
+          <p>Study the two official external AIDL plugin modules included in ZopHop for production-hardened patterns (such as <code>dev.zophop.permission.PLUGIN_IPC</code> signature protection, custom <code>CredentialSpec</code> forms, and network error handling):</p>
+          <div class="table-container">
+            <table>
+              <thead><tr><th>Plugin Module</th><th>Release APK</th><th>Node <code>typeId</code> &amp; Vault Type</th></tr></thead>
+              <tbody>
+                <tr><td><code>:external:telegram</code></td><td><code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</code></td><td><code>dev.zophop.plugin.telegram.TELEGRAM_ACTION</code> &bull; <code>TELEGRAM_AUTH</code></td></tr>
+                <tr><td><code>:external:smtp</code></td><td><code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</code></td><td><code>dev.zophop.plugin.smtp.SMTP_ACTION</code> &bull; <code>SMTP_AUTH</code> (STARTTLS / SMTPS / Plain)</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Section 9: Testing & Debugging -->
         <section class="doc-section" id="testing-plugins">
-          <h2>8. Testing &amp; Debugging Your Plugin</h2>
+          <h2>9. Testing &amp; Debugging Your Plugin</h2>
           <ol>
             <li>Install both APKs (<code>./gradlew assembleDebug &amp;&amp; adb install -r app/build/outputs/apk/debug/app-debug.apk</code>).</li>
             <li>Open ZopHop → <strong>Settings &amp; Permissions → Installed Node Plugins</strong> to confirm your plugin is discovered, and open <strong>Vault → Add Credential</strong> to confirm <code>SLACK_AUTH</code> appears.</li>

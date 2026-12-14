@@ -27,12 +27,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 
 data class AudioRecordingSnapshot(
     val isRecording: Boolean = false,
@@ -61,9 +64,14 @@ enum class VoiceRecordUiMode {
 class ChatAudioRecorder(
     context: Context,
     private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val appContext = context.applicationContext ?: context
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val stateLock = Any()
+
+    @Volatile
+    private var activeSessionToken: Long = 0L
 
     private val _snapshot = MutableStateFlow(AudioRecordingSnapshot())
     val snapshot: StateFlow<AudioRecordingSnapshot> = _snapshot.asStateFlow()
@@ -76,104 +84,162 @@ class ChatAudioRecorder(
     private val collectedAmplitudes = mutableListOf<Int>()
     private var audioFocusRequest: AudioFocusRequest? = null
     private var onLimitReachedCallback: ((AttachmentPrepResult<PreparedMediaAttachment>) -> Unit)? = null
+    private val cleanupScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    fun prepareStartToken(): Long =
+        synchronized(stateLock) {
+            activeSessionToken += 1L
+            activeSessionToken
+        }
+
+    suspend fun startAsync(
+        sessionToken: Long = prepareStartToken(),
+        onAutoLimitReached: ((AttachmentPrepResult<PreparedMediaAttachment>) -> Unit)? = null,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            startInternal(sessionToken, onAutoLimitReached)
+        }
 
     fun start(
         onAutoLimitReached: ((AttachmentPrepResult<PreparedMediaAttachment>) -> Unit)? = null,
-    ): Result<Unit> {
-        cancel()
-        val tmpDir = File(appContext.cacheDir, TMP_VOICE_DIR).apply { if (!exists()) mkdirs() }
-        val file = File(tmpDir, "voice_${UUID.randomUUID()}.m4a")
-        val mediaRecorder = createMediaRecorder(appContext)
-        return runCatching {
-            mediaRecorder.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioChannels(1)
-                setAudioSamplingRate(AUDIO_SAMPLE_RATE_HZ)
-                setAudioEncodingBitRate(AUDIO_BITRATE_BPS)
-                setMaxFileSize(ChatRichLimits.MAX_AUDIO_ATTACHMENT_BYTES.toLong())
-                setMaxDuration(MAX_RECORDING_DURATION_MS.toInt())
-                setOutputFile(file.absolutePath)
-                setOnInfoListener { _, what, _ ->
-                    if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED ||
-                        what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED
-                    ) {
-                        handleLimitReached()
-                    }
-                }
-                prepare()
-                start()
+    ): Result<Unit> = startInternal(prepareStartToken(), onAutoLimitReached)
+
+    private fun startInternal(
+        sessionToken: Long,
+        onAutoLimitReached: ((AttachmentPrepResult<PreparedMediaAttachment>) -> Unit)? = null,
+    ): Result<Unit> =
+        synchronized(stateLock) {
+            if (sessionToken != activeSessionToken) {
+                return@synchronized Result.success(Unit)
             }
-            requestTransientAudioFocus()
-            recorder = mediaRecorder
-            outputFile = file
-            onLimitReachedCallback = onAutoLimitReached
-            accumulatedDurationMs = 0L
-            activeSegmentStartElapsedMs = SystemClock.elapsedRealtime()
-            collectedAmplitudes.clear()
-            _snapshot.value = AudioRecordingSnapshot(isRecording = true, isPaused = false, elapsedMs = 0L)
-            startMeterLoop()
-        }.onFailure {
-            runCatching { mediaRecorder.reset() }
-            runCatching { mediaRecorder.release() }
-            file.delete()
-            abandonAudioFocus()
-            recorder = null
-            outputFile = null
-            _snapshot.value = AudioRecordingSnapshot()
+            val staleCleanup = cancelLocked(invalidateToken = false)
+            disposeRecorderResources(staleCleanup.rec, staleCleanup.file, staleCleanup.focusRequest)
+            val tmpDir = File(appContext.cacheDir, TMP_VOICE_DIR).apply { if (!exists()) mkdirs() }
+            val file = File(tmpDir, "voice_${UUID.randomUUID()}.m4a")
+            val mediaRecorder = createMediaRecorder(appContext)
+            runCatching {
+                mediaRecorder.apply {
+                    setAudioSource(MediaRecorder.AudioSource.MIC)
+                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioChannels(1)
+                    setAudioSamplingRate(AUDIO_SAMPLE_RATE_HZ)
+                    setAudioEncodingBitRate(AUDIO_BITRATE_BPS)
+                    setMaxFileSize(ChatRichLimits.MAX_AUDIO_ATTACHMENT_BYTES.toLong())
+                    setMaxDuration(MAX_RECORDING_DURATION_MS.toInt())
+                    setOutputFile(file.absolutePath)
+                    setOnInfoListener { _, what, _ ->
+                        if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED ||
+                            what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED
+                        ) {
+                            handleLimitReached()
+                        }
+                    }
+                    prepare()
+                    start()
+                }
+                requestTransientAudioFocus()
+                recorder = mediaRecorder
+                outputFile = file
+                onLimitReachedCallback = onAutoLimitReached
+                accumulatedDurationMs = 0L
+                activeSegmentStartElapsedMs = SystemClock.elapsedRealtime()
+                collectedAmplitudes.clear()
+                _snapshot.value = AudioRecordingSnapshot(isRecording = true, isPaused = false, elapsedMs = 0L)
+                startMeterLoop()
+            }.onFailure {
+                runCatching { mediaRecorder.reset() }
+                runCatching { mediaRecorder.release() }
+                file.delete()
+                val req = audioFocusRequest
+                audioFocusRequest = null
+                abandonAudioFocusRequest(req)
+                recorder = null
+                outputFile = null
+                _snapshot.value = AudioRecordingSnapshot()
+            }
         }
-    }
 
-    fun pause(): Boolean {
-        val rec = recorder ?: return false
-        if (!_snapshot.value.isRecording || _snapshot.value.isPaused) return false
-        return runCatching {
-            rec.pause()
-            accumulatedDurationMs = currentElapsedMs()
-            meterJob?.cancel()
-            meterJob = null
-            abandonAudioFocus()
-            _snapshot.value =
-                _snapshot.value.copy(
-                    isPaused = true,
-                    elapsedMs = accumulatedDurationMs,
-                )
-            true
-        }.getOrDefault(false)
-    }
+    suspend fun pauseAndReadPreviewAsync(): Pair<ByteArray, Long>? =
+        withContext(ioDispatcher) {
+            if (pause()) readPausedPreviewBytes() else null
+        }
 
-    fun resume(): Boolean {
-        val rec = recorder ?: return false
-        if (!_snapshot.value.isRecording || !_snapshot.value.isPaused) return false
-        return runCatching {
-            requestTransientAudioFocus()
-            rec.resume()
-            activeSegmentStartElapsedMs = SystemClock.elapsedRealtime()
-            _snapshot.value = _snapshot.value.copy(isPaused = false)
-            startMeterLoop()
-            true
-        }.getOrDefault(false)
-    }
+    fun pause(): Boolean =
+        synchronized(stateLock) {
+            val rec = recorder ?: return false
+            if (!_snapshot.value.isRecording || _snapshot.value.isPaused) return false
+            runCatching {
+                rec.pause()
+                accumulatedDurationMs = currentElapsedMs()
+                meterJob?.cancel()
+                meterJob = null
+                val req = audioFocusRequest
+                audioFocusRequest = null
+                abandonAudioFocusRequest(req)
+                _snapshot.value =
+                    _snapshot.value.copy(
+                        isPaused = true,
+                        elapsedMs = accumulatedDurationMs,
+                    )
+                true
+            }.getOrDefault(false)
+        }
 
-    fun readPausedPreviewBytes(): Pair<ByteArray, Long>? {
-        val file = outputFile ?: return null
-        if (!file.exists()) return null
-        val bytes = runCatching { file.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
-        return bytes to _snapshot.value.elapsedMs
-    }
+    suspend fun resumeAsync(): Boolean =
+        withContext(ioDispatcher) {
+            resume()
+        }
+
+    fun resume(): Boolean =
+        synchronized(stateLock) {
+            val rec = recorder ?: return false
+            if (!_snapshot.value.isRecording || !_snapshot.value.isPaused) return false
+            runCatching {
+                requestTransientAudioFocus()
+                rec.resume()
+                activeSegmentStartElapsedMs = SystemClock.elapsedRealtime()
+                _snapshot.value = _snapshot.value.copy(isPaused = false)
+                startMeterLoop()
+                true
+            }.getOrDefault(false)
+        }
+
+    fun readPausedPreviewBytes(): Pair<ByteArray, Long>? =
+        synchronized(stateLock) {
+            val file = outputFile ?: return null
+            if (!file.exists()) return null
+            val bytes = runCatching { file.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+            bytes to _snapshot.value.elapsedMs
+        }
+
+    suspend fun finishAndPrepareAsync(): AttachmentPrepResult<PreparedMediaAttachment> =
+        withContext(ioDispatcher) {
+            finishAndPrepare()
+        }
 
     fun finishAndPrepare(): AttachmentPrepResult<PreparedMediaAttachment> {
-        meterJob?.cancel()
-        meterJob = null
-        val totalElapsed = currentElapsedMs()
-        val rec = recorder
-        val file = outputFile
-        recorder = null
-        outputFile = null
-        onLimitReachedCallback = null
-        abandonAudioFocus()
-        _snapshot.value = AudioRecordingSnapshot()
+        val totalElapsed: Long
+        val rec: MediaRecorder?
+        val file: File?
+        val focusReq: AudioFocusRequest?
+        val amplitudesSnapshot: List<Int>
+        synchronized(stateLock) {
+            activeSessionToken += 1L
+            meterJob?.cancel()
+            meterJob = null
+            totalElapsed = currentElapsedMs()
+            rec = recorder
+            file = outputFile
+            focusReq = audioFocusRequest
+            amplitudesSnapshot = collectedAmplitudes.toList()
+            recorder = null
+            outputFile = null
+            audioFocusRequest = null
+            onLimitReachedCallback = null
+            _snapshot.value = AudioRecordingSnapshot()
+        }
+        abandonAudioFocusRequest(focusReq)
 
         if (rec == null || file == null) {
             return AttachmentPrepResult.Failure("No active voice recording")
@@ -190,50 +256,96 @@ class ChatAudioRecorder(
             if (stopResult.isFailure || !file.exists()) {
                 AttachmentPrepResult.Failure("Voice recording could not be saved")
             } else {
-                buildPreparedAttachment(file, totalElapsed)
+                buildPreparedAttachment(file, totalElapsed, amplitudesSnapshot)
             }
         file.delete()
         return result
     }
 
+    suspend fun cancelAsync() {
+        withContext(ioDispatcher) {
+            cancel()
+        }
+    }
+
     fun cancel() {
+        val cleanup =
+            synchronized(stateLock) {
+                cancelLocked(invalidateToken = true)
+            }
+        disposeRecorderResources(cleanup.rec, cleanup.file, cleanup.focusRequest)
+    }
+
+    private data class RecorderCleanup(
+        val rec: MediaRecorder?,
+        val file: File?,
+        val focusRequest: AudioFocusRequest?,
+    )
+
+    private fun cancelLocked(invalidateToken: Boolean): RecorderCleanup {
+        if (invalidateToken) {
+            activeSessionToken += 1L
+        }
         meterJob?.cancel()
         meterJob = null
         onLimitReachedCallback = null
         val rec = recorder
         val file = outputFile
+        val focusReq = audioFocusRequest
         recorder = null
         outputFile = null
+        audioFocusRequest = null
         accumulatedDurationMs = 0L
         collectedAmplitudes.clear()
-        abandonAudioFocus()
         _snapshot.value = AudioRecordingSnapshot()
+        return RecorderCleanup(rec, file, focusReq)
+    }
+
+    private fun disposeRecorderResources(
+        rec: MediaRecorder?,
+        file: File?,
+        focusRequest: AudioFocusRequest?,
+    ) {
         if (rec != null) {
             runCatching { rec.stop() }
             runCatching { rec.reset() }
             runCatching { rec.release() }
         }
         file?.delete()
+        abandonAudioFocusRequest(focusRequest)
     }
 
     fun release() {
-        cancel()
+        val cleanup =
+            synchronized(stateLock) {
+                cancelLocked(invalidateToken = true)
+            }
+        if (cleanup.rec != null || cleanup.file != null || cleanup.focusRequest != null) {
+            cleanupScope.launch {
+                disposeRecorderResources(cleanup.rec, cleanup.file, cleanup.focusRequest)
+            }
+        }
     }
 
     private fun handleLimitReached() {
-        val callback = onLimitReachedCallback
+        val callback = synchronized(stateLock) { onLimitReachedCallback }
         _snapshot.value = _snapshot.value.copy(reachedLimit = true)
         if (callback != null) {
-            val prepared = finishAndPrepare()
-            callback(prepared)
+            scope.launch(ioDispatcher) {
+                val prepared = finishAndPrepare()
+                callback(prepared)
+            }
         } else {
-            pause()
+            scope.launch(ioDispatcher) {
+                pause()
+            }
         }
     }
 
     private fun buildPreparedAttachment(
         file: File,
         fallbackElapsedMs: Long,
+        amplitudesSnapshot: List<Int>,
     ): AttachmentPrepResult<PreparedMediaAttachment> {
         val bytes = runCatching { file.readBytes() }.getOrNull()
         return when {
@@ -245,7 +357,7 @@ class ChatAudioRecorder(
                 val measuredDuration = probeAudioDurationMs(file)
                 val finalDuration =
                     if (measuredDuration > 0L) measuredDuration else fallbackElapsedMs.coerceAtLeast(0L)
-                val waveform = downsampleWaveform(collectedAmplitudes, TARGET_WAVEFORM_BARS)
+                val waveform = downsampleWaveform(amplitudesSnapshot, TARGET_WAVEFORM_BARS)
                 val payload =
                     ChatRichPayload(
                         mediaId = UUID.randomUUID().toString(),
@@ -288,13 +400,17 @@ class ChatAudioRecorder(
     private fun startMeterLoop() {
         meterJob?.cancel()
         meterJob =
-            scope.launch {
+            scope.launch(ioDispatcher) {
                 while (isActive && _snapshot.value.isRecording && !_snapshot.value.isPaused) {
-                    val rawAmp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+                    val rawAmp = synchronized(stateLock) { runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0) }
                     val normalized = normalizeAmplitude(rawAmp)
-                    collectedAmplitudes.add(normalized)
-                    val elapsed = currentElapsedMs()
-                    val recent = collectedAmplitudes.takeLast(LIVE_BAR_COUNT)
+                    val elapsed: Long
+                    val recent: List<Int>
+                    synchronized(stateLock) {
+                        collectedAmplitudes.add(normalized)
+                        elapsed = currentElapsedMs()
+                        recent = collectedAmplitudes.takeLast(LIVE_BAR_COUNT)
+                    }
                     _snapshot.value =
                         _snapshot.value.copy(
                             elapsedMs = elapsed,
@@ -304,7 +420,7 @@ class ChatAudioRecorder(
                         handleLimitReached()
                         break
                     }
-                    delay(METER_POLL_INTERVAL_MS)
+                    delay(METER_POLL_INTERVAL_MS.milliseconds)
                 }
             }
     }
@@ -326,12 +442,11 @@ class ChatAudioRecorder(
         runCatching { manager.requestAudioFocus(request) }
     }
 
-    private fun abandonAudioFocus() {
+    private fun abandonAudioFocusRequest(request: AudioFocusRequest?) {
         val manager = audioManager ?: return
-        audioFocusRequest?.let { req ->
-            runCatching { manager.abandonAudioFocusRequest(req) }
+        if (request != null) {
+            runCatching { manager.abandonAudioFocusRequest(request) }
         }
-        audioFocusRequest = null
     }
 
     companion object {
@@ -393,11 +508,13 @@ class ChatAudioRecorder(
 
 class ChatAudioPlayerController(
     context: Context,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val appContext = context.applicationContext ?: context
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val controllerScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val cleanupScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val playerMutex = Mutex()
 
     private val _playbackState = MutableStateFlow(AudioPlaybackState())
     val playbackState: StateFlow<AudioPlaybackState> = _playbackState.asStateFlow()
@@ -406,106 +523,140 @@ class ChatAudioPlayerController(
     private var progressJob: Job? = null
     private var loadJob: Job? = null
     private var audioFocusRequest: AudioFocusRequest? = null
+    private var playbackToken: Long = 0L
 
     fun togglePlayPause(
         mediaId: String,
         knownDurationMs: Long = 0L,
     ) {
         if (mediaId.isBlank()) return
-        val current = _playbackState.value
-        if (current.activeMediaId == mediaId && mediaPlayer != null) {
-            if (current.isPlaying) {
-                pauseCurrent()
-            } else {
-                resumeCurrent()
+        controllerScope.launch {
+            playerMutex.withLock {
+                val current = _playbackState.value
+                if (current.activeMediaId == mediaId && mediaPlayer != null) {
+                    if (current.isPlaying) {
+                        pauseCurrentLocked()
+                    } else {
+                        resumeCurrentLocked()
+                    }
+                } else {
+                    startFromEncryptedStoreLocked(mediaId, knownDurationMs)
+                }
             }
-            return
         }
-        startFromEncryptedStore(mediaId, knownDurationMs)
     }
 
     fun togglePlayPausePreview(
         bytes: ByteArray,
         knownDurationMs: Long = 0L,
     ) {
-        val current = _playbackState.value
-        if (current.activeMediaId == DRAFT_PREVIEW_MEDIA_ID && mediaPlayer != null) {
-            if (current.isPlaying) {
-                pauseCurrent()
-            } else {
-                resumeCurrent()
+        controllerScope.launch {
+            playerMutex.withLock {
+                val current = _playbackState.value
+                if (current.activeMediaId == DRAFT_PREVIEW_MEDIA_ID && mediaPlayer != null) {
+                    if (current.isPlaying) {
+                        pauseCurrentLocked()
+                    } else {
+                        resumeCurrentLocked()
+                    }
+                } else {
+                    stopInternalLocked(resetSpeed = false)
+                    val token = ++playbackToken
+                    _playbackState.value =
+                        AudioPlaybackState(
+                            activeMediaId = DRAFT_PREVIEW_MEDIA_ID,
+                            isLoading = true,
+                            durationMs = knownDurationMs,
+                            speed = current.speed,
+                        )
+                    prepareAndStartPlayerLocked(
+                        mediaId = DRAFT_PREVIEW_MEDIA_ID,
+                        expectedToken = token,
+                        bytes = bytes,
+                        fallbackDurationMs = knownDurationMs,
+                        speed = current.speed,
+                    )
+                }
             }
-            return
         }
-        stopInternal(resetSpeed = false)
-        _playbackState.value =
-            AudioPlaybackState(
-                activeMediaId = DRAFT_PREVIEW_MEDIA_ID,
-                isLoading = true,
-                durationMs = knownDurationMs,
-                speed = current.speed,
-            )
-        prepareAndStartPlayer(
-            mediaId = DRAFT_PREVIEW_MEDIA_ID,
-            bytes = bytes,
-            fallbackDurationMs = knownDurationMs,
-            speed = current.speed,
-        )
     }
 
     fun seekToFraction(
         mediaId: String,
         fraction: Float,
     ) {
-        val player = mediaPlayer
-        if (player != null && _playbackState.value.activeMediaId == mediaId) {
-            val total = player.duration.takeIf { it > 0 }?.toLong() ?: _playbackState.value.durationMs
-            if (total > 0L) {
-                val targetMs = (total * fraction.coerceIn(0f, 1f)).toLong().coerceIn(0L, total)
-                runCatching {
-                    player.seekTo(targetMs.toInt())
-                    _playbackState.value = _playbackState.value.copy(positionMs = targetMs)
+        controllerScope.launch {
+            playerMutex.withLock {
+                val player = mediaPlayer
+                if (player != null && _playbackState.value.activeMediaId == mediaId) {
+                    val total =
+                        _playbackState.value.durationMs.takeIf { it > 0L }
+                            ?: runCatching { player.duration.toLong() }.getOrDefault(0L)
+                    if (total > 0L) {
+                        val targetMs = (total * fraction.coerceIn(0f, 1f)).toLong().coerceIn(0L, total)
+                        runCatching {
+                            player.seekTo(targetMs.toInt())
+                            _playbackState.value = _playbackState.value.copy(positionMs = targetMs)
+                        }
+                    }
                 }
             }
         }
     }
 
     fun cycleSpeed() {
-        val currentSpeed = _playbackState.value.speed
-        val nextSpeed =
-            when {
-                currentSpeed < 1.25f -> 1.5f
-                currentSpeed < 1.75f -> 2.0f
-                else -> 1.0f
+        controllerScope.launch {
+            playerMutex.withLock {
+                val currentSpeed = _playbackState.value.speed
+                val nextSpeed =
+                    when {
+                        currentSpeed < 1.25f -> 1.5f
+                        currentSpeed < 1.75f -> 2.0f
+                        else -> 1.0f
+                    }
+                _playbackState.value = _playbackState.value.copy(speed = nextSpeed)
+                val player = mediaPlayer
+                if (player != null && _playbackState.value.isPlaying) {
+                    applySpeed(player, nextSpeed)
+                }
             }
-        _playbackState.value = _playbackState.value.copy(speed = nextSpeed)
-        val player = mediaPlayer ?: return
-        if (_playbackState.value.isPlaying) {
-            applySpeed(player, nextSpeed)
         }
     }
 
     fun pauseIfPlaying() {
-        if (_playbackState.value.isPlaying) {
-            pauseCurrent()
+        controllerScope.launch {
+            playerMutex.withLock {
+                if (_playbackState.value.isPlaying) {
+                    pauseCurrentLocked()
+                }
+            }
         }
     }
 
     fun stop() {
-        stopInternal(resetSpeed = true)
+        controllerScope.launch {
+            playerMutex.withLock {
+                stopInternalLocked(resetSpeed = true)
+            }
+        }
     }
 
     fun release() {
-        stopInternal(resetSpeed = true)
         controllerScope.cancel()
+        cleanupScope.launch {
+            playerMutex.withLock {
+                stopInternalLocked(resetSpeed = true)
+            }
+        }
     }
 
-    private fun startFromEncryptedStore(
+    private fun startFromEncryptedStoreLocked(
         mediaId: String,
         knownDurationMs: Long,
     ) {
         val preservedSpeed = _playbackState.value.speed
-        stopInternal(resetSpeed = false)
+        stopInternalLocked(resetSpeed = false)
+        val token = ++playbackToken
         _playbackState.value =
             AudioPlaybackState(
                 activeMediaId = mediaId,
@@ -515,27 +666,33 @@ class ChatAudioPlayerController(
             )
         loadJob =
             controllerScope.launch {
-                val bytes = withContext(ioDispatcher) { ChatMediaStore.readDecryptedMedia(appContext, mediaId) }
-                if (bytes == null || bytes.isEmpty()) {
-                    _playbackState.value =
-                        AudioPlaybackState(
-                            activeMediaId = null,
-                            speed = preservedSpeed,
-                            errorMessage = "Voice message unavailable on device",
-                        )
-                    return@launch
+                val bytes = ChatMediaStore.readDecryptedMedia(appContext, mediaId)
+                playerMutex.withLock {
+                    if (playbackToken == token && isActive) {
+                        if (bytes == null || bytes.isEmpty()) {
+                            _playbackState.value =
+                                AudioPlaybackState(
+                                    activeMediaId = null,
+                                    speed = preservedSpeed,
+                                    errorMessage = "Voice message unavailable on device",
+                                )
+                        } else {
+                            prepareAndStartPlayerLocked(
+                                mediaId = mediaId,
+                                expectedToken = token,
+                                bytes = bytes,
+                                fallbackDurationMs = knownDurationMs,
+                                speed = preservedSpeed,
+                            )
+                        }
+                    }
                 }
-                prepareAndStartPlayer(
-                    mediaId = mediaId,
-                    bytes = bytes,
-                    fallbackDurationMs = knownDurationMs,
-                    speed = preservedSpeed,
-                )
             }
     }
 
-    private fun prepareAndStartPlayer(
+    private fun prepareAndStartPlayerLocked(
         mediaId: String,
+        expectedToken: Long,
         bytes: ByteArray,
         fallbackDurationMs: Long,
         speed: Float,
@@ -551,42 +708,41 @@ class ChatAudioPlayerController(
             player.setAudioAttributes(attrs)
             player.setDataSource(ByteArrayMediaDataSource(bytes))
             player.setOnPreparedListener { prepared ->
-                if (_playbackState.value.activeMediaId != mediaId) {
-                    runCatching { prepared.release() }
-                    return@setOnPreparedListener
+                val scheduled =
+                    controllerScope.launch {
+                        playerMutex.withLock {
+                            handlePreparedLocked(
+                                mediaId = mediaId,
+                                expectedToken = expectedToken,
+                                prepared = prepared,
+                                fallbackDurationMs = fallbackDurationMs,
+                                speed = speed,
+                            )
+                        }
+                    }
+                if (scheduled.isCancelled) {
+                    cleanupScope.launch { runCatching { prepared.release() } }
                 }
-                val duration = prepared.duration.takeIf { it > 0 }?.toLong() ?: fallbackDurationMs
-                requestTransientAudioFocus()
-                applySpeed(prepared, speed)
-                prepared.start()
-                _playbackState.value =
-                    AudioPlaybackState(
-                        activeMediaId = mediaId,
-                        isPlaying = true,
-                        isLoading = false,
-                        positionMs = 0L,
-                        durationMs = duration,
-                        speed = speed,
-                    )
-                startProgressLoop(mediaId)
             }
-            player.setOnCompletionListener {
-                progressJob?.cancel()
-                progressJob = null
-                abandonAudioFocus()
-                runCatching { player.seekTo(0) }
-                _playbackState.value =
-                    _playbackState.value.copy(
-                        isPlaying = false,
-                        positionMs = 0L,
-                    )
+            player.setOnCompletionListener { completed ->
+                controllerScope.launch {
+                    playerMutex.withLock {
+                        handleCompletedLocked(expectedToken = expectedToken, completed = completed)
+                    }
+                }
             }
-            player.setOnErrorListener { _, _, _ ->
-                stopInternal(resetSpeed = false)
-                _playbackState.value =
-                    _playbackState.value.copy(
-                        errorMessage = "Unable to play voice message",
-                    )
+            player.setOnErrorListener { errored, _, _ ->
+                controllerScope.launch {
+                    playerMutex.withLock {
+                        if (playbackToken == expectedToken && mediaPlayer === errored) {
+                            stopInternalLocked(resetSpeed = false)
+                            _playbackState.value =
+                                _playbackState.value.copy(
+                                    errorMessage = "Unable to play voice message",
+                                )
+                        }
+                    }
+                }
                 true
             }
             mediaPlayer = player
@@ -602,7 +758,52 @@ class ChatAudioPlayerController(
         }
     }
 
-    private fun pauseCurrent() {
+    private fun handlePreparedLocked(
+        mediaId: String,
+        expectedToken: Long,
+        prepared: MediaPlayer,
+        fallbackDurationMs: Long,
+        speed: Float,
+    ) {
+        if (playbackToken != expectedToken || mediaPlayer !== prepared) {
+            runCatching { prepared.release() }
+            return
+        }
+        val duration = prepared.duration.takeIf { it > 0 }?.toLong() ?: fallbackDurationMs
+        requestTransientAudioFocusLocked()
+        applySpeed(prepared, speed)
+        prepared.start()
+        _playbackState.value =
+            AudioPlaybackState(
+                activeMediaId = mediaId,
+                isPlaying = true,
+                isLoading = false,
+                positionMs = 0L,
+                durationMs = duration,
+                speed = speed,
+            )
+        startProgressLoopLocked(mediaId = mediaId, expectedToken = expectedToken, initialDurationMs = duration)
+    }
+
+    private fun handleCompletedLocked(
+        expectedToken: Long,
+        completed: MediaPlayer,
+    ) {
+        if (playbackToken != expectedToken || mediaPlayer !== completed) {
+            return
+        }
+        progressJob?.cancel()
+        progressJob = null
+        abandonAudioFocusLocked()
+        runCatching { completed.seekTo(0) }
+        _playbackState.value =
+            _playbackState.value.copy(
+                isPlaying = false,
+                positionMs = 0L,
+            )
+    }
+
+    private fun pauseCurrentLocked() {
         val player = mediaPlayer ?: return
         runCatching {
             if (player.isPlaying) {
@@ -611,7 +812,7 @@ class ChatAudioPlayerController(
         }
         progressJob?.cancel()
         progressJob = null
-        abandonAudioFocus()
+        abandonAudioFocusLocked()
         _playbackState.value =
             _playbackState.value.copy(
                 isPlaying = false,
@@ -619,15 +820,20 @@ class ChatAudioPlayerController(
             )
     }
 
-    private fun resumeCurrent() {
+    private fun resumeCurrentLocked() {
         val player = mediaPlayer ?: return
         val mediaId = _playbackState.value.activeMediaId ?: return
-        requestTransientAudioFocus()
+        val token = playbackToken
+        requestTransientAudioFocusLocked()
         runCatching {
             applySpeed(player, _playbackState.value.speed)
             player.start()
             _playbackState.value = _playbackState.value.copy(isPlaying = true, errorMessage = null)
-            startProgressLoop(mediaId)
+            startProgressLoopLocked(
+                mediaId = mediaId,
+                expectedToken = token,
+                initialDurationMs = _playbackState.value.durationMs,
+            )
         }
     }
 
@@ -642,22 +848,46 @@ class ChatAudioPlayerController(
         }
     }
 
-    private fun startProgressLoop(mediaId: String) {
+    private fun startProgressLoopLocked(
+        mediaId: String,
+        expectedToken: Long,
+        initialDurationMs: Long,
+    ) {
         progressJob?.cancel()
         progressJob =
             controllerScope.launch {
-                while (isActive && _playbackState.value.activeMediaId == mediaId && _playbackState.value.isPlaying) {
-                    val pos = runCatching { mediaPlayer?.currentPosition?.toLong() ?: 0L }.getOrDefault(0L)
-                    val dur =
-                        runCatching { mediaPlayer?.duration?.takeIf { it > 0 }?.toLong() }
-                            .getOrNull() ?: _playbackState.value.durationMs
-                    _playbackState.value = _playbackState.value.copy(positionMs = pos, durationMs = dur)
-                    delay(PROGRESS_POLL_INTERVAL_MS)
+                var cachedDurationMs = initialDurationMs
+                while (isActive) {
+                    val shouldContinue =
+                        playerMutex.withLock {
+                            val current = _playbackState.value
+                            val player = mediaPlayer
+                            val sameSession = playbackToken == expectedToken && current.activeMediaId == mediaId
+                            val isActivePlayer = player != null && current.isPlaying
+                            if (!sameSession || !isActivePlayer) {
+                                false
+                            } else {
+                                val pos = runCatching { player.currentPosition.toLong() }.getOrDefault(current.positionMs)
+                                if (cachedDurationMs <= 0L) {
+                                    cachedDurationMs =
+                                        runCatching { player.duration.takeIf { it > 0 }?.toLong() }
+                                            .getOrNull() ?: current.durationMs
+                                }
+                                if (current.positionMs != pos || current.durationMs != cachedDurationMs) {
+                                    _playbackState.value =
+                                        current.copy(positionMs = pos, durationMs = cachedDurationMs)
+                                }
+                                true
+                            }
+                        }
+                    if (!shouldContinue) break
+                    delay(PROGRESS_POLL_INTERVAL_MS.milliseconds)
                 }
             }
     }
 
-    private fun stopInternal(resetSpeed: Boolean) {
+    private fun stopInternalLocked(resetSpeed: Boolean) {
+        playbackToken++
         loadJob?.cancel()
         loadJob = null
         progressJob?.cancel()
@@ -668,12 +898,12 @@ class ChatAudioPlayerController(
             runCatching { player.stop() }
             runCatching { player.release() }
         }
-        abandonAudioFocus()
+        abandonAudioFocusLocked()
         val preservedSpeed = if (resetSpeed) 1.0f else _playbackState.value.speed
         _playbackState.value = AudioPlaybackState(speed = preservedSpeed)
     }
 
-    private fun requestTransientAudioFocus() {
+    private fun requestTransientAudioFocusLocked() {
         val manager = audioManager ?: return
         val attrs =
             AudioAttributes
@@ -696,7 +926,7 @@ class ChatAudioPlayerController(
         runCatching { manager.requestAudioFocus(request) }
     }
 
-    private fun abandonAudioFocus() {
+    private fun abandonAudioFocusLocked() {
         val manager = audioManager ?: return
         audioFocusRequest?.let { req ->
             runCatching { manager.abandonAudioFocusRequest(req) }

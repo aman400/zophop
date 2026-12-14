@@ -15,6 +15,9 @@ interface ChatDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMessageIfAbsent(message: ChatMessageEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMessagesIfAbsent(messages: List<ChatMessageEntity>): List<Long>
+
     @Query(
         """
         SELECT m.chatId AS chatId,
@@ -68,6 +71,9 @@ interface ChatDao {
     )
     fun getRecentMessagesForChatFlow(chatId: String, limit: Int): Flow<List<ChatMessageEntity>>
 
+    @Query("SELECT COUNT(*) FROM chat_messages WHERE chatId = :chatId")
+    fun getMessageCountForChatFlow(chatId: String): Flow<Int>
+
     @Query(
         """
         SELECT * FROM chat_messages
@@ -90,6 +96,9 @@ interface ChatDao {
 
     @Query("SELECT * FROM chat_messages WHERE id = :messageId LIMIT 1")
     suspend fun getMessageById(messageId: String): ChatMessageEntity?
+
+    @Query("SELECT * FROM chat_messages WHERE id IN (:messageIds)")
+    suspend fun getMessagesByIds(messageIds: List<String>): List<ChatMessageEntity>
 
     @Query("SELECT * FROM chat_messages WHERE direction = 'OUTGOING' AND deliveryStatus = 'PENDING' ORDER BY timestamp ASC, rowid ASC")
     suspend fun getPendingOutgoingMessages(): List<ChatMessageEntity>
@@ -195,6 +204,19 @@ interface ChatDao {
         messageId: String,
         status: String,
         errorMessage: String = "",
+    )
+
+    @Query("UPDATE chat_messages SET payloadJson = :payloadJson WHERE id = :messageId")
+    suspend fun updatePayloadJson(
+        messageId: String,
+        payloadJson: String,
+    )
+
+    @Query("UPDATE chat_messages SET queueDeadlineMs = :queueDeadlineMs, preconditionIdsJson = :preconditionIdsJson WHERE id = :messageId")
+    suspend fun updateQueueMetadata(
+        messageId: String,
+        queueDeadlineMs: Long,
+        preconditionIdsJson: String,
     )
 
     @Query(

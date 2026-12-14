@@ -76,7 +76,7 @@ class ChatRichContentAndEncryptionTest {
 
     @Test
     fun codec_rejectsOversizedAttachmentAndSha256Mismatch() {
-        val tooLarge = ByteArray(ChatRichLimits.MAX_ATTACHMENT_BYTES + 1)
+        val tooLarge = ByteArray(ChatRichLimits.MAX_INLINE_TRANSFER_BYTES + 1)
         val msg =
             ChatMessageEntity(
                 id = "msg_big",
@@ -393,5 +393,154 @@ class ChatRichContentAndEncryptionTest {
             "🎤 Voice message (0:42) • Note",
             ChatRichContentFormatter.formatPreview(ChatMessageType.AUDIO, "Note", payloadWithDuration),
         )
+    }
+
+    @Test
+    fun transferStreamReencryption_roundTripsAndRejectsWrongKeyOrTamper() {
+        val plain = ByteArray(150_000) { (it * 17 + 3).toByte() }
+        val expectedSha = ChatRichContentCodec.sha256Hex(plain)
+        val transferKey = DatabaseEncryption.generateTransferKey()
+        assertEquals(32, transferKey.size)
+
+        val localEncrypted = java.io.ByteArrayOutputStream()
+        assertTrue(DatabaseEncryption.encryptStream(plain.inputStream(), localEncrypted))
+
+        val transferEncrypted = java.io.ByteArrayOutputStream()
+        assertTrue(
+            DatabaseEncryption.reencryptLocalToTransferStream(
+                localEncrypted.toByteArray().inputStream(),
+                transferEncrypted,
+                transferKey,
+            ),
+        )
+        assertFalse(plain.contentEquals(transferEncrypted.toByteArray()))
+
+        val reimportedLocal = java.io.ByteArrayOutputStream()
+        val actualSha =
+            DatabaseEncryption.reencryptTransferToLocalStream(
+                transferEncrypted.toByteArray().inputStream(),
+                reimportedLocal,
+                transferKey,
+            )
+        assertEquals(expectedSha, actualSha)
+
+        val decryptedOut = java.io.ByteArrayOutputStream()
+        assertTrue(
+            DatabaseEncryption.decryptStream(reimportedLocal.toByteArray().inputStream(), decryptedOut),
+        )
+        assertArrayEquals(plain, decryptedOut.toByteArray())
+
+        // Wrong key must fail GCM tag verification
+        val wrongKey = DatabaseEncryption.generateTransferKey()
+        assertNull(
+            DatabaseEncryption.reencryptTransferToLocalStream(
+                transferEncrypted.toByteArray().inputStream(),
+                java.io.ByteArrayOutputStream(),
+                wrongKey,
+            ),
+        )
+    }
+
+    @Test
+    fun codec_videoBlobFallbackMetadata_preservesKeyAndDefaultsVideoMime() {
+        val wire =
+            ChatRichLimits.WIRE_PREFIX +
+                """{"v":1,"kind":"VIDEO","payload":{"mediaId":"vid_1","blobId":"11111111-1111-1111-1111-111111111111","blobEncryptionKey":"YWJj","sizeBytes":2097152}}"""
+        val decoded = ChatRichContentCodec.decodeWireBody(wire) as DecodedChatWire.Message
+        assertEquals(ChatMessageType.VIDEO, decoded.messageType)
+        assertEquals("video.mp4", decoded.payload?.fileName)
+        assertEquals("video/mp4", decoded.payload?.mimeType)
+        assertEquals("11111111-1111-1111-1111-111111111111", decoded.payload?.blobId)
+        assertEquals("YWJj", decoded.payload?.blobEncryptionKey)
+    }
+
+    @Test
+    fun chatTransferState_predicatesCoverActivePausedCancelledFailedAndCompleted() {
+        val uploadingP2p =
+            ChatRichPayload(
+                mediaId = "m1",
+                transferMode = "P2P_WEBRTC",
+                transferStatus = "UPLOADING",
+                sizeBytes = 5_000_000L,
+                completedChunks = 2,
+                totalChunks = 10,
+            )
+        assertTrue(ChatTransferState.isActiveTransfer(uploadingP2p))
+        assertFalse(ChatTransferState.isPaused(uploadingP2p))
+        assertFalse(ChatTransferState.isCancelledOrFailed(uploadingP2p))
+        assertTrue(ChatTransferState.isPausableTransfer(uploadingP2p, isOutgoing = true))
+        assertTrue(ChatTransferState.isPausableTransfer(uploadingP2p, isOutgoing = false))
+
+        val blobDownload =
+            uploadingP2p.copy(
+                transferMode = "BLOB_SERVER",
+                transferStatus = "DOWNLOADING",
+            )
+        assertTrue(ChatTransferState.isActiveTransfer(blobDownload))
+        assertFalse(ChatTransferState.isPausableTransfer(blobDownload, isOutgoing = false))
+        assertTrue(ChatTransferState.isPausableTransfer(blobDownload.copy(transferStatus = "UPLOADING"), isOutgoing = true))
+
+        val paused = uploadingP2p.copy(transferStatus = "PAUSED")
+        assertFalse(ChatTransferState.isActiveTransfer(paused))
+        assertTrue(ChatTransferState.isPaused(paused))
+        assertTrue(ChatTransferState.isResumableTransfer(paused, isOutgoing = true))
+        assertTrue(ChatTransferState.isResumableTransfer(paused, isOutgoing = false))
+
+        val cancelled = uploadingP2p.copy(transferStatus = "CANCELLED")
+        val canceledAlias = uploadingP2p.copy(transferStatus = "CANCELED")
+        val failed = uploadingP2p.copy(transferStatus = "FAILED")
+        assertTrue(ChatTransferState.isCancelled(cancelled))
+        assertTrue(ChatTransferState.isCancelled(canceledAlias))
+        assertTrue(ChatTransferState.isFailed(failed))
+        assertTrue(ChatTransferState.isCancelledOrFailed(cancelled))
+        assertTrue(ChatTransferState.isCancelledOrFailed(failed))
+        assertFalse(ChatTransferState.isActiveTransfer(cancelled))
+        assertFalse(ChatTransferState.isActiveTransfer(failed))
+
+        val baseFileMsg =
+            ChatMessageEntity(
+                id = "msg_f1",
+                chatId = "peer",
+                chatTitle = "Peer",
+                sender = "Peer",
+                body = "",
+                direction = ChatDirection.INCOMING,
+                messageType = ChatMessageType.FILE,
+            )
+        assertFalse(ChatTransferState.isMediaTransferComplete(baseFileMsg, uploadingP2p))
+        assertFalse(ChatTransferState.isMediaTransferComplete(baseFileMsg, paused))
+        assertFalse(ChatTransferState.isMediaTransferComplete(baseFileMsg, cancelled))
+        assertFalse(ChatTransferState.isMediaTransferComplete(baseFileMsg, failed))
+        assertFalse(
+            ChatTransferState.isMediaTransferComplete(
+                baseFileMsg,
+                uploadingP2p.copy(transferStatus = "", completedChunks = 3, totalChunks = 10),
+            ),
+        )
+        assertFalse(
+            ChatTransferState.isMediaTransferComplete(
+                baseFileMsg.copy(
+                    direction = ChatDirection.OUTGOING,
+                    deliveryStatus = ChatDeliveryStatus.FAILED,
+                ),
+                uploadingP2p.copy(transferStatus = "COMPLETED", completedChunks = 10, totalChunks = 10),
+            ),
+        )
+        assertTrue(
+            ChatTransferState.isMediaTransferComplete(
+                baseFileMsg,
+                uploadingP2p.copy(transferStatus = "COMPLETED", completedChunks = 10, totalChunks = 10),
+            ),
+        )
+        val textMsg =
+            ChatMessageEntity(
+                id = "msg_t1",
+                chatId = "peer",
+                chatTitle = "Peer",
+                sender = "Peer",
+                body = "hello",
+                messageType = ChatMessageType.TEXT,
+            )
+        assertTrue(ChatTransferState.isMediaTransferComplete(textMsg, null))
     }
 }
