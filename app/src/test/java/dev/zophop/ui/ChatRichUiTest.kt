@@ -5,6 +5,7 @@ import android.content.ClipDescription
 import android.content.ComponentName
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.content.res.AssetFileDescriptor
 import android.database.Cursor
@@ -89,6 +90,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
 import java.io.ByteArrayOutputStream
@@ -1880,6 +1882,203 @@ class ChatRichUiTest {
         assertEquals("image/gif", item.second.mimeType)
         assertTrue(item.second.fileName.endsWith(".gif"))
         assertArrayEquals(gifBytes, item.third)
+    }
+
+    @Test
+    fun chatAttachmentHelper_resolvesMimeTypesAndLaunchesRelevantOpenIntents() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+
+        assertEquals(
+            "application/vnd.android.package-archive",
+            ChatAttachmentHelper.resolveEffectiveMimeType("zophop_release.apk", "application/octet-stream"),
+        )
+        assertEquals(
+            "audio/mpeg",
+            ChatAttachmentHelper.resolveEffectiveMimeType("soundtrack.mp3", ""),
+        )
+        assertEquals(
+            "audio/opus",
+            ChatAttachmentHelper.resolveEffectiveMimeType("voice_clip.opus", "application/octet-stream"),
+        )
+        assertEquals(
+            "audio/flac",
+            ChatAttachmentHelper.resolveEffectiveMimeType("lossless.flac", ""),
+        )
+        assertEquals(
+            "application/custom-qfx",
+            ChatAttachmentHelper.resolveEffectiveMimeType("statement.qfx", "application/custom-qfx"),
+        )
+        assertEquals(
+            "*/*",
+            ChatAttachmentHelper.resolveEffectiveMimeType("mystery.unknownext", ""),
+        )
+
+        val shareDir = File(context.cacheDir, "chat_share").apply { mkdirs() }
+        val shadowApp = shadowOf(context)
+        while (shadowApp.nextStartedActivity != null) {
+            // Drain any prior activity intents
+        }
+
+        val apkFile = File(shareDir, "zophop_release.apk").apply { writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04)) }
+        ChatAttachmentHelper.openExportedFileWithSystemViewer(
+            context = context,
+            exported = apkFile,
+            fileName = "zophop_release.apk",
+            mimeType = "application/octet-stream",
+        )
+        val apkIntent = shadowApp.nextStartedActivity
+        assertNotNull(apkIntent)
+        assertEquals(Intent.ACTION_VIEW, apkIntent.action)
+        assertEquals("application/vnd.android.package-archive", apkIntent.type)
+        assertTrue((apkIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+
+        val audioFile = File(shareDir, "soundtrack.mp3").apply { writeBytes(byteArrayOf(0x49, 0x44, 0x33)) }
+        ChatAttachmentHelper.openExportedFileWithSystemViewer(
+            context = context,
+            exported = audioFile,
+            fileName = "soundtrack.mp3",
+            mimeType = "application/octet-stream",
+        )
+        val audioChooser = shadowApp.nextStartedActivity
+        assertNotNull(audioChooser)
+        assertEquals(Intent.ACTION_CHOOSER, audioChooser.action)
+        @Suppress("DEPRECATION")
+        val audioTarget = audioChooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        assertNotNull(audioTarget)
+        assertEquals(Intent.ACTION_VIEW, audioTarget?.action)
+        assertEquals("audio/mpeg", audioTarget?.type)
+        assertTrue(
+            audioChooser.getStringExtra(Intent.EXTRA_TITLE).orEmpty().contains("audio/mpeg"),
+        )
+
+        val unknownFile = File(shareDir, "backup.qfx").apply { writeBytes(byteArrayOf(0x01, 0x02, 0x03)) }
+        ChatAttachmentHelper.openExportedFileWithSystemViewer(
+            context = context,
+            exported = unknownFile,
+            fileName = "backup.qfx",
+            mimeType = "application/octet-stream",
+        )
+        val unknownChooser = shadowApp.nextStartedActivity
+        assertNotNull(unknownChooser)
+        assertEquals(Intent.ACTION_CHOOSER, unknownChooser.action)
+        @Suppress("DEPRECATION")
+        val unknownTarget = unknownChooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        assertNotNull(unknownTarget)
+        assertEquals(Intent.ACTION_VIEW, unknownTarget?.action)
+        assertEquals("application/octet-stream", unknownTarget?.type)
+        assertTrue(
+            unknownChooser.getStringExtra(Intent.EXTRA_TITLE).orEmpty().contains("application/octet-stream"),
+        )
+    }
+
+    @Test
+    fun chatDetailScreen_tappingDownloadedNonPreviewableFiles_opensViewerWithRelevantAppAction() {
+        val apkMsg =
+            ChatMessageEntity(
+                id = "file_apk_1",
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                sender = "Phone B",
+                body = "",
+                direction = ChatDirection.INCOMING,
+                isRead = true,
+                timestamp = 1_700_000_000_000L,
+                messageType = ChatMessageType.FILE,
+                payloadJson =
+                    ChatRichContentCodec.encodePayload(
+                        ChatRichPayload(
+                            mediaId = "media_apk_1",
+                            fileName = "zophop-v3.9.0.apk",
+                            mimeType = "application/octet-stream",
+                            sizeBytes = 12_400_000L,
+                        ),
+                    ),
+            )
+        val mp3Msg =
+            ChatMessageEntity(
+                id = "file_mp3_1",
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                sender = "Phone B",
+                body = "",
+                direction = ChatDirection.INCOMING,
+                isRead = true,
+                timestamp = 1_700_000_010_000L,
+                messageType = ChatMessageType.FILE,
+                payloadJson =
+                    ChatRichContentCodec.encodePayload(
+                        ChatRichPayload(
+                            mediaId = "media_mp3_1",
+                            fileName = "alert_tone.mp3",
+                            mimeType = "application/octet-stream",
+                            sizeBytes = 420_000L,
+                        ),
+                    ),
+            )
+        val unknownMsg =
+            ChatMessageEntity(
+                id = "file_unknown_1",
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                sender = "Phone B",
+                body = "",
+                direction = ChatDirection.INCOMING,
+                isRead = true,
+                timestamp = 1_700_000_020_000L,
+                messageType = ChatMessageType.FILE,
+                payloadJson =
+                    ChatRichContentCodec.encodePayload(
+                        ChatRichPayload(
+                            mediaId = "media_unknown_1",
+                            fileName = "export.qfx",
+                            mimeType = "application/octet-stream",
+                            sizeBytes = 64_000L,
+                        ),
+                    ),
+            )
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = listOf(apkMsg, mp3Msg, unknownMsg),
+                    connectedDevice = testPeer(),
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        // APK opens unsupported-file dialog with Install APK action & APK MIME type
+        composeTestRule.onNodeWithText("zophop-v3.9.0.apk").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_unsupported_file_viewer_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("unsupported_file_open_external_button").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Install APK").assertIsDisplayed()
+        composeTestRule.onNodeWithText("application/vnd.android.package-archive").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Close viewer").performClick()
+        composeTestRule.waitForIdle()
+
+        // Music file sent as FILE opens dialog with Play with audio app & audio/mpeg MIME type
+        composeTestRule.onNodeWithText("alert_tone.mp3").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_unsupported_file_viewer_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Play with audio app").assertIsDisplayed()
+        composeTestRule.onNodeWithText("audio/mpeg").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Close viewer").performClick()
+        composeTestRule.waitForIdle()
+
+        // Unknown file opens dialog with Open with external app & displayed MIME type
+        composeTestRule.onNodeWithText("export.qfx").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_unsupported_file_viewer_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Open with external app").assertIsDisplayed()
+        composeTestRule.onNodeWithText("application/octet-stream").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Close viewer").performClick()
+        composeTestRule.waitForIdle()
     }
 }
 

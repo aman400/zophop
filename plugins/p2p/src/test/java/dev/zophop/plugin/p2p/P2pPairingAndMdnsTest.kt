@@ -209,4 +209,50 @@ class P2pPairingAndMdnsTest {
         assertFalse(P2pNetworkUtils.isAddressInCidr(InetAddress.getByName("10.66.67.42"), wgNetwork, 24))
         assertFalse(P2pNetworkUtils.isAddressInCidr(InetAddress.getByName("192.168.1.10"), wgNetwork, 24))
     }
+
+    @Test
+    fun testFindDuplicatePeerDetectsExistingAndCrossCredentialConflicts() =
+        runBlocking {
+            val repo = InMemoryCredentialRepository()
+            val savedA =
+                P2pIdentityStore.upsertPeer(
+                    repo,
+                    P2pPeerConfig(
+                        name = "Phone A",
+                        peerId = "peer-dup-a",
+                        deviceName = "Pixel A",
+                        primaryEndpoint = "https://100.64.1.1:8443",
+                        pinSha256 = "sha256/pinA=",
+                        sharedSecret = "secA",
+                    ),
+                )
+            val savedB =
+                P2pIdentityStore.upsertPeer(
+                    repo,
+                    P2pPeerConfig(
+                        name = "Phone B",
+                        peerId = "peer-dup-b",
+                        deviceName = "Pixel B",
+                        primaryEndpoint = "https://100.64.1.2:8443",
+                        pinSha256 = "sha256/pinB=",
+                        sharedSecret = "secB",
+                    ),
+                )
+
+            // Normal add mode detects case-insensitive duplicate peerId
+            val dup = P2pIdentityStore.findDuplicatePeer(repo, "PEER-DUP-A", targetCredentialId = null)
+            assertNotNull(dup)
+            assertEquals(savedA.id, dup?.credentialId)
+
+            // Same-credential repair is allowed
+            assertNull(P2pIdentityStore.findDuplicatePeer(repo, "peer-dup-a", targetCredentialId = savedA.id))
+
+            // Cross-credential repair conflict is blocked
+            val cross = P2pIdentityStore.findDuplicatePeer(repo, "peer-dup-a", targetCredentialId = savedB.id)
+            assertNotNull(cross)
+            assertEquals(savedA.id, cross?.credentialId)
+
+            // Unknown peerId is allowed
+            assertNull(P2pIdentityStore.findDuplicatePeer(repo, "peer-brand-new", targetCredentialId = null))
+        }
 }

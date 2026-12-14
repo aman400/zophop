@@ -269,6 +269,8 @@ fun ChatsScreen(
     onResetFilters: (() -> Unit)? = null,
     hasNotificationPermission: Boolean = true,
     onRequestNotificationPermission: () -> Unit = {},
+    hasFullScreenIntentPermission: Boolean = true,
+    onRequestFullScreenIntentPermission: () -> Unit = {},
     onOpenChat: (ChatThreadSummary) -> Unit,
     onOpenSearchedMessage: (ChatMessageEntity) -> Unit = { msg ->
         onOpenChat(
@@ -306,6 +308,7 @@ fun ChatsScreen(
     val activity = LocalActivity.current
     val uiPrefs = remember(context) { context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE) }
     var dismissedNotificationBanner by rememberSaveable { mutableStateOf(false) }
+    var dismissedFullScreenBanner by rememberSaveable { mutableStateOf(false) }
     var showNotificationPermissionRationaleDialog by remember { mutableStateOf(false) }
 
     var localThreadFilter by rememberSaveable { mutableStateOf(ChatThreadFilter.ALL) }
@@ -334,6 +337,12 @@ fun ChatsScreen(
         }
     }
 
+    LaunchedEffect(hasFullScreenIntentPermission) {
+        if (hasFullScreenIntentPermission) {
+            dismissedFullScreenBanner = false
+        }
+    }
+
     val requestEnableNotifications = {
         if (shouldShowNotificationPermissionRationale(context, activity, uiPrefs)) {
             showNotificationPermissionRationaleDialog = true
@@ -347,6 +356,11 @@ fun ChatsScreen(
     val normalizedQuery = searchQuery.trim()
     val isSearching = normalizedQuery.isNotEmpty()
     val showNotificationBanner = !hasNotificationPermission && !dismissedNotificationBanner
+    val showFullScreenCallBanner =
+        hasNotificationPermission &&
+            connectedDevices.isNotEmpty() &&
+            !hasFullScreenIntentPermission &&
+            !dismissedFullScreenBanner
     val allThreadIds =
         remember(threads) {
             threads.map { normalizeChatThreadKey(it.chatId) }.toSet()
@@ -433,6 +447,12 @@ fun ChatsScreen(
                         onDismissClick = { dismissedNotificationBanner = true },
                         modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp),
                     )
+                } else if (showFullScreenCallBanner) {
+                    ChatsFullScreenCallPermissionBanner(
+                        onEnableClick = onRequestFullScreenIntentPermission,
+                        onDismissClick = { dismissedFullScreenBanner = true },
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp),
+                    )
                 }
                 ChatsEmptyState(
                     hasConnectedDevices = connectedDevices.isNotEmpty(),
@@ -461,6 +481,12 @@ fun ChatsScreen(
                             onDismissClick = { dismissedNotificationBanner = true },
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
+                    } else if (showFullScreenCallBanner) {
+                        ChatsFullScreenCallPermissionBanner(
+                            onEnableClick = onRequestFullScreenIntentPermission,
+                            onDismissClick = { dismissedFullScreenBanner = true },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
                     }
                     ChatFilteredEmptyCard(
                         onResetFilters = resetAllControls,
@@ -475,6 +501,9 @@ fun ChatsScreen(
                         showNotificationBanner = showNotificationBanner,
                         onEnableNotifications = requestEnableNotifications,
                         onDismissNotificationBanner = { dismissedNotificationBanner = true },
+                        showFullScreenCallBanner = showFullScreenCallBanner,
+                        onEnableFullScreenCallAlerts = onRequestFullScreenIntentPermission,
+                        onDismissFullScreenCallBanner = { dismissedFullScreenBanner = true },
                         onOpenChat = onOpenChat,
                         onLongClickThread = { pendingDeleteThread = it },
                         modifier = Modifier.weight(1f),
@@ -624,6 +653,9 @@ private fun ChatsThreadListContent(
     showNotificationBanner: Boolean,
     onEnableNotifications: () -> Unit,
     onDismissNotificationBanner: () -> Unit,
+    showFullScreenCallBanner: Boolean,
+    onEnableFullScreenCallAlerts: () -> Unit,
+    onDismissFullScreenCallBanner: () -> Unit,
     onOpenChat: (ChatThreadSummary) -> Unit,
     onLongClickThread: (ChatThreadSummary) -> Unit,
     modifier: Modifier = Modifier,
@@ -642,6 +674,19 @@ private fun ChatsThreadListContent(
                 ChatsNotificationPermissionBanner(
                     onEnableClick = onEnableNotifications,
                     onDismissClick = onDismissNotificationBanner,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+        item(key = "full_screen_call_permission_banner") {
+            AnimatedVisibility(
+                visible = showFullScreenCallBanner,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                ChatsFullScreenCallPermissionBanner(
+                    onEnableClick = onEnableFullScreenCallAlerts,
+                    onDismissClick = onDismissFullScreenCallBanner,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
@@ -1538,6 +1583,96 @@ internal fun ChatsNotificationPermissionBanner(
                     Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Enable Notifications", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ChatsFullScreenCallPermissionBanner(
+    onEnableClick: () -> Unit,
+    onDismissClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedCard(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .testTag("chats_full_screen_call_permission_banner"),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        colors =
+            CardDefaults.outlinedCardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Call,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "Allow Full-Screen Call Alerts",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                IconButton(
+                    onClick = onDismissClick,
+                    modifier =
+                        Modifier
+                            .size(24.dp)
+                            .testTag("chats_dismiss_full_screen_call_banner"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Dismiss full-screen call banner",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            Text(
+                text = "Enable full-screen notifications so incoming P2P calls wake the screen and open the answer screen while locked.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.sp,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Button(
+                    onClick = onEnableClick,
+                    modifier =
+                        Modifier
+                            .heightIn(min = 34.dp)
+                            .testTag("chats_enable_full_screen_call_button"),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Enable Full-Screen Calls", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

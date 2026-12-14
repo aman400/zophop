@@ -127,16 +127,16 @@ internal fun ChatDetailRichOverlays(
                         }
                     }
                 }
+            val matchedIdx = galleryPhotos.indexOfFirst { it.first.id == msg.id }
             val viewerList =
-                if (galleryPhotos.isNotEmpty()) {
+                if (matchedIdx >= 0) {
                     galleryPhotos.map { (m, p) -> p to m.body }
                 } else {
                     listOf(payload to msg.body)
                 }
-            val initialIdx = galleryPhotos.indexOfFirst { it.first.id == msg.id }.coerceAtLeast(0)
             ChatPhotoViewerDialog(
                 photos = viewerList,
-                initialIndex = initialIdx,
+                initialIndex = if (matchedIdx >= 0) matchedIdx else 0,
                 onDismiss = onDismissPhotoViewer,
             )
         }

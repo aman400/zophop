@@ -113,6 +113,21 @@ object P2pIdentityStore {
         return credentialToPeer(cred)
     }
 
+    suspend fun findDuplicatePeer(
+        credentialRepository: CredentialRepository,
+        peerId: String,
+        targetCredentialId: String? = null,
+    ): P2pPeerConfig? {
+        if (peerId.isBlank()) return null
+        val match = findPeerByPeerId(credentialRepository, peerId) ?: return null
+        val target = targetCredentialId?.trim().orEmpty()
+        return if (target.isBlank() || !match.credentialId.equals(target, ignoreCase = true)) {
+            match
+        } else {
+            null
+        }
+    }
+
     suspend fun upsertPeer(
         credentialRepository: CredentialRepository,
         peer: P2pPeerConfig,
@@ -121,13 +136,16 @@ object P2pIdentityStore {
         val existingByTarget =
             targetCredentialId?.takeIf { it.isNotBlank() }?.let { credentialRepository.getCredentialById(it) }
         val existingByPeerId =
-            if (existingByTarget == null && peer.peerId.isNotBlank()) {
+            if (peer.peerId.isNotBlank()) {
                 findPeerByPeerId(credentialRepository, peer.peerId)?.let {
                     credentialRepository.getCredentialById(it.credentialId)
                 }
             } else {
                 null
             }
+        check(existingByTarget == null || existingByPeerId == null || existingByTarget.id == existingByPeerId.id) {
+            "Peer ${peer.peerId} is already paired under another credential (${existingByPeerId?.name.orEmpty()})"
+        }
         val existing = existingByTarget ?: existingByPeerId
         val resolvedId = existing?.id ?: peer.credentialId.ifBlank { UUID.randomUUID().toString() }
         val resolvedName =

@@ -18,7 +18,12 @@ object CallsUiModule {
         object : CallScreenLauncher {
             override fun createLaunchIntent(context: Context): Intent =
                 Intent(context, CallActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_NO_USER_ACTION,
+                    )
                 }
 
             override fun launchCallScreen(context: Context) {

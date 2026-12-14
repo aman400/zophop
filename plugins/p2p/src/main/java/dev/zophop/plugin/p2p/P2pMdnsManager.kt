@@ -16,6 +16,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+data class P2pMdnsDiscoveryState(
+    val isDiscovering: Boolean = false,
+    val lastErrorCode: Int? = null,
+    val lastErrorMessage: String = "",
+    val lastScanStartedAtMs: Long = 0L,
+)
+
 class P2pMdnsManager(
     context: Context,
 ) {
@@ -28,6 +35,9 @@ class P2pMdnsManager(
 
     private val _discoveredPeers = MutableStateFlow<List<DiscoveredMdnsPeer>>(emptyList())
     val discoveredPeers: StateFlow<List<DiscoveredMdnsPeer>> = _discoveredPeers.asStateFlow()
+
+    private val _discoveryState = MutableStateFlow(P2pMdnsDiscoveryState())
+    val discoveryState: StateFlow<P2pMdnsDiscoveryState> = _discoveryState.asStateFlow()
 
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var lastRegisteredSpec: RegisteredServiceSpec? = null
@@ -152,15 +162,39 @@ class P2pMdnsManager(
         clearExistingPeers: Boolean = true,
     ) {
         stopDiscovery()
-        val manager = nsdManager ?: return
+        val manager = nsdManager
+        if (manager == null) {
+            _discoveryState.value =
+                P2pMdnsDiscoveryState(
+                    isDiscovering = false,
+                    lastErrorMessage = "Network service discovery is unavailable on this device",
+                )
+            return
+        }
         if (clearExistingPeers) {
             _discoveredPeers.value = emptyList()
         }
 
         val activeGeneration = discoveryGeneration.incrementAndGet()
+        val scanStartedAtMs = System.currentTimeMillis()
+        _discoveryState.value =
+            P2pMdnsDiscoveryState(
+                isDiscovering = true,
+                lastScanStartedAtMs = scanStartedAtMs,
+            )
+
         val listener =
             object : NsdManager.DiscoveryListener {
-                override fun onDiscoveryStarted(regType: String) = Unit
+                override fun onDiscoveryStarted(regType: String) {
+                    if (discoveryGeneration.get() != activeGeneration) return
+                    _discoveryState.update {
+                        it.copy(
+                            isDiscovering = true,
+                            lastErrorCode = null,
+                            lastErrorMessage = "",
+                        )
+                    }
+                }
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                     if (discoveryGeneration.get() != activeGeneration) return
@@ -180,6 +214,7 @@ class P2pMdnsManager(
                     synchronized(this@P2pMdnsManager) {
                         if (discoveryListener === this) {
                             discoveryListener = null
+                            _discoveryState.update { it.copy(isDiscovering = false) }
                         }
                     }
                 }
@@ -192,6 +227,13 @@ class P2pMdnsManager(
                     synchronized(this@P2pMdnsManager) {
                         if (discoveryListener === this) {
                             discoveryListener = null
+                            _discoveryState.update {
+                                it.copy(
+                                    isDiscovering = false,
+                                    lastErrorCode = errorCode,
+                                    lastErrorMessage = "Nearby scan failed (mDNS error $errorCode). Ensure Wi-Fi is connected.",
+                                )
+                            }
                         }
                     }
                     runCatching { manager.stopServiceDiscovery(this) }
@@ -204,6 +246,7 @@ class P2pMdnsManager(
                     synchronized(this@P2pMdnsManager) {
                         if (discoveryListener === this) {
                             discoveryListener = null
+                            _discoveryState.update { it.copy(isDiscovering = false) }
                         }
                     }
                     runCatching { manager.stopServiceDiscovery(this) }
@@ -216,6 +259,12 @@ class P2pMdnsManager(
         }.onFailure { e ->
             Log.w(TAG, "Failed to start mDNS discovery: ${e.message}")
             discoveryListener = null
+            _discoveryState.update {
+                it.copy(
+                    isDiscovering = false,
+                    lastErrorMessage = e.message ?: "Failed to start nearby mDNS discovery",
+                )
+            }
         }
     }
 
@@ -225,6 +274,7 @@ class P2pMdnsManager(
         val manager = nsdManager
         val listener = discoveryListener
         discoveryListener = null
+        _discoveryState.update { it.copy(isDiscovering = false) }
         if (manager != null && listener != null) {
             runCatching { manager.stopServiceDiscovery(listener) }
         }

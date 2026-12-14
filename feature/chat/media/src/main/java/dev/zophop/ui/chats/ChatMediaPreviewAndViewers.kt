@@ -65,8 +65,11 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -681,9 +684,12 @@ private fun VideoViewerPage(
     onTap: () -> Unit,
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var isPlaying by remember { mutableStateOf(true) }
     var isMuted by remember { mutableStateOf(false) }
     var isPrepared by remember { mutableStateOf(false) }
+    var hasVideoError by remember(payload.mediaId) { mutableStateOf(false) }
+    var isOpeningExternal by remember(payload.mediaId) { mutableStateOf(false) }
     var durationMs by remember { mutableLongStateOf(payload.durationMs) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var videoFile by remember { mutableStateOf<File?>(null) }
@@ -691,13 +697,18 @@ private fun VideoViewerPage(
     var mediaPlayerRef by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
 
     LaunchedEffect(payload.mediaId, isCurrentPage) {
-        if (isCurrentPage && videoFile == null) {
-            videoFile = withContext(Dispatchers.IO) {
+        if (isCurrentPage && videoFile == null && !hasVideoError) {
+            val exported = withContext(Dispatchers.IO) {
                 ChatMediaStore.exportDecryptedToShareCache(
                     context,
                     payload.mediaId,
                     payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
                 )
+            }
+            if (exported?.exists() == true) {
+                videoFile = exported
+            } else {
+                hasVideoError = true
             }
         }
     }
@@ -736,7 +747,35 @@ private fun VideoViewerPage(
         contentAlignment = Alignment.Center,
     ) {
         val file = videoFile
-        if (file != null && file.exists() && isCurrentPage) {
+        if (hasVideoError) {
+            VideoPlaybackErrorCard(
+                payload = payload,
+                isOpeningExternal = isOpeningExternal,
+                onOpenExternally = {
+                    isOpeningExternal = true
+                    coroutineScope.launch {
+                        val exported = withContext(Dispatchers.IO) {
+                            ChatMediaStore.exportDecryptedToShareCache(
+                                context,
+                                payload.mediaId,
+                                payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
+                            )
+                        }
+                        isOpeningExternal = false
+                        if (exported != null) {
+                            ChatAttachmentHelper.openExportedFileWithSystemViewer(
+                                context = context,
+                                exported = exported,
+                                fileName = payload.fileName,
+                                mimeType = payload.mimeType,
+                            )
+                        } else {
+                            Toast.makeText(context, "Attachment unavailable on device", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+            )
+        } else if (file != null && file.exists() && isCurrentPage) {
             AndroidView(
                 factory = { ctx ->
                     android.widget.VideoView(ctx).apply {
@@ -754,6 +793,7 @@ private fun VideoViewerPage(
                         }
                         setOnErrorListener { _, _, _ ->
                             isPlaying = false
+                            hasVideoError = true
                             mediaPlayerRef = null
                             true
                         }
@@ -793,78 +833,150 @@ private fun VideoViewerPage(
         }
 
         AnimatedVisibility(
-            visible = showChrome,
+            visible = showChrome && !hasVideoError,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.35f)),
-                contentAlignment = Alignment.Center,
+            VideoViewerControlsOverlay(
+                isPlaying = isPlaying,
+                isMuted = isMuted,
+                currentPosMs = currentPosMs,
+                durationMs = durationMs,
+                onTogglePlay = {
+                    isPlaying = !isPlaying
+                    if (isPlaying) videoViewRef?.start() else videoViewRef?.pause()
+                },
+                onToggleMute = { isMuted = !isMuted },
+                onSeekFraction = { fraction ->
+                    val targetMs = (fraction * durationMs).toLong()
+                    currentPosMs = targetMs
+                    videoViewRef?.seekTo(targetMs.toInt())
+                },
+            )
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun VideoViewerControlsOverlay(
+    isPlaying: Boolean,
+    isMuted: Boolean,
+    currentPosMs: Long,
+    durationMs: Long,
+    onTogglePlay: () -> Unit,
+    onToggleMute: () -> Unit,
+    onSeekFraction: (Float) -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.35f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        IconButton(
+            onClick = onTogglePlay,
+            modifier = Modifier
+                .size(68.dp)
+                .background(Color.Black.copy(alpha = 0.6f), CircleShape),
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = if (isPlaying) "Pause" else "Play",
+                tint = Color.White,
+                modifier = Modifier.size(44.dp),
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 68.dp, start = 16.dp, end = 16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(
-                    onClick = {
-                        isPlaying = !isPlaying
-                        if (isPlaying) videoViewRef?.start() else videoViewRef?.pause()
-                    },
-                    modifier = Modifier
-                        .size(68.dp)
-                        .background(Color.Black.copy(alpha = 0.6f), CircleShape)
-                ) {
+                Text(
+                    text = "${ChatRichContentFormatter.formatAudioDuration(currentPosMs)} / ${ChatRichContentFormatter.formatAudioDuration(durationMs)}",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                IconButton(onClick = onToggleMute) {
                     Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = if (isMuted) "Unmute" else "Mute",
                         tint = Color.White,
-                        modifier = Modifier.size(44.dp),
                     )
                 }
+            }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 68.dp, start = 16.dp, end = 16.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "${ChatRichContentFormatter.formatAudioDuration(currentPosMs)} / ${ChatRichContentFormatter.formatAudioDuration(durationMs)}",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        IconButton(
-                            onClick = { isMuted = !isMuted }
-                        ) {
-                            Icon(
-                                imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = if (isMuted) "Unmute" else "Mute",
-                                tint = Color.White,
-                            )
-                        }
-                    }
+            if (durationMs > 0L) {
+                Slider(
+                    value = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
+                    onValueChange = onSeekFraction,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = Color(0xFF00A884),
+                        inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
 
-                    if (durationMs > 0L) {
-                        Slider(
-                            value = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
-                            onValueChange = { fraction ->
-                                val targetMs = (fraction * durationMs).toLong()
-                                currentPosMs = targetMs
-                                videoViewRef?.seekTo(targetMs.toInt())
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = Color(0xFF00A884),
-                                inactiveTrackColor = Color.White.copy(alpha = 0.35f),
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+@Composable
+private fun VideoPlaybackErrorCard(
+    payload: ChatRichPayload,
+    isOpeningExternal: Boolean,
+    onOpenExternally: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFF1E2328),
+        modifier = Modifier.padding(24.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Unable to preview this video in-app",
+                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = ChatAttachmentHelper.resolveEffectiveMimeType(payload.fileName, payload.mimeType),
+                color = Color(0xFF9CA3AF),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(
+                enabled = !isOpeningExternal,
+                onClick = onOpenExternally,
+            ) {
+                if (isOpeningExternal) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Open with external player")
             }
         }
     }
@@ -2060,6 +2172,7 @@ fun rememberChatSaveMediaAction(
     }
 }
 
+@Suppress("LongMethod", "CyclomaticComplexMethod")
 @Composable
 fun ChatUnsupportedFileViewerDialog(
     payload: ChatRichPayload,
@@ -2067,11 +2180,13 @@ fun ChatUnsupportedFileViewerDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val saveMediaAction =
         rememberChatSaveMediaAction(
             permissionKind = ChatPermissionKind.FILES_AND_MEDIA,
             failureLabel = "Unable to save file",
         )
+    var isOpeningExternal by remember(payload.mediaId) { mutableStateOf(false) }
 
     val canExportFile =
         !ChatTransferState.isActiveTransfer(payload) &&
@@ -2084,6 +2199,65 @@ fun ChatUnsupportedFileViewerDialog(
             .take(6)
             .ifBlank { "FILE" }
     }
+    val effectiveMime = remember(payload.fileName, payload.mimeType) {
+        ChatAttachmentHelper.resolveEffectiveMimeType(payload.fileName, payload.mimeType)
+    }
+    val isApk = remember(payload.fileName, payload.mimeType) {
+        ChatAttachmentHelper.isApkAttachment(payload)
+    }
+    val isAudio = remember(payload.fileName, payload.mimeType) {
+        ChatAttachmentHelper.isAudioAttachment(payload)
+    }
+    val isArchive = remember(ext) {
+        ext in setOf("ZIP", "RAR", "7Z", "TAR", "GZ")
+    }
+    val iconVector =
+        when {
+            isApk -> Icons.Default.Android
+            isAudio -> Icons.Default.AudioFile
+            isArchive -> Icons.Default.FolderZip
+            else -> Icons.AutoMirrored.Filled.InsertDriveFile
+        }
+    val iconTint =
+        if (isApk) Color(0xFF22C55E) else MaterialTheme.colorScheme.primary
+    val primaryActionLabel =
+        when {
+            isApk -> "Install APK"
+            isAudio -> "Play with audio app"
+            else -> "Open with external app"
+        }
+    val descriptionText =
+        when {
+            !canExportFile ->
+                "This file transfer is not complete yet. Wait for it to finish or retry the transfer before opening, saving, or sharing it."
+            isApk ->
+                "Android app package ($effectiveMime). Tap Install APK to launch Android's package installer, or save/share the file."
+            isAudio ->
+                "Audio file ($effectiveMime). Open it with a music or audio player on your device, save it to Downloads, or share it."
+            else ->
+                "No in-app preview available for $effectiveMime. You can open it using a compatible app on your device, save it to Downloads, or share it."
+        }
+    val launchShareFile: () -> Unit = {
+        coroutineScope.launch {
+            val exported = withContext(Dispatchers.IO) {
+                ChatMediaStore.exportDecryptedToShareCache(
+                    context,
+                    payload.mediaId,
+                    payload.fileName,
+                )
+            }
+            if (exported != null) {
+                ChatAttachmentHelper.shareExportedFile(
+                    context = context,
+                    exported = exported,
+                    fileName = payload.fileName,
+                    mimeType = payload.mimeType,
+                )
+            } else {
+                Toast.makeText(context, "Attachment unavailable on device", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -2094,7 +2268,8 @@ fun ChatUnsupportedFileViewerDialog(
                 .fillMaxSize()
                 .background(Color(0xFF14171A))
                 .statusBarsPadding()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .testTag("chat_unsupported_file_viewer_dialog"),
         ) {
             Surface(
                 color = Color(0xFF1E2328),
@@ -2128,22 +2303,15 @@ fun ChatUnsupportedFileViewerDialog(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = ChatRichContentFormatter.formatByteSize(payload.sizeBytes),
+                            text = "${ChatRichContentFormatter.formatByteSize(payload.sizeBytes)} • $effectiveMime",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF9CA3AF),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     if (canExportFile) {
-                        IconButton(
-                            onClick = {
-                                ChatAttachmentHelper.shareMediaFile(
-                                    context = context,
-                                    mediaId = payload.mediaId,
-                                    fileName = payload.fileName,
-                                    mimeType = payload.mimeType,
-                                )
-                            },
-                        ) {
+                        IconButton(onClick = launchShareFile) {
                             Icon(
                                 imageVector = Icons.Default.Share,
                                 contentDescription = "Share File",
@@ -2158,7 +2326,7 @@ fun ChatUnsupportedFileViewerDialog(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(24.dp),
+                    .padding(16.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Surface(
@@ -2167,21 +2335,24 @@ fun ChatUnsupportedFileViewerDialog(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(24.dp),
+                        modifier =
+                            Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f),
-                            modifier = Modifier.size(72.dp),
+                            color = iconTint.copy(alpha = 0.18f),
+                            modifier = Modifier.size(60.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.InsertDriveFile,
+                                    imageVector = iconVector,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(36.dp),
+                                    tint = iconTint,
+                                    modifier = Modifier.size(32.dp),
                                 )
                             }
                         }
@@ -2209,7 +2380,7 @@ fun ChatUnsupportedFileViewerDialog(
                                     text = ext,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = iconTint,
                                 )
                                 Text(
                                     text = "•",
@@ -2223,40 +2394,90 @@ fun ChatUnsupportedFileViewerDialog(
                             }
                         }
 
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFF252A30),
+                        ) {
+                            Text(
+                                text = effectiveMime,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFD1D5DB),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+
                         Text(
-                            text =
-                                if (canExportFile) {
-                                    "No in-app preview available for this file type. You can open it using a compatible app on your device, save it to Downloads, or share it."
-                                } else {
-                                    "This file transfer is not complete yet. Wait for it to finish or retry the transfer before opening, saving, or sharing it."
-                                },
+                            text = descriptionText,
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color(0xFF9CA3AF),
                             textAlign = TextAlign.Center,
                         )
 
                         if (canExportFile) {
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
 
                             Button(
+                                enabled = !isOpeningExternal,
                                 onClick = {
-                                    ChatAttachmentHelper.openFileWithSystemViewer(
-                                        context = context,
-                                        mediaId = payload.mediaId,
-                                        fileName = payload.fileName,
-                                        mimeType = payload.mimeType,
-                                    )
+                                    isOpeningExternal = true
+                                    coroutineScope.launch {
+                                        val exported = withContext(Dispatchers.IO) {
+                                            ChatMediaStore.exportDecryptedToShareCache(
+                                                context,
+                                                payload.mediaId,
+                                                payload.fileName,
+                                            )
+                                        }
+                                        isOpeningExternal = false
+                                        if (exported != null) {
+                                            ChatAttachmentHelper.openExportedFileWithSystemViewer(
+                                                context = context,
+                                                exported = exported,
+                                                fileName = payload.fileName,
+                                                mimeType = payload.mimeType,
+                                            )
+                                        } else {
+                                            Toast.makeText(
+                                                context,
+                                                "Attachment unavailable on device",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    }
                                 },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .testTag("unsupported_file_open_external_button"),
                                 shape = RoundedCornerShape(12.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                                if (isOpeningExternal) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Open with external app")
+                                Text(primaryActionLabel)
+                            }
+
+                            if (isApk && !ChatAttachmentHelper.canRequestPackageInstalls(context)) {
+                                TextButton(
+                                    onClick = {
+                                        ChatAttachmentHelper.openUnknownAppInstallSettings(context)
+                                    },
+                                ) {
+                                    Text("Allow unknown app installs in Settings")
+                                }
                             }
 
                             Row(
@@ -2264,14 +2485,7 @@ fun ChatUnsupportedFileViewerDialog(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 OutlinedButton(
-                                    onClick = {
-                                        ChatAttachmentHelper.shareMediaFile(
-                                            context = context,
-                                            mediaId = payload.mediaId,
-                                            fileName = payload.fileName,
-                                            mimeType = payload.mimeType,
-                                        )
-                                    },
+                                    onClick = launchShareFile,
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp),
                                 ) {

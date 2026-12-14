@@ -61,6 +61,7 @@ import dev.zophop.plugin.p2p.P2pHealthResponse
 import dev.zophop.plugin.p2p.P2pIdentity
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pInboundMessage
+import dev.zophop.plugin.p2p.P2pMdnsDiscoveryState
 import dev.zophop.plugin.p2p.P2pMdnsManager
 import dev.zophop.plugin.p2p.P2pMessageAck
 import dev.zophop.plugin.p2p.P2pMessageSendRequest
@@ -209,6 +210,7 @@ class P2pServiceManager
         val p2pAutoEnabledEvents: SharedFlow<Boolean> = _p2pAutoEnabledEvents.asSharedFlow()
 
         val discoveredMdnsPeers: StateFlow<List<DiscoveredMdnsPeer>> = mdnsManager.discoveredPeers
+        val mdnsDiscoveryState: StateFlow<P2pMdnsDiscoveryState> = mdnsManager.discoveryState
 
         private var activeServerIdentity: P2pIdentity? = null
 
@@ -744,11 +746,14 @@ class P2pServiceManager
             serviceScope.launch { syncListenerState() }
         }
 
-        fun startMdnsDiscovery(forceRestart: Boolean = false) {
+        fun startMdnsDiscovery(
+            forceRestart: Boolean = false,
+            clearExistingPeers: Boolean = false,
+        ) {
             serviceScope.launch {
                 val local = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
                 if (forceRestart) {
-                    mdnsManager.startDiscovery(local.peerId, clearExistingPeers = false)
+                    mdnsManager.startDiscovery(local.peerId, clearExistingPeers = clearExistingPeers)
                 } else {
                     mdnsManager.ensureDiscoveryStarted(local.peerId)
                 }
@@ -777,6 +782,23 @@ class P2pServiceManager
                 }
                 if (payload.sharedSecret.isBlank()) {
                     return@withContext Result.failure(IllegalArgumentException("QR payload is missing shared pairing secret"))
+                }
+                val duplicatePeer =
+                    P2pIdentityStore.findDuplicatePeer(
+                        credentialRepository = credentialRepository,
+                        peerId = payload.peerId,
+                        targetCredentialId = targetCredentialId,
+                    )
+                if (duplicatePeer != null) {
+                    val displayName =
+                        duplicatePeer.name.ifBlank { duplicatePeer.deviceName }.ifBlank { duplicatePeer.peerId }
+                    val reason =
+                        if (targetCredentialId.isNullOrBlank()) {
+                            "'$displayName' is already paired. Use 'Re-pair QR' in Vault if you want to update its keys or endpoints."
+                        } else {
+                            "'$displayName' is already saved under another credential. Select that credential to re-pair it instead."
+                        }
+                    return@withContext Result.failure(IllegalStateException(reason))
                 }
 
                 val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
@@ -877,6 +899,23 @@ class P2pServiceManager
                 val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
                 if (discoveredPeer.peerId.equals(localIdentity.peerId, ignoreCase = true)) {
                     return@withContext Result.failure(IllegalArgumentException("Cannot pair this device with itself"))
+                }
+                val duplicatePeer =
+                    P2pIdentityStore.findDuplicatePeer(
+                        credentialRepository = credentialRepository,
+                        peerId = discoveredPeer.peerId,
+                        targetCredentialId = targetCredentialId,
+                    )
+                if (duplicatePeer != null) {
+                    val displayName =
+                        duplicatePeer.name.ifBlank { duplicatePeer.deviceName }.ifBlank { duplicatePeer.peerId }
+                    val reason =
+                        if (targetCredentialId.isNullOrBlank()) {
+                            "'$displayName' is already paired. Use 'Re-pair QR' in Vault if you want to update its keys or endpoints."
+                        } else {
+                            "'$displayName' is already saved under another credential. Select that credential to re-pair it instead."
+                        }
+                    return@withContext Result.failure(IllegalStateException(reason))
                 }
 
                 val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)

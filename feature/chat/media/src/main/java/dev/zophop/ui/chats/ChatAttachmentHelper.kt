@@ -29,6 +29,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.LruCache
 import android.webkit.MimeTypeMap
 import android.widget.Toast
@@ -109,10 +110,95 @@ object ChatAttachmentHelper {
     private const val THUMBNAIL_JPEG_QUALITY = 55
     private const val LOCATION_FIX_TIMEOUT_MS = 6_000L
     private const val GEOCODE_TIMEOUT_MS = 2_000L
+    private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
     private val PHOTO_QUALITIES = intArrayOf(84, 72, 60, 48, 36)
+
+    private val EXTENSION_MIME_FALLBACKS =
+        mapOf(
+            "apk" to APK_MIME_TYPE,
+            "mp3" to "audio/mpeg",
+            "m4a" to "audio/mp4",
+            "aac" to "audio/aac",
+            "ogg" to "audio/ogg",
+            "oga" to "audio/ogg",
+            "opus" to "audio/opus",
+            "wav" to "audio/wav",
+            "flac" to "audio/flac",
+            "amr" to "audio/amr",
+            "mid" to "audio/midi",
+            "midi" to "audio/midi",
+            "wma" to "audio/x-ms-wma",
+            "mp4" to "video/mp4",
+            "m4v" to "video/mp4",
+            "mkv" to "video/x-matroska",
+            "webm" to "video/webm",
+            "mov" to "video/quicktime",
+            "3gp" to "video/3gpp",
+            "avi" to "video/x-msvideo",
+            "jpg" to "image/jpeg",
+            "jpeg" to "image/jpeg",
+            "png" to "image/png",
+            "webp" to "image/webp",
+            "gif" to "image/gif",
+            "svg" to "image/svg+xml",
+            "heic" to "image/heic",
+            "heif" to "image/heif",
+            "pdf" to "application/pdf",
+            "txt" to "text/plain",
+            "log" to "text/plain",
+            "md" to "text/markdown",
+            "csv" to "text/csv",
+            "json" to "application/json",
+            "xml" to "text/xml",
+            "yaml" to "text/plain",
+            "yml" to "text/plain",
+            "vcf" to "text/x-vcard",
+            "zip" to "application/zip",
+            "rar" to "application/vnd.rar",
+            "7z" to "application/x-7z-compressed",
+            "tar" to "application/x-tar",
+            "gz" to "application/gzip",
+            "doc" to "application/msword",
+            "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "xls" to "application/vnd.ms-excel",
+            "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "ppt" to "application/vnd.ms-powerpoint",
+            "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        )
+
+    private val AUDIO_EXTENSIONS =
+        setOf("mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac", "amr", "mid", "midi", "wma")
+
+    private val VIDEO_EXTENSIONS =
+        setOf("mp4", "m4v", "mkv", "webm", "mov", "3gp", "avi")
+
+    private val IMAGE_EXTENSIONS =
+        setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp")
 
     fun isPdfAttachment(payload: ChatRichPayload): Boolean =
         isPdfMimeOrName(payload.mimeType, payload.fileName)
+
+    fun isApkAttachment(payload: ChatRichPayload): Boolean =
+        payload.mimeType.equals(APK_MIME_TYPE, ignoreCase = true) ||
+            payload.fileName.endsWith(".apk", ignoreCase = true)
+
+    fun isAudioAttachment(payload: ChatRichPayload): Boolean {
+        val effective = resolveEffectiveMimeType(payload.fileName, payload.mimeType)
+        val ext = payload.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return effective.startsWith("audio/", ignoreCase = true) || ext in AUDIO_EXTENSIONS
+    }
+
+    fun isVideoAttachment(payload: ChatRichPayload): Boolean {
+        val effective = resolveEffectiveMimeType(payload.fileName, payload.mimeType)
+        val ext = payload.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return effective.startsWith("video/", ignoreCase = true) || ext in VIDEO_EXTENSIONS
+    }
+
+    fun isImageAttachment(payload: ChatRichPayload): Boolean {
+        val effective = resolveEffectiveMimeType(payload.fileName, payload.mimeType)
+        val ext = payload.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return effective.startsWith("image/", ignoreCase = true) || ext in IMAGE_EXTENSIONS
+    }
 
     private fun isPdfMimeOrName(
         mimeType: String,
@@ -1085,19 +1171,23 @@ object ChatAttachmentHelper {
             uri to file
         }.getOrNull()
 
-    fun resolveEffectiveMimeType(fileName: String, mimeType: String): String {
+    fun resolveEffectiveMimeType(
+        fileName: String,
+        mimeType: String,
+    ): String {
         if (fileName.endsWith(".apk", ignoreCase = true)) {
-            return "application/vnd.android.package-archive"
+            return APK_MIME_TYPE
         }
         val cleanMime = mimeType.trim()
         val hasExplicitMime =
             cleanMime.isNotBlank() &&
                 !cleanMime.equals("application/octet-stream", ignoreCase = true) &&
                 cleanMime != "*/*"
-        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
         val extMime =
             if (ext.isNotBlank()) {
-                android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                EXTENSION_MIME_FALLBACKS[ext]
+                    ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
             } else {
                 null
             }
@@ -1106,6 +1196,20 @@ object ChatAttachmentHelper {
             !extMime.isNullOrBlank() -> extMime
             cleanMime.isNotBlank() -> cleanMime
             else -> "*/*"
+        }
+    }
+
+    fun canRequestPackageInstalls(context: Context): Boolean =
+        runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(true)
+
+    fun openUnknownAppInstallSettings(context: Context) {
+        val intent =
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        runCatching { context.startActivity(intent) }.onFailure {
+            Toast.makeText(context, "Unable to open Install Unknown Apps settings", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1123,19 +1227,86 @@ object ChatAttachmentHelper {
             Toast.makeText(context, "Unable to open file provider URI", Toast.LENGTH_SHORT).show()
             return
         }
-        val effectiveMime = resolveEffectiveMimeType(fileName, mimeType)
-        val viewIntent =
-            Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, effectiveMime)
+        val displayName = fileName.ifBlank { exported.name }.ifBlank { "Attachment" }
+        val effectiveMime = resolveEffectiveMimeType(displayName, mimeType)
+
+        if (effectiveMime.equals(APK_MIME_TYPE, ignoreCase = true)) {
+            openApkInstaller(context, uri, displayName)
+            return
+        }
+
+        val viewIntent = buildViewIntent(uri, effectiveMime)
+        val specificHandlers = queryViewHandlers(context, viewIntent)
+        val targetIntent =
+            if (specificHandlers.isEmpty() && effectiveMime != "*/*") {
+                val wildcardIntent = buildViewIntent(uri, "*/*")
+                if (queryViewHandlers(context, wildcardIntent).isNotEmpty()) {
+                    wildcardIntent
+                } else {
+                    viewIntent
+                }
+            } else {
+                viewIntent
+            }
+
+        val chooser =
+            Intent.createChooser(targetIntent, "Open $displayName ($effectiveMime)").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        runCatching { context.startActivity(chooser) }.onFailure {
+            runCatching { context.startActivity(targetIntent) }.onFailure {
+                Toast.makeText(
+                    context,
+                    "No app installed to open $displayName ($effectiveMime)",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    private fun buildViewIntent(
+        uri: Uri,
+        mimeType: String,
+    ): Intent =
+        Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    private fun queryViewHandlers(
+        context: Context,
+        intent: Intent,
+    ) = runCatching {
+        context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+    }.getOrDefault(emptyList())
+
+    @Suppress("DEPRECATION")
+    private fun openApkInstaller(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+    ) {
+        val viewApkIntent = buildViewIntent(uri, APK_MIME_TYPE)
+        if (runCatching { context.startActivity(viewApkIntent) }.isSuccess) {
+            return
+        }
+        val legacyInstallIntent =
+            Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                data = uri
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-        val chooser = Intent.createChooser(viewIntent, "Open $fileName").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(legacyInstallIntent) }.isSuccess) {
+            return
         }
-        runCatching { context.startActivity(chooser) }.onFailure {
-            runCatching { context.startActivity(viewIntent) }.onFailure {
-                Toast.makeText(context, "No app available to open $fileName", Toast.LENGTH_SHORT).show()
-            }
+        if (!canRequestPackageInstalls(context)) {
+            Toast.makeText(
+                context,
+                "Allow installing unknown apps for ZopHop, then tap Install APK again",
+                Toast.LENGTH_LONG,
+            ).show()
+            openUnknownAppInstallSettings(context)
+        } else {
+            Toast.makeText(context, "Unable to launch package installer for $displayName", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1164,18 +1335,29 @@ object ChatAttachmentHelper {
             Toast.makeText(context, "Attachment unavailable on device", Toast.LENGTH_SHORT).show()
             return
         }
+        shareExportedFile(context, exported, fileName, mimeType)
+    }
+
+    fun shareExportedFile(
+        context: Context,
+        exported: File,
+        fileName: String,
+        mimeType: String,
+    ) {
         val uri =
             runCatching {
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", exported)
             }.getOrNull() ?: return
+        val displayName = fileName.ifBlank { exported.name }.ifBlank { "Attachment" }
+        val effectiveMime = resolveEffectiveMimeType(displayName, mimeType)
         val shareIntent =
             Intent(Intent.ACTION_SEND).apply {
-                type = mimeType.ifBlank { "*/*" }
+                type = effectiveMime
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         val chooser =
-            Intent.createChooser(shareIntent, "Share $fileName").apply {
+            Intent.createChooser(shareIntent, "Share $displayName").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         runCatching { context.startActivity(chooser) }
@@ -1445,7 +1627,9 @@ object ChatAttachmentHelper {
 
     private fun guessMimeTypeFromFileName(fileName: String): String {
         val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        return EXTENSION_MIME_FALLBACKS[ext]
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: "application/octet-stream"
     }
 }
 
