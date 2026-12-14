@@ -22,6 +22,7 @@ import dev.zophop.domain.model.PreconditionType
 import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
 import dev.zophop.plugin.p2p.P2pConstants
 import dev.zophop.plugin.p2p.P2pHealthResponse
+import dev.zophop.plugin.p2p.P2pMdnsDiscoveryState
 import dev.zophop.plugin.p2p.P2pPairingPayload
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.plugin.p2p.P2pPingPacketResult
@@ -31,6 +32,7 @@ import dev.zophop.ui.p2p.AutoRenewPairingSessionEffect
 import dev.zophop.ui.p2p.CameraXQrScannerSection
 import dev.zophop.ui.p2p.ExpandedQrCodeDialog
 import dev.zophop.ui.p2p.ListenerStatusCard
+import dev.zophop.ui.p2p.NearbyDiscoverySection
 import dev.zophop.ui.p2p.NearbyPeerCard
 import dev.zophop.ui.p2p.P2pListenerSettingsCard
 import dev.zophop.ui.p2p.P2pMeshDevicesCard
@@ -43,9 +45,12 @@ import dev.zophop.ui.p2p.PairingModeToggleBar
 import dev.zophop.ui.p2p.PairingQrPreviewCard
 import dev.zophop.ui.p2p.PairingSuccessContent
 import dev.zophop.ui.p2p.ParsedQrValidationBanner
+import dev.zophop.ui.p2p.QrAndLinkSection
 import dev.zophop.ui.p2p.QrCodeBitmapHelper
 import dev.zophop.ui.p2p.QrUriValidation
 import dev.zophop.ui.p2p.evaluateQrUriValidation
+import dev.zophop.ui.p2p.filterNearbyPeers
+import dev.zophop.ui.p2p.partitionNearbyPeers
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -681,5 +686,212 @@ class P2pUiAndBitmapTest {
         assertNull(savedHealth)
         assertEquals(emptyList<String>(), savedPreconditions)
         assertNull(savedRetries)
+    }
+
+    @Test
+    fun testPartitionAndFilterNearbyPeersHidesPairedAndSupportsSearch() {
+        val pairedCred =
+            Credential(
+                id = "cred-1",
+                name = "Saved Tablet",
+                type = CredentialType.P2P_PEER,
+                dataMap = mapOf("peerId" to "peer-paired-1", "deviceName" to "Galaxy Tab"),
+            )
+        val repairCred =
+            Credential(
+                id = "cred-repair",
+                name = "Repair Phone",
+                type = CredentialType.P2P_PEER,
+                dataMap = mapOf("peerId" to "peer-repair-2", "deviceName" to "Pixel 8"),
+            )
+        val peers =
+            listOf(
+                DiscoveredMdnsPeer(
+                    serviceName = "s1",
+                    peerId = "peer-paired-1",
+                    deviceName = "Galaxy Tab",
+                    host = "192.168.1.10",
+                    port = 8443,
+                    pinSha256 = "sha256/1=",
+                    vpnEndpoint = "",
+                    lanEndpoint = "https://192.168.1.10:8443",
+                ),
+                DiscoveredMdnsPeer(
+                    serviceName = "s2",
+                    peerId = "peer-z-new",
+                    deviceName = "Zeta Laptop",
+                    host = "192.168.1.11",
+                    port = 8443,
+                    pinSha256 = "sha256/2=",
+                    vpnEndpoint = "",
+                    lanEndpoint = "https://192.168.1.11:8443",
+                ),
+                DiscoveredMdnsPeer(
+                    serviceName = "s3",
+                    peerId = "peer-repair-2",
+                    deviceName = "Pixel 8",
+                    host = "192.168.1.12",
+                    port = 8443,
+                    pinSha256 = "sha256/3=",
+                    vpnEndpoint = "",
+                    lanEndpoint = "https://192.168.1.12:8443",
+                ),
+                DiscoveredMdnsPeer(
+                    serviceName = "s4",
+                    peerId = "peer-a-new",
+                    deviceName = "Alpha Phone",
+                    host = "192.168.1.13",
+                    port = 8443,
+                    pinSha256 = "sha256/4=",
+                    vpnEndpoint = "",
+                    lanEndpoint = "https://192.168.1.13:8443",
+                ),
+                DiscoveredMdnsPeer(
+                    serviceName = "s4-dup",
+                    peerId = "PEER-A-NEW",
+                    deviceName = "Alpha Phone",
+                    host = "192.168.1.13",
+                    port = 8443,
+                    pinSha256 = "sha256/4=",
+                    vpnEndpoint = "",
+                    lanEndpoint = "https://192.168.1.13:8443",
+                ),
+            )
+        val pairedMap = mapOf("peer-paired-1" to pairedCred, "peer-repair-2" to repairCred)
+        val partitioned =
+            partitionNearbyPeers(
+                discoveredPeers = peers,
+                pairedByPeerId = pairedMap,
+                targetRepairCredentialId = "cred-repair",
+            )
+
+        assertEquals(listOf("peer-repair-2", "peer-a-new", "peer-z-new"), partitioned.availablePeers.map { it.peer.peerId })
+        assertEquals(listOf("peer-paired-1"), partitioned.alreadyPairedPeers.map { it.peer.peerId })
+
+        val filteredByIp = filterNearbyPeers(partitioned.availablePeers, "192.168.1.11")
+        assertEquals(listOf("peer-z-new"), filteredByIp.map { it.peer.peerId })
+
+        val filteredByName = filterNearbyPeers(partitioned.availablePeers, "alpha")
+        assertEquals(listOf("peer-a-new"), filteredByName.map { it.peer.peerId })
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun testNearbyDiscoverySectionHidesPairedByDefaultAndHandlesManyDevices() {
+        val pairedCred =
+            Credential(
+                id = "cred-paired",
+                name = "Saved Desktop",
+                type = CredentialType.P2P_PEER,
+                dataMap = mapOf("peerId" to "peer-saved-0", "deviceName" to "Saved Desktop"),
+            )
+        val discovered =
+            listOf(
+                DiscoveredMdnsPeer(
+                    serviceName = "s0",
+                    peerId = "peer-saved-0",
+                    deviceName = "Saved Desktop",
+                    host = "192.168.1.100",
+                    port = 8443,
+                    pinSha256 = "sha256/0=",
+                    vpnEndpoint = "",
+                    lanEndpoint = "https://192.168.1.100:8443",
+                ),
+            ) +
+                (1..5).map { idx ->
+                    DiscoveredMdnsPeer(
+                        serviceName = "s$idx",
+                        peerId = "peer-new-$idx",
+                        deviceName = "Device $idx",
+                        host = "192.168.1.${100 + idx}",
+                        port = 8443,
+                        pinSha256 = "sha256/$idx=",
+                        vpnEndpoint = "",
+                        lanEndpoint = "https://192.168.1.${100 + idx}:8443",
+                    )
+                }
+
+        composeTestRule.setContent {
+            val showAlreadyPaired = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+            val query = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+            NearbyDiscoverySection(
+                discoveredPeers = discovered,
+                discoveryState = P2pMdnsDiscoveryState(isDiscovering = true),
+                pairedByPeerId = mapOf("peer-saved-0" to pairedCred),
+                targetRepairCredentialId = null,
+                showAlreadyPaired = showAlreadyPaired.value,
+                peerSearchQuery = query.value,
+                selectedPeerForPin = null,
+                pinInput = "",
+                aliasInput = "",
+                refreshingPeerId = null,
+                peerRowFeedback = null,
+                isWorking = false,
+                onRescanMdns = {},
+                onToggleShowAlreadyPaired = { showAlreadyPaired.value = !showAlreadyPaired.value },
+                onPeerSearchQueryChange = { query.value = it },
+                onSelectPeerForPin = {},
+                onCancelPin = {},
+                onPinInputChange = {},
+                onAliasInputChange = {},
+                onConfirmPin = {},
+                onRefreshKnownPeer = {},
+            )
+        }
+
+        composeTestRule.onNodeWithText("Nearby Devices (5 new)").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("nearby_peers_lazy_list").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Saved Desktop").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Show 1 already paired").assertIsDisplayed()
+
+        composeTestRule.onNodeWithText("Show 1 already paired").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Hide 1 already paired").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("nearby_peers_search_field").performTextInput("192.168.1.100")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Saved Desktop").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Already Paired").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun testQrAndLinkSectionOpensCameraOnDemand() {
+        composeTestRule.setContent {
+            val showCamera = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+            QrAndLinkSection(
+                showCameraScanner = showCamera.value,
+                isCameraPaused = false,
+                scannerResetKey = 0,
+                manualUri = "",
+                uriValidation = QrUriValidation.Empty,
+                customAlias = "",
+                allowOfflineSave = false,
+                isWorking = false,
+                onToggleCamera = { showCamera.value = !showCamera.value },
+                onQrDetected = {},
+                onInvalidQrDetected = {},
+                onScanAgain = {},
+                onManualUriChange = {},
+                onPasteUri = {},
+                onCustomAliasChange = {},
+                onAllowOfflineChange = {},
+                onSubmitQr = {},
+            )
+        }
+
+        composeTestRule.onNodeWithText("Scan QR Code").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Paste Link").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("camera_permission_card").assertDoesNotExist()
+
+        composeTestRule.onNodeWithText("Scan QR Code").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Close Camera").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("camera_permission_card").assertIsDisplayed()
+
+        composeTestRule.onNodeWithText("Close Camera").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Scan QR Code").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("camera_permission_card").assertDoesNotExist()
     }
 }

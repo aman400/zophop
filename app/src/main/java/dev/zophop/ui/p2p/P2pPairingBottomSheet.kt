@@ -18,10 +18,13 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,12 +40,13 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeviceHub
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WifiFind
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -52,6 +56,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -475,9 +482,11 @@ private fun ConnectModeContentHost(
     var manualUri by remember { mutableStateOf("") }
     var customAlias by remember { mutableStateOf("") }
     var allowOfflineSave by remember { mutableStateOf(false) }
-    var showCameraScanner by remember { mutableStateOf(true) }
+    var showCameraScanner by remember { mutableStateOf(false) }
     var scannerResetKey by remember { mutableIntStateOf(0) }
     var scannedUriPending by remember { mutableStateOf(false) }
+    var showAlreadyPaired by remember { mutableStateOf(false) }
+    var peerSearchQuery by remember { mutableStateOf("") }
 
     var selectedPeerForPin by remember { mutableStateOf<DiscoveredMdnsPeer?>(null) }
     var pinInput by remember { mutableStateOf("") }
@@ -492,6 +501,8 @@ private fun ConnectModeContentHost(
             pinInput = ""
             selectedPeerForPin = null
             scannedUriPending = false
+            showCameraScanner = false
+            peerSearchQuery = ""
             scannerResetKey++
         }
     }
@@ -580,6 +591,8 @@ private fun ConnectModeContentHost(
         discoveryState = discoveryState,
         pairedByPeerId = pairedByPeerId,
         targetRepairCredentialId = targetRepairCredentialId,
+        showAlreadyPaired = showAlreadyPaired,
+        peerSearchQuery = peerSearchQuery,
         selectedPeerForPin = selectedPeerForPin,
         pinInput = pinInput,
         aliasInput = aliasInput,
@@ -601,6 +614,8 @@ private fun ConnectModeContentHost(
                 clearExistingPeers = true,
             )
         },
+        onToggleShowAlreadyPaired = { showAlreadyPaired = !showAlreadyPaired },
+        onPeerSearchQueryChange = { peerSearchQuery = it },
         onSelectPeerForPin = { peer ->
             selectedPeerForPin = peer
             pinInput = ""
@@ -629,10 +644,18 @@ private fun ConnectModeContentHost(
                     }
             }
         },
-        onToggleCamera = { showCameraScanner = !showCameraScanner },
+        onToggleCamera = {
+            val next = !showCameraScanner
+            showCameraScanner = next
+            if (next) {
+                scannedUriPending = false
+                scannerResetKey++
+            }
+        },
         onQrDetected = { detectedUri ->
             manualUri = detectedUri
             scannedUriPending = true
+            showCameraScanner = false
             onErrorChange(null)
             val previewValidation =
                 evaluateQrUriValidation(
@@ -921,6 +944,80 @@ private fun PairingSheetStatusBanners(
     }
 }
 
+internal data class NearbyPeerEntry(
+    val peer: DiscoveredMdnsPeer,
+    val existingCredentialName: String?,
+    val isDuplicateBlocked: Boolean,
+    val isRepairTarget: Boolean,
+)
+
+internal data class PartitionedNearbyPeers(
+    val availablePeers: List<NearbyPeerEntry>,
+    val alreadyPairedPeers: List<NearbyPeerEntry>,
+)
+
+internal fun partitionNearbyPeers(
+    discoveredPeers: List<DiscoveredMdnsPeer>,
+    pairedByPeerId: Map<String, Credential>,
+    targetRepairCredentialId: String?,
+): PartitionedNearbyPeers {
+    val targetId = targetRepairCredentialId?.trim().orEmpty()
+    val available = mutableListOf<NearbyPeerEntry>()
+    val alreadyPaired = mutableListOf<NearbyPeerEntry>()
+    val seenPeerIds = HashSet<String>()
+
+    for (peer in discoveredPeers) {
+        val normalizedId = peer.peerId.trim().lowercase(Locale.ROOT)
+        if (normalizedId.isBlank() || !seenPeerIds.add(normalizedId)) continue
+        val existingCred = pairedByPeerId[normalizedId]
+        val isRepairTarget =
+            existingCred != null &&
+                targetId.isNotBlank() &&
+                existingCred.id.equals(targetId, ignoreCase = true)
+        val isDuplicateBlocked = existingCred != null && !isRepairTarget
+        val entry =
+            NearbyPeerEntry(
+                peer = peer,
+                existingCredentialName =
+                    existingCred?.name?.ifBlank { existingCred.dataMap["deviceName"].orEmpty() },
+                isDuplicateBlocked = isDuplicateBlocked,
+                isRepairTarget = isRepairTarget,
+            )
+        if (isDuplicateBlocked) {
+            alreadyPaired += entry
+        } else {
+            available += entry
+        }
+    }
+
+    val comparator =
+        compareByDescending<NearbyPeerEntry> { it.isRepairTarget }
+            .thenBy { it.peer.deviceName.lowercase(Locale.ROOT) }
+            .thenBy { it.peer.peerId.lowercase(Locale.ROOT) }
+
+    return PartitionedNearbyPeers(
+        availablePeers = available.sortedWith(comparator),
+        alreadyPairedPeers = alreadyPaired.sortedWith(comparator),
+    )
+}
+
+internal fun filterNearbyPeers(
+    entries: List<NearbyPeerEntry>,
+    query: String,
+): List<NearbyPeerEntry> {
+    val trimmed = query.trim().lowercase(Locale.ROOT)
+    if (trimmed.isBlank()) return entries
+    return entries.filter { entry ->
+        val peer = entry.peer
+        peer.deviceName.lowercase(Locale.ROOT).contains(trimmed) ||
+            peer.peerId.lowercase(Locale.ROOT).contains(trimmed) ||
+            peer.vpnEndpoint.lowercase(Locale.ROOT).contains(trimmed) ||
+            peer.lanEndpoint.lowercase(Locale.ROOT).contains(trimmed) ||
+            peer.host.lowercase(Locale.ROOT).contains(trimmed) ||
+            entry.existingCredentialName.orEmpty().lowercase(Locale.ROOT).contains(trimmed)
+    }
+}
+
 @Suppress("LongParameterList")
 @Composable
 private fun ConnectToDeviceContent(
@@ -928,6 +1025,8 @@ private fun ConnectToDeviceContent(
     discoveryState: P2pMdnsDiscoveryState,
     pairedByPeerId: Map<String, Credential>,
     targetRepairCredentialId: String?,
+    showAlreadyPaired: Boolean,
+    peerSearchQuery: String,
     selectedPeerForPin: DiscoveredMdnsPeer?,
     pinInput: String,
     aliasInput: String,
@@ -942,6 +1041,8 @@ private fun ConnectToDeviceContent(
     allowOfflineSave: Boolean,
     isWorking: Boolean,
     onRescanMdns: () -> Unit,
+    onToggleShowAlreadyPaired: () -> Unit,
+    onPeerSearchQueryChange: (String) -> Unit,
     onSelectPeerForPin: (DiscoveredMdnsPeer) -> Unit,
     onCancelPin: () -> Unit,
     onPinInputChange: (String) -> Unit,
@@ -963,6 +1064,8 @@ private fun ConnectToDeviceContent(
         discoveryState = discoveryState,
         pairedByPeerId = pairedByPeerId,
         targetRepairCredentialId = targetRepairCredentialId,
+        showAlreadyPaired = showAlreadyPaired,
+        peerSearchQuery = peerSearchQuery,
         selectedPeerForPin = selectedPeerForPin,
         pinInput = pinInput,
         aliasInput = aliasInput,
@@ -970,6 +1073,8 @@ private fun ConnectToDeviceContent(
         peerRowFeedback = peerRowFeedback,
         isWorking = isWorking,
         onRescanMdns = onRescanMdns,
+        onToggleShowAlreadyPaired = onToggleShowAlreadyPaired,
+        onPeerSearchQueryChange = onPeerSearchQueryChange,
         onSelectPeerForPin = onSelectPeerForPin,
         onCancelPin = onCancelPin,
         onPinInputChange = onPinInputChange,
@@ -977,6 +1082,21 @@ private fun ConnectToDeviceContent(
         onConfirmPin = onConfirmPin,
         onRefreshKnownPeer = onRefreshKnownPeer,
     )
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        HorizontalDivider(modifier = Modifier.weight(1f))
+        Text(
+            text = "OR",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.SemiBold,
+        )
+        HorizontalDivider(modifier = Modifier.weight(1f))
+    }
 
     QrAndLinkSection(
         showCameraScanner = showCameraScanner,
@@ -1001,11 +1121,13 @@ private fun ConnectToDeviceContent(
 
 @Suppress("LongParameterList")
 @Composable
-private fun NearbyDiscoverySection(
+internal fun NearbyDiscoverySection(
     discoveredPeers: List<DiscoveredMdnsPeer>,
     discoveryState: P2pMdnsDiscoveryState,
     pairedByPeerId: Map<String, Credential>,
     targetRepairCredentialId: String?,
+    showAlreadyPaired: Boolean,
+    peerSearchQuery: String,
     selectedPeerForPin: DiscoveredMdnsPeer?,
     pinInput: String,
     aliasInput: String,
@@ -1013,6 +1135,8 @@ private fun NearbyDiscoverySection(
     peerRowFeedback: Pair<String, String>?,
     isWorking: Boolean,
     onRescanMdns: () -> Unit,
+    onToggleShowAlreadyPaired: () -> Unit,
+    onPeerSearchQueryChange: (String) -> Unit,
     onSelectPeerForPin: (DiscoveredMdnsPeer) -> Unit,
     onCancelPin: () -> Unit,
     onPinInputChange: (String) -> Unit,
@@ -1020,6 +1144,28 @@ private fun NearbyDiscoverySection(
     onConfirmPin: (DiscoveredMdnsPeer) -> Unit,
     onRefreshKnownPeer: (DiscoveredMdnsPeer) -> Unit,
 ) {
+    val partitioned =
+        remember(discoveredPeers, pairedByPeerId, targetRepairCredentialId) {
+            partitionNearbyPeers(
+                discoveredPeers = discoveredPeers,
+                pairedByPeerId = pairedByPeerId,
+                targetRepairCredentialId = targetRepairCredentialId,
+            )
+        }
+    val basePeers =
+        remember(partitioned, showAlreadyPaired) {
+            if (showAlreadyPaired) {
+                partitioned.availablePeers + partitioned.alreadyPairedPeers
+            } else {
+                partitioned.availablePeers
+            }
+        }
+    val filteredPeers =
+        remember(basePeers, peerSearchQuery) {
+            filterNearbyPeers(basePeers, peerSearchQuery)
+        }
+    val showSearchBar = basePeers.size > 4 || peerSearchQuery.isNotBlank()
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1027,6 +1173,7 @@ private fun NearbyDiscoverySection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1036,11 +1183,19 @@ private fun NearbyDiscoverySection(
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp),
                 )
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
+                    val countLabel =
+                        if (partitioned.alreadyPairedPeers.isNotEmpty() && !showAlreadyPaired) {
+                            "${partitioned.availablePeers.size} new"
+                        } else {
+                            "${basePeers.size}"
+                        }
                     Text(
-                        text = "Nearby Devices (${discoveredPeers.size})",
+                        text = "Nearby Devices ($countLabel)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text =
@@ -1061,6 +1216,7 @@ private fun NearbyDiscoverySection(
                     )
                 }
             }
+            Spacer(modifier = Modifier.width(8.dp))
             OutlinedButton(
                 onClick = onRescanMdns,
                 enabled = !isWorking,
@@ -1076,61 +1232,178 @@ private fun NearbyDiscoverySection(
             }
         }
 
-        if (discoveredPeers.isEmpty()) {
-            OutlinedCard(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            ) {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+        if (showSearchBar) {
+            OutlinedTextField(
+                value = peerSearchQuery,
+                onValueChange = onPeerSearchQueryChange,
+                enabled = !isWorking,
+                placeholder = { Text("Filter nearby devices by name, ID, or IP...") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = {
+                    if (peerSearchQuery.isNotBlank()) {
+                        IconButton(onClick = { onPeerSearchQueryChange("") }) {
+                            Icon(
+                                imageVector = Icons.Default.Clear,
+                                contentDescription = "Clear filter",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .testTag("nearby_peers_search_field"),
+            )
+        }
+
+        when {
+            basePeers.isEmpty() -> {
+                OutlinedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                ) {
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val hiddenCount = partitioned.alreadyPairedPeers.size
+                        Text(
+                            text =
+                                when {
+                                    hiddenCount > 0 -> "No new nearby devices found"
+                                    discoveryState.isDiscovering -> "Listening for nearby ZopHop devices..."
+                                    else -> "No nearby devices found yet"
+                                },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text =
+                                if (hiddenCount > 0) {
+                                    "$hiddenCount already paired ${if (hiddenCount == 1) "device is" else "devices are"} hidden. Show them to refresh IPs, or scan a QR code below."
+                                } else {
+                                    "Open 'My QR & PIN' on the other device on the same Wi-Fi network, or scan a QR code below."
+                                },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            filteredPeers.isEmpty() -> {
+                OutlinedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 ) {
                     Text(
-                        text =
-                            if (discoveryState.isDiscovering) {
-                                "Listening for nearby ZopHop devices..."
-                            } else {
-                                "No nearby devices found yet"
-                            },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "Open 'My QR & PIN' on the other device on the same Wi-Fi network, or scan its QR code below.",
+                        text = "No nearby devices match \"$peerSearchQuery\"",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp),
                     )
                 }
             }
-        } else {
-            discoveredPeers.forEach { peer ->
-                val existingCred = pairedByPeerId[peer.peerId.lowercase(Locale.ROOT)]
-                val targetId = targetRepairCredentialId?.trim().orEmpty()
-                val isRepairTarget = existingCred != null && targetId.isNotBlank() && existingCred.id.equals(targetId, ignoreCase = true)
-                val isDuplicateBlocked = existingCred != null && !isRepairTarget
 
-                NearbyPeerCard(
-                    peer = peer,
-                    existingCredentialName = existingCred?.name?.ifBlank { existingCred.dataMap["deviceName"].orEmpty() },
-                    isDuplicateBlocked = isDuplicateBlocked,
-                    isRepairTarget = isRepairTarget,
-                    isPinExpanded = selectedPeerForPin?.peerId.equals(peer.peerId, ignoreCase = true),
-                    pinInput = pinInput,
-                    aliasInput = aliasInput,
-                    isRefreshing = refreshingPeerId == peer.peerId,
-                    rowFeedback = peerRowFeedback?.takeIf { it.first == peer.peerId }?.second,
-                    isWorking = isWorking,
-                    onSelectForPin = { onSelectPeerForPin(peer) },
-                    onCancelPin = onCancelPin,
-                    onPinInputChange = onPinInputChange,
-                    onAliasInputChange = onAliasInputChange,
-                    onConfirmPin = { onConfirmPin(peer) },
-                    onRefreshKnownPeer = { onRefreshKnownPeer(peer) },
-                )
+            filteredPeers.size > 3 -> {
+                LazyColumn(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp)
+                            .testTag("nearby_peers_lazy_list"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(
+                        items = filteredPeers,
+                        key = { it.peer.peerId },
+                    ) { entry ->
+                        val peer = entry.peer
+                        NearbyPeerCard(
+                            peer = peer,
+                            existingCredentialName = entry.existingCredentialName,
+                            isDuplicateBlocked = entry.isDuplicateBlocked,
+                            isRepairTarget = entry.isRepairTarget,
+                            isPinExpanded = selectedPeerForPin?.peerId.equals(peer.peerId, ignoreCase = true),
+                            pinInput = pinInput,
+                            aliasInput = aliasInput,
+                            isRefreshing = refreshingPeerId == peer.peerId,
+                            rowFeedback = peerRowFeedback?.takeIf { it.first == peer.peerId }?.second,
+                            isWorking = isWorking,
+                            onSelectForPin = { onSelectPeerForPin(peer) },
+                            onCancelPin = onCancelPin,
+                            onPinInputChange = onPinInputChange,
+                            onAliasInputChange = onAliasInputChange,
+                            onConfirmPin = { onConfirmPin(peer) },
+                            onRefreshKnownPeer = { onRefreshKnownPeer(peer) },
+                        )
+                    }
+                }
             }
+
+            else -> {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    filteredPeers.forEach { entry ->
+                        val peer = entry.peer
+                        NearbyPeerCard(
+                            peer = peer,
+                            existingCredentialName = entry.existingCredentialName,
+                            isDuplicateBlocked = entry.isDuplicateBlocked,
+                            isRepairTarget = entry.isRepairTarget,
+                            isPinExpanded = selectedPeerForPin?.peerId.equals(peer.peerId, ignoreCase = true),
+                            pinInput = pinInput,
+                            aliasInput = aliasInput,
+                            isRefreshing = refreshingPeerId == peer.peerId,
+                            rowFeedback = peerRowFeedback?.takeIf { it.first == peer.peerId }?.second,
+                            isWorking = isWorking,
+                            onSelectForPin = { onSelectPeerForPin(peer) },
+                            onCancelPin = onCancelPin,
+                            onPinInputChange = onPinInputChange,
+                            onAliasInputChange = onAliasInputChange,
+                            onConfirmPin = { onConfirmPin(peer) },
+                            onRefreshKnownPeer = { onRefreshKnownPeer(peer) },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (partitioned.alreadyPairedPeers.isNotEmpty()) {
+            val pairedCount = partitioned.alreadyPairedPeers.size
+            FilterChip(
+                selected = showAlreadyPaired,
+                onClick = onToggleShowAlreadyPaired,
+                enabled = !isWorking,
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (showAlreadyPaired) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
+                label = {
+                    Text(
+                        text =
+                            if (showAlreadyPaired) {
+                                "Hide $pairedCount already paired"
+                            } else {
+                                "Show $pairedCount already paired"
+                            },
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                },
+            )
         }
     }
 }
@@ -1185,6 +1458,7 @@ internal fun NearbyPeerCard(
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         if (isDuplicateBlocked) {
                             Surface(
@@ -1223,7 +1497,7 @@ internal fun NearbyPeerCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (isCrossCredentialDuplicate && !existingCredentialName.isBlank()) {
+                    if (isCrossCredentialDuplicate && existingCredentialName.isNotBlank()) {
                         Text(
                             text = "Saved as '$existingCredentialName'",
                             style = MaterialTheme.typography.labelSmall,
@@ -1338,7 +1612,7 @@ internal fun NearbyPeerCard(
 
 @Suppress("LongParameterList")
 @Composable
-private fun QrAndLinkSection(
+internal fun QrAndLinkSection(
     showCameraScanner: Boolean,
     isCameraPaused: Boolean,
     scannerResetKey: Int,
@@ -1364,6 +1638,7 @@ private fun QrAndLinkSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1373,20 +1648,77 @@ private fun QrAndLinkSection(
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp),
                 )
-                Text(
-                    text = "Scan QR or Paste Pairing Link",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Pair via QR Code or Link",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Open camera on demand or paste a pairing URI",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            TextButton(onClick = onToggleCamera) {
-                Icon(
-                    imageVector = if (showCameraScanner) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(if (showCameraScanner) "Hide Camera" else "Open Camera", fontSize = 12.sp)
+            if (showCameraScanner) {
+                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(
+                    onClick = onToggleCamera,
+                    enabled = !isWorking,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Close Camera", fontSize = 12.sp)
+                }
+            }
+        }
+
+        if (!showCameraScanner) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = onToggleCamera,
+                    enabled = !isWorking,
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.QrCodeScanner,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Scan QR Code", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onPasteUri,
+                    enabled = !isWorking,
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentPaste,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Paste Link", maxLines = 1)
+                }
             }
         }
 
@@ -1447,17 +1779,19 @@ private fun QrAndLinkSection(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(enabled = !isWorking) { onAllowOfflineChange(!allowOfflineSave) }
-                    .padding(vertical = 2.dp),
+                    .padding(vertical = 6.dp, horizontal = 2.dp),
         ) {
             Checkbox(
                 checked = allowOfflineSave,
                 enabled = !isWorking,
-                onCheckedChange = onAllowOfflineChange,
+                onCheckedChange = null,
+                modifier = Modifier.size(20.dp),
             )
             Text(
                 text = "Save peer locally even if offline right now",
@@ -1787,6 +2121,7 @@ private fun MyQrAndPinContent(
             OutlinedButton(
                 onClick = onApplyVpnOverride,
                 enabled = !isRegenerating,
+                modifier = Modifier.padding(top = 6.dp),
             ) {
                 Text("Apply")
             }
