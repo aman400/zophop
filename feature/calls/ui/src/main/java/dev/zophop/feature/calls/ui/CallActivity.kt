@@ -1,5 +1,6 @@
 package dev.zophop.feature.calls.ui
 
+import android.app.KeyguardManager
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.SharedPreferences
@@ -7,6 +8,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -45,6 +47,7 @@ class CallActivity : ComponentActivity() {
 
     private var pendingAnswerAction by mutableStateOf(false)
     private var isInPictureInPictureModeState by mutableStateOf(false)
+    private var proximityWakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,9 +85,18 @@ class CallActivity : ComponentActivity() {
                 runInitialPermissionPrompts(sessionState, permissionController)
             }
 
-            LaunchedEffect(sessionState.phase) {
+            LaunchedEffect(sessionState.phase, sessionState.isVideoCall) {
                 if (sessionState.phase == CallPhase.IDLE) {
+                    releaseProximityLock()
                     finish()
+                } else if (sessionState.isCallInProgress) {
+                    if (sessionState.isVideoCall || isInPictureInPictureModeState) {
+                        releaseProximityLock()
+                    } else {
+                        acquireProximityLock()
+                    }
+                } else {
+                    releaseProximityLock()
                 }
             }
 
@@ -324,6 +336,28 @@ class CallActivity : ComponentActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun acquireProximityLock() {
+        if (proximityWakeLock?.isHeld == true) return
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        if (pm.isWakeLockLevelSupported(32)) { // PROXIMITY_SCREEN_OFF_WAKE_LOCK = 32
+            proximityWakeLock = pm.newWakeLock(32, "ZopHop:CallProximityLock")
+            proximityWakeLock?.acquire(3 * 60 * 60 * 1000L) // 3 hours max
+        }
+    }
+
+    private fun releaseProximityLock() {
+        if (proximityWakeLock?.isHeld == true) {
+            runCatching { proximityWakeLock?.release() }
+        }
+        proximityWakeLock = null
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        releaseProximityLock()
+    }
+
     private fun tryEnterVideoPip(): Boolean {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             return false
@@ -342,11 +376,16 @@ class CallActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
+            val km = getSystemService(KeyguardManager::class.java)
+            if (km != null && km.isKeyguardLocked) {
+                km.requestDismissKeyguard(this, null)
+            }
         } else {
             @Suppress("DEPRECATION")
             window.addFlags(
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD,
             )
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

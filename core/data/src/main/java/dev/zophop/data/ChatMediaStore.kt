@@ -1,11 +1,63 @@
 package dev.zophop.data
 
 import android.content.Context
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.Locale
+
+data class StreamMediaSaveResult(
+    val success: Boolean,
+    val sizeBytes: Long = 0L,
+    val sha256: String = "",
+    val sizeExceeded: Boolean = false,
+)
 
 object ChatMediaStore {
     private const val MEDIA_DIR_NAME = "chat_media"
     private const val SHARE_CACHE_DIR_NAME = "chat_share"
+
+    private class SizeExceededException : RuntimeException()
+
+    private class CountingDigestInputStream(
+        delegate: InputStream,
+        private val maxBytes: Long,
+    ) : FilterInputStream(delegate) {
+        val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
+        var totalBytes: Long = 0L
+            private set
+        var exceededLimit: Boolean = false
+            private set
+
+        override fun read(): Int {
+            val b = super.read()
+            if (b != -1) {
+                totalBytes += 1L
+                if (totalBytes > maxBytes) {
+                    exceededLimit = true
+                    throw SizeExceededException()
+                }
+                digest.update(b.toByte())
+            }
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val count = super.read(b, off, len)
+            if (count > 0) {
+                totalBytes += count
+                if (totalBytes > maxBytes) {
+                    exceededLimit = true
+                    throw SizeExceededException()
+                }
+                digest.update(b, off, count)
+            }
+            return count
+        }
+    }
 
     private fun mediaDir(context: Context): File =
         File(context.applicationContext.filesDir, MEDIA_DIR_NAME).apply {
@@ -27,27 +79,222 @@ object ChatMediaStore {
         return if (valid) File(mediaDir(context), "$safeId.enc") else null
     }
 
+    fun getMediaFile(
+        context: Context,
+        mediaId: String,
+    ): File? = encryptedFileFor(context, mediaId)
+
+    fun getPartFiles(
+        context: Context,
+        mediaId: String,
+    ): Pair<File, File>? {
+        val target = encryptedFileFor(context, mediaId) ?: return null
+        val part = File(target.parentFile, "${target.name}.part")
+        val state = File(target.parentFile, "${mediaId.trim()}.part.state")
+        return part to state
+    }
+
+    fun commitPartFile(
+        partFile: File,
+        stateFile: File,
+        targetFile: File,
+    ): Boolean {
+        if (!partFile.exists() || !partFile.isFile) return false
+        replaceTargetAtomically(partFile, targetFile)
+        stateFile.delete()
+        File(stateFile.parentFile, "${stateFile.name}.tmp").delete()
+        return true
+    }
+
     fun saveEncryptedMedia(
         context: Context,
         mediaId: String,
         plainBytes: ByteArray,
     ): Boolean {
         if (plainBytes.isEmpty() || plainBytes.size > ChatRichLimits.MAX_ATTACHMENT_BYTES) return false
-        val target = encryptedFileFor(context, mediaId) ?: return false
-        val encrypted = DatabaseEncryption.encryptBytes(plainBytes)
+        return saveEncryptedMediaFromStream(
+            context = context,
+            mediaId = mediaId,
+            inputStream = plainBytes.inputStream(),
+            maxBytes = ChatRichLimits.MAX_ATTACHMENT_BYTES,
+        ).success
+    }
+
+    fun saveEncryptedMediaFromStream(
+        context: Context,
+        mediaId: String,
+        inputStream: InputStream,
+        maxBytes: Long = ChatRichLimits.MAX_ATTACHMENT_BYTES,
+    ): StreamMediaSaveResult {
+        val target = encryptedFileFor(context, mediaId) ?: return StreamMediaSaveResult(success = false)
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        val counting = CountingDigestInputStream(inputStream, maxBytes)
+        return runCatching {
+            val blockSize = DatabaseEncryption.ZMEDIA2_DEFAULT_BLOCK_SIZE
+            val buf = ByteArray(blockSize)
+            val firstLen = readUpTo(counting, buf, 0, blockSize)
+            val encrypted =
+                when {
+                    firstLen <= 0 -> false
+                    firstLen < blockSize -> {
+                        temp.outputStream().use { outStream ->
+                            DatabaseEncryption.encryptStream(ByteArrayInputStream(buf, 0, firstLen), outStream)
+                        }
+                    }
+                    else -> {
+                        val peekByte = counting.read()
+                        if (peekByte == -1) {
+                            temp.outputStream().use { outStream ->
+                                DatabaseEncryption.encryptStream(ByteArrayInputStream(buf, 0, firstLen), outStream)
+                            }
+                        } else {
+                            writeZMedia2Stream(temp, counting, buf, firstLen, peekByte, blockSize)
+                        }
+                    }
+                }
+            if (!encrypted || counting.totalBytes <= 0L || counting.exceededLimit) {
+                temp.delete()
+                StreamMediaSaveResult(
+                    success = false,
+                    sizeExceeded = counting.exceededLimit,
+                )
+            } else {
+                replaceTargetAtomically(temp, target)
+                val shaHex = counting.digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
+                StreamMediaSaveResult(
+                    success = true,
+                    sizeBytes = counting.totalBytes,
+                    sha256 = shaHex,
+                )
+            }
+        }.getOrElse { err ->
+            temp.delete()
+            StreamMediaSaveResult(
+                success = false,
+                sizeExceeded = counting.exceededLimit || err is SizeExceededException,
+            )
+        }
+    }
+
+    private fun readUpTo(
+        input: InputStream,
+        buf: ByteArray,
+        startOffset: Int,
+        maxLen: Int,
+    ): Int {
+        var filled = 0
+        while (filled < maxLen) {
+            val r = input.read(buf, startOffset + filled, maxLen - filled)
+            if (r == -1) break
+            filled += r
+        }
+        return filled
+    }
+
+    private fun writeZMedia2Stream(
+        temp: File,
+        counting: CountingDigestInputStream,
+        buf: ByteArray,
+        firstLen: Int,
+        peekByte: Int,
+        blockSize: Int,
+    ): Boolean {
+        val fileNonce = DatabaseEncryption.generateZMedia2FileNonce()
+        RandomAccessFile(temp, "rw").use { raf ->
+            raf.write(DatabaseEncryption.buildZMedia2Header(blockSize, 0L, fileNonce))
+            raf.write(DatabaseEncryption.encryptZMedia2Block(buf, 0, firstLen, 0, fileNonce))
+
+            var blockIndex = 1
+            buf[0] = peekByte.toByte()
+            var currentLen = 1 + readUpTo(counting, buf, 1, blockSize - 1)
+            while (currentLen > 0) {
+                raf.write(DatabaseEncryption.encryptZMedia2Block(buf, 0, currentLen, blockIndex, fileNonce))
+                blockIndex++
+                if (currentLen < blockSize) break
+                currentLen = readUpTo(counting, buf, 0, blockSize)
+            }
+            raf.seek(12L)
+            raf.writeLong(counting.totalBytes)
+        }
+        return true
+    }
+
+    fun exportEncryptedForTransfer(
+        context: Context,
+        mediaId: String,
+        outFile: File,
+        transferKey: ByteArray,
+    ): Boolean {
+        val source = encryptedFileFor(context, mediaId)
+        val validSource = source != null && source.exists() && source.isFile
+        return if (!validSource) {
+            false
+        } else {
+            runCatching {
+                outFile.parentFile?.let { parent ->
+                    if (!parent.exists()) parent.mkdirs()
+                }
+                source.inputStream().use { inStream ->
+                    outFile.outputStream().use { outStream ->
+                        DatabaseEncryption.reencryptLocalToTransferStream(inStream, outStream, transferKey)
+                    }
+                }
+            }.getOrDefault(false)
+        }
+    }
+
+    fun importEncryptedFromTransfer(
+        context: Context,
+        mediaId: String,
+        transferFile: File,
+        transferKey: ByteArray,
+        expectedSha256: String = "",
+    ): Boolean {
+        val target = encryptedFileFor(context, mediaId)
+        if (target == null || !transferFile.exists() || !transferFile.isFile) return false
+
         val temp = File(target.parentFile, "${target.name}.tmp")
         return runCatching {
-            temp.writeBytes(encrypted)
-            if (target.exists()) target.delete()
-            if (!temp.renameTo(target)) {
-                target.writeBytes(encrypted)
+            val actualSha =
+                transferFile.inputStream().use { inStream ->
+                    temp.outputStream().use { outStream ->
+                        DatabaseEncryption.reencryptTransferToLocalStream(inStream, outStream, transferKey)
+                    }
+                }
+            val shaMatches =
+                expectedSha256.isBlank() ||
+                    actualSha?.equals(expectedSha256.trim(), ignoreCase = true) == true
+            if (actualSha != null && shaMatches) {
+                replaceTargetAtomically(temp, target)
+                true
+            } else {
                 temp.delete()
+                false
             }
-            true
         }.getOrElse {
             temp.delete()
             false
         }
+    }
+
+    private fun replaceTargetAtomically(
+        temp: File,
+        target: File,
+    ) {
+        if (target.exists()) target.delete()
+        if (!temp.renameTo(target)) {
+            temp.copyTo(target, overwrite = true)
+            temp.delete()
+        }
+    }
+
+    fun readEncryptedMedia(
+        context: Context,
+        mediaId: String,
+    ): ByteArray? {
+        val target = encryptedFileFor(context, mediaId) ?: return null
+        if (!target.exists() || !target.isFile) return null
+        return runCatching { target.readBytes() }.getOrNull()
     }
 
     fun readDecryptedMedia(
@@ -56,8 +303,51 @@ object ChatMediaStore {
     ): ByteArray? {
         val target = encryptedFileFor(context, mediaId) ?: return null
         if (!target.exists() || !target.isFile) return null
-        val cipherBytes = runCatching { target.readBytes() }.getOrNull() ?: return null
-        return DatabaseEncryption.decryptBytes(cipherBytes)
+        val out = java.io.ByteArrayOutputStream()
+        return runCatching {
+            target.inputStream().use { inStream ->
+                val success = DatabaseEncryption.decryptStream(inStream, out)
+                if (success) out.toByteArray() else null
+            }
+        }.getOrNull()
+    }
+
+    fun decryptToStream(
+        context: Context,
+        mediaId: String,
+        outputStream: java.io.OutputStream,
+    ): Boolean {
+        val target = encryptedFileFor(context, mediaId) ?: return false
+        if (!target.exists() || !target.isFile) return false
+        return runCatching {
+            target.inputStream().use { inStream ->
+                DatabaseEncryption.decryptStream(inStream, outputStream)
+            }
+        }.getOrDefault(false)
+    }
+
+    fun decryptToFile(
+        context: Context,
+        mediaId: String,
+        outFile: File,
+    ): Boolean {
+        val target = encryptedFileFor(context, mediaId) ?: return false
+        if (!target.exists() || !target.isFile) return false
+        return runCatching {
+            outFile.parentFile?.let { parent ->
+                if (!parent.exists()) parent.mkdirs()
+            }
+            target.inputStream().use { inStream ->
+                outFile.outputStream().use { outStream ->
+                    DatabaseEncryption.decryptStream(inStream, outStream)
+                }
+            }.also { ok ->
+                if (!ok) outFile.delete()
+            }
+        }.getOrElse {
+            outFile.delete()
+            false
+        }
     }
 
     fun hasMedia(
@@ -65,12 +355,28 @@ object ChatMediaStore {
         mediaId: String,
     ): Boolean = encryptedFileFor(context, mediaId)?.exists() == true
 
+    fun deletePartFiles(
+        context: Context,
+        mediaId: String,
+    ) {
+        if (mediaId.isBlank()) return
+        getPartFiles(context, mediaId)?.let { parts ->
+            val partFile = parts.first
+            val stateFile = parts.second
+            partFile.delete()
+            File(partFile.parentFile, "${partFile.name}.tmp").delete()
+            stateFile.delete()
+            File(stateFile.parentFile, "${stateFile.name}.tmp").delete()
+        }
+    }
+
     fun deleteMedia(
         context: Context,
         mediaId: String,
     ) {
         if (mediaId.isBlank()) return
         encryptedFileFor(context, mediaId)?.delete()
+        deletePartFiles(context, mediaId)
         val safeMediaDir = ChatRichContentCodec.sanitizeMediaId(mediaId)
         if (safeMediaDir.isNotBlank()) {
             runCatching { File(shareCacheDir(context), safeMediaDir).deleteRecursively() }
@@ -122,15 +428,24 @@ object ChatMediaStore {
         fileName: String,
     ): File? {
         cleanupStaleShareCache(context)
-        val plainBytes = readDecryptedMedia(context, mediaId) ?: return null
+        val target = encryptedFileFor(context, mediaId)
+        if (target == null || !target.exists() || !target.isFile) return null
         val safeName = ChatRichContentCodec.sanitizeFileName(fileName)
         val outDir = File(shareCacheDir(context), ChatRichContentCodec.sanitizeMediaId(mediaId)).apply {
             if (!exists()) mkdirs()
         }
         val outFile = File(outDir, safeName)
         return runCatching {
-            outFile.writeBytes(plainBytes)
-            outFile
+            target.inputStream().use { inStream ->
+                outFile.outputStream().use { outStream ->
+                    if (DatabaseEncryption.decryptStream(inStream, outStream)) {
+                        outFile
+                    } else {
+                        outFile.delete()
+                        null
+                    }
+                }
+            }
         }.getOrNull()
     }
 

@@ -72,6 +72,27 @@ object P2pPluginModule : NodePluginModule {
                 ),
         )
 
+    private val blobAuthCredentialSpec =
+        CredentialSpec(
+            typeId = CredentialType.BLOB_AUTH,
+            displayName = "Blob Auth Token",
+            description = "Bearer token authentication for your ZopHop Blob Server (used for >1.5MB files).",
+            fields =
+                listOf(
+                    ConfigFieldSpec.TextField(
+                        key = "serverUrl",
+                        label = "Blob Server URL",
+                        placeholder = "https://blob.yourdomain.com",
+                    ),
+                    ConfigFieldSpec.TextField(
+                        key = "token",
+                        label = "Auth Token",
+                        placeholder = "Optional static token",
+                        isSecret = true,
+                    ),
+                ),
+        )
+
     override fun validateConfig(
         typeId: String,
         configJson: String,
@@ -240,7 +261,7 @@ object P2pPluginModule : NodePluginModule {
         )
 
     override fun getCredentialSpecs(): List<CredentialSpec> =
-        listOf(peerCredentialSpec, localIdentityCredentialSpec)
+        listOf(peerCredentialSpec, localIdentityCredentialSpec, blobAuthCredentialSpec)
 
     override fun createExecutor(
         typeId: String,

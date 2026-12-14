@@ -1,4 +1,4 @@
-// ZopHop Interactive Documentation UI Script (App Theme Mode + 6 Palettes + Search + Lightbox)
+// ZopHop Interactive Documentation UI Script (App Theme Mode + 6 Palettes + Mobile Nav + Search + Lightbox)
 document.addEventListener("DOMContentLoaded", () => {
   const version = typeof APP_VERSION !== "undefined" ? APP_VERSION : "1.0.0";
 
@@ -75,17 +75,33 @@ document.addEventListener("DOMContentLoaded", () => {
     document.body.prepend(bgLayer);
   }
 
-  // 1. Sync version placeholders across any page
+  // 1. Sync version placeholders and artifact links across all pages (before code-box extraction)
+  const releaseBase = `https://github.com/aman400/zophop/releases/download/v${version}`;
   document.querySelectorAll(".app-version").forEach(el => (el.textContent = version));
-  document.querySelectorAll(".app-version-v").forEach(el => (el.textContent = "v" + version));
+  document.querySelectorAll(".app-version-v").forEach(el => (el.textContent = `v${version}`));
   document.querySelectorAll(".app-apk-name").forEach(el => (el.textContent = `ZopHop-v${version}.apk`));
   document.querySelectorAll(".app-telegram-apk-name").forEach(el => (el.textContent = `ZopHop-Telegram-Plugin-v${version}.apk`));
   document.querySelectorAll(".app-smtp-apk-name").forEach(el => (el.textContent = `ZopHop-SMTP-Plugin-v${version}.apk`));
   document.querySelectorAll(".app-plugin-api-aar").forEach(el => (el.textContent = `zophop-plugin-api-v${version}.aar`));
   document.querySelectorAll(".app-core-model-aar").forEach(el => (el.textContent = `zophop-core-model-v${version}.aar`));
-  document.querySelectorAll("a.app-apk-link").forEach(el => {
-    el.href = `https://github.com/aman400/zophop/releases/download/v${version}/ZopHop-v${version}.apk`;
-  });
+  document.querySelectorAll("a.app-apk-link").forEach(el => (el.href = `${releaseBase}/ZopHop-v${version}.apk`));
+  document.querySelectorAll("a.app-telegram-apk-link").forEach(el => (el.href = `${releaseBase}/ZopHop-Telegram-Plugin-v${version}.apk`));
+  document.querySelectorAll("a.app-smtp-apk-link").forEach(el => (el.href = `${releaseBase}/ZopHop-SMTP-Plugin-v${version}.apk`));
+  document.querySelectorAll("a.app-plugin-api-link").forEach(el => (el.href = `${releaseBase}/zophop-plugin-api-v${version}.aar`));
+  document.querySelectorAll("a.app-core-model-link").forEach(el => (el.href = `${releaseBase}/zophop-core-model-v${version}.aar`));
+
+  // 1b. Inject mobile horizontal page strip inside .site-header so all 4 doc pages stay reachable on phones
+  const siteHeader = document.querySelector(".site-header");
+  const desktopNav = document.querySelector(".nav-pages");
+  if (siteHeader && desktopNav && !siteHeader.querySelector(".mobile-page-strip")) {
+    const strip = document.createElement("nav");
+    strip.className = "mobile-page-strip";
+    strip.setAttribute("aria-label", "Mobile Documentation Pages");
+    desktopNav.querySelectorAll("a.nav-pill").forEach(a => {
+      strip.appendChild(a.cloneNode(true));
+    });
+    siteHeader.appendChild(strip);
+  }
 
   // 2. Theme Mode (Dark / Light) + Palette Switcher matching AppThemePalette
   const APP_PALETTES = [
@@ -223,16 +239,36 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // 4. Sidebar Section Search Filter
+  // 4. Sidebar Section Search Filter (also hides empty groups & shows empty hint)
   const sidebarSearch = document.getElementById("sidebarSearch");
   if (sidebarSearch && sidebar) {
     const links = Array.from(sidebar.querySelectorAll(".sidebar-link"));
+    const groupTitles = Array.from(sidebar.querySelectorAll(".sidebar-group-title"));
+    let emptyHint = sidebar.querySelector(".sidebar-empty");
+    if (!emptyHint) {
+      emptyHint = document.createElement("div");
+      emptyHint.className = "sidebar-empty";
+      emptyHint.textContent = "No matching sections";
+      sidebar.appendChild(emptyHint);
+    }
+
     sidebarSearch.addEventListener("input", () => {
       const q = sidebarSearch.value.trim().toLowerCase();
+      let visibleCount = 0;
       links.forEach(link => {
         const text = (link.textContent + " " + (link.dataset.keywords || "")).toLowerCase();
-        link.classList.toggle("hidden", q.length > 0 && !text.includes(q));
+        const show = q.length === 0 || text.includes(q);
+        link.classList.toggle("hidden", !show);
+        if (show) visibleCount++;
       });
+      groupTitles.forEach(title => {
+        const navList = title.nextElementSibling;
+        if (navList && navList.classList.contains("sidebar-nav")) {
+          const hasVisible = Array.from(navList.querySelectorAll(".sidebar-link")).some(l => !l.classList.contains("hidden"));
+          title.classList.toggle("hidden", !hasVisible);
+        }
+      });
+      emptyHint.classList.toggle("visible", visibleCount === 0);
     });
   }
 
@@ -358,5 +394,23 @@ document.addEventListener("DOMContentLoaded", () => {
     document.addEventListener("keydown", e => {
       if (e.key === "Escape" && lightbox.classList.contains("open")) closeLightbox();
     });
+  }
+
+  // 10. Floating Back-to-Top Button
+  if (!document.querySelector(".back-to-top")) {
+    const topBtn = document.createElement("button");
+    topBtn.type = "button";
+    topBtn.className = "back-to-top";
+    topBtn.title = "Back to top";
+    topBtn.setAttribute("aria-label", "Back to top");
+    topBtn.textContent = "↑";
+    topBtn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
+    document.body.appendChild(topBtn);
+
+    const toggleTopBtn = () => {
+      topBtn.classList.toggle("visible", window.scrollY > 380);
+    };
+    window.addEventListener("scroll", toggleTopBtn, { passive: true });
+    toggleTopBtn();
   }
 });

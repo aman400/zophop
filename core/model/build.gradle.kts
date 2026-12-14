@@ -37,7 +37,12 @@ version = sdkVersion
 
 android {
     namespace = "dev.zophop.core.model"
-    compileSdk = 37
+    compileSdk {
+        version =
+            release(37) {
+                minorApiLevel = 2
+            }
+    }
 
     defaultConfig {
         minSdk = 26

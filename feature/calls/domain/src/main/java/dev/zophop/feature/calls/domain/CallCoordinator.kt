@@ -794,6 +794,7 @@ class CallCoordinator(
         }
     }
 
+    @Suppress("ReturnCount")
     private suspend fun handleInboundInviteLocked(
         senderPeerId: String,
         senderName: String,
@@ -821,6 +822,21 @@ class CallCoordinator(
         val (avatarUri, coverUri) = transportBridge.resolvePeerProfileImages(senderPeerId)
         if (current.isCallInProgress) {
             handleConcurrentInviteLocked(current, senderPeerId, resolvedName, resolvedChatId, avatarUri, coverUri, packet)
+            return
+        }
+
+        if (transportBridge.isNativeCallActive()) {
+            sendTerminalSignalAsync(senderPeerId, packet.callId, P2pCallSignalType.BUSY, packet.mediaType)
+            transportBridge.logCallHistoryEvent(
+                peerId = senderPeerId,
+                peerName = resolvedName,
+                chatId = resolvedChatId,
+                callId = packet.callId,
+                isOutgoing = false,
+                mediaType = packet.mediaType,
+                outcome = CallEndReason.MISSED,
+                durationSeconds = 0L,
+            )
             return
         }
 

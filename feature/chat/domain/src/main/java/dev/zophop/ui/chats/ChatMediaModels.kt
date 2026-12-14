@@ -4,18 +4,21 @@ import dev.zophop.data.ChatRichPayload
 
 data class PreparedMediaAttachment(
     val payload: ChatRichPayload,
-    val mediaBytes: ByteArray,
+    val mediaBytes: ByteArray = ByteArray(0),
+    val isStoredInMediaStore: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean =
         this === other ||
             (
                 other is PreparedMediaAttachment &&
                     payload == other.payload &&
+                    isStoredInMediaStore == other.isStoredInMediaStore &&
                     mediaBytes.contentEquals(other.mediaBytes)
             )
 
     override fun hashCode(): Int {
         var result = payload.hashCode()
+        result = 31 * result + isStoredInMediaStore.hashCode()
         result = 31 * result + mediaBytes.contentHashCode()
         return result
     }

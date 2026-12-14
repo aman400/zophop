@@ -751,6 +751,7 @@ class P2pTlsServer(
         val requiresEncryption =
             envelope.topic.equals(P2pConstants.DIRECT_CHAT_TOPIC, ignoreCase = true) ||
                 envelope.topic.equals(P2pConstants.CALL_SIGNAL_TOPIC, ignoreCase = true) ||
+                envelope.topic.equals(P2pConstants.FILE_TRANSFER_SIGNAL_TOPIC, ignoreCase = true) ||
                 envelope.topic.startsWith("zophop.chat.", ignoreCase = true)
         val plaintextRejected = requiresEncryption && !envelope.isEncrypted
         val plaintextBody =

@@ -22,6 +22,8 @@ interface ChatRepository {
     fun getMessagesForChatFlow(chatId: String, limit: Int): Flow<List<ChatMessageEntity>> =
         getMessagesForChatFlow(chatId)
 
+    fun getMessageCountForChatFlow(chatId: String): Flow<Int> = kotlinx.coroutines.flow.flowOf(0)
+
     fun getPinnedMessageForChatFlow(chatId: String): Flow<ChatMessageEntity?> = kotlinx.coroutines.flow.flowOf(null)
 
     fun getStarredMessagesForChatFlow(chatId: String): Flow<List<ChatMessageEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
@@ -38,6 +40,8 @@ interface ChatRepository {
     ): Flow<List<ChatMessageEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
 
     suspend fun getMessageById(messageId: String): ChatMessageEntity? = null
+
+    suspend fun getMessagesByIds(messageIds: List<String>): List<ChatMessageEntity> = emptyList()
 
     suspend fun getPendingOutgoingMessages(): List<ChatMessageEntity> = emptyList()
 
@@ -65,6 +69,20 @@ interface ChatRepository {
     ) {}
 
     suspend fun saveMessages(messages: List<ChatMessageEntity>) {}
+
+    suspend fun saveMessagesIfAbsent(messages: List<ChatMessageEntity>): List<ChatMessageEntity> =
+        messages.filter { saveMessageIfAbsent(it) }
+
+    suspend fun updateMessagePayloadJson(
+        messageId: String,
+        payloadJson: String,
+    ) {}
+
+    suspend fun updateMessageQueueMetadata(
+        messageId: String,
+        queueDeadlineMs: Long,
+        preconditionIdsJson: String,
+    ) {}
 
     @Suppress("LongParameterList")
     suspend fun updateQueueState(
@@ -183,6 +201,9 @@ class RoomChatRepository(
             getMessagesForChatFlow(chatId)
         }
 
+    override fun getMessageCountForChatFlow(chatId: String): Flow<Int> =
+        chatDao.getMessageCountForChatFlow(chatId)
+
     override fun getPinnedMessageForChatFlow(chatId: String): Flow<ChatMessageEntity?> =
         chatDao.getPinnedMessageForChatFlow(chatId).map { it?.decryptedForDomain() }.flowOn(Dispatchers.IO)
 
@@ -253,6 +274,9 @@ class RoomChatRepository(
     override suspend fun getMessageById(messageId: String): ChatMessageEntity? =
         chatDao.getMessageById(messageId)?.decryptedForDomain()
 
+    override suspend fun getMessagesByIds(messageIds: List<String>): List<ChatMessageEntity> =
+        chatDao.getMessagesByIds(messageIds).map { it.decryptedForDomain() }
+
     override suspend fun getPendingOutgoingMessages(): List<ChatMessageEntity> =
         chatDao.getPendingOutgoingMessages().map { it.decryptedForDomain() }
 
@@ -298,6 +322,30 @@ class RoomChatRepository(
         if (messages.isEmpty()) return
         val encryptedList = messages.map { it.encryptedForStorage() }
         chatDao.insertMessages(encryptedList)
+    }
+
+    override suspend fun saveMessagesIfAbsent(messages: List<ChatMessageEntity>): List<ChatMessageEntity> {
+        if (messages.isEmpty()) return emptyList()
+        val encryptedList = messages.map { it.encryptedForStorage() }
+        val rowIds = chatDao.insertMessagesIfAbsent(encryptedList)
+        return messages.filterIndexed { index, _ -> rowIds.getOrNull(index) != -1L }
+    }
+
+    override suspend fun updateMessagePayloadJson(
+        messageId: String,
+        payloadJson: String,
+    ) {
+        if (messageId.isBlank()) return
+        chatDao.updatePayloadJson(messageId, encryptField(payloadJson))
+    }
+
+    override suspend fun updateMessageQueueMetadata(
+        messageId: String,
+        queueDeadlineMs: Long,
+        preconditionIdsJson: String,
+    ) {
+        if (messageId.isBlank()) return
+        chatDao.updateQueueMetadata(messageId, queueDeadlineMs, preconditionIdsJson)
     }
 
     override suspend fun updateQueueState(
@@ -443,6 +491,9 @@ class RoomChatRepository(
 
     override suspend fun clearAllChats() {
         chatDao.clearAllChats()
+        synchronized(decryptCacheLock) {
+            decryptedFieldCache.clear()
+        }
     }
 
     override fun getReactionsForChatFlow(chatId: String): Flow<List<ChatReactionEntity>> =
@@ -512,14 +563,35 @@ class RoomChatRepository(
         }
 
     private fun decryptField(value: String): String =
-        if (DatabaseEncryption.isEncrypted(value)) {
-            DatabaseEncryption.decrypt(value)
-        } else {
+        if (!DatabaseEncryption.isEncrypted(value)) {
             value
+        } else {
+            val cached =
+                if (value.length <= MAX_CACHED_CIPHERTEXT_CHARS) {
+                    synchronized(decryptCacheLock) { decryptedFieldCache[value] }
+                } else {
+                    null
+                }
+            cached ?: DatabaseEncryption.decrypt(value).also { decrypted ->
+                if (value.length <= MAX_CACHED_CIPHERTEXT_CHARS && decrypted != value) {
+                    synchronized(decryptCacheLock) {
+                        decryptedFieldCache[value] = decrypted
+                    }
+                }
+            }
+        }
+
+    private val decryptCacheLock = Any()
+    private val decryptedFieldCache =
+        object : LinkedHashMap<String, String>(DECRYPT_CACHE_CAPACITY, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+                size > DECRYPT_CACHE_CAPACITY
         }
 
     private companion object {
         private const val SQLITE_IN_CHUNK_SIZE = 500
         private const val SEARCH_SCAN_LIMIT = 500
+        private const val DECRYPT_CACHE_CAPACITY = 512
+        private const val MAX_CACHED_CIPHERTEXT_CHARS = 8_192
     }
 }

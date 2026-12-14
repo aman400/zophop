@@ -1,12 +1,30 @@
 package dev.zophop.ui
 
+import android.app.Application
+import android.content.ClipDescription
+import android.content.ComponentName
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.pm.ProviderInfo
+import android.content.res.AssetFileDescriptor
+import android.database.Cursor
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.view.ContextThemeWrapper
+import android.view.View
+import android.view.inputmethod.EditorInfo
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -21,10 +39,15 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.core.view.inputmethod.InputConnectionCompat
+import androidx.core.view.inputmethod.InputContentInfoCompat
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.zophop.core.ui.ZopHopTheme
 import dev.zophop.data.ChatContactField
@@ -38,13 +61,16 @@ import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatThreadSummary
 import dev.zophop.plugin.p2p.P2pPeerConfig
+import dev.zophop.ui.chats.AttachmentPrepResult
 import dev.zophop.ui.chats.AudioPlaybackState
 import dev.zophop.ui.chats.AudioRecordingSnapshot
+import dev.zophop.ui.chats.ChatAttachmentHelper
 import dev.zophop.ui.chats.ChatDetailScreen
 import dev.zophop.ui.chats.ChatMultiPhotoSendSheet
 import dev.zophop.ui.chats.ChatPermissionKind
 import dev.zophop.ui.chats.ChatPermissionRationaleDialog
 import dev.zophop.ui.chats.ChatPermissionRationaleState
+import dev.zophop.ui.chats.ChatPhotoViewerDialog
 import dev.zophop.ui.chats.ChatVoiceLockedComposerBar
 import dev.zophop.ui.chats.ChatsScreen
 import dev.zophop.ui.chats.ConnectedChatDevice
@@ -53,14 +79,20 @@ import dev.zophop.ui.chats.analyzeEmojiOnlyMessage
 import dev.zophop.ui.chats.deleteGraphemeBeforeSelection
 import dev.zophop.ui.chats.formatDateSeparator
 import dev.zophop.ui.chats.insertTextAtSelection
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Base64
 import java.util.Calendar
@@ -269,19 +301,20 @@ class ChatRichUiTest {
             }
         }
 
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Sunset photo"))
+        val timelineScrollable = hasScrollAction() and !hasSetTextAction()
+        composeTestRule.onNode(timelineScrollable).performScrollToNode(hasText("Sunset photo"))
         composeTestRule.onNodeWithText("Sunset photo").assertIsDisplayed()
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("budget_q4.pdf"))
+        composeTestRule.onNode(timelineScrollable).performScrollToNode(hasText("budget_q4.pdf"))
         composeTestRule.onNodeWithText("budget_q4.pdf").assertIsDisplayed()
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Alice Cooper"))
+        composeTestRule.onNode(timelineScrollable).performScrollToNode(hasText("Alice Cooper"))
         composeTestRule.onNodeWithText("Alice Cooper").assertIsDisplayed()
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Save Contact"))
+        composeTestRule.onNode(timelineScrollable).performScrollToNode(hasText("Save Contact"))
         composeTestRule.onNodeWithText("Save Contact").assertIsDisplayed()
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("London Eye"))
+        composeTestRule.onNode(timelineScrollable).performScrollToNode(hasText("London Eye"))
         composeTestRule.onNodeWithText("London Eye").assertIsDisplayed()
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Open in Maps"))
+        composeTestRule.onNode(timelineScrollable).performScrollToNode(hasText("Open in Maps"))
         composeTestRule.onNodeWithText("Open in Maps").assertIsDisplayed()
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("📷 Sunset photo"))
+        composeTestRule.onNode(timelineScrollable).performScrollToNode(hasText("📷 Sunset photo"))
         composeTestRule.onNodeWithText("📷 Sunset photo").assertIsDisplayed()
 
         // Tap attachment button -> opens attachment picker sheet
@@ -289,7 +322,7 @@ class ChatRichUiTest {
         composeTestRule.onNodeWithText("Share to chat").assertIsDisplayed()
         composeTestRule.onNodeWithText("Photo").assertIsDisplayed()
         composeTestRule.onNodeWithText("Camera").assertIsDisplayed()
-        composeTestRule.onNodeWithText("File (≤1.5 MB)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("File").assertIsDisplayed()
         composeTestRule.onNodeWithText("Contact").assertIsDisplayed()
         composeTestRule.onNodeWithText("Location").assertIsDisplayed()
     }
@@ -445,6 +478,7 @@ class ChatRichUiTest {
         assertEquals(0, composeTestRule.onAllNodes(hasText("Open in external app")).fetchSemanticsNodes().size)
     }
 
+    @Config(qualifiers = "w411dp-h915dp")
     @Test
     fun multiPhotosClubIntoAlbumGrid_andOpenSwipeablePhotoGalleryViewer() {
         val thumbB64 = Base64.getEncoder().encodeToString(createTinyJpegBytes())
@@ -498,7 +532,7 @@ class ChatRichUiTest {
         }
 
         // Clubbed into a single 2x2 album grid with "+2" overflow indicator and caption
-        composeTestRule.onNodeWithTag("chat_photo_album_grid").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chat_photo_album_grid", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("+2").assertIsDisplayed()
         composeTestRule.onNodeWithText("Mountain trip").assertIsDisplayed()
 
@@ -711,7 +745,7 @@ class ChatRichUiTest {
         composeTestRule.onNodeWithTag("chat_sticky_date_header").assertDoesNotExist()
 
         // Scroll up to a message in the middle of Yesterday's block
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Yesterday message #5"))
+        composeTestRule.onNode(hasScrollAction() and !hasSetTextAction()).performScrollToNode(hasText("Yesterday message #5"))
         composeTestRule.mainClock.advanceTimeBy(100)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("chat_sticky_date_header").assertIsDisplayed()
@@ -1294,4 +1328,619 @@ class ChatRichUiTest {
         composeTestRule.onNodeWithText("Cancel").performClick()
         assertTrue(dismissed)
     }
+
+    @Test
+    fun photoViewer_pinchToZoomLocksPager_andDoubleTapResetsForSwipe() {
+        val thumbB64 = Base64.getEncoder().encodeToString(createTinyJpegBytes())
+        val photos =
+            listOf(
+                ChatRichPayload(
+                    mediaId = "zoom_photo_1",
+                    fileName = "zoom_1.jpg",
+                    mimeType = "image/jpeg",
+                    width = 800,
+                    height = 600,
+                    sizeBytes = 24_000L,
+                    thumbnailBase64 = thumbB64,
+                ) to "First photo",
+                ChatRichPayload(
+                    mediaId = "zoom_photo_2",
+                    fileName = "zoom_2.jpg",
+                    mimeType = "image/jpeg",
+                    width = 800,
+                    height = 600,
+                    sizeBytes = 24_000L,
+                    thumbnailBase64 = thumbB64,
+                ) to "Second photo",
+            )
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatPhotoViewerDialog(
+                    photos = photos,
+                    initialIndex = 0,
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("chat_photo_viewer_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1 / 2").assertIsDisplayed()
+        composeTestRule.waitUntil(timeoutMillis = 3_000L) {
+            composeTestRule
+                .onAllNodes(hasContentDescription("Full photo"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        // Pinch out -> zooms in without mid-gesture cancellation and locks HorizontalPager
+        composeTestRule.onNodeWithTag("chat_photo_viewer_dialog").performTouchInput {
+            pinch(
+                start0 = center + Offset(-40f, 0f),
+                end0 = center + Offset(-200f, 0f),
+                start1 = center + Offset(40f, 0f),
+                end1 = center + Offset(200f, 0f),
+            )
+        }
+        composeTestRule.waitForIdle()
+
+        // While zoomed in, swipeLeft pans/remains locked on page 1 instead of paging
+        composeTestRule.onNodeWithTag("chat_photo_viewer_dialog").performTouchInput { swipeLeft() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("1 / 2").assertIsDisplayed()
+
+        // Double tap resets zoom back to 1x, allowing swipe to page 2
+        composeTestRule.onNodeWithTag("chat_photo_viewer_dialog").performTouchInput {
+            doubleClick(center)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_photo_viewer_dialog").performTouchInput { swipeLeft() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("2 / 2").assertIsDisplayed()
+    }
+
+    @Test
+    fun messageRow_tappingAndLongPressingEmptyRowMarginSelectsAcrossFullWidth_andShowsForwardIcon() {
+        val messages =
+            listOf(
+                ChatMessageEntity(
+                    id = "row_msg_in",
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    sender = "Phone B",
+                    body = "Hi",
+                    direction = ChatDirection.INCOMING,
+                    timestamp = 1_700_000_000_000L,
+                ),
+                ChatMessageEntity(
+                    id = "row_msg_out",
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    sender = "You",
+                    body = "Yo",
+                    direction = ChatDirection.OUTGOING,
+                    timestamp = 1_700_000_010_000L,
+                ),
+            )
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = messages,
+                    connectedDevice = testPeer(),
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        val listNode = composeTestRule.onNode(hasScrollAction() and !hasSetTextAction())
+        val listBounds = listNode.fetchSemanticsNode().boundsInRoot
+        val hiBounds = composeTestRule.onNodeWithText("Hi").fetchSemanticsNode().boundsInRoot
+        val yoBounds = composeTestRule.onNodeWithText("Yo").fetchSemanticsNode().boundsInRoot
+
+        // Incoming bubble "Hi" is left-aligned; assert far-right margin is well outside bubble bounds
+        val farRightMarginX = listBounds.right - 16f
+        assertTrue(farRightMarginX > hiBounds.right + 40f)
+        // Outgoing bubble "Yo" is right-aligned; assert far-left margin is well outside bubble bounds
+        val farLeftMarginX = listBounds.left + 16f
+        assertTrue(farLeftMarginX < yoBounds.left - 40f)
+
+        // Long-press empty margin on "Hi" row -> enters selection mode
+        listNode.performTouchInput {
+            longClick(Offset(farRightMarginX - listBounds.left, hiBounds.center.y - listBounds.top))
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Forward message").assertIsDisplayed()
+
+        // Tap empty margin on "Yo" row -> adds "Yo" to selection
+        listNode.performTouchInput {
+            click(Offset(farLeftMarginX - listBounds.left, yoBounds.center.y - listBounds.top))
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("2 selected").assertIsDisplayed()
+
+        // Tap empty margin on "Yo" row again -> toggles "Yo" off
+        listNode.performTouchInput {
+            click(Offset(farLeftMarginX - listBounds.left, yoBounds.center.y - listBounds.top))
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+    }
+
+    @Config(qualifiers = "w411dp-h915dp")
+    @Test
+    fun cancelledAndFailedTransfers_hideStuckPercentShowStatusAndBlockActions() {
+        val cancelledPayload =
+            ChatRichPayload(
+                mediaId = "cancel_file_1",
+                fileName = "report.pdf",
+                mimeType = "application/pdf",
+                sizeBytes = 10_000_000L,
+                transferMode = "P2P_WEBRTC",
+                transferStatus = "CANCELLED",
+                bytesTransferred = 4_000_000L,
+                completedChunks = 4,
+                totalChunks = 10,
+            )
+        val cancelledMsg =
+            ChatMessageEntity(
+                id = "msg_cancel_1",
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                sender = "Phone B",
+                body = "",
+                direction = ChatDirection.INCOMING,
+                isRead = true,
+                timestamp = 1_700_000_000_000L,
+                messageType = ChatMessageType.FILE,
+                errorMessage = "Cancelled by peer",
+                payloadJson = ChatRichContentCodec.encodePayload(cancelledPayload),
+            )
+        val failedPayload =
+            ChatRichPayload(
+                mediaId = "fail_file_1",
+                fileName = "archive.zip",
+                mimeType = "application/zip",
+                sizeBytes = 10_000_000L,
+                transferMode = "P2P_WEBRTC",
+                transferStatus = "FAILED",
+                bytesTransferred = 7_000_000L,
+                completedChunks = 7,
+                totalChunks = 10,
+            )
+        val failedMsg =
+            ChatMessageEntity(
+                id = "msg_fail_1",
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                sender = "You",
+                body = "",
+                direction = ChatDirection.OUTGOING,
+                deliveryStatus = ChatDeliveryStatus.FAILED,
+                timestamp = 1_700_000_010_000L,
+                messageType = ChatMessageType.FILE,
+                errorMessage = "Peer connection lost",
+                payloadJson = ChatRichContentCodec.encodePayload(failedPayload),
+            )
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = listOf(cancelledMsg, failedMsg),
+                    connectedDevice = testPeer(),
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        // Neither cancelled nor failed bubble should show stuck 40% / 70% percentage
+        composeTestRule.onNodeWithText("40%").assertDoesNotExist()
+        composeTestRule.onNodeWithText("70%").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Cancelled").assertIsDisplayed()
+        composeTestRule.onAllNodesWithText("Cancelled by peer").onFirst().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Failed").assertIsDisplayed()
+        composeTestRule.onAllNodesWithText("Peer connection lost").onFirst().assertIsDisplayed()
+
+        // Tapping cancelled PDF card does NOT open PDF viewer
+        composeTestRule.onNodeWithText("report.pdf").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_pdf_viewer_dialog").assertDoesNotExist()
+
+        // Long-pressing cancelled file hides Forward, Copy, and Save; Retry is shown
+        composeTestRule.onNodeWithText("report.pdf").performTouchInput { longClick() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Forward message").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Copy message").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Save to Downloads").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Retry message").assertIsDisplayed()
+
+        // Overflow menu also hides "Share via external app"
+        composeTestRule.onNodeWithContentDescription("More message actions").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Share via external app").assertDoesNotExist()
+    }
+
+    @Config(qualifiers = "w411dp-h915dp")
+    @Test
+    fun activeAndPausedTransferControls_showCorrectButtonsAndInvokeCallbacks() {
+        val pausedMsg =
+            ChatMessageEntity(
+                id = "msg_paused_ui",
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                sender = "Phone B",
+                body = "",
+                direction = ChatDirection.INCOMING,
+                isRead = true,
+                timestamp = 1_700_000_000_000L,
+                messageType = ChatMessageType.FILE,
+                errorMessage = "Paused by user",
+                payloadJson =
+                    ChatRichContentCodec.encodePayload(
+                        ChatRichPayload(
+                            mediaId = "paused_file_1",
+                            fileName = "paused_video.bin",
+                            mimeType = "application/octet-stream",
+                            sizeBytes = 10_000_000L,
+                            transferMode = "P2P_WEBRTC",
+                            transferStatus = "PAUSED",
+                            bytesTransferred = 4_000_000L,
+                            completedChunks = 4,
+                            totalChunks = 10,
+                        ),
+                    ),
+            )
+        val p2pActiveRecvMsg =
+            ChatMessageEntity(
+                id = "msg_p2p_recv_ui",
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                sender = "Phone B",
+                body = "",
+                direction = ChatDirection.INCOMING,
+                isRead = true,
+                timestamp = 1_700_000_010_000L,
+                messageType = ChatMessageType.FILE,
+                payloadJson =
+                    ChatRichContentCodec.encodePayload(
+                        ChatRichPayload(
+                            mediaId = "active_p2p_1",
+                            fileName = "dataset.zip",
+                            mimeType = "application/zip",
+                            sizeBytes = 10_000_000L,
+                            transferMode = "P2P_WEBRTC",
+                            transferStatus = "DOWNLOADING",
+                            bytesTransferred = 5_000_000L,
+                            completedChunks = 5,
+                            totalChunks = 10,
+                        ),
+                    ),
+            )
+        val blobActiveRecvMsg =
+            ChatMessageEntity(
+                id = "msg_blob_recv_ui",
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                sender = "Phone B",
+                body = "",
+                direction = ChatDirection.INCOMING,
+                isRead = true,
+                timestamp = 1_700_000_020_000L,
+                messageType = ChatMessageType.FILE,
+                payloadJson =
+                    ChatRichContentCodec.encodePayload(
+                        ChatRichPayload(
+                            mediaId = "active_blob_1",
+                            fileName = "blob_doc.bin",
+                            mimeType = "application/octet-stream",
+                            sizeBytes = 10_000_000L,
+                            transferMode = "BLOB_SERVER",
+                            transferStatus = "DOWNLOADING",
+                            bytesTransferred = 2_500_000L,
+                            completedChunks = 25,
+                            totalChunks = 100,
+                        ),
+                    ),
+            )
+
+        val pausedCalls = mutableListOf<String>()
+        val retriedCalls = mutableListOf<String>()
+        val cancelledCalls = mutableListOf<String>()
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = listOf(pausedMsg, p2pActiveRecvMsg, blobActiveRecvMsg),
+                    connectedDevice = testPeer(),
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                    onPauseTransfer = { pausedCalls += it },
+                    onRetryMessage = { retriedCalls += it },
+                    onCancelQueuedMessage = { cancelledCalls += it },
+                )
+            }
+        }
+
+        // Paused card shows "Paused • 40%", Resume transfer, and Cancel transfer
+        composeTestRule.onNodeWithText("Paused • 40%").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Resume transfer").assertIsDisplayed().performClick()
+        assertEquals(listOf("msg_paused_ui"), retriedCalls)
+
+        // Only 1 Pause transfer button exists (for P2P active receiver; Blob receiver only shows Cancel)
+        composeTestRule.onNodeWithContentDescription("Pause transfer").assertIsDisplayed().performClick()
+        assertEquals(listOf("msg_p2p_recv_ui"), pausedCalls)
+
+        // Cancel transfer buttons exist for paused + P2P active + Blob active (3 total)
+        val cancelNodes = composeTestRule.onAllNodes(hasContentDescription("Cancel transfer"))
+        assertEquals(3, cancelNodes.fetchSemanticsNodes().size)
+        cancelNodes[0].performClick()
+        cancelNodes[1].performClick()
+        cancelNodes[2].performClick()
+        assertTrue(cancelledCalls.containsAll(listOf("msg_paused_ui", "msg_p2p_recv_ui", "msg_blob_recv_ui")))
+    }
+
+    @Test
+    fun mixedSelection_withValidTextAndPartialFile_blocksForwardAndShare() {
+        val textMsg =
+            ChatMessageEntity(
+                id = "mix_text_1",
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                sender = "Phone B",
+                body = "Here is the file",
+                direction = ChatDirection.INCOMING,
+                timestamp = 1_700_000_000_000L,
+            )
+        val partialFileMsg =
+            ChatMessageEntity(
+                id = "mix_file_1",
+                chatId = "phone b",
+                chatTitle = "Phone B",
+                sender = "Phone B",
+                body = "",
+                direction = ChatDirection.INCOMING,
+                timestamp = 1_700_000_010_000L,
+                messageType = ChatMessageType.FILE,
+                payloadJson =
+                    ChatRichContentCodec.encodePayload(
+                        ChatRichPayload(
+                            mediaId = "mix_media_1",
+                            fileName = "partial.zip",
+                            mimeType = "application/zip",
+                            sizeBytes = 8_000_000L,
+                            transferMode = "P2P_WEBRTC",
+                            transferStatus = "PAUSED",
+                            bytesTransferred = 2_000_000L,
+                            completedChunks = 2,
+                            totalChunks = 8,
+                        ),
+                    ),
+            )
+
+        composeTestRule.setContent {
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = listOf(textMsg, partialFileMsg),
+                    connectedDevice = testPeer(),
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        // Selecting just text enables Forward
+        composeTestRule.onNodeWithText("Here is the file").performTouchInput { longClick() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Forward message").assertIsDisplayed()
+
+        // Adding paused/partial file to selection blocks Forward & Share
+        composeTestRule.onNodeWithText("partial.zip").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("2 selected").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Forward message").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("More message actions").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Share via external app").assertDoesNotExist()
+    }
+
+    @Test
+    fun shareActivities_useNoActionBarTheme() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val pm = context.packageManager
+
+        val shareInfo = pm.getActivityInfo(ComponentName(context, ShareActivity::class.java), 0)
+        val forwardInfo = pm.getActivityInfo(ComponentName(context, ShareForwardActivity::class.java), 0)
+
+        assertEquals(dev.zophop.R.style.Theme_ZopHop, shareInfo.themeResource)
+        assertEquals(dev.zophop.R.style.Theme_ZopHop, forwardInfo.themeResource)
+
+        val themed = ContextThemeWrapper(context, shareInfo.themeResource)
+        val attrs =
+            themed.obtainStyledAttributes(
+                intArrayOf(android.R.attr.windowActionBar, android.R.attr.windowNoTitle),
+            )
+        try {
+            assertFalse(attrs.getBoolean(0, true))
+            assertTrue(attrs.getBoolean(1, false))
+        } finally {
+            attrs.recycle()
+        }
+    }
+
+    @Test
+    fun preparePhotoFromUri_preservesGifBytesAndMime() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val gifBytes =
+            Base64.getDecoder().decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+        val authority = "dev.zophop.test.gifprep"
+        val gifFile = File(context.cacheDir, "sample_sticker.gif").apply { writeBytes(gifBytes) }
+        registerTestMediaProvider(context, authority, gifFile, "image/gif")
+        val gifUri = Uri.parse("content://$authority/sample_sticker.gif")
+
+        val prepResult =
+            runBlocking {
+                ChatAttachmentHelper.preparePhotoFromUri(
+                    context = context,
+                    uri = gifUri,
+                    preserveAnimatedOrTransparent = true,
+                )
+            }
+        assertTrue(
+            "Expected Success but got ${(prepResult as? AttachmentPrepResult.Failure)?.reason}",
+            prepResult is AttachmentPrepResult.Success,
+        )
+        val prepared = (prepResult as AttachmentPrepResult.Success).value
+        assertEquals("image/gif", prepared.payload.mimeType)
+        assertTrue(prepared.payload.fileName.endsWith(".gif"))
+        assertArrayEquals(gifBytes, prepared.mediaBytes)
+    }
+
+    @Test
+    fun chatComposer_keyboardGifCommitContent_advertisesMediaMimeAndSendsDirectly() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val gifBytes =
+            Base64.getDecoder().decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+        val authority = "dev.zophop.test.keyboardgif"
+        val gifFile = File(context.cacheDir, "keyboard_reaction.gif").apply { writeBytes(gifBytes) }
+        registerTestMediaProvider(context, authority, gifFile, "image/gif")
+        val gifUri = Uri.parse("content://$authority/keyboard_reaction.gif")
+
+        val sentMedia = mutableListOf<Triple<String, ChatRichPayload, ByteArray?>>()
+        var hostView: View? = null
+
+        composeTestRule.setContent {
+            hostView = LocalView.current
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = emptyList(),
+                    connectedDevice = testPeer(),
+                    onSendMessageWithReply = { _, _ -> },
+                    onSendRichMessage = { type, _, payload, bytes, _ ->
+                        sentMedia.add(Triple(type, payload, bytes))
+                    },
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        composeTestRule.onNode(hasSetTextAction()).performClick()
+        composeTestRule.waitForIdle()
+
+        val editorInfo = EditorInfo()
+        val inputConnection = hostView?.onCreateInputConnection(editorInfo)
+        assertNotNull(inputConnection)
+
+        val contentMimes = EditorInfoCompat.getContentMimeTypes(editorInfo).toList()
+        assertTrue("Expected image/* in $contentMimes", contentMimes.contains("image/*"))
+
+        val committed =
+            InputConnectionCompat.commitContent(
+                inputConnection!!,
+                editorInfo,
+                InputContentInfoCompat(
+                    gifUri,
+                    ClipDescription("Keyboard GIF", arrayOf("image/gif")),
+                    null,
+                ),
+                0,
+                null,
+            )
+        assertTrue(committed)
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) { sentMedia.isNotEmpty() }
+        assertEquals(1, sentMedia.size)
+        val item = sentMedia.single()
+        assertEquals(ChatMessageType.PHOTO, item.first)
+        assertEquals("image/gif", item.second.mimeType)
+        assertTrue(item.second.fileName.endsWith(".gif"))
+        assertArrayEquals(gifBytes, item.third)
+    }
+}
+
+private fun registerTestMediaProvider(
+    context: Application,
+    authority: String,
+    file: File,
+    mimeType: String,
+) {
+    val provider = TestMediaContentProvider(file, mimeType)
+    val info =
+        ProviderInfo().apply {
+            this.authority = authority
+            packageName = context.packageName
+            name = TestMediaContentProvider::class.java.name
+        }
+    provider.attachInfo(context, info)
+    ShadowContentResolver.registerProviderInternal(authority, provider)
+}
+
+private class TestMediaContentProvider(
+    private val file: File,
+    private val mimeType: String,
+) : ContentProvider() {
+    override fun onCreate(): Boolean = true
+
+    override fun getType(uri: Uri): String = mimeType
+
+    override fun openFile(
+        uri: Uri,
+        mode: String,
+    ): ParcelFileDescriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+
+    override fun openAssetFile(
+        uri: Uri,
+        mode: String,
+    ): AssetFileDescriptor = AssetFileDescriptor(openFile(uri, mode), 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+
+    override fun query(
+        uri: Uri,
+        projection: Array<out String>?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+        sortOrder: String?,
+    ): Cursor? = null
+
+    override fun insert(
+        uri: Uri,
+        values: ContentValues?,
+    ): Uri? = null
+
+    override fun delete(
+        uri: Uri,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+    ): Int = 0
+
+    override fun update(
+        uri: Uri,
+        values: ContentValues?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+    ): Int = 0
 }

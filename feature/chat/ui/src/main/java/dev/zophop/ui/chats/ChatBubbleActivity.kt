@@ -243,6 +243,7 @@ class ChatBubbleActivity : FragmentActivity() {
                             },
                         onRetryMessage = { msgId -> viewModel.retryChatMessage(msgId) },
                         onRetryAllQueued = { viewModel.retryQueuedChatMessages(effectiveChatId) },
+                        onPauseTransfer = { msgId -> viewModel.pauseChatTransfer(msgId) },
                         onCancelQueuedMessage = { msgId -> viewModel.cancelQueuedChatMessage(msgId) },
                         onBack = { finish() },
                         onMarkAsRead = { viewModel.markChatAsRead(effectiveChatId) },
@@ -283,7 +284,7 @@ class ChatBubbleActivity : FragmentActivity() {
             requestedChatTitle = chatTitle.ifBlank { chatId }
             requestedPeerId = peerId
             requestedExternalReplyKey = extReplyKey
-            ChatNotificationHelper.cancelChatNotifications(
+            ChatNotificationHelper.cancelChatNotificationsAsync(
                 context = this,
                 identifiers = listOfNotNull(requestedChatId, requestedChatTitle, peerId.takeIf { it.isNotBlank() }),
                 explicitNotificationId = notifId,

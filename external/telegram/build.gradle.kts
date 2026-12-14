@@ -4,7 +4,12 @@ plugins {
 
 android {
     namespace = "dev.zophop.plugin.telegram"
-    compileSdk = 37
+    compileSdk {
+        version =
+            release(37) {
+                minorApiLevel = 2
+            }
+    }
 
     defaultConfig {
         applicationId = "dev.zophop.plugin.telegram"

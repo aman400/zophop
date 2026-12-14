@@ -8,6 +8,7 @@ import android.media.AudioTrack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.exp
@@ -45,7 +46,7 @@ class InChatSoundPlayer(
         return mode == AudioManager.RINGER_MODE_NORMAL
     }
 
-    private fun playPcm(pcmData: ShortArray) {
+    private suspend fun playPcm(pcmData: ShortArray) {
         runCatching {
             val sampleRate = 44100
             val bufferSize = pcmData.size * 2
@@ -71,7 +72,7 @@ class InChatSoundPlayer(
             audioTrack.write(pcmData, 0, pcmData.size)
             audioTrack.play()
             val durationMs = (pcmData.size.toFloat() / sampleRate * 1000).toLong() + 30L
-            Thread.sleep(durationMs)
+            delay(durationMs)
             audioTrack.stop()
             audioTrack.release()
         }
