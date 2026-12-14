@@ -1,8 +1,22 @@
 package dev.zophop.ui
 
+import android.app.Application
+import android.content.ClipDescription
+import android.content.ComponentName
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.pm.ProviderInfo
+import android.content.res.AssetFileDescriptor
+import android.database.Cursor
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.view.ContextThemeWrapper
+import android.view.View
+import android.view.inputmethod.EditorInfo
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
@@ -10,6 +24,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -29,6 +44,10 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.core.view.inputmethod.InputConnectionCompat
+import androidx.core.view.inputmethod.InputContentInfoCompat
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.zophop.core.ui.ZopHopTheme
 import dev.zophop.data.ChatContactField
@@ -42,8 +61,10 @@ import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatThreadSummary
 import dev.zophop.plugin.p2p.P2pPeerConfig
+import dev.zophop.ui.chats.AttachmentPrepResult
 import dev.zophop.ui.chats.AudioPlaybackState
 import dev.zophop.ui.chats.AudioRecordingSnapshot
+import dev.zophop.ui.chats.ChatAttachmentHelper
 import dev.zophop.ui.chats.ChatDetailScreen
 import dev.zophop.ui.chats.ChatMultiPhotoSendSheet
 import dev.zophop.ui.chats.ChatPermissionKind
@@ -58,14 +79,20 @@ import dev.zophop.ui.chats.analyzeEmojiOnlyMessage
 import dev.zophop.ui.chats.deleteGraphemeBeforeSelection
 import dev.zophop.ui.chats.formatDateSeparator
 import dev.zophop.ui.chats.insertTextAtSelection
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Base64
 import java.util.Calendar
@@ -274,19 +301,20 @@ class ChatRichUiTest {
             }
         }
 
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Sunset photo"))
+        val timelineScrollable = hasScrollAction() and !hasSetTextAction()
+        composeTestRule.onNode(timelineScrollable).performScrollToNode(hasText("Sunset photo"))
         composeTestRule.onNodeWithText("Sunset photo").assertIsDisplayed()
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("budget_q4.pdf"))
+        composeTestRule.onNode(timelineScrollable).performScrollToNode(hasText("budget_q4.pdf"))
         composeTestRule.onNodeWithText("budget_q4.pdf").assertIsDisplayed()
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Alice Cooper"))
+        composeTestRule.onNode(timelineScrollable).performScrollToNode(hasText("Alice Cooper"))
         composeTestRule.onNodeWithText("Alice Cooper").assertIsDisplayed()
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Save Contact"))
+        composeTestRule.onNode(timelineScrollable).performScrollToNode(hasText("Save Contact"))
         composeTestRule.onNodeWithText("Save Contact").assertIsDisplayed()
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("London Eye"))
+        composeTestRule.onNode(timelineScrollable).performScrollToNode(hasText("London Eye"))
         composeTestRule.onNodeWithText("London Eye").assertIsDisplayed()
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Open in Maps"))
+        composeTestRule.onNode(timelineScrollable).performScrollToNode(hasText("Open in Maps"))
         composeTestRule.onNodeWithText("Open in Maps").assertIsDisplayed()
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("📷 Sunset photo"))
+        composeTestRule.onNode(timelineScrollable).performScrollToNode(hasText("📷 Sunset photo"))
         composeTestRule.onNodeWithText("📷 Sunset photo").assertIsDisplayed()
 
         // Tap attachment button -> opens attachment picker sheet
@@ -717,7 +745,7 @@ class ChatRichUiTest {
         composeTestRule.onNodeWithTag("chat_sticky_date_header").assertDoesNotExist()
 
         // Scroll up to a message in the middle of Yesterday's block
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Yesterday message #5"))
+        composeTestRule.onNode(hasScrollAction() and !hasSetTextAction()).performScrollToNode(hasText("Yesterday message #5"))
         composeTestRule.mainClock.advanceTimeBy(100)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("chat_sticky_date_header").assertIsDisplayed()
@@ -1410,7 +1438,7 @@ class ChatRichUiTest {
             }
         }
 
-        val listNode = composeTestRule.onNode(hasScrollAction())
+        val listNode = composeTestRule.onNode(hasScrollAction() and !hasSetTextAction())
         val listBounds = listNode.fetchSemanticsNode().boundsInRoot
         val hiBounds = composeTestRule.onNodeWithText("Hi").fetchSemanticsNode().boundsInRoot
         val yoBounds = composeTestRule.onNodeWithText("Yo").fetchSemanticsNode().boundsInRoot
@@ -1445,6 +1473,7 @@ class ChatRichUiTest {
         composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
     }
 
+    @Config(qualifiers = "w411dp-h915dp")
     @Test
     fun cancelledAndFailedTransfers_hideStuckPercentShowStatusAndBlockActions() {
         val cancelledPayload =
@@ -1467,6 +1496,7 @@ class ChatRichUiTest {
                 sender = "Phone B",
                 body = "",
                 direction = ChatDirection.INCOMING,
+                isRead = true,
                 timestamp = 1_700_000_000_000L,
                 messageType = ChatMessageType.FILE,
                 errorMessage = "Cancelled by peer",
@@ -1542,6 +1572,7 @@ class ChatRichUiTest {
         composeTestRule.onNodeWithText("Share via external app").assertDoesNotExist()
     }
 
+    @Config(qualifiers = "w411dp-h915dp")
     @Test
     fun activeAndPausedTransferControls_showCorrectButtonsAndInvokeCallbacks() {
         val pausedMsg =
@@ -1552,6 +1583,7 @@ class ChatRichUiTest {
                 sender = "Phone B",
                 body = "",
                 direction = ChatDirection.INCOMING,
+                isRead = true,
                 timestamp = 1_700_000_000_000L,
                 messageType = ChatMessageType.FILE,
                 errorMessage = "Paused by user",
@@ -1578,6 +1610,7 @@ class ChatRichUiTest {
                 sender = "Phone B",
                 body = "",
                 direction = ChatDirection.INCOMING,
+                isRead = true,
                 timestamp = 1_700_000_010_000L,
                 messageType = ChatMessageType.FILE,
                 payloadJson =
@@ -1603,6 +1636,7 @@ class ChatRichUiTest {
                 sender = "Phone B",
                 body = "",
                 direction = ChatDirection.INCOMING,
+                isRead = true,
                 timestamp = 1_700_000_020_000L,
                 messageType = ChatMessageType.FILE,
                 payloadJson =
@@ -1729,4 +1763,184 @@ class ChatRichUiTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Share via external app").assertDoesNotExist()
     }
+
+    @Test
+    fun shareActivities_useNoActionBarTheme() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val pm = context.packageManager
+
+        val shareInfo = pm.getActivityInfo(ComponentName(context, ShareActivity::class.java), 0)
+        val forwardInfo = pm.getActivityInfo(ComponentName(context, ShareForwardActivity::class.java), 0)
+
+        assertEquals(dev.zophop.R.style.Theme_ZopHop, shareInfo.themeResource)
+        assertEquals(dev.zophop.R.style.Theme_ZopHop, forwardInfo.themeResource)
+
+        val themed = ContextThemeWrapper(context, shareInfo.themeResource)
+        val attrs =
+            themed.obtainStyledAttributes(
+                intArrayOf(android.R.attr.windowActionBar, android.R.attr.windowNoTitle),
+            )
+        try {
+            assertFalse(attrs.getBoolean(0, true))
+            assertTrue(attrs.getBoolean(1, false))
+        } finally {
+            attrs.recycle()
+        }
+    }
+
+    @Test
+    fun preparePhotoFromUri_preservesGifBytesAndMime() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val gifBytes =
+            Base64.getDecoder().decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+        val authority = "dev.zophop.test.gifprep"
+        val gifFile = File(context.cacheDir, "sample_sticker.gif").apply { writeBytes(gifBytes) }
+        registerTestMediaProvider(context, authority, gifFile, "image/gif")
+        val gifUri = Uri.parse("content://$authority/sample_sticker.gif")
+
+        val prepResult =
+            runBlocking {
+                ChatAttachmentHelper.preparePhotoFromUri(
+                    context = context,
+                    uri = gifUri,
+                    preserveAnimatedOrTransparent = true,
+                )
+            }
+        assertTrue(
+            "Expected Success but got ${(prepResult as? AttachmentPrepResult.Failure)?.reason}",
+            prepResult is AttachmentPrepResult.Success,
+        )
+        val prepared = (prepResult as AttachmentPrepResult.Success).value
+        assertEquals("image/gif", prepared.payload.mimeType)
+        assertTrue(prepared.payload.fileName.endsWith(".gif"))
+        assertArrayEquals(gifBytes, prepared.mediaBytes)
+    }
+
+    @Test
+    fun chatComposer_keyboardGifCommitContent_advertisesMediaMimeAndSendsDirectly() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val gifBytes =
+            Base64.getDecoder().decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+        val authority = "dev.zophop.test.keyboardgif"
+        val gifFile = File(context.cacheDir, "keyboard_reaction.gif").apply { writeBytes(gifBytes) }
+        registerTestMediaProvider(context, authority, gifFile, "image/gif")
+        val gifUri = Uri.parse("content://$authority/keyboard_reaction.gif")
+
+        val sentMedia = mutableListOf<Triple<String, ChatRichPayload, ByteArray?>>()
+        var hostView: View? = null
+
+        composeTestRule.setContent {
+            hostView = LocalView.current
+            ZopHopTheme {
+                ChatDetailScreen(
+                    chatId = "phone b",
+                    chatTitle = "Phone B",
+                    messages = emptyList(),
+                    connectedDevice = testPeer(),
+                    onSendMessageWithReply = { _, _ -> },
+                    onSendRichMessage = { type, _, payload, bytes, _ ->
+                        sentMedia.add(Triple(type, payload, bytes))
+                    },
+                    onBack = {},
+                    onMarkAsRead = {},
+                    onDeleteMessage = {},
+                    onDeleteChat = {},
+                )
+            }
+        }
+
+        composeTestRule.onNode(hasSetTextAction()).performClick()
+        composeTestRule.waitForIdle()
+
+        val editorInfo = EditorInfo()
+        val inputConnection = hostView?.onCreateInputConnection(editorInfo)
+        assertNotNull(inputConnection)
+
+        val contentMimes = EditorInfoCompat.getContentMimeTypes(editorInfo).toList()
+        assertTrue("Expected image/* in $contentMimes", contentMimes.contains("image/*"))
+
+        val committed =
+            InputConnectionCompat.commitContent(
+                inputConnection!!,
+                editorInfo,
+                InputContentInfoCompat(
+                    gifUri,
+                    ClipDescription("Keyboard GIF", arrayOf("image/gif")),
+                    null,
+                ),
+                0,
+                null,
+            )
+        assertTrue(committed)
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) { sentMedia.isNotEmpty() }
+        assertEquals(1, sentMedia.size)
+        val item = sentMedia.single()
+        assertEquals(ChatMessageType.PHOTO, item.first)
+        assertEquals("image/gif", item.second.mimeType)
+        assertTrue(item.second.fileName.endsWith(".gif"))
+        assertArrayEquals(gifBytes, item.third)
+    }
+}
+
+private fun registerTestMediaProvider(
+    context: Application,
+    authority: String,
+    file: File,
+    mimeType: String,
+) {
+    val provider = TestMediaContentProvider(file, mimeType)
+    val info =
+        ProviderInfo().apply {
+            this.authority = authority
+            packageName = context.packageName
+            name = TestMediaContentProvider::class.java.name
+        }
+    provider.attachInfo(context, info)
+    ShadowContentResolver.registerProviderInternal(authority, provider)
+}
+
+private class TestMediaContentProvider(
+    private val file: File,
+    private val mimeType: String,
+) : ContentProvider() {
+    override fun onCreate(): Boolean = true
+
+    override fun getType(uri: Uri): String = mimeType
+
+    override fun openFile(
+        uri: Uri,
+        mode: String,
+    ): ParcelFileDescriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+
+    override fun openAssetFile(
+        uri: Uri,
+        mode: String,
+    ): AssetFileDescriptor = AssetFileDescriptor(openFile(uri, mode), 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+
+    override fun query(
+        uri: Uri,
+        projection: Array<out String>?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+        sortOrder: String?,
+    ): Cursor? = null
+
+    override fun insert(
+        uri: Uri,
+        values: ContentValues?,
+    ): Uri? = null
+
+    override fun delete(
+        uri: Uri,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+    ): Int = 0
+
+    override fun update(
+        uri: Uri,
+        values: ContentValues?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+    ): Int = 0
 }

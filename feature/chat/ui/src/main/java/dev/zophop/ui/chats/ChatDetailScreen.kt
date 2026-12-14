@@ -1015,6 +1015,141 @@ fun ChatDetailScreen(
                             onEmojiKeyboardOpenChange = { isEmojiKeyboardOpen = it },
                             onOpenAttachmentPicker = { showAttachmentPicker = true },
                             onOpenQuickCamera = { permissionController.requestCamera() },
+                            onReceiveRichUris =
+                                onSendRichMessage?.let { sendRich ->
+                                    { uris, fromKeyboard, retainToken ->
+                                        coroutineScope.launch {
+                                            val clipboardPhotos = mutableListOf<PreparedMediaAttachment>()
+
+                                            fun dispatchDirectMedia(
+                                                msgType: String,
+                                                attachment: PreparedMediaAttachment,
+                                            ) {
+                                                val replyMsg = replyTargetMessage
+                                                replyTargetMessage = null
+                                                val optimisticMsg =
+                                                    ChatMessageEntity(
+                                                        id =
+                                                            attachment.payload.mediaId.ifBlank {
+                                                                "opt_${UUID.randomUUID()}"
+                                                            },
+                                                        chatId = chatId,
+                                                        chatTitle = chatTitle,
+                                                        sender = "You",
+                                                        body = "",
+                                                        messageType = msgType,
+                                                        payloadJson =
+                                                            ChatRichContentCodec.encodePayload(
+                                                                attachment.payload,
+                                                            ),
+                                                        direction = ChatDirection.OUTGOING,
+                                                        deliveryStatus = ChatDeliveryStatus.PENDING,
+                                                        timestamp = System.currentTimeMillis(),
+                                                        isRead = true,
+                                                        replyToMessageId = replyMsg?.id.orEmpty(),
+                                                        replyToSender = replyMsg?.sender.orEmpty(),
+                                                        replyToPreview =
+                                                            replyMsg
+                                                                ?.let { ChatRichContentFormatter.formatReplyPreview(it) }
+                                                                .orEmpty(),
+                                                    )
+                                                optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
+                                                coroutineScope.launch { listState.scrollToItem(0) }
+                                                sendRich(
+                                                    msgType,
+                                                    "",
+                                                    attachment.payload,
+                                                    attachment.mediaBytes,
+                                                    replyMsg,
+                                                )
+                                            }
+
+                                            for (uri in uris) {
+                                                val mime =
+                                                    runCatching { context.contentResolver.getType(uri).orEmpty() }
+                                                        .getOrDefault("")
+                                                val isVideo = mime.startsWith("video/", ignoreCase = true)
+                                                val isImage =
+                                                    mime.startsWith("image/", ignoreCase = true) || mime.isBlank()
+                                                when {
+                                                    isVideo -> {
+                                                        when (val res = ChatAttachmentHelper.prepareVideoFromUri(context, uri)) {
+                                                            is AttachmentPrepResult.Success ->
+                                                                if (fromKeyboard) {
+                                                                    dispatchDirectMedia(ChatMessageType.VIDEO, res.value)
+                                                                } else {
+                                                                    pendingMediaPreview = ChatMessageType.VIDEO to res.value
+                                                                }
+                                                            is AttachmentPrepResult.Failure ->
+                                                                Toast
+                                                                    .makeText(context, res.reason, Toast.LENGTH_SHORT)
+                                                                    .show()
+                                                        }
+                                                    }
+                                                    isImage -> {
+                                                        val photoRes =
+                                                            ChatAttachmentHelper.preparePhotoFromUri(
+                                                                context = context,
+                                                                uri = uri,
+                                                                preserveAnimatedOrTransparent = true,
+                                                            )
+                                                        if (photoRes is AttachmentPrepResult.Success) {
+                                                            if (fromKeyboard) {
+                                                                dispatchDirectMedia(ChatMessageType.PHOTO, photoRes.value)
+                                                            } else {
+                                                                clipboardPhotos += photoRes.value
+                                                            }
+                                                        } else if (mime.isBlank()) {
+                                                            when (val fileRes = ChatAttachmentHelper.prepareFileFromUri(context, uri)) {
+                                                                is AttachmentPrepResult.Success ->
+                                                                    if (fromKeyboard) {
+                                                                        dispatchDirectMedia(ChatMessageType.FILE, fileRes.value)
+                                                                    } else {
+                                                                        pendingMediaPreview =
+                                                                            ChatMessageType.FILE to fileRes.value
+                                                                    }
+                                                                is AttachmentPrepResult.Failure ->
+                                                                    Toast
+                                                                        .makeText(
+                                                                            context,
+                                                                            fileRes.reason,
+                                                                            Toast.LENGTH_SHORT,
+                                                                        ).show()
+                                                            }
+                                                        } else if (photoRes is AttachmentPrepResult.Failure) {
+                                                            Toast
+                                                                .makeText(
+                                                                    context,
+                                                                    photoRes.reason,
+                                                                    Toast.LENGTH_SHORT,
+                                                                ).show()
+                                                        }
+                                                    }
+                                                    else -> {
+                                                        when (val fileRes = ChatAttachmentHelper.prepareFileFromUri(context, uri)) {
+                                                            is AttachmentPrepResult.Success ->
+                                                                if (fromKeyboard) {
+                                                                    dispatchDirectMedia(ChatMessageType.FILE, fileRes.value)
+                                                                } else {
+                                                                    pendingMediaPreview =
+                                                                        ChatMessageType.FILE to fileRes.value
+                                                                }
+                                                            is AttachmentPrepResult.Failure ->
+                                                                Toast
+                                                                    .makeText(context, fileRes.reason, Toast.LENGTH_SHORT)
+                                                                    .show()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            // Keep InputContentInfo Parcelable token alive until URI reads finish
+                                            retainToken.hashCode()
+                                            if (clipboardPhotos.isNotEmpty()) {
+                                                pendingMultiPhotos = (pendingMultiPhotos + clipboardPhotos).take(10)
+                                            }
+                                        }
+                                    }
+                                },
                             onSendTextMessage = { textToSend, replyMsg ->
                                 val optimisticMsg =
                                     ChatMessageEntity(

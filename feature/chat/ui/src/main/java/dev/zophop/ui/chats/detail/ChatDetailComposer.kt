@@ -1,5 +1,6 @@
 package dev.zophop.ui.chats.detail
 
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -15,6 +16,11 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.TransferableContent
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -35,6 +41,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -58,11 +67,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,7 +87,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.zophop.data.ChatMessageEntity
@@ -93,9 +99,10 @@ import dev.zophop.ui.chats.ChatVoiceLockedComposerBarHost
 import dev.zophop.ui.chats.ChatVoiceRecordingHoldBarHost
 import dev.zophop.ui.chats.ChatWindowPalette
 import dev.zophop.ui.chats.VoiceRecordUiMode
-import dev.zophop.ui.chats.deleteGraphemeBeforeSelection
-import dev.zophop.ui.chats.insertTextAtSelection
+import dev.zophop.ui.chats.deleteGraphemeFromState
+import dev.zophop.ui.chats.insertTextIntoState
 
+@OptIn(ExperimentalFoundationApi::class)
 @Suppress("LongParameterList")
 @Composable
 internal fun ChatDetailComposerHost(
@@ -115,6 +122,7 @@ internal fun ChatDetailComposerHost(
     onEmojiKeyboardOpenChange: (Boolean) -> Unit,
     onOpenAttachmentPicker: () -> Unit,
     onOpenQuickCamera: () -> Unit,
+    onReceiveRichUris: ((uris: List<Uri>, fromKeyboard: Boolean, retainToken: Any?) -> Unit)? = null,
     onSendTextMessage: (String, ChatMessageEntity?) -> Unit,
     onStartVoiceRecording: () -> Boolean,
     onCancelVoiceRecording: () -> Unit,
@@ -127,15 +135,55 @@ internal fun ChatDetailComposerHost(
     onSeekDraftPreview: (Float) -> Unit,
     onSendLockedRecording: () -> Unit,
 ) {
-    var draftFieldValue by rememberSaveable(chatId, stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(""))
-    }
+    val draftTextState =
+        rememberSaveable(chatId, saver = TextFieldState.Saver) {
+            TextFieldState()
+        }
     val composerFocusRequester = remember { FocusRequester() }
     val holdCancelFraction = remember(chatId) { mutableFloatStateOf(0f) }
     val holdLockFraction = remember(chatId) { mutableFloatStateOf(0f) }
     val lastReplyTargetHolder = remember(chatId) { RefHolder<ChatMessageEntity?>(null) }
     val emojiPickerReuseHolder = remember { ChatEmojiPickerReuseHolder() }
     val currentOnSendTypingSignal by rememberUpdatedState(onSendTypingSignal)
+    val currentOnReceiveRichUris by rememberUpdatedState(onReceiveRichUris)
+    val receiveContentListener =
+        remember(canSendRichMessage) {
+            if (!canSendRichMessage) {
+                null
+            } else {
+                ReceiveContentListener { transferableContent ->
+                    val clipData = transferableContent.clipEntry.clipData
+                    val hasUriItem =
+                        (0 until clipData.itemCount).any { idx ->
+                            clipData.getItemAt(idx).uri != null
+                        }
+                    if (!hasUriItem) {
+                        return@ReceiveContentListener transferableContent
+                    }
+                    val receivedUris = mutableListOf<Uri>()
+                    val remaining =
+                        transferableContent.consume { item ->
+                            val uri = item.uri
+                            if (uri != null) {
+                                receivedUris.add(uri)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    if (receivedUris.isNotEmpty()) {
+                        val fromKeyboard =
+                            transferableContent.source == TransferableContent.Source.Keyboard
+                        currentOnReceiveRichUris?.invoke(
+                            receivedUris,
+                            fromKeyboard,
+                            transferableContent,
+                        )
+                    }
+                    remaining
+                }
+            }
+        }
 
     DisposableEffect(emojiPickerReuseHolder) {
         onDispose {
@@ -151,7 +199,7 @@ internal fun ChatDetailComposerHost(
         LaunchedEffect(chatId) {
             var lastSentActive = false
             var lastActiveSignalAtMs = 0L
-            snapshotFlow { draftFieldValue.text.isNotEmpty() to draftFieldValue.text.length }
+            snapshotFlow { draftTextState.text.isNotEmpty() to draftTextState.text.length }
                 .collect { (isTypingNow, _) ->
                     val now = System.currentTimeMillis()
                     if (isTypingNow) {
@@ -220,8 +268,8 @@ internal fun ChatDetailComposerHost(
             Box(modifier = Modifier.fillMaxWidth()) {
                 WhatsAppReplyComposerBar(
                     palette = palette,
-                    draftValue = draftFieldValue,
-                    onDraftValueChange = { updated -> draftFieldValue = updated },
+                    draftState = draftTextState,
+                    receiveContentListener = receiveContentListener,
                     isEmojiKeyboardOpen = isEmojiKeyboardOpen,
                     onToggleEmojiKeyboard = {
                         if (isEmojiKeyboardOpen) {
@@ -259,10 +307,10 @@ internal fun ChatDetailComposerHost(
                             null
                         },
                     onSendClick = {
-                        val textToSend = draftFieldValue.text.trim()
+                        val textToSend = draftTextState.text.toString().trim()
                         if (textToSend.isBlank()) return@WhatsAppReplyComposerBar
                         val replyMsg = replyTargetMessage
-                        draftFieldValue = TextFieldValue("")
+                        draftTextState.clearText()
                         onDismissReply()
                         onSendTextMessage(textToSend, replyMsg)
                     },
@@ -309,13 +357,13 @@ internal fun ChatDetailComposerHost(
             WhatsAppEmojiKeyboardPanel(
                 palette = palette,
                 isDark = isDark,
-                canDelete = draftFieldValue.text.isNotEmpty(),
+                canDelete = draftTextState.text.isNotEmpty(),
                 reuseHolder = emojiPickerReuseHolder,
                 onEmojiSelected = { emoji ->
-                    draftFieldValue = insertTextAtSelection(draftFieldValue, emoji)
+                    insertTextIntoState(draftTextState, emoji)
                 },
                 onBackspaceClick = {
-                    draftFieldValue = deleteGraphemeBeforeSelection(draftFieldValue)
+                    deleteGraphemeFromState(draftTextState)
                 },
                 onSwitchToKeyboard = {
                     onEmojiKeyboardOpenChange(false)
@@ -327,12 +375,13 @@ internal fun ChatDetailComposerHost(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Suppress("LongParameterList")
 @Composable
 private fun WhatsAppReplyComposerBar(
     palette: ChatWindowPalette,
-    draftValue: TextFieldValue,
-    onDraftValueChange: (TextFieldValue) -> Unit,
+    draftState: TextFieldState,
+    receiveContentListener: ReceiveContentListener?,
     isEmojiKeyboardOpen: Boolean,
     onToggleEmojiKeyboard: () -> Unit,
     onTextFieldTapped: () -> Unit,
@@ -349,7 +398,7 @@ private fun WhatsAppReplyComposerBar(
     onReleaseVoiceRecording: () -> Unit = {},
     onClickLockVoiceRecording: () -> Unit = {},
 ) {
-    val hasDraft = draftValue.text.isNotBlank()
+    val hasDraft = draftState.text.isNotBlank()
     val showMicMode = !hasDraft && canRecordVoice
 
     val textFieldInteractionSource = remember { MutableInteractionSource() }
@@ -433,8 +482,7 @@ private fun WhatsAppReplyComposerBar(
                     )
                 }
                 OutlinedTextField(
-                    value = draftValue,
-                    onValueChange = onDraftValueChange,
+                    state = draftState,
                     interactionSource = textFieldInteractionSource,
                     placeholder = {
                         Text(
@@ -445,9 +493,7 @@ private fun WhatsAppReplyComposerBar(
                             overflow = TextOverflow.Ellipsis,
                         )
                     },
-                    singleLine = false,
-                    minLines = 1,
-                    maxLines = 4,
+                    lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 4),
                     colors =
                         OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
@@ -460,7 +506,14 @@ private fun WhatsAppReplyComposerBar(
                     modifier =
                         Modifier
                             .weight(1f)
-                            .focusRequester(focusRequester),
+                            .focusRequester(focusRequester)
+                            .then(
+                                if (receiveContentListener != null) {
+                                    Modifier.contentReceiver(receiveContentListener)
+                                } else {
+                                    Modifier
+                                },
+                            ),
                 )
                 if (onAttachClick != null || onCameraClick != null) {
                     Row(

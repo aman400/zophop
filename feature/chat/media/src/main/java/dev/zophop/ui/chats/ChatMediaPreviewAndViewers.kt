@@ -3,7 +3,11 @@ package dev.zophop.ui.chats
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
 import android.os.Build
+import android.view.View
+import android.widget.ImageView
 import android.widget.Toast
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -895,6 +899,21 @@ private fun ZoomablePhotoPage(
             }
     }
 
+    val animatedDrawable by produceState<Drawable?>(
+        initialValue = null,
+        key1 = payload.mediaId,
+        key2 = payload.mimeType,
+    ) {
+        value =
+            if (ChatMediaBitmapCache.isAnimatedCandidate(payload)) {
+                withContext(Dispatchers.IO) {
+                    ChatMediaBitmapCache.loadAnimatedDrawable(context, payload)
+                }
+            } else {
+                null
+            }
+    }
+
     val resolvedBitmap = bitmap
     Box(
         modifier =
@@ -911,7 +930,22 @@ private fun ZoomablePhotoPage(
                 ),
         contentAlignment = Alignment.Center,
     ) {
-        if (resolvedBitmap != null) {
+        if (animatedDrawable != null) {
+            ChatAnimatedMediaDrawableView(
+                drawable = animatedDrawable!!,
+                contentDescription = "Full photo",
+                scaleType = ImageView.ScaleType.FIT_CENTER,
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offset.x,
+                            translationY = offset.y,
+                        ),
+            )
+        } else if (resolvedBitmap != null) {
             Image(
                 bitmap = resolvedBitmap,
                 contentDescription = "Full photo",
@@ -933,6 +967,56 @@ private fun ZoomablePhotoPage(
             )
         }
     }
+}
+
+@Composable
+fun ChatAnimatedMediaDrawableView(
+    drawable: Drawable,
+    contentDescription: String?,
+    scaleType: ImageView.ScaleType,
+    modifier: Modifier = Modifier,
+) {
+    DisposableEffect(drawable) {
+        onDispose {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && drawable is AnimatedImageDrawable) {
+                drawable.stop()
+            }
+        }
+    }
+    AndroidView(
+        factory = { ctx ->
+            ImageView(ctx).apply {
+                this.scaleType = scaleType
+                this.contentDescription = contentDescription
+                isClickable = false
+                isFocusable = false
+                importantForAccessibility =
+                    if (contentDescription.isNullOrBlank()) {
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    } else {
+                        View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                    }
+                setImageDrawable(drawable)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && drawable is AnimatedImageDrawable) {
+                    drawable.start()
+                }
+            }
+        },
+        update = { view ->
+            if (view.drawable !== drawable) {
+                view.setImageDrawable(drawable)
+            }
+            view.scaleType = scaleType
+            view.contentDescription = contentDescription
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                drawable is AnimatedImageDrawable &&
+                !drawable.isRunning
+            ) {
+                drawable.start()
+            }
+        },
+        modifier = modifier,
+    )
 }
 
 internal fun computeZoomedOffset(

@@ -1,7 +1,9 @@
 package dev.zophop.ui.chats
 
+import android.graphics.drawable.Drawable
 import android.view.ContextThemeWrapper
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -695,6 +697,7 @@ internal fun ChatRichBubbleContent(
     isActiveAudio: Boolean? = null,
     isSelectionInterceptActive: Boolean = false,
     onSelectionInterceptClick: (() -> Unit)? = null,
+    onBubbleLongClick: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -715,6 +718,7 @@ internal fun ChatRichBubbleContent(
                 onPauseTransfer = onPauseTransfer,
                 onCancelTransfer = onCancelTransfer,
                 onResumeTransfer = onResumeTransfer,
+                onLongClick = onBubbleLongClick,
                 onOpenViewer = {
                     if (isSelectionInterceptActive && onSelectionInterceptClick != null) {
                         onSelectionInterceptClick()
@@ -737,6 +741,7 @@ internal fun ChatRichBubbleContent(
                 onPauseTransfer = onPauseTransfer,
                 onCancelTransfer = onCancelTransfer,
                 onResumeTransfer = onResumeTransfer,
+                onLongClick = onBubbleLongClick,
                 onOpenViewer = {
                     if (isSelectionInterceptActive && onSelectionInterceptClick != null) {
                         onSelectionInterceptClick()
@@ -760,6 +765,7 @@ internal fun ChatRichBubbleContent(
                     onPauseTransfer = onPauseTransfer,
                     onCancelTransfer = onCancelTransfer,
                     onResumeTransfer = onResumeTransfer,
+                    onLongClick = onBubbleLongClick,
                     onOpenViewer = {
                         if (isSelectionInterceptActive && onSelectionInterceptClick != null) {
                             onSelectionInterceptClick()
@@ -786,6 +792,7 @@ internal fun ChatRichBubbleContent(
                     onPauseTransfer = onPauseTransfer,
                     onCancelTransfer = onCancelTransfer,
                     onResumeTransfer = onResumeTransfer,
+                    onLongClick = onBubbleLongClick,
                     onOpenFile = {
                         if (isSelectionInterceptActive && onSelectionInterceptClick != null) {
                             onSelectionInterceptClick()
@@ -869,6 +876,7 @@ internal fun ChatRichBubbleContent(
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
                 isDark = isDark,
+                onLongClick = onBubbleLongClick,
                 onOpenMaps = { ChatAttachmentHelper.openLocationInMaps(context, payload) },
             )
         ChatMessageType.CALL ->
@@ -1399,6 +1407,7 @@ private fun ChatVideoBubbleContent(
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
     onResumeTransfer: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     onOpenViewer: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -1456,7 +1465,11 @@ private fun ChatVideoBubbleContent(
                 .heightIn(min = 190.dp, max = 250.dp)
                 .background(Color.Black)
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(enabled = !isMediaReady, onClick = onOpenViewer),
+                .combinedClickable(
+                    enabled = !isMediaReady,
+                    onClick = onOpenViewer,
+                    onLongClick = onLongClick,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             val file = videoFile
@@ -1490,7 +1503,7 @@ private fun ChatVideoBubbleContent(
                     },
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable(onClick = onOpenViewer),
+                        .combinedClickable(onClick = onOpenViewer, onLongClick = onLongClick),
                 )
 
                 Box(
@@ -1542,7 +1555,7 @@ private fun ChatVideoBubbleContent(
                         contentDescription = "Video Thumbnail",
                         modifier = Modifier
                             .fillMaxSize()
-                            .clickable(onClick = onOpenViewer),
+                            .combinedClickable(onClick = onOpenViewer, onLongClick = onLongClick),
                         contentScale = ContentScale.Crop,
                     )
                 } else {
@@ -1768,6 +1781,7 @@ private fun ChatPhotoBubbleContent(
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
     onResumeTransfer: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     onOpenViewer: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1792,12 +1806,31 @@ private fun ChatPhotoBubbleContent(
         }
     }
 
+    val animatedDrawable by produceState<Drawable?>(
+        initialValue = null,
+        key1 = payload.mediaId,
+        key2 = payload.mimeType,
+    ) {
+        value =
+            if (ChatMediaBitmapCache.isAnimatedCandidate(payload)) {
+                withContext(Dispatchers.IO) {
+                    ChatMediaBitmapCache.loadAnimatedDrawable(context, payload)
+                }
+            } else {
+                null
+            }
+    }
+
     val aspect =
         if (payload.width > 0 && payload.height > 0) {
             (payload.width.toFloat() / payload.height.toFloat()).coerceIn(0.65f, 1.8f)
         } else {
             4f / 3f
         }
+    val isStickerOrGif =
+        payload.mimeType.equals("image/webp", ignoreCase = true) ||
+            payload.mimeType.equals("image/png", ignoreCase = true) ||
+            payload.mimeType.equals("image/gif", ignoreCase = true)
 
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Box(
@@ -1807,11 +1840,24 @@ private fun ChatPhotoBubbleContent(
                     .aspectRatio(aspect)
                     .heightIn(max = 260.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable(onClick = onOpenViewer),
+                    .background(
+                        if (isStickerOrGif && (previewBitmap != null || animatedDrawable != null)) {
+                            Color.Transparent
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                    )
+                    .combinedClickable(onClick = onOpenViewer, onLongClick = onLongClick),
             contentAlignment = Alignment.Center,
         ) {
-            if (previewBitmap != null) {
+            if (animatedDrawable != null) {
+                ChatAnimatedMediaDrawableView(
+                    drawable = animatedDrawable!!,
+                    contentDescription = "Photo attachment",
+                    scaleType = ImageView.ScaleType.CENTER_CROP,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (previewBitmap != null) {
                 Image(
                     bitmap = previewBitmap!!,
                     contentDescription = "Photo attachment",
@@ -1873,6 +1919,7 @@ private fun ChatFileBubbleContent(
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
     onResumeTransfer: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     onOpenFile: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1955,7 +2002,7 @@ private fun ChatFileBubbleContent(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenFile),
+                    .combinedClickable(onClick = onOpenFile, onLongClick = onLongClick),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (isPdf) {
@@ -2195,6 +2242,7 @@ private fun ChatContactBubbleContent(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun ChatLocationBubbleContent(
     payload: ChatRichPayload,
@@ -2204,6 +2252,7 @@ private fun ChatLocationBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
+    onLongClick: (() -> Unit)? = null,
     onOpenMaps: () -> Unit,
 ) {
     val cardBg =
@@ -2221,7 +2270,7 @@ private fun ChatLocationBubbleContent(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenMaps),
+                    .combinedClickable(onClick = onOpenMaps, onLongClick = onLongClick),
         ) {
             Column(
                 modifier = Modifier.padding(10.dp),

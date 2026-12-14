@@ -95,7 +95,7 @@
             android:name=".ui.ShareActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.ZopHop.Starting">
+            android:theme="@style/Theme.ZopHop">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -119,7 +119,7 @@
             android:name=".ui.ShareForwardActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.ZopHop.Starting">
+            android:theme="@style/Theme.ZopHop">
             <intent-filter>
                 <action android:name="dev.zophop.ACTION_FORWARD" />
                 <category android:name="android.intent.category.DEFAULT" />

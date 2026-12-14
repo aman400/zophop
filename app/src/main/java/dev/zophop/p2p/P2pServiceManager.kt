@@ -1978,6 +1978,8 @@ class P2pServiceManager
                         ChatMediaStore.hasMedia(appContext, payloadObj.mediaId)
                 if (msg.direction == ChatDirection.INCOMING && !isCompleted) {
                     ChatMediaStore.deleteMedia(appContext, payloadObj.mediaId)
+                } else {
+                    ChatMediaStore.deletePartFiles(appContext, payloadObj.mediaId)
                 }
             }
             if (!wasActiveWebRtc && hasMediaTransfer) {

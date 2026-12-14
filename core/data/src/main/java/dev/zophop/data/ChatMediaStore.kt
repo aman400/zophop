@@ -355,12 +355,11 @@ object ChatMediaStore {
         mediaId: String,
     ): Boolean = encryptedFileFor(context, mediaId)?.exists() == true
 
-    fun deleteMedia(
+    fun deletePartFiles(
         context: Context,
         mediaId: String,
     ) {
         if (mediaId.isBlank()) return
-        encryptedFileFor(context, mediaId)?.delete()
         getPartFiles(context, mediaId)?.let { parts ->
             val partFile = parts.first
             val stateFile = parts.second
@@ -369,6 +368,15 @@ object ChatMediaStore {
             stateFile.delete()
             File(stateFile.parentFile, "${stateFile.name}.tmp").delete()
         }
+    }
+
+    fun deleteMedia(
+        context: Context,
+        mediaId: String,
+    ) {
+        if (mediaId.isBlank()) return
+        encryptedFileFor(context, mediaId)?.delete()
+        deletePartFiles(context, mediaId)
         val safeMediaDir = ChatRichContentCodec.sanitizeMediaId(mediaId)
         if (safeMediaDir.isNotBlank()) {
             runCatching { File(shareCacheDir(context), safeMediaDir).deleteRecursively() }

@@ -18,6 +18,7 @@ import android.text.SpannableString
 import android.text.style.URLSpan
 import android.text.util.Linkify
 import android.widget.Toast
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -726,6 +727,41 @@ fun deleteGraphemeBeforeSelection(value: TextFieldValue): TextFieldValue {
                 text = text.removeRange(deleteFrom, start),
                 selection = TextRange(deleteFrom),
             )
+        }
+    }
+}
+
+fun insertTextIntoState(
+    state: TextFieldState,
+    insertion: String,
+) {
+    state.edit {
+        val start = selection.min.coerceIn(0, length)
+        val end = selection.max.coerceIn(0, length)
+        replace(start, end, insertion)
+        selection = TextRange(start + insertion.length)
+    }
+}
+
+fun deleteGraphemeFromState(state: TextFieldState) {
+    state.edit {
+        val text = toString()
+        val start = selection.min.coerceIn(0, text.length)
+        val end = selection.max.coerceIn(0, text.length)
+        when {
+            text.isEmpty() -> Unit
+            start != end -> {
+                replace(start, end, "")
+                selection = TextRange(start)
+            }
+            start == 0 -> Unit
+            else -> {
+                val iterator = BreakIterator.getCharacterInstance().apply { setText(text) }
+                val deleteFrom =
+                    iterator.preceding(start).takeIf { it != BreakIterator.DONE } ?: (start - 1)
+                replace(deleteFrom, start, "")
+                selection = TextRange(deleteFrom)
+            }
         }
     }
 }

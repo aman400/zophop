@@ -605,7 +605,12 @@ class ChatsUiAndIntegrationTest {
             }
 
             viewModel.openChatThread("bank alerts", "Bank Alerts")
-            composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(timeoutMillis = 3_000L) {
+                composeTestRule
+                    .onAllNodes(hasText("Tap notification opened chat!"))
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
 
             composeTestRule.onNodeWithText("Tap notification opened chat!").assertExists()
             viewModel.cancelViewModelScopeForTest()

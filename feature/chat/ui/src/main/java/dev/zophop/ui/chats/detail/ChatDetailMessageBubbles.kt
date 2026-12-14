@@ -662,22 +662,28 @@ internal fun WhatsAppMessageBubble(
             if (isDeleted || message.body.isBlank()) {
                 emptyList()
             } else {
-                getCachedChatEntities(message.body) ?: emptyList()
+                getCachedChatEntities(message.body)
+                    ?: if (message.body.length <= MAX_SYNC_ENTITY_DETECTION_LENGTH) {
+                        detectChatEntities(message.body)
+                    } else {
+                        null
+                    }
             }
         }
     val detectedEntities by
         produceState(
-            initialValue = cachedEntities,
+            initialValue = cachedEntities ?: emptyList(),
             key1 = message.id,
             key2 = isDeleted,
             key3 = message.body,
         ) {
             if (isDeleted || message.body.isBlank()) {
                 value = emptyList()
+            } else if (cachedEntities != null) {
+                value = cachedEntities
             } else {
-                val cached = getCachedChatEntities(message.body)
                 value =
-                    cached ?: withContext(Dispatchers.Default) {
+                    withContext(Dispatchers.Default) {
                         detectChatEntities(message.body)
                     }
             }
@@ -1039,6 +1045,7 @@ private fun DeletedMessageBubbleContent(
 }
 
 private const val MAX_PREWARM_MESSAGES = 60
+private const val MAX_SYNC_ENTITY_DETECTION_LENGTH = 512
 
 private val contextualActionsCache = object : LruCache<String, List<ChatContextualAction>>(256) {}
 
@@ -1258,6 +1265,7 @@ private fun WhatsAppBubbleContent(
             isActiveAudio = isActiveAudio,
             isSelectionInterceptActive = hasActiveSelection || isTextSelectionActive,
             onSelectionInterceptClick = onBubbleClick,
+            onBubbleLongClick = if (isTextSelectionActive) null else onBubbleLongClick,
         )
         renderPreviewCard()
     } else {
