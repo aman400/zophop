@@ -7,7 +7,7 @@
 
 **ZopHop** (`dev.zophop`) is an open-source, privacy-first Android app for automating workflows, forwarding OTPs/alerts, and chatting or calling securely between your own devices.
 
-Everything runs on your device—no cloud accounts, analytics, or third-party relays required unless you choose to connect your own self-hosted servers (Tailscale/WireGuard, ntfy, Gotify, Telegram, SMTP, or a private STUN/TURN relay).
+Everything runs on your device—no cloud accounts, analytics, or third-party relays required unless you choose to connect your own self-hosted servers (Tailscale/WireGuard, ntfy, Gotify, Telegram, SMTP, or a private STUN/TURN, WSS signaling, and encrypted Blob relay stack).
 
 ---
 
@@ -44,7 +44,7 @@ Pair your own Android devices over Tailscale/WireGuard VPN or local Wi-Fi withou
 
 - **Secure Pairing**: Connect devices via QR code or local network discovery using pinned TLS certificates, HMAC authentication, and AES-256-GCM encryption.
 - **Unified Chats & Smart Actions**: Keep direct peer messages and workflow alerts in one inbox with search, delivery/read ticks, emoji reactions, link previews, and offline quick actions (`Copy OTP`, `Open Maps`, `Save Contact`, `Add Calendar Event`).
-- **Encrypted Media & Bubbles**: Share camera photos, gallery images, PDFs/files (with an in-app PDF & image viewer), locations, and contacts—encrypted on disk—and use Android Conversation Bubbles or reply directly to external messaging app notifications.
+- **Encrypted Media, Large Files & Bubbles**: Share camera photos, gallery images, direct keyboard GIFs & stickers (with animated GIF/WebP playback), PDFs/files (with an in-app PDF & zoomable image viewer), locations, and contacts—encrypted on disk. Transfer files up to **1 GiB** via chunked Direct WebRTC DataChannel or fall back seamlessly to a self-hosted encrypted **Blob Server** (`BLOB_AUTH`) with Pause/Resume/Cancel controls, and use Android Conversation Bubbles or reply directly to external messaging app notifications.
 - **Audio & Video Calls**: Place end-to-end encrypted WebRTC voice and 720p video calls straight from a peer chat, featuring camera switching, Picture-in-Picture, Bluetooth/speaker routing, automatic reconnects on unstable networks, and optional self-hosted STUN/TURN & wake relays.
 - **VPN-Aware Offline Queue**: Hold outgoing peer messages until VPN or peer health checks pass, then sync automatically when devices reconnect.
 
@@ -55,6 +55,7 @@ Pair your own Android devices over Tailscale/WireGuard VPN or local Wi-Fi withou
 ### Security, Customization & Plugins
 - **Encrypted Credential Vault**: Store API tokens, passwords, and peer keys in Android KeyStore–backed storage, locked with biometrics/device PIN and protected against screenshots (`FLAG_SECURE`).
 - **Backups & Themes**: Export selective, password-encrypted `.zophop` backups, pick 12-hour or 24-hour timestamps, and choose from 7 themes including **Material You**.
+- **Self-Hosted Container Stack**: Deploy prebuilt multi-arch GHCR images (`ghcr.io/aman400/blob-server:latest`, `ghcr.io/aman400/wss-relay:latest`) alongside `coturn`, `ntfy`, and `caddy` on a 1 GB VPS via [`deploy/turn-relay/docker-compose.yml`](deploy/turn-relay/docker-compose.yml).
 - **External Plugin SDK**: Install standalone plugin APKs (`ZopHop-Telegram-Plugin-v3.9.0.apk`, `ZopHop-SMTP-Plugin-v3.9.0.apk`) or build your own using `com.github.aman400.zophop:plugin-api:v3.9.0` via JitPack.
 
 ---
@@ -66,7 +67,7 @@ Pair your own Android devices over Tailscale/WireGuard VPN or local Wi-Fi withou
   - [User & Feature Manual](https://aman400.github.io/zophop/manual.html) ([docs/manual.html](docs/manual.html))
   - [Plugin SDK & Tutorial](https://aman400.github.io/zophop/plugins.html) ([docs/plugins.html](docs/plugins.html))
   - [Release & Publishing Guide](https://aman400.github.io/zophop/releases.html) ([docs/releases.html](docs/releases.html))
-- **Markdown Guides**: [Full Manual](DOCUMENTATION.md) | [Release Guide](RELEASE_GUIDE.md) | [Self-Hosted TURN/WSS Relay](deploy/turn-relay/README.md)
+- **Markdown Guides**: [Full Manual](DOCUMENTATION.md) | [Release Guide](RELEASE_GUIDE.md) | [Self-Hosted TURN, WSS & Blob Relay](deploy/turn-relay/README.md)
 
 ---
 

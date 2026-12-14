@@ -78,10 +78,13 @@ cp turnserver.conf.example turnserver.conf
 1. **Edit `.env`:**
    ```ini
    TURN_DOMAIN=turn.yourdomain.com
+   NTFY_DOMAIN=ntfy.yourdomain.com
+   BLOB_DOMAIN=blob.yourdomain.com
    ACME_EMAIL=admin@yourdomain.com
    RELAY_AUTH_TOKEN=your-random-shared-secret
+   BLOB_AUTH_TOKEN=your-random-blob-secret
    ```
-   *(Generate `RELAY_AUTH_TOKEN` with `openssl rand -hex 24`. Leaving it blank allows unauthenticated WebSocket relay registration.)*
+   *(Generate tokens with `openssl rand -hex 24`. Leaving `RELAY_AUTH_TOKEN` blank allows unauthenticated WebSocket relay registration; `blob-server` requires a non-empty `BLOB_AUTH_TOKEN` unless `BLOB_ALLOW_UNAUTHENTICATED=true` is explicitly set.)*
 2. **Edit `turnserver.conf`:**
    - Set `realm` to match `TURN_DOMAIN` (`realm=turn.yourdomain.com`).
    - Change `user=zophop:CHANGE_THIS_TO_A_STRONG_PASSWORD` to a strong password.
@@ -171,6 +174,14 @@ To ensure calls ring reliably even when devices are in aggressive Android Doze m
      - **Topic:** `zophop-calls`
      - **Access Token:** (paste the token from Step 1).
    - Go to **Settings → Call Wake Ping Relay (Optional)** and select your `ntfy` node.
+
+### Optional: Enable Self-Hosted Encrypted Blob Server for Large Files (>1.5 MiB)
+When sending files larger than 1.5 MiB while a peer is offline, ZopHop encrypts chunks client-side with AES-256-GCM and uploads them to `blob-server` (`https://BLOB_DOMAIN`):
+
+1. Open **Vault → Add Credential → Blob Auth Token (`BLOB_AUTH`)** on each ZopHop device.
+2. **Blob Server URL:** `https://blob.yourdomain.com`
+3. **Auth Token:** enter `BLOB_AUTH_TOKEN` from `.env`.
+4. Save the credential — ZopHop automatically uses it whenever an offline peer requires Blob Server fallback (and streams directly over WebRTC DataChannel whenever the peer is online).
 
 ---
 

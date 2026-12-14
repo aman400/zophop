@@ -106,3 +106,19 @@ To test the exact JitPack publication locally in `~/.m2`:
   :core:plugin-api:publishReleasePublicationToMavenLocal \
   --stacktrace
 ```
+
+---
+
+## 4. Multi-Arch GHCR Container Images (`wss-relay` & `blob-server`)
+
+Every `v*` tag push (or manual `workflow_dispatch`) also publishes `linux/amd64` and `linux/arm64` Docker images to GitHub Packages:
+- `ghcr.io/aman400/wss-relay:latest` (and `vX.Y.Z`) — WebSocket signaling relay for off-LAN / CGNAT P2P calls & chats.
+- `ghcr.io/aman400/blob-server:latest` (and `vX.Y.Z`) — Resumable encrypted blob server for >1.5 MiB hybrid file transfers.
+
+Deploy or upgrade the full self-hosted VPS stack using [`deploy/turn-relay/docker-compose.yml`](deploy/turn-relay/docker-compose.yml):
+
+```bash
+cd deploy/turn-relay
+docker compose pull && docker compose up -d
+```
+
