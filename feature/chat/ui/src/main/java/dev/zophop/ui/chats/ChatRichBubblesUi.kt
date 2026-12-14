@@ -48,11 +48,14 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
@@ -700,7 +703,6 @@ internal fun ChatRichBubbleContent(
     onBubbleLongClick: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val isMediaReady = ChatTransferState.isMediaTransferComplete(message, payload)
     val blockedReason = remember(message.id, payload, message.deliveryStatus) {
         describeBlockedMediaMessage(message, payload)
@@ -753,7 +755,7 @@ internal fun ChatRichBubbleContent(
                 },
             )
         ChatMessageType.FILE ->
-            if (payload.mimeType.startsWith("video/", ignoreCase = true)) {
+            if (ChatAttachmentHelper.isVideoAttachment(payload)) {
                 ChatVideoBubbleContent(
                     payload = payload,
                     caption = message.body,
@@ -777,8 +779,6 @@ internal fun ChatRichBubbleContent(
                     },
                 )
             } else {
-                var isExporting by remember(payload.mediaId) { mutableStateOf(false) }
-
                 ChatFileBubbleContent(
                     payload = payload,
                     caption = message.body,
@@ -787,7 +787,6 @@ internal fun ChatRichBubbleContent(
                     accentColor = accentColor,
                     isOutgoing = isOutgoing,
                     isDark = isDark,
-                    isExporting = isExporting,
                     errorMessage = message.errorMessage,
                     onPauseTransfer = onPauseTransfer,
                     onCancelTransfer = onCancelTransfer,
@@ -802,31 +801,10 @@ internal fun ChatRichBubbleContent(
                             Toast.makeText(context, blockedReason, Toast.LENGTH_SHORT).show()
                             return@ChatFileBubbleContent
                         }
-                        if (isExporting) return@ChatFileBubbleContent
-                        if (ChatAttachmentHelper.isPdfAttachment(payload)) {
-                            onOpenPdfViewer()
+                        if (ChatAttachmentHelper.isImageAttachment(payload)) {
+                            onOpenPhotoViewer()
                         } else {
-                            isExporting = true
-                            coroutineScope.launch {
-                                val exported = withContext(Dispatchers.IO) {
-                                    ChatMediaStore.exportDecryptedToShareCache(
-                                        context,
-                                        payload.mediaId,
-                                        payload.fileName,
-                                    )
-                                }
-                                isExporting = false
-                                if (exported != null) {
-                                    ChatAttachmentHelper.openExportedFileWithSystemViewer(
-                                        context = context,
-                                        exported = exported,
-                                        fileName = payload.fileName,
-                                        mimeType = payload.mimeType,
-                                    )
-                                } else {
-                                    Toast.makeText(context, "Attachment unavailable on device", Toast.LENGTH_SHORT).show()
-                                }
-                            }
+                            onOpenPdfViewer()
                         }
                     },
                 )
@@ -1493,6 +1471,7 @@ private fun ChatVideoBubbleContent(
                             setOnErrorListener { _, _, _ ->
                                 isPlaying = false
                                 mediaPlayerRef = null
+                                onOpenViewer()
                                 true
                             }
                             videoViewRef = this
@@ -1914,7 +1893,6 @@ private fun ChatFileBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
-    isExporting: Boolean = false,
     errorMessage: String = "",
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
@@ -1924,6 +1902,9 @@ private fun ChatFileBubbleContent(
 ) {
     val context = LocalContext.current
     val isPdf = remember(payload.mimeType, payload.fileName) { ChatAttachmentHelper.isPdfAttachment(payload) }
+    val isApk = remember(payload.mimeType, payload.fileName) { ChatAttachmentHelper.isApkAttachment(payload) }
+    val isAudio = remember(payload.mimeType, payload.fileName) { ChatAttachmentHelper.isAudioAttachment(payload) }
+    val isImage = remember(payload.mimeType, payload.fileName) { ChatAttachmentHelper.isImageAttachment(payload) }
     val initialPdfPreview =
         remember(payload.mediaId, isPdf) {
             if (isPdf) {
@@ -2069,32 +2050,34 @@ private fun ChatFileBubbleContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val iconTint = if (isPdf) Color(0xFFDC2626) else accentColor
+                    val iconTint =
+                        when {
+                            isPdf -> Color(0xFFDC2626)
+                            isApk -> Color(0xFF16A34A)
+                            else -> accentColor
+                        }
+                    val fileExtLower = payload.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    val isArchive = fileExtLower in setOf("zip", "rar", "7z", "tar", "gz")
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = iconTint.copy(alpha = 0.16f),
                         modifier = Modifier.size(40.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            if (isExporting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                    color = iconTint,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector =
-                                        if (isPdf) {
-                                            Icons.Default.PictureAsPdf
-                                        } else {
-                                            Icons.AutoMirrored.Filled.InsertDriveFile
-                                        },
-                                    contentDescription = null,
-                                    tint = iconTint,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
+                            Icon(
+                                imageVector =
+                                    when {
+                                        isPdf -> Icons.Default.PictureAsPdf
+                                        isApk -> Icons.Default.Android
+                                        isAudio -> Icons.Default.AudioFile
+                                        isImage -> Icons.Default.PhotoLibrary
+                                        isArchive -> Icons.Default.FolderZip
+                                        else -> Icons.AutoMirrored.Filled.InsertDriveFile
+                                    },
+                                contentDescription = null,
+                                tint = iconTint,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
                     Column(

@@ -3850,4 +3850,45 @@ class ChatsUiAndIntegrationTest {
         composeTestRule.onNodeWithText("0/0").assertIsDisplayed()
         composeTestRule.onNodeWithContentDescription("Next match").assertDoesNotExist()
     }
+
+    @Test
+    fun chatsScreen_showsFullScreenCallAlertBannerWhenDevicesConnectedAndPermissionMissing() {
+        var requestedFsi = false
+        val device =
+            ConnectedChatDevice(
+                peer =
+                    P2pPeerConfig(
+                        peerId = "peer-fsi-1",
+                        deviceName = "Pixel 8",
+                        primaryEndpoint = "https://192.168.1.25:8443",
+                        sharedSecret = "secret",
+                    ),
+                displayName = "Pixel 8",
+                chatId = "pixel 8",
+                isMdnsNearby = false,
+                isOnline = true,
+                endpointLabel = "192.168.1.25:8443",
+                lastSeenAt = 1000L,
+            )
+
+        composeTestRule.setContent {
+            ChatsScreen(
+                threads = emptyList(),
+                connectedDevices = listOf(device),
+                hasNotificationPermission = true,
+                hasFullScreenIntentPermission = false,
+                onRequestFullScreenIntentPermission = { requestedFsi = true },
+                onOpenChat = {},
+                onDeleteChat = {},
+            )
+        }
+
+        composeTestRule.onNodeWithTag("chats_full_screen_call_permission_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chats_enable_full_screen_call_button").performClick()
+        assertTrue(requestedFsi)
+
+        composeTestRule.onNodeWithTag("chats_dismiss_full_screen_call_banner").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chats_full_screen_call_permission_banner").assertDoesNotExist()
+    }
 }

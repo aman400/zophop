@@ -19,6 +19,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.edit
@@ -80,16 +81,22 @@ class CallActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(Unit) {
-                if (pendingAnswerAction) return@LaunchedEffect
-                runInitialPermissionPrompts(sessionState, permissionController)
+            var ranInitialPrompts by remember { mutableStateOf(false) }
+            LaunchedEffect(sessionState.phase, pendingAnswerAction) {
+                val isActiveOrDialing =
+                    sessionState.isCallInProgress &&
+                        sessionState.phase != CallPhase.INCOMING_RINGING
+                if (!ranInitialPrompts && !pendingAnswerAction && isActiveOrDialing) {
+                    ranInitialPrompts = true
+                    runInitialPermissionPrompts(sessionState, permissionController)
+                }
             }
 
-            LaunchedEffect(sessionState.phase, sessionState.isVideoCall) {
+            LaunchedEffect(sessionState.phase, sessionState.isVideoCall, isInPictureInPictureModeState) {
                 if (sessionState.phase == CallPhase.IDLE) {
                     releaseProximityLock()
                     finish()
-                } else if (sessionState.isCallInProgress) {
+                } else if (sessionState.isCallInProgress && sessionState.phase != CallPhase.INCOMING_RINGING) {
                     if (sessionState.isVideoCall || isInPictureInPictureModeState) {
                         releaseProximityLock()
                     } else {
@@ -196,6 +203,7 @@ class CallActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        configureLockscreenFlags()
         if (intent.action == CallNotificationHelper.ACTION_CALL_ANSWER) {
             pendingAnswerAction = true
         }
@@ -250,11 +258,13 @@ class CallActivity : ComponentActivity() {
                 callCoordinator.acceptIncomingCall()
             }
             !permissionController.hasMicrophonePermission && sessionState.isVideoCall -> {
+                dismissKeyguardIfNeededForPermissionPrompt()
                 permissionController.requestAudioAndCameraAndOptionalBluetooth {
                     callCoordinator.acceptIncomingCall()
                 }
             }
             !permissionController.hasMicrophonePermission -> {
+                dismissKeyguardIfNeededForPermissionPrompt()
                 permissionController.requestMicrophone {
                     callCoordinator.acceptIncomingCall()
                 }
@@ -376,19 +386,23 @@ class CallActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
-            val km = getSystemService(KeyguardManager::class.java)
-            if (km != null && km.isKeyguardLocked) {
-                km.requestDismissKeyguard(this, null)
-            }
         } else {
             @Suppress("DEPRECATION")
             window.addFlags(
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
-                    WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD,
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
             )
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun dismissKeyguardIfNeededForPermissionPrompt() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            val km = getSystemService(KeyguardManager::class.java)
+            if (km != null && km.isKeyguardLocked) {
+                km.requestDismissKeyguard(this, null)
+            }
+        }
     }
 
     companion object {

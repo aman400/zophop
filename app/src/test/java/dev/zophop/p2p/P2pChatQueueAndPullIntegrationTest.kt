@@ -895,4 +895,123 @@ class P2pChatQueueAndPullIntegrationTest {
                 manager.stopServer()
             }
         }
+
+    @Test
+    fun duplicateDevicePairingIsRejectedUnlessRepairingSameCredential() =
+        runBlocking {
+            val chatRepoA = RoomChatRepository(dbA.chatDao())
+            val credRepoA = RoomCredentialRepository(dbA.credentialDao())
+            val wfRepoA = RoomWorkflowRepository(dbA.workflowDao(), dbA.preconditionDao())
+            val settingsRepoA = FakeSettingsRepository(AppSettings(globalWorkflowsEnabled = false, p2pServerEnabled = false))
+
+            val credRepoB = RoomCredentialRepository(dbB.credentialDao())
+            val idB = P2pIdentityStore.ensureLocalIdentity(credRepoB, defaultDeviceName = "Phone B")
+            val pairingSecret = P2pCrypto.generateSharedSecret()
+            val pairingToken = P2pCrypto.generateNonce()
+
+            val serverB =
+                P2pTlsServer(
+                    credentialRepository = credRepoB,
+                    onMessageReceived = { 0 },
+                    pairingValidator = { token ->
+                        if (token == pairingToken) {
+                            dev.zophop.plugin.p2p.ActivePairingValidationResult(true, sharedSecret = pairingSecret)
+                        } else {
+                            dev.zophop.plugin.p2p.ActivePairingValidationResult(false)
+                        }
+                    },
+                    allowLoopback = true,
+                ).also { activeServers.add(it) }
+            val portB = serverB.start(idB, requestedPort = 0)
+            val endpointB = "https://127.0.0.1:$portB"
+
+            val managerA =
+                P2pServiceManager(
+                    context = application,
+                    settingsRepository = settingsRepoA,
+                    credentialRepository = credRepoA,
+                    workflowRepository = wfRepoA,
+                    workflowEngine = WorkflowEngine(PreconditionEvaluator(application), credRepoA),
+                    chatRepository = chatRepoA,
+                ).apply {
+                    p2pClient = P2pClient(allowLoopbackEndpoints = true)
+                }
+
+            try {
+                val qrUriB =
+                    P2pPairingPayload(
+                        peerId = idB.peerId,
+                        deviceName = "Phone B",
+                        pinSha256 = idB.pinSha256,
+                        lanEndpoint = endpointB,
+                        sharedSecret = pairingSecret,
+                        pairingToken = pairingToken,
+                    ).toQrUri()
+
+                val firstPair = managerA.completeQrScanPairing(qrUriB)
+                assertTrue("Initial pairing must succeed: ${firstPair.exceptionOrNull()}", firstPair.isSuccess)
+                val pairedB = firstPair.getOrNull()!!
+                assertEquals(1, P2pIdentityStore.getAllPeers(credRepoA).size)
+
+                // Duplicate QR pairing without targetCredentialId must fail
+                val duplicateQr = managerA.completeQrScanPairing(qrUriB)
+                assertTrue("Duplicate QR pairing must be rejected", duplicateQr.isFailure)
+                assertTrue(
+                    duplicateQr.exceptionOrNull()?.message.orEmpty().contains("already paired", ignoreCase = true),
+                )
+                assertEquals(1, P2pIdentityStore.getAllPeers(credRepoA).size)
+
+                // Duplicate mDNS PIN pairing without targetCredentialId must also fail
+                val mdnsPeerB =
+                    dev.zophop.plugin.p2p.DiscoveredMdnsPeer(
+                        serviceName = "ZopHop-B",
+                        peerId = idB.peerId,
+                        deviceName = "Phone B",
+                        host = "127.0.0.1",
+                        port = portB,
+                        pinSha256 = idB.pinSha256,
+                        vpnEndpoint = "",
+                        lanEndpoint = endpointB,
+                    )
+                val duplicatePin = managerA.completeMdnsPinPairing(mdnsPeerB, "123456")
+                assertTrue("Duplicate PIN pairing must be rejected", duplicatePin.isFailure)
+                assertTrue(
+                    duplicatePin.exceptionOrNull()?.message.orEmpty().contains("already paired", ignoreCase = true),
+                )
+                assertEquals(1, P2pIdentityStore.getAllPeers(credRepoA).size)
+
+                // Same-credential Re-pair QR must succeed and keep credential count at 1
+                val repairSame =
+                    managerA.completeQrScanPairing(
+                        rawQrText = qrUriB,
+                        targetCredentialId = pairedB.credentialId,
+                    )
+                assertTrue("Same-credential re-pair must succeed: ${repairSame.exceptionOrNull()}", repairSame.isSuccess)
+                assertEquals(pairedB.credentialId, repairSame.getOrNull()?.credentialId)
+                assertEquals(1, P2pIdentityStore.getAllPeers(credRepoA).size)
+
+                // Cross-credential re-pair conflict must be rejected
+                val otherCred =
+                    P2pIdentityStore.upsertPeer(
+                        credRepoA,
+                        P2pPeerConfig(
+                            name = "Other Offline Peer",
+                            peerId = "other-offline-peer",
+                            deviceName = "Other Phone",
+                            primaryEndpoint = "https://100.64.9.9:8443",
+                            pinSha256 = "sha256/otherpin=",
+                            sharedSecret = "other-secret",
+                        ),
+                    )
+                val crossRepair =
+                    managerA.completeQrScanPairing(
+                        rawQrText = qrUriB,
+                        targetCredentialId = otherCred.id,
+                    )
+                assertTrue("Cross-credential re-pair must be rejected", crossRepair.isFailure)
+                assertEquals(2, P2pIdentityStore.getAllPeers(credRepoA).size)
+            } finally {
+                managerA.stopServer()
+            }
+        }
 }

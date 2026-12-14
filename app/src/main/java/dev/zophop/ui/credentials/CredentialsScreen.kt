@@ -90,6 +90,8 @@ import dev.zophop.ui.p2p.P2pMeshDevicesSummary
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
 import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyBottomSheet
 import dev.zophop.ui.p2p.P2pPingTerminalDialog
+import dev.zophop.ui.p2p.PAIRING_MODE_CONNECT
+import dev.zophop.ui.p2p.PAIRING_MODE_MY_QR
 import kotlinx.coroutines.launch
 
 @Suppress("LongParameterList", "CyclomaticComplexMethod", "LongMethod")
@@ -294,12 +296,12 @@ fun CredentialsScreen(
                             summary = meshSummary,
                             onPairDevice = {
                                 p2pRepairCredentialId = null
-                                p2pPairingInitialTab = 0
+                                p2pPairingInitialTab = PAIRING_MODE_CONNECT
                                 showP2pPairingSheet = true
                             },
                             onShowMyQr = {
                                 p2pRepairCredentialId = null
-                                p2pPairingInitialTab = 0
+                                p2pPairingInitialTab = PAIRING_MODE_MY_QR
                                 showP2pPairingSheet = true
                             },
                             onRotateLocalCert = {
@@ -406,7 +408,7 @@ fun CredentialsScreen(
                             },
                             onP2pRepair = {
                                 p2pRepairCredentialId = cred.id
-                                p2pPairingInitialTab = 1
+                                p2pPairingInitialTab = PAIRING_MODE_CONNECT
                                 showP2pPairingSheet = true
                             },
                             onP2pDeliveryPolicy = {

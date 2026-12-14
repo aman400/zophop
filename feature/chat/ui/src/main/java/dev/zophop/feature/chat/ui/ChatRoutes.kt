@@ -28,6 +28,8 @@ fun ChatsRoute(
     onResetFilters: () -> Unit,
     hasNotificationPermission: Boolean,
     onRequestNotificationPermission: () -> Unit,
+    hasFullScreenIntentPermission: Boolean = true,
+    onRequestFullScreenIntentPermission: () -> Unit = {},
     onOpenChat: (ChatThreadSummary) -> Unit,
     onOpenSearchedMessage: (ChatMessageEntity) -> Unit,
 ) {
@@ -59,6 +61,8 @@ fun ChatsRoute(
         onResetFilters = onResetFilters,
         hasNotificationPermission = hasNotificationPermission,
         onRequestNotificationPermission = onRequestNotificationPermission,
+        hasFullScreenIntentPermission = hasFullScreenIntentPermission,
+        onRequestFullScreenIntentPermission = onRequestFullScreenIntentPermission,
         onOpenChat = onOpenChat,
         onOpenSearchedMessage = onOpenSearchedMessage,
         onDeleteChat = { chatId -> chatsViewModel.deleteChatThread(chatId) },

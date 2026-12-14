@@ -25,6 +25,7 @@ class AndroidCallNotifier
         private val appContext = context.applicationContext ?: context
 
         override fun onIncomingCallRinging(state: CallSessionState) {
+            CallNotificationHelper.acquireIncomingWakeLocks(appContext)
             val launchIntent = callScreenLauncher.createLaunchIntent(appContext)
             CallNotificationHelper.postIncomingNotification(appContext, state, launchIntent)
             CallNotificationHelper.startRinging(appContext)
