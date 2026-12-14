@@ -77,8 +77,8 @@ ZopHop is an open-source, on-device Android automation, encrypted P2P messaging,
 | `:feature:preconditions` | Reusable Vault Preconditions list, Chained Pipeline editor, inline testing & cancellation. |
 | `:feature:backup` | Portable JSON backup export/import, dependency resolution, and PBKDF2/AES password encryption. |
 | `:plugins:*` | Built-in SPI plugin modules (`sms`, `notification`, `ntfy`, `gotify`, `call`, `gps`, `p2p`). |
-| `:external:telegram` | Standalone external plugin APK (`ZopHop-Telegram-Plugin-v3.9.0.apk`) communicating over AIDL IPC. |
-| `:external:smtp` | Standalone external plugin APK (`ZopHop-SMTP-Plugin-v3.9.0.apk`) for STARTTLS/SMTPS/Plain email delivery over AIDL IPC. |
+| `:external:telegram` | Standalone external plugin APK (`ZopHop-Telegram-Plugin-v3.10.0.apk`) communicating over AIDL IPC. |
+| `:external:smtp` | Standalone external plugin APK (`ZopHop-SMTP-Plugin-v3.10.0.apk`) for STARTTLS/SMTPS/Plain email delivery over AIDL IPC. |
 
 ---
 
@@ -171,8 +171,8 @@ Each workflow card displays:
 | **Send SMS Action** | `dev.zophop.plugin.sms.SEND_SMS_ACTION` | Sends an outbound SMS via device SIM using recipient & body templates. | Requires `SEND_SMS` |
 | **Get Current Location** | `dev.zophop.plugin.gps.GET_LOCATION_ACTION` | Fetches GPS/Network/Passive coordinates and Google Maps URL. | `latitude`, `longitude`, `accuracy`, `maps_url` |
 | **Disconnect / Answer Call** | `dev.zophop.plugin.call.DISCONNECT_CALL_ACTION` / `ANSWER_CALL_ACTION` | Rejects or answers incoming calls paired with `CALL_TRIGGER` (Android 9.0+). | `call_status` |
-| **Telegram Notification** *(External APK)* | `dev.zophop.plugin.telegram.TELEGRAM_ACTION` | Sends formatted messages to Telegram chats/channels via `@BotFather` token (`TELEGRAM_AUTH`). | Install `ZopHop-Telegram-Plugin-v3.9.0.apk` |
-| **Send Email (SMTP)** *(External APK)* | `dev.zophop.plugin.smtp.SMTP_ACTION` | Sends plain-text or HTML emails via STARTTLS, SMTPS, or Plain SMTP (`SMTP_AUTH`). | Install `ZopHop-SMTP-Plugin-v3.9.0.apk` |
+| **Telegram Notification** *(External APK)* | `dev.zophop.plugin.telegram.TELEGRAM_ACTION` | Sends formatted messages to Telegram chats/channels via `@BotFather` token (`TELEGRAM_AUTH`). | Install `ZopHop-Telegram-Plugin-v3.10.0.apk` |
+| **Send Email (SMTP)** *(External APK)* | `dev.zophop.plugin.smtp.SMTP_ACTION` | Sends plain-text or HTML emails via STARTTLS, SMTPS, or Plain SMTP (`SMTP_AUTH`). | Install `ZopHop-SMTP-Plugin-v3.10.0.apk` |
 
 ---
 
@@ -205,7 +205,7 @@ ZopHop includes a peer-to-peer encrypted mesh transport (`:plugins:p2p`) and a W
 ### Chat Listing, Zero-Config P2P Delivery & Notification Banner
 - **Unified Threads & Zero-Config P2P Reception**: Direct P2P conversations and `Message Sink` workflow alerts for the same peer are automatically reconciled into a single thread (`MainViewModel`), while standalone workflow sinks (SMS, Notification, Call, HTTP, Workflow) render with source-coded cards, workflow names, and `#topic` pills. Remote workflow P2P messages delivered to a paired device also land directly in **Chats** even if the receiver has no local `P2P_MESSAGE_TRIGGER` + `MESSAGE_SINK_ACTION` workflow configured.
 - **Iconified Global Search**: Tap the top-bar Search icon in **Chats** to filter both threads and individual stored messages (`RoomChatRepository.searchMessages`), displaying highlighted snippets, `#executionId` tags on workflow messages, and tapping any match auto-scrolls directly to that message in the thread.
-- **Enable App Notifications Banner**: When system notifications are disabled or `POST_NOTIFICATIONS` is not granted, `ChatsScreen` surfaces an inline **Enable App Notifications** banner that triggers either the native Android runtime permission prompt or `NotificationPermissionRationaleDialog` (*Notification Permission Required* → *Open Settings*).
+- **Enable App Notifications & Full-Screen Call Banners**: When system notifications are disabled or `POST_NOTIFICATIONS` is not granted, `ChatsScreen` surfaces an inline **Enable App Notifications** banner that triggers either the native Android runtime permission prompt or `NotificationPermissionRationaleDialog` (*Notification Permission Required* → *Open Settings*). When notifications are enabled and paired devices are configured, if Android 14+ denies `USE_FULL_SCREEN_INTENT` by default (common on sideloaded builds), `ChatsScreen` also surfaces an **Enable Full-Screen Calls** banner linking directly to system full-screen call alert settings.
 - **Clear All & Thread Deletion**: Overflow **Clear all chats** and long-press thread delete both prompt confirmation dialogs.
 - **New Chat FAB**: Tap the **New chat** button to open `NewChatDevicesScreen`, showing paired devices with live `Online` / `Paired` + VPN/LAN endpoint badges.
 
@@ -376,7 +376,7 @@ Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated
 ## 10. First-Time Setup & Self-Hosted Server Guides
 
 ### Step 1: Install Signed APKs & Starter Workflow
-1. Download `ZopHop-v3.9.0.apk` (and optionally `ZopHop-Telegram-Plugin-v3.9.0.apk` / `ZopHop-SMTP-Plugin-v3.9.0.apk`) from [GitHub Releases](https://github.com/aman400/zophop/releases).
+1. Download `ZopHop-v3.10.0.apk` (and optionally `ZopHop-Telegram-Plugin-v3.10.0.apk` / `ZopHop-SMTP-Plugin-v3.10.0.apk`) from [GitHub Releases](https://github.com/aman400/zophop/releases).
 2. Install on Android 8.0 (API 26) or higher.
    - If Google Play Protect prompts on sideloaded builds, tap **More details** → **Install anyway**.
 3. On first launch, `DefaultWorkflowInitializer` seeds a one-time **Initial Starter Workflow** (`Manual Action Trigger` → `Message Payload Formatter` → `Send System Notification`) and persists initialization in `zophop_workflow_init_prefs` so deleting it keeps it deleted permanently.
@@ -385,7 +385,8 @@ Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated
 Open **Settings & Permissions**:
 1. Grant **Receive SMS** (`RECEIVE_SMS`) and/or **Read App Notifications** (`BIND_NOTIFICATION_LISTENER_SERVICE`).
 2. Grant **Show Notifications** (`POST_NOTIFICATIONS`) on Android 13+.
-3. Set Battery Optimization to **Unrestricted / Don't Optimize**.
+3. On Android 14–16 devices, grant **Full-Screen Call Alerts** (`USE_FULL_SCREEN_INTENT`) so incoming P2P calls can wake the device and show `CallActivity` over the lockscreen: on non-Play-Store or sideloaded builds the OS can deny `USE_FULL_SCREEN_INTENT` by default—tap **Enable Full-Screen Calls** on the Chats banner (or open **Settings → App Permissions → Full-Screen Call Alerts**) to enable it.
+4. Set Battery Optimization to **Unrestricted / Don't Optimize**.
 
 ### Step 3: Optional Self-Hosted Server Setup
 
@@ -474,6 +475,10 @@ adb logcat -s ExternalPluginRegistry:W ExternalPluginExecutor:W
 
 ## 13. Troubleshooting & OEM Battery Settings
 
+### Android 14–16 Incoming Calls Not Waking Lockscreen
+- On Android 14–16 devices, the OS can deny `USE_FULL_SCREEN_INTENT` by default for non-Play-Store or sideloaded builds. When that happens, incoming calls ring in the notification shade without opening the full-screen call UI. Tap **Enable Full-Screen Calls** on the Chats banner (or open **Settings → App Permissions → Full-Screen Call Alerts**) so Android allows `fullScreenIntent` to launch `CallActivity` over the lockscreen.
+
+### OEM Background & Battery Optimization Fixes
 To prevent aggressive OEM task killers from delaying background receivers:
 - **Xiaomi / POCO (MIUI & HyperOS)**: **Security App → Permissions → Autostart → Enable ZopHop**; **Settings → Apps → Manage Apps → ZopHop → Battery Saver → No Restrictions**; lock ZopHop in Recents.
 - **Samsung (One UI)**: **Settings → Battery and Device Care → Background Usage Limits → Never Sleeping Apps → Add ZopHop**.
@@ -496,6 +501,6 @@ To prevent aggressive OEM task killers from delaying background receivers:
 
 ## 15. Building Custom Plugins (Plugin SDK)
 
-ZopHop distributes `com.github.aman400.zophop:plugin-api:v3.9.0` and `com.github.aman400.zophop:core-model:v3.9.0` publicly via JitPack (and as standalone `.aar` files on GitHub Releases) so anyone can create custom Trigger, Parser, Logic, or Action nodes as standalone Android APKs.
+ZopHop distributes `com.github.aman400.zophop:plugin-api:v3.10.0` and `com.github.aman400.zophop:core-model:v3.10.0` publicly via JitPack (and as standalone `.aar` files on GitHub Releases) so anyone can create custom Trigger, Parser, Logic, or Action nodes as standalone Android APKs.
 
 For full interactive documentation of all bridges (`INodePluginService.aidl`, `NodePluginModule`, `NodeExecutor`, `HttpCredentialAdapter`, `ExecutionContext`, `ExecutionLogFormatter`), models (`NodePluginManifest`, `ConfigFieldSpec`, `CredentialSpec`), caller verification, and a **complete step-by-step Slack Notification Plugin example**, open **[docs/plugins.html](docs/plugins.html)** ([Online HTML Docs](https://aman400.github.io/zophop/plugins.html)).

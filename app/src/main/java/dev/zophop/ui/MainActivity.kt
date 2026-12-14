@@ -30,6 +30,8 @@ import dev.zophop.core.ui.AppTimeFormat
 import dev.zophop.core.ui.resolveDarkTheme
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.feature.calls.domain.CallCoordinator
+import dev.zophop.feature.calls.ui.hasFullScreenCallIntentPermission
+import dev.zophop.feature.calls.ui.openFullScreenIntentSettings
 import dev.zophop.feature.chat.domain.ChatsViewModel
 import javax.inject.Inject
 
@@ -43,6 +45,7 @@ class MainActivity : FragmentActivity() {
 
     private var hasSmsPermission by mutableStateOf(false)
     private var hasNotificationPermission by mutableStateOf(false)
+    private var hasFullScreenIntentPermission by mutableStateOf(true)
 
     private val smsPermissionLauncher =
         registerForActivityResult(
@@ -115,6 +118,10 @@ class MainActivity : FragmentActivity() {
                             if (Build.VERSION.SDK_INT >= 33) {
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
+                        },
+                        hasFullScreenIntentPermission = hasFullScreenIntentPermission,
+                        onRequestFullScreenIntentPermission = {
+                            openFullScreenIntentSettings(this@MainActivity)
                         },
                     )
                 }
@@ -237,5 +244,6 @@ class MainActivity : FragmentActivity() {
         hasNotificationPermission =
             runtimeNotifGranted &&
             NotificationManagerCompat.from(this).areNotificationsEnabled()
+        hasFullScreenIntentPermission = hasFullScreenCallIntentPermission(this)
     }
 }

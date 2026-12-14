@@ -2,6 +2,7 @@ package dev.zophop.feature.calls.ui
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -623,6 +624,28 @@ fun openCallAppSettings(context: Context) {
             Toast.makeText(context, "Unable to open App Settings", Toast.LENGTH_SHORT).show()
         }
     }
+}
+
+fun hasFullScreenCallIntentPermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+    val manager = context.getSystemService(NotificationManager::class.java)
+    return runCatching { manager?.canUseFullScreenIntent() != false }.getOrDefault(true)
+}
+
+fun openFullScreenIntentSettings(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        val fsiIntent =
+            Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+        if (runCatching { context.startActivity(fsiIntent) }.isSuccess) {
+            return
+        }
+    }
+    openCallAppSettings(context)
 }
 
 @Composable

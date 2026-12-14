@@ -5,11 +5,13 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
+import dev.zophop.feature.calls.domain.CallEndReason
 import dev.zophop.feature.calls.domain.CallPhase
 import dev.zophop.feature.calls.domain.CallSessionState
 import dev.zophop.feature.calls.domain.CallTransportMode
 import dev.zophop.feature.calls.domain.P2pCallMediaType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -151,5 +153,44 @@ class CallNotificationHelperTest {
             CallTransportMode.DIRECT_LAN,
             WebRtcCallMediaEngine.resolveTransportModeFromCandidates("host", "host", "https://192.168.1.5:8443"),
         )
+    }
+
+    @Test
+    fun incomingCallRinging_acquiresCpuAndScreenWakeLocksAndReleasesOnEnd() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val launcher =
+            object : CallScreenLauncher {
+                override fun createLaunchIntent(context: Context): Intent =
+                    Intent("dev.zophop.TEST_CALL_UI").apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+                    }
+
+                override fun launchCallScreen(context: Context) = Unit
+            }
+        val notifier = AndroidCallNotifier(context, launcher)
+        val state =
+            CallSessionState(
+                callId = "call-wake-1",
+                peerId = "peer-wake",
+                peerName = "Bob Locked",
+                phase = CallPhase.INCOMING_RINGING,
+            )
+
+        notifier.onIncomingCallRinging(state)
+
+        val latestWakeLock = org.robolectric.shadows.ShadowPowerManager.getLatestWakeLock()
+        assertNotNull(latestWakeLock)
+        assertTrue(latestWakeLock.isHeld)
+        val notifManager = shadowOf(context.getSystemService(NotificationManager::class.java))
+        val posted = notifManager.getNotification(CallNotificationHelper.INCOMING_NOTIFICATION_ID)
+        assertNotNull(posted)
+        assertNotNull(posted?.fullScreenIntent)
+        val fsiIntent = shadowOf(posted?.fullScreenIntent).savedIntent
+        assertTrue((fsiIntent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+        assertTrue((fsiIntent.flags and Intent.FLAG_ACTIVITY_NO_USER_ACTION) != 0)
+        assertEquals("Bob Locked", posted?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+
+        notifier.onCallEnded(state.copy(phase = CallPhase.ENDED, endReason = CallEndReason.MISSED))
+        assertFalse(latestWakeLock.isHeld)
     }
 }

@@ -2,7 +2,6 @@ package dev.zophop.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -91,6 +90,8 @@ import dev.zophop.core.ui.resolveUse24HourTime
 import dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo
 import dev.zophop.feature.backup.ExportBackupDialog
 import dev.zophop.feature.backup.ImportBackupDialog
+import dev.zophop.feature.calls.ui.hasFullScreenCallIntentPermission
+import dev.zophop.feature.calls.ui.openFullScreenIntentSettings
 import dev.zophop.feature.calls.ui.rememberCallPermissionController
 import dev.zophop.ui.p2p.P2pCallTraversalSettingsCard
 import dev.zophop.ui.p2p.P2pListenerSettingsCard
@@ -1430,11 +1431,8 @@ private class SettingsPermissionsState(
     val refresh: () -> Unit,
 )
 
-private fun checkCanUseFullScreenIntent(context: Context): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
-    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-    return runCatching { manager?.canUseFullScreenIntent() != false }.getOrDefault(true)
-}
+private fun checkCanUseFullScreenIntent(context: Context): Boolean =
+    hasFullScreenCallIntentPermission(context)
 
 @Composable
 private fun rememberSettingsPermissions(context: Context): SettingsPermissionsState {
@@ -1518,23 +1516,7 @@ private fun rememberSettingsPermissions(context: Context): SettingsPermissionsSt
                 sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
             },
             onRequestFullScreenIntentPermission = {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
-                                data = "package:${context.packageName}".toUri()
-                            },
-                        )
-                    }.onFailure {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                    data = "package:${context.packageName}".toUri()
-                                },
-                            )
-                        }
-                    }
-                }
+                openFullScreenIntentSettings(context)
             },
             refresh = ::refreshLocalPermissions,
         )

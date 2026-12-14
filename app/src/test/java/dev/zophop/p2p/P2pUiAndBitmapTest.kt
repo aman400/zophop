@@ -1,6 +1,9 @@
 package dev.zophop.p2p
 
 import android.app.Application
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -8,11 +11,15 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.zophop.data.PreconditionEntity
+import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.PreconditionFailurePolicy
 import dev.zophop.domain.model.PreconditionType
+import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
 import dev.zophop.plugin.p2p.P2pConstants
 import dev.zophop.plugin.p2p.P2pHealthResponse
 import dev.zophop.plugin.p2p.P2pPairingPayload
@@ -23,20 +30,28 @@ import dev.zophop.ui.TestApp
 import dev.zophop.ui.p2p.AutoRenewPairingSessionEffect
 import dev.zophop.ui.p2p.CameraXQrScannerSection
 import dev.zophop.ui.p2p.ExpandedQrCodeDialog
+import dev.zophop.ui.p2p.ListenerStatusCard
+import dev.zophop.ui.p2p.NearbyPeerCard
 import dev.zophop.ui.p2p.P2pListenerSettingsCard
 import dev.zophop.ui.p2p.P2pMeshDevicesCard
 import dev.zophop.ui.p2p.P2pMeshDevicesSummary
 import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyBottomSheet
 import dev.zophop.ui.p2p.P2pPingTerminalDialog
-import dev.zophop.ui.p2p.PairingBottomBarState
+import dev.zophop.ui.p2p.PAIRING_MODE_CONNECT
+import dev.zophop.ui.p2p.PAIRING_MODE_MY_QR
+import dev.zophop.ui.p2p.PairingModeToggleBar
 import dev.zophop.ui.p2p.PairingQrPreviewCard
-import dev.zophop.ui.p2p.PairingSheetBottomBar
+import dev.zophop.ui.p2p.PairingSuccessContent
+import dev.zophop.ui.p2p.ParsedQrValidationBanner
 import dev.zophop.ui.p2p.QrCodeBitmapHelper
+import dev.zophop.ui.p2p.QrUriValidation
+import dev.zophop.ui.p2p.evaluateQrUriValidation
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -245,97 +260,255 @@ class P2pUiAndBitmapTest {
     }
 
     @Test
-    fun testPairingSheetBottomBarRendersStickyActionsPerTab() {
-        var copyClicked = false
-        var regenerateClicked = false
-        var submitQrClicked = false
-        var rescanClicked = false
-        var confirmPinClicked = false
+    fun testPairingModeToggleBarSwitchesBetweenConnectAndMyQr() {
+        var currentMode = PAIRING_MODE_CONNECT
+        composeTestRule.setContent {
+            val modeState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(PAIRING_MODE_CONNECT) }
+            PairingModeToggleBar(
+                selectedMode = modeState.intValue,
+                onSelectMode = {
+                    currentMode = it
+                    modeState.intValue = it
+                },
+            )
+        }
+
+        composeTestRule.onNodeWithText("Connect").assertIsDisplayed()
+        composeTestRule.onNodeWithText("My QR & PIN").assertIsDisplayed()
+        composeTestRule.onNodeWithText("My QR & PIN").performClick()
+        assertEquals(PAIRING_MODE_MY_QR, currentMode)
+
+        composeTestRule.onNodeWithText("Connect").performClick()
+        assertEquals(PAIRING_MODE_CONNECT, currentMode)
+    }
+
+    @Test
+    fun testEvaluateQrUriValidationBlocksDuplicatesAndSelfPair() {
+        val pairedCred =
+            Credential(
+                id = "cred-peer-1",
+                name = "Desk Tablet",
+                type = CredentialType.P2P_PEER,
+                dataMap = mapOf("peerId" to "PEER-ABC-123"),
+            )
+        val pairedMap = mapOf("peer-abc-123" to pairedCred)
+
+        val duplicatePayload =
+            P2pPairingPayload(
+                peerId = "peer-abc-123",
+                deviceName = "Tab S9",
+                pinSha256 = "sha256/abc=",
+                sharedSecret = "sec-1",
+            )
+        val selfPayload =
+            P2pPairingPayload(
+                peerId = "local-device-id",
+                deviceName = "My Phone",
+                pinSha256 = "sha256/def=",
+                sharedSecret = "sec-2",
+            )
+        val freshPayload =
+            P2pPairingPayload(
+                peerId = "brand-new-peer",
+                deviceName = "Work Pixel",
+                pinSha256 = "sha256/ghi=",
+                vpnEndpoint = "https://100.64.0.9:8443",
+                sharedSecret = "sec-3",
+            )
+
+        val dupResult =
+            evaluateQrUriValidation(
+                rawUri = duplicatePayload.toQrUri(),
+                localPeerId = "local-device-id",
+                pairedByPeerId = pairedMap,
+                targetRepairCredentialId = null,
+            )
+        assertTrue(dupResult is QrUriValidation.DuplicateBlocked)
+
+        val crossRepairResult =
+            evaluateQrUriValidation(
+                rawUri = duplicatePayload.toQrUri(),
+                localPeerId = "local-device-id",
+                pairedByPeerId = pairedMap,
+                targetRepairCredentialId = "other-cred-id",
+            )
+        assertTrue(crossRepairResult is QrUriValidation.DuplicateBlocked)
+        assertTrue((crossRepairResult as QrUriValidation.DuplicateBlocked).isCrossCredentialRepair)
+
+        val sameRepairResult =
+            evaluateQrUriValidation(
+                rawUri = duplicatePayload.toQrUri(),
+                localPeerId = "local-device-id",
+                pairedByPeerId = pairedMap,
+                targetRepairCredentialId = "cred-peer-1",
+            )
+        assertTrue(sameRepairResult is QrUriValidation.Ready)
+
+        val selfResult =
+            evaluateQrUriValidation(
+                rawUri = selfPayload.toQrUri(),
+                localPeerId = "LOCAL-DEVICE-ID",
+                pairedByPeerId = pairedMap,
+                targetRepairCredentialId = null,
+            )
+        assertTrue(selfResult is QrUriValidation.SelfDevice)
+
+        val freshResult =
+            evaluateQrUriValidation(
+                rawUri = freshPayload.toQrUri(),
+                localPeerId = "local-device-id",
+                pairedByPeerId = pairedMap,
+                targetRepairCredentialId = null,
+            )
+        assertTrue(freshResult is QrUriValidation.Ready)
 
         composeTestRule.setContent {
             androidx.compose.foundation.layout.Column {
-                PairingSheetBottomBar(
-                    state =
-                        PairingBottomBarState(
-                            selectedTab = 0,
-                            hasSession = true,
-                            canSubmitQr = false,
-                            hasSelectedPinPeer = false,
-                            canConfirmPin = false,
-                            isWorking = false,
-                        ),
-                    onCopyUri = { copyClicked = true },
-                    onRegenerateQr = { regenerateClicked = true },
-                    onSubmitQr = {},
-                    onRescanMdns = {},
+                ParsedQrValidationBanner(validation = dupResult)
+                ParsedQrValidationBanner(validation = freshResult)
+            }
+        }
+        composeTestRule
+            .onNodeWithText("'Desk Tablet' is already paired. Duplicate pairing is disabled — use Re-pair QR in Vault if needed.")
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("Ready to pair: Work Pixel").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun testNearbyPeerCardBlocksDuplicateAndSupportsInlinePinEntry() {
+        val knownPeer =
+            DiscoveredMdnsPeer(
+                serviceName = "ZopHop-known",
+                peerId = "peer-known-1",
+                deviceName = "Tablet",
+                host = "192.168.1.20",
+                port = 8443,
+                pinSha256 = "sha256/pin1=",
+                vpnEndpoint = "",
+                lanEndpoint = "https://192.168.1.20:8443",
+            )
+        val freshPeer =
+            DiscoveredMdnsPeer(
+                serviceName = "ZopHop-fresh",
+                peerId = "peer-fresh-2",
+                deviceName = "Pixel 9",
+                host = "192.168.1.30",
+                port = 8443,
+                pinSha256 = "sha256/pin2=",
+                vpnEndpoint = "https://100.64.0.8:8443",
+                lanEndpoint = "https://192.168.1.30:8443",
+            )
+        var refreshClicked = false
+        var confirmedPin = ""
+
+        composeTestRule.setContent {
+            val pinState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+            val expandedState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+            androidx.compose.foundation.layout.Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
+                NearbyPeerCard(
+                    peer = knownPeer,
+                    existingCredentialName = "Tablet",
+                    isDuplicateBlocked = true,
+                    isRepairTarget = false,
+                    isPinExpanded = false,
+                    pinInput = "",
+                    aliasInput = "",
+                    isRefreshing = false,
+                    rowFeedback = "Updated: https://192.168.1.20:8443",
+                    isWorking = false,
+                    onSelectForPin = {},
                     onCancelPin = {},
+                    onPinInputChange = {},
+                    onAliasInputChange = {},
                     onConfirmPin = {},
+                    onRefreshKnownPeer = { refreshClicked = true },
                 )
-                PairingSheetBottomBar(
-                    state =
-                        PairingBottomBarState(
-                            selectedTab = 1,
-                            hasSession = false,
-                            canSubmitQr = true,
-                            hasSelectedPinPeer = false,
-                            canConfirmPin = false,
-                            isWorking = false,
-                        ),
-                    onCopyUri = {},
-                    onRegenerateQr = {},
-                    onSubmitQr = { submitQrClicked = true },
-                    onRescanMdns = {},
-                    onCancelPin = {},
-                    onConfirmPin = {},
-                )
-                PairingSheetBottomBar(
-                    state =
-                        PairingBottomBarState(
-                            selectedTab = 2,
-                            hasSession = false,
-                            canSubmitQr = false,
-                            hasSelectedPinPeer = false,
-                            canConfirmPin = false,
-                            isWorking = false,
-                        ),
-                    onCopyUri = {},
-                    onRegenerateQr = {},
-                    onSubmitQr = {},
-                    onRescanMdns = { rescanClicked = true },
-                    onCancelPin = {},
-                    onConfirmPin = {},
-                )
-                PairingSheetBottomBar(
-                    state =
-                        PairingBottomBarState(
-                            selectedTab = 2,
-                            hasSession = false,
-                            canSubmitQr = false,
-                            hasSelectedPinPeer = true,
-                            canConfirmPin = true,
-                            isWorking = false,
-                        ),
-                    onCopyUri = {},
-                    onRegenerateQr = {},
-                    onSubmitQr = {},
-                    onRescanMdns = {},
-                    onCancelPin = {},
-                    onConfirmPin = { confirmPinClicked = true },
+                NearbyPeerCard(
+                    peer = freshPeer,
+                    existingCredentialName = null,
+                    isDuplicateBlocked = false,
+                    isRepairTarget = false,
+                    isPinExpanded = expandedState.value,
+                    pinInput = pinState.value,
+                    aliasInput = freshPeer.deviceName,
+                    isRefreshing = false,
+                    rowFeedback = null,
+                    isWorking = false,
+                    onSelectForPin = { expandedState.value = true },
+                    onCancelPin = { expandedState.value = false },
+                    onPinInputChange = { pinState.value = it },
+                    onAliasInputChange = {},
+                    onConfirmPin = { confirmedPin = pinState.value },
+                    onRefreshKnownPeer = {},
                 )
             }
         }
 
-        composeTestRule.onNodeWithText("Copy URI").performClick()
-        composeTestRule.onNodeWithText("Regenerate").performClick()
-        composeTestRule.onNodeWithText("Pair via Scanned / Pasted QR").performClick()
-        composeTestRule.onNodeWithText("Rescan Nearby Peers").performClick()
-        composeTestRule.onNodeWithText("Confirm Pair").performClick()
+        composeTestRule.onNodeWithText("Already Paired").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Updated: https://192.168.1.20:8443").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Refresh IP").performClick()
+        assertEquals(true, refreshClicked)
 
-        assertEquals(true, copyClicked)
-        assertEquals(true, regenerateClicked)
-        assertEquals(true, submitQrClicked)
-        assertEquals(true, rescanClicked)
-        assertEquals(true, confirmPinClicked)
+        composeTestRule.onNodeWithText("Pair PIN").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("6-Digit PIN shown on Pixel 9").performScrollTo().performTextInput("654321")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Connect & Pair").performScrollTo().performClick()
+        assertEquals("654321", confirmedPin)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun testListenerStatusCardAndPairingSuccessContent() {
+        var retryClicked = false
+        var doneClicked = false
+        var anotherClicked = false
+        val pairedPeer =
+            P2pPeerConfig(
+                credentialId = "cred-9",
+                name = "Office Pixel",
+                peerId = "peer-office-9",
+                deviceName = "Pixel 9",
+                primaryEndpoint = "https://100.64.0.9:8443",
+                pinSha256 = "sha256/verifiedpin123=",
+            )
+
+        composeTestRule.setContent {
+            androidx.compose.foundation.layout.Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
+                ListenerStatusCard(
+                    serverStatus =
+                        P2pServerStatus(
+                            isRunning = false,
+                            port = 8443,
+                            lastError = "Address already in use",
+                        ),
+                    isRetryingListener = false,
+                    onRetryListener = { retryClicked = true },
+                )
+                PairingSuccessContent(
+                    peer = pairedPeer,
+                    isRepair = false,
+                    onDone = { doneClicked = true },
+                    onPairAnother = { anotherClicked = true },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("P2P Listener Inactive").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Retry Listener").performClick()
+        assertEquals(true, retryClicked)
+
+        composeTestRule.onNodeWithText("Device Paired!").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Office Pixel is now verified with SPKI-pinned TLS.").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Done").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("Pair Another Device").performScrollTo().performClick()
+        assertEquals(true, doneClicked)
+        assertEquals(true, anotherClicked)
     }
 
     @Test

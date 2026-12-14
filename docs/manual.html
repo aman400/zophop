@@ -337,7 +337,7 @@
               <h4 style="margin-top:0;">Chat Listing, Zero-Config P2P &amp; Banner</h4>
               <ul class="card-list">
                 <li><strong>Unified &amp; Zero-Config Delivery</strong>: Reconciles direct P2P messages and workflow sink alerts for the same peer into one chat, and automatically delivers remote workflow P2P messages into Chats even if no local P2P workflow exists on the receiver.</li>
-                <li><strong>Enable App Notifications Banner</strong>: When notifications are disabled, Chats shows a banner triggering either the native <code>POST_NOTIFICATIONS</code> prompt or <code>NotificationPermissionRationaleDialog</code> → Settings.</li>
+                <li><strong>Enable App Notifications &amp; Full-Screen Call Banners</strong>: When notifications are disabled, Chats shows a banner triggering either the native <code>POST_NOTIFICATIONS</code> prompt or <code>NotificationPermissionRationaleDialog</code> → Settings. When devices are connected on Android 14–16 and <code>USE_FULL_SCREEN_INTENT</code> is denied by default (common on non-Play-Store or sideloaded builds), Chats also surfaces an <strong>Enable Full-Screen Calls</strong> banner to allow <code>CallActivity</code> to wake and open over the lockscreen.</li>
                 <li><strong>Iconified Search &amp; New Chat</strong>: Search filters threads and stored messages with <code>#executionId</code> jump-to-scroll; FAB opens paired devices; overflow <em>Clear all chats</em> prompts confirmation.</li>
               </ul>
             </div>
@@ -517,7 +517,7 @@
           <ol>
             <li>Download <code class="app-apk-name">ZopHop-v1.0.0.apk</code> (and optionally <code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</code> / <code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</code>) from <a href="https://github.com/aman400/zophop/releases" target="_blank">GitHub Releases</a>.</li>
             <li>On Google Play Protect prompts, tap <strong>More details → Install anyway</strong>.</li>
-            <li>Open <strong>Settings &amp; Permissions</strong> inside ZopHop to grant <code>RECEIVE_SMS</code>, Notification Listener access, <code>POST_NOTIFICATIONS</code> (Android 13+), <code>RECORD_AUDIO</code> / <code>CAMERA</code> / <code>BLUETOOTH_CONNECT</code> / <code>USE_FULL_SCREEN_INTENT</code> (for P2P voice &amp; video calls), and <strong>Unrestricted</strong> battery usage.</li>
+            <li>Open <strong>Settings &amp; Permissions</strong> inside ZopHop to grant <code>RECEIVE_SMS</code>, Notification Listener access, <code>POST_NOTIFICATIONS</code> (Android 13+), <code>RECORD_AUDIO</code> / <code>CAMERA</code> / <code>BLUETOOTH_CONNECT</code> / <code>USE_FULL_SCREEN_INTENT</code> (for P2P voice &amp; video calls — on Android 14–16 sideloaded builds, tap <strong>Enable Full-Screen Calls</strong> on the Chats banner or open <strong>Settings → App Permissions → Full-Screen Call Alerts</strong> so <code>fullScreenIntent</code> can launch <code>CallActivity</code> over the lockscreen), and <strong>Unrestricted</strong> battery usage.</li>
             <li>On first launch, <code>DefaultWorkflowInitializer</code> creates the <strong>Initial Starter Workflow</strong> once (persisted in <code>zophop_workflow_init_prefs</code>) so deleting it keeps it deleted permanently.</li>
           </ol>
 
@@ -586,6 +586,12 @@ adb logcat -s ExternalPluginRegistry:W ExternalPluginExecutor:W</div>
         <!-- Section 13: OEM Battery Tabs -->
         <section class="doc-section" id="battery" data-tab-group="oem-manual">
           <h2>13. Troubleshooting &amp; OEM Battery Optimization Fixes</h2>
+          <div class="alert alert-amber" style="margin-bottom:16px;">
+            <span>📞</span>
+            <div>
+              <strong>Android 14–16 Lockscreen Call Wake-Up:</strong> On Android 14–16 devices, the OS can deny <code>USE_FULL_SCREEN_INTENT</code> by default for non-Play-Store or sideloaded builds. When that happens, tap <strong>Enable Full-Screen Calls</strong> on the Chats banner (or open <strong>Settings → App Permissions → Full-Screen Call Alerts</strong>) so Android allows <code>fullScreenIntent</code> to launch <code>CallActivity</code> over the lockscreen.
+            </div>
+          </div>
           <div class="tab-nav">
             <button class="tab-btn active" data-tab="m-xiaomi" type="button">Xiaomi / POCO</button>
             <button class="tab-btn" data-tab="m-samsung" type="button">Samsung</button>

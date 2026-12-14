@@ -11,6 +11,7 @@ import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.PowerManager
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -34,8 +35,19 @@ object CallNotificationHelper {
     const val ACTION_CALL_HANGUP = "dev.zophop.ACTION_CALL_HANGUP"
     const val ACTION_CALL_TOGGLE_MUTE = "dev.zophop.ACTION_CALL_TOGGLE_MUTE"
 
+    private const val INCOMING_CPU_WAKE_LOCK_TIMEOUT_MS = 50_000L
+    private const val INCOMING_SCREEN_WAKE_LOCK_TIMEOUT_MS = 20_000L
+
+    private val wakeLockLock = Any()
+
     @Volatile
     private var activeRingtone: Ringtone? = null
+
+    @Volatile
+    private var incomingCpuWakeLock: PowerManager.WakeLock? = null
+
+    @Volatile
+    private var incomingScreenWakeLock: PowerManager.WakeLock? = null
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -91,9 +103,11 @@ object CallNotificationHelper {
         fullScreenLaunchIntent: Intent?,
     ): Notification {
         ensureChannels(context)
+        val callerName = state.peerName.ifBlank { "ZopHop Peer" }
+        val incomingSubtitle = if (state.isVideoCall) "Incoming video call" else "Incoming voice call"
         val caller =
             Person.Builder()
-                .setName(state.peerName.ifBlank { "ZopHop Peer" })
+                .setName(callerName)
                 .setImportant(true)
                 .build()
 
@@ -102,6 +116,11 @@ object CallNotificationHelper {
                 val answerIntent =
                     Intent(fullScreenLaunchIntent).apply {
                         action = ACTION_CALL_ANSWER
+                        addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                        )
                     }
                 PendingIntent.getActivity(
                     context,
@@ -116,10 +135,36 @@ object CallNotificationHelper {
             actionPendingIntent(context, ACTION_CALL_DECLINE, 102)
         val contentIntent =
             fullScreenLaunchIntent?.let { intent ->
+                val tapIntent =
+                    Intent(intent).apply {
+                        addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                        )
+                    }
                 PendingIntent.getActivity(
                     context,
                     103,
-                    intent,
+                    tapIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
+        val fullScreenPendingIntent =
+            fullScreenLaunchIntent?.let { intent ->
+                val fsiIntent =
+                    Intent(intent).apply {
+                        addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                Intent.FLAG_ACTIVITY_NO_USER_ACTION,
+                        )
+                    }
+                PendingIntent.getActivity(
+                    context,
+                    104,
+                    fsiIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
             }
@@ -127,11 +172,15 @@ object CallNotificationHelper {
         val builder =
             NotificationCompat.Builder(context, CHANNEL_INCOMING_CALLS)
                 .setSmallIcon(android.R.drawable.sym_call_incoming)
+                .setContentTitle(callerName)
+                .setContentText(incomingSubtitle)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
                 .setOngoing(true)
                 .setAutoCancel(false)
+                .addPerson(caller)
                 .setStyle(
                     NotificationCompat.CallStyle.forIncomingCall(
                         caller,
@@ -141,7 +190,9 @@ object CallNotificationHelper {
                 )
         if (contentIntent != null) {
             builder.setContentIntent(contentIntent)
-            builder.setFullScreenIntent(contentIntent, true)
+        }
+        if (fullScreenPendingIntent != null) {
+            builder.setFullScreenIntent(fullScreenPendingIntent, true)
         }
         return builder.build()
     }
@@ -250,8 +301,51 @@ object CallNotificationHelper {
         }
     }
 
+    @Suppress("DEPRECATION")
+    fun acquireIncomingWakeLocks(context: Context) {
+        val powerManager = context.getSystemService(PowerManager::class.java) ?: return
+        synchronized(wakeLockLock) {
+            runCatching {
+                val cpuLock =
+                    incomingCpuWakeLock
+                        ?: powerManager
+                            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ZopHop:IncomingCallCpuWakeLock")
+                            .apply { setReferenceCounted(false) }
+                            .also { incomingCpuWakeLock = it }
+                cpuLock.acquire(INCOMING_CPU_WAKE_LOCK_TIMEOUT_MS)
+            }
+            runCatching {
+                val screenLock =
+                    incomingScreenWakeLock
+                        ?: powerManager
+                            .newWakeLock(
+                                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                                "ZopHop:IncomingCallScreenWakeLock",
+                            )
+                            .apply { setReferenceCounted(false) }
+                            .also { incomingScreenWakeLock = it }
+                screenLock.acquire(INCOMING_SCREEN_WAKE_LOCK_TIMEOUT_MS)
+            }
+        }
+    }
+
+    fun releaseIncomingWakeLocks() {
+        synchronized(wakeLockLock) {
+            runCatching {
+                if (incomingScreenWakeLock?.isHeld == true) {
+                    incomingScreenWakeLock?.release()
+                }
+            }
+            runCatching {
+                if (incomingCpuWakeLock?.isHeld == true) {
+                    incomingCpuWakeLock?.release()
+                }
+            }
+        }
+    }
+
     fun startRinging(context: Context) {
-        stopRinging(context)
+        stopRingingAudioAndVibration(context)
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val ringerMode = audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
         if (ringerMode == AudioManager.RINGER_MODE_NORMAL) {
@@ -297,6 +391,11 @@ object CallNotificationHelper {
     }
 
     fun stopRinging(context: Context) {
+        stopRingingAudioAndVibration(context)
+        releaseIncomingWakeLocks()
+    }
+
+    private fun stopRingingAudioAndVibration(context: Context) {
         runCatching {
             activeRingtone?.stop()
         }

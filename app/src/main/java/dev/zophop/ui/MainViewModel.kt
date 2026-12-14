@@ -68,6 +68,7 @@ import dev.zophop.plugin.p2p.P2pConstants
 import dev.zophop.plugin.p2p.P2pHealthResponse
 import dev.zophop.plugin.p2p.P2pIdentity
 import dev.zophop.plugin.p2p.P2pIdentityStore
+import dev.zophop.plugin.p2p.P2pMdnsDiscoveryState
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.service.SmsForwarderService
 import dev.zophop.worker.ForwardingManager
@@ -222,6 +223,7 @@ class MainViewModel @Inject constructor(
 
     val p2pServerStatus: StateFlow<P2pServerStatus> = p2pServiceManager.serverStatus
     val discoveredMdnsPeers: StateFlow<List<DiscoveredMdnsPeer>> = p2pServiceManager.discoveredMdnsPeers
+    val mdnsDiscoveryState: StateFlow<P2pMdnsDiscoveryState> = p2pServiceManager.mdnsDiscoveryState
     val p2pPairingEvents: SharedFlow<P2pPeerConfig> = p2pServiceManager.pairingEvents
 
     private val _discoveredPlugins = MutableStateFlow<List<dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo>>(emptyList())
@@ -883,8 +885,19 @@ class MainViewModel @Inject constructor(
         p2pServiceManager.closePairingSession(expectedToken)
     }
 
-    fun startP2pMdnsDiscovery(forceRestart: Boolean = false) {
-        p2pServiceManager.startMdnsDiscovery(forceRestart = forceRestart)
+    fun startP2pMdnsDiscovery(
+        forceRestart: Boolean = false,
+        clearExistingPeers: Boolean = false,
+    ) {
+        p2pServiceManager.startMdnsDiscovery(
+            forceRestart = forceRestart,
+            clearExistingPeers = clearExistingPeers,
+        )
+    }
+
+    suspend fun retryP2pListener(): P2pServerStatus {
+        p2pServiceManager.syncListenerState(forceRestart = true)
+        return p2pServiceManager.serverStatus.value
     }
 
     fun stopP2pMdnsDiscovery() {

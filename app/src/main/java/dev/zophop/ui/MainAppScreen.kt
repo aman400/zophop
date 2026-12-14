@@ -258,6 +258,8 @@ fun MainAppScreen(
     onRequestSmsPermission: () -> Unit,
     hasNotificationPermission: Boolean,
     onRequestNotificationPermission: () -> Unit,
+    hasFullScreenIntentPermission: Boolean = true,
+    onRequestFullScreenIntentPermission: () -> Unit = {},
     chatsViewModel: ChatsViewModel? = null,
     callCoordinator: CallCoordinator? = null,
 ) {
@@ -869,6 +871,8 @@ fun MainAppScreen(
                                             onRequestSmsPermission = onRequestSmsPermission,
                                             hasNotificationPermission = hasNotificationPermission,
                                             onRequestNotificationPermission = onRequestNotificationPermission,
+                                            hasFullScreenIntentPermission = hasFullScreenIntentPermission,
+                                            onRequestFullScreenIntentPermission = onRequestFullScreenIntentPermission,
                                             onEditWorkflow = { activeEditingWorkflow = it },
                                             onOpenChat = { thread ->
                                                 resolvedChatsViewModel.markChatAsRead(thread.chatId)
@@ -1861,6 +1865,8 @@ private fun MainTabContent(
     onRequestSmsPermission: () -> Unit,
     hasNotificationPermission: Boolean,
     onRequestNotificationPermission: () -> Unit,
+    hasFullScreenIntentPermission: Boolean = true,
+    onRequestFullScreenIntentPermission: () -> Unit = {},
     onEditWorkflow: (Workflow) -> Unit,
     onOpenChat: (ChatThreadSummary) -> Unit,
     onOpenSearchedMessage: (ChatMessageEntity) -> Unit,
@@ -1918,6 +1924,8 @@ private fun MainTabContent(
                 onResetFilters = chatControls.onResetFilters,
                 hasNotificationPermission = hasNotificationPermission,
                 onRequestNotificationPermission = onRequestNotificationPermission,
+                hasFullScreenIntentPermission = hasFullScreenIntentPermission,
+                onRequestFullScreenIntentPermission = onRequestFullScreenIntentPermission,
                 onOpenChat = onOpenChat,
                 onOpenSearchedMessage = onOpenSearchedMessage,
             )
