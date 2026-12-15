@@ -93,6 +93,32 @@ object P2pPluginModule : NodePluginModule {
                 ),
         )
 
+    private val relayAuthCredentialSpec =
+        CredentialSpec(
+            typeId = CredentialType.RELAY_AUTH,
+            displayName = "Relay Server Auth",
+            description = "Credentials for your WSS Signaling Relay or TURN Media Relay server.",
+            fields =
+                listOf(
+                    ConfigFieldSpec.TextField(
+                        key = "relayUrl",
+                        label = "Relay Server URL",
+                        placeholder = "wss://turn.yourdomain.com/p2p/v1/relay",
+                    ),
+                    ConfigFieldSpec.TextField(
+                        key = "username",
+                        label = "Username (TURN, optional)",
+                        placeholder = "Optional TURN username",
+                    ),
+                    ConfigFieldSpec.TextField(
+                        key = "token",
+                        label = "Auth Token / Password",
+                        placeholder = "Relay bearer token or TURN password",
+                        isSecret = true,
+                    ),
+                ),
+        )
+
     override fun validateConfig(
         typeId: String,
         configJson: String,
@@ -261,7 +287,7 @@ object P2pPluginModule : NodePluginModule {
         )
 
     override fun getCredentialSpecs(): List<CredentialSpec> =
-        listOf(peerCredentialSpec, localIdentityCredentialSpec, blobAuthCredentialSpec)
+        listOf(peerCredentialSpec, localIdentityCredentialSpec, blobAuthCredentialSpec, relayAuthCredentialSpec)
 
     override fun createExecutor(
         typeId: String,

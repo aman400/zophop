@@ -478,8 +478,11 @@ object CallNotificationHelper {
                 name = peerName,
                 isCover = false,
             )
-        if (resolvedPath.isBlank()) return null
-        val source = PeerProfileImageStore.loadBitmap(context, resolvedPath, maxDimPx = 192) ?: return null
+        val source =
+            resolvedPath
+                .takeIf { it.isNotBlank() }
+                ?.let { PeerProfileImageStore.loadBitmap(context, it, maxDimPx = 192) }
+                ?: return null
         val sizePx = 128
         val srcWidth = source.width.coerceAtLeast(1)
         val srcHeight = source.height.coerceAtLeast(1)

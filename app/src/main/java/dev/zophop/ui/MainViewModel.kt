@@ -130,6 +130,7 @@ data class MainUiState(
     val p2pNetworkMode: String = P2pConstants.MODE_VPN_AND_LAN,
     val enableSmartChatActions: Boolean = true,
     val enableInChatSounds: Boolean = true,
+    val enterToSend: Boolean = false,
     val p2pChatRequireVpn: Boolean = false,
     val p2pChatRequireHealthCheck: Boolean = false,
     val p2pChatPreconditionIds: List<String> = emptyList(),
@@ -143,9 +144,11 @@ data class MainUiState(
     val p2pCallTurnPassword: String = "",
     val p2pCallForceRelay: Boolean = false,
     val p2pCallWakeNodeId: String = "",
+    val p2pCallTurnCredentialId: String = "",
     val p2pRelayEnabled: Boolean = false,
     val p2pRelayUrl: String = "",
     val p2pRelayToken: String = "",
+    val p2pRelayCredentialId: String = "",
     val isRegexValid: Boolean = true,
     val isUrlValid: Boolean = true,
     val retryingMessageId: String? = null,
@@ -279,6 +282,20 @@ class MainViewModel @Inject constructor(
 
     private val _selectedChatToOpen = MutableStateFlow<Pair<String, String>?>(null)
     val selectedChatToOpen: StateFlow<Pair<String, String>?> = _selectedChatToOpen.asStateFlow()
+
+    private val _pendingPairingUri = MutableStateFlow<String?>(null)
+    val pendingPairingUri: StateFlow<String?> = _pendingPairingUri.asStateFlow()
+
+    fun openPairingUri(uri: String) {
+        val trimmed = uri.trim()
+        if (trimmed.isNotBlank()) {
+            _pendingPairingUri.value = trimmed
+        }
+    }
+
+    fun clearPendingPairingUri() {
+        _pendingPairingUri.value = null
+    }
 
     private val _pendingIncomingShare = MutableStateFlow<IncomingShareContent?>(null)
     val pendingIncomingShare: StateFlow<IncomingShareContent?> = _pendingIncomingShare.asStateFlow()
@@ -609,6 +626,7 @@ class MainViewModel @Inject constructor(
                 p2pNetworkMode = s.p2pNetworkMode,
                 enableSmartChatActions = s.enableSmartChatActions,
                 enableInChatSounds = s.enableInChatSounds,
+                enterToSend = s.enterToSend,
                 p2pChatRequireVpn = s.p2pChatRequireVpn,
                 p2pChatRequireHealthCheck = s.p2pChatRequireHealthCheck,
                 p2pChatPreconditionIds = s.p2pChatPreconditionIds,
@@ -622,9 +640,11 @@ class MainViewModel @Inject constructor(
                 p2pCallTurnPassword = s.p2pCallTurnPassword,
                 p2pCallForceRelay = s.p2pCallForceRelay,
                 p2pCallWakeNodeId = s.p2pCallWakeNodeId,
+                p2pCallTurnCredentialId = s.p2pCallTurnCredentialId,
                 p2pRelayEnabled = s.p2pRelayEnabled,
                 p2pRelayUrl = s.p2pRelayUrl,
                 p2pRelayToken = s.p2pRelayToken,
+                p2pRelayCredentialId = s.p2pRelayCredentialId,
                 isRegexValid = SmsFilter.isValidRegex(s.keywordRegex),
                 isUrlValid = true,
                 isBatteryOptimized = checkBatteryOptimizedInternal(),
@@ -751,6 +771,11 @@ class MainViewModel @Inject constructor(
         saveCurrentSettings()
     }
 
+    fun toggleEnterToSend(enabled: Boolean) {
+        _uiState.value = _uiState.value.copy(enterToSend = enabled)
+        saveCurrentSettings()
+    }
+
     fun updateP2pListenPort(port: Int) {
         val validPort = port.coerceIn(P2pConstants.MIN_PORT, P2pConstants.MAX_PORT)
         _uiState.value = _uiState.value.copy(p2pListenPort = validPort)
@@ -833,8 +858,19 @@ class MainViewModel @Inject constructor(
         saveCurrentSettings()
     }
 
+    fun updateP2pCallTurnCredentialId(credentialId: String) {
+        _uiState.value = _uiState.value.copy(p2pCallTurnCredentialId = credentialId.trim())
+        saveCurrentSettings()
+    }
+
     fun updateP2pRelayEnabled(enabled: Boolean) {
         _uiState.value = _uiState.value.copy(p2pRelayEnabled = enabled)
+        saveCurrentSettings()
+        syncP2pListenerAndService()
+    }
+
+    fun updateP2pRelayCredentialId(credentialId: String) {
+        _uiState.value = _uiState.value.copy(p2pRelayCredentialId = credentialId.trim())
         saveCurrentSettings()
         syncP2pListenerAndService()
     }
@@ -2069,6 +2105,7 @@ class MainViewModel @Inject constructor(
                 p2pNetworkMode = current.p2pNetworkMode,
                 enableSmartChatActions = current.enableSmartChatActions,
                 enableInChatSounds = current.enableInChatSounds,
+                enterToSend = current.enterToSend,
                 p2pChatRequireVpn = current.p2pChatRequireVpn,
                 p2pChatRequireHealthCheck = current.p2pChatRequireHealthCheck,
                 p2pChatPreconditionIds = current.p2pChatPreconditionIds,
@@ -2082,9 +2119,11 @@ class MainViewModel @Inject constructor(
                 p2pCallTurnPassword = current.p2pCallTurnPassword,
                 p2pCallForceRelay = current.p2pCallForceRelay,
                 p2pCallWakeNodeId = current.p2pCallWakeNodeId,
+                p2pCallTurnCredentialId = current.p2pCallTurnCredentialId,
                 p2pRelayEnabled = current.p2pRelayEnabled,
                 p2pRelayUrl = current.p2pRelayUrl,
                 p2pRelayToken = current.p2pRelayToken,
+                p2pRelayCredentialId = current.p2pRelayCredentialId,
             )
         settingsRepo.saveSettings(settings)
     }

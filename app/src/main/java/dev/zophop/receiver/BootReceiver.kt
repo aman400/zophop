@@ -3,6 +3,7 @@ package dev.zophop.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.UserManager
 import android.util.Log
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.data.SettingsRepository
@@ -38,7 +39,10 @@ class BootReceiver : BroadcastReceiver() {
         private val SUPPORTED_ACTIONS =
             setOf(
                 Intent.ACTION_BOOT_COMPLETED,
+                Intent.ACTION_LOCKED_BOOT_COMPLETED,
                 Intent.ACTION_MY_PACKAGE_REPLACED,
+                "android.intent.action.QUICKBOOT_POWERON",
+                "com.htc.intent.action.QUICKBOOT_POWERON",
             )
     }
 
@@ -50,6 +54,11 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action !in SUPPORTED_ACTIONS) return
 
         val appContext = context.applicationContext ?: context
+        val userManager = appContext.getSystemService(UserManager::class.java)
+        if (userManager != null && !userManager.isUserUnlocked) {
+            return
+        }
+
         val pendingResult = goAsync()
         val exceptionHandler =
             CoroutineExceptionHandler { _, throwable ->
@@ -66,11 +75,15 @@ class BootReceiver : BroadcastReceiver() {
                 if (settings.isEnabled) {
                     forwardingManager.scheduleWorkManagerRetry()
                 }
-                if (settings.globalWorkflowsEnabled) {
+                if (settings.globalWorkflowsEnabled || needsService) {
                     WorkflowQueueManager.scheduleWorkManagerRetry(appContext)
                 }
-                if (settings.isEnabled || settings.globalWorkflowsEnabled) {
+                if (settings.isEnabled || settings.globalWorkflowsEnabled || needsService) {
                     withTimeoutOrNull(8_000.milliseconds) {
+                        if (needsService) {
+                            runCatching { p2pServiceManager.syncListenerState() }
+                            runCatching { p2pServiceManager.syncPendingChatMessages() }
+                        }
                         if (settings.isEnabled) {
                             forwardingManager.processPendingQueue()
                         }
@@ -89,3 +102,4 @@ class BootReceiver : BroadcastReceiver() {
         }
     }
 }
+

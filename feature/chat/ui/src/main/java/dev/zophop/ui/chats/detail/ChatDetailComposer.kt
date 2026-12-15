@@ -41,6 +41,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
@@ -78,6 +80,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -87,6 +96,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.zophop.data.ChatMessageEntity
@@ -113,6 +123,7 @@ internal fun ChatDetailComposerHost(
     isEmojiKeyboardOpen: Boolean,
     voiceRecordMode: VoiceRecordUiMode,
     canSendRichMessage: Boolean,
+    enterToSend: Boolean = false,
     hasPausedPreview: Boolean,
     audioRecorder: ChatAudioRecorder,
     audioPlayerController: ChatAudioPlayerController,
@@ -314,6 +325,7 @@ internal fun ChatDetailComposerHost(
                         onDismissReply()
                         onSendTextMessage(textToSend, replyMsg)
                     },
+                    enterToSend = enterToSend,
                     canRecordVoice = canSendRichMessage,
                     isHoldRecording = voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING,
                     onStartVoiceRecording = onStartVoiceRecording,
@@ -375,8 +387,18 @@ internal fun ChatDetailComposerHost(
     }
 }
 
+private fun shouldSendOnEnterKeyEvent(
+    keyEvent: KeyEvent,
+    enterToSend: Boolean,
+    hasDraft: Boolean,
+): Boolean {
+    if (!enterToSend || !hasDraft) return false
+    if (keyEvent.type != KeyEventType.KeyDown || keyEvent.isShiftPressed) return false
+    return keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter
+}
+
 @OptIn(ExperimentalFoundationApi::class)
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 private fun WhatsAppReplyComposerBar(
     palette: ChatWindowPalette,
@@ -389,6 +411,7 @@ private fun WhatsAppReplyComposerBar(
     onAttachClick: (() -> Unit)? = null,
     onCameraClick: (() -> Unit)? = null,
     onSendClick: () -> Unit,
+    enterToSend: Boolean = false,
     canRecordVoice: Boolean = false,
     isHoldRecording: Boolean = false,
     onStartVoiceRecording: () -> Boolean = { false },
@@ -494,6 +517,22 @@ private fun WhatsAppReplyComposerBar(
                         )
                     },
                     lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 4),
+                    keyboardOptions =
+                        if (enterToSend) {
+                            KeyboardOptions(imeAction = ImeAction.Send)
+                        } else {
+                            KeyboardOptions.Default
+                        },
+                    onKeyboardAction =
+                        if (enterToSend) {
+                            KeyboardActionHandler {
+                                if (hasDraft) {
+                                    onSendClick()
+                                }
+                            }
+                        } else {
+                            null
+                        },
                     colors =
                         OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
@@ -507,6 +546,14 @@ private fun WhatsAppReplyComposerBar(
                         Modifier
                             .weight(1f)
                             .focusRequester(focusRequester)
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (shouldSendOnEnterKeyEvent(keyEvent, enterToSend, hasDraft)) {
+                                    onSendClick()
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                             .then(
                                 if (receiveContentListener != null) {
                                     Modifier.contentReceiver(receiveContentListener)

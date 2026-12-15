@@ -148,9 +148,19 @@ class MainActivity : FragmentActivity() {
         handleIntent(intent)
     }
 
+    private fun isPairingDeepLinkUri(uri: android.net.Uri?): Boolean {
+        val schemeMatches = uri?.scheme.equals("zophop", ignoreCase = true)
+        val hostMatches = uri?.host.equals("p2p", ignoreCase = true)
+        val pathMatches = uri?.path?.startsWith("/pair", ignoreCase = true) == true
+        return schemeMatches && hostMatches && pathMatches
+    }
+
     private fun handleIntent(intent: android.content.Intent?) {
         val action = intent?.action
-        if (action == android.content.Intent.ACTION_SEND || action == android.content.Intent.ACTION_SEND_MULTIPLE) {
+        val dataUri = intent?.data
+        if (action == android.content.Intent.ACTION_VIEW && isPairingDeepLinkUri(dataUri)) {
+            viewModel.openPairingUri(dataUri.toString())
+        } else if (action == android.content.Intent.ACTION_SEND || action == android.content.Intent.ACTION_SEND_MULTIPLE) {
             val sharedUris = mutableListOf<android.net.Uri>()
             var sharedText = ""
 

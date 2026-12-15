@@ -74,6 +74,7 @@ fun NewChatDevicesRoute(
     chatsViewModel: ChatsViewModel,
     onSelectDevice: (ConnectedChatDevice) -> Unit,
     onOpenPairing: () -> Unit = {},
+    onOpenChatSettings: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val connectedDevices by chatsViewModel.connectedChatDevices.collectAsState()
@@ -88,6 +89,7 @@ fun NewChatDevicesRoute(
             onSelectDevice(device)
         },
         onOpenPairing = onOpenPairing,
+        onOpenChatSettings = onOpenChatSettings,
         onBack = onBack,
     )
 }
@@ -101,7 +103,10 @@ fun ChatDetailRoute(
     targetMessageId: String? = null,
     searchHighlightQuery: String = "",
     enableContextualActions: Boolean = true,
+    enterToSend: Boolean = false,
     onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
+    onOpenChatSettings: (() -> Unit)? = null,
+    onOpenPairingSettings: ((ConnectedChatDevice) -> Unit)? = null,
     onStartVoiceCall: ((ConnectedChatDevice) -> Unit)? = null,
     onStartVideoCall: ((ConnectedChatDevice) -> Unit)? = null,
     onBack: () -> Unit,
@@ -179,6 +184,7 @@ fun ChatDetailRoute(
         searchHighlightQuery = searchHighlightQuery,
         isRefreshingDeviceProvider = { isRefreshingDevicesState.value },
         enableContextualActions = enableContextualActions,
+        enterToSend = enterToSend,
         reactions = chatReactions,
         onTogglePin = { chatsViewModel.togglePinnedStatus(it) },
         onToggleStar = { chatsViewModel.toggleStarredStatus(it) },
@@ -268,6 +274,13 @@ fun ChatDetailRoute(
         onOpenDeliveryPolicy =
             if (connectedDevice != null && onOpenDeliveryPolicy != null) {
                 { onOpenDeliveryPolicy(connectedDevice) }
+            } else {
+                null
+            },
+        onOpenChatSettings = onOpenChatSettings,
+        onOpenPairingSettings =
+            if (connectedDevice != null && onOpenPairingSettings != null) {
+                { onOpenPairingSettings(connectedDevice) }
             } else {
                 null
             },

@@ -15,7 +15,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +37,7 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
@@ -99,8 +99,6 @@ internal fun ChatDetailScaffoldTopBar(
     chatTitle: String,
     messageCount: Int,
     connectedDevice: ConnectedChatDevice?,
-    isPeerTyping: Boolean = false,
-    isPeerTypingProvider: (() -> Boolean)? = null,
     latestWorkflowMessage: ChatMessageEntity?,
     isRefreshingDevice: Boolean,
     isRefreshingDeviceProvider: (() -> Boolean)? = null,
@@ -112,6 +110,8 @@ internal fun ChatDetailScaffoldTopBar(
     matchingCount: Int,
     onRefreshDeviceStatus: (() -> Unit)?,
     onOpenDeliveryPolicy: (() -> Unit)?,
+    onOpenChatSettings: (() -> Unit)? = null,
+    onOpenPairingSettings: (() -> Unit)? = null,
     onStartVoiceCall: (() -> Unit)? = null,
     onStartVideoCall: (() -> Unit)? = null,
     onOpenPeerProfile: () -> Unit = {},
@@ -203,13 +203,13 @@ internal fun ChatDetailScaffoldTopBar(
                     chatTitle = chatTitle,
                     messageCount = messageCount,
                     connectedDevice = connectedDevice,
-                    isPeerTyping = isPeerTyping,
-                    isPeerTypingProvider = isPeerTypingProvider,
                     latestWorkflowMessage = latestWorkflowMessage,
                     isRefreshingDevice = isRefreshingDevice,
                     isRefreshingDeviceProvider = isRefreshingDeviceProvider,
                     onRefreshDeviceStatus = onRefreshDeviceStatus,
                     onOpenDeliveryPolicy = onOpenDeliveryPolicy,
+                    onOpenChatSettings = onOpenChatSettings,
+                    onOpenPairingSettings = onOpenPairingSettings,
                     onStartVoiceCall = onStartVoiceCall,
                     onStartVideoCall = onStartVideoCall,
                     onOpenPeerProfile = onOpenPeerProfile,
@@ -675,13 +675,13 @@ internal fun ChatDetailTopBar(
     chatTitle: String,
     messageCount: Int,
     connectedDevice: ConnectedChatDevice?,
-    isPeerTyping: Boolean = false,
-    isPeerTypingProvider: (() -> Boolean)? = null,
     latestWorkflowMessage: ChatMessageEntity?,
     isRefreshingDevice: Boolean,
     isRefreshingDeviceProvider: (() -> Boolean)? = null,
     onRefreshDeviceStatus: (() -> Unit)?,
     onOpenDeliveryPolicy: (() -> Unit)?,
+    onOpenChatSettings: (() -> Unit)? = null,
+    onOpenPairingSettings: (() -> Unit)? = null,
     onStartVoiceCall: (() -> Unit)? = null,
     onStartVideoCall: (() -> Unit)? = null,
     onOpenPeerProfile: () -> Unit = {},
@@ -691,7 +691,6 @@ internal fun ChatDetailTopBar(
     onDeleteClick: () -> Unit,
 ) {
     val context = LocalContext.current
-    val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val initials = remember(chatTitle) { computeDetailInitials(chatTitle) }
     val peerAvatarUri = connectedDevice?.peer?.avatarUri.orEmpty()
     val peerId = connectedDevice?.peer?.peerId.orEmpty()
@@ -948,6 +947,35 @@ internal fun ChatDetailTopBar(
                             onClick = {
                                 showOverflowMenu = false
                                 onOpenDeliveryPolicy()
+                            },
+                        )
+                    }
+                    if (onOpenPairingSettings != null) {
+                        DropdownMenuItem(
+                            text = { Text("Pairing settings") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = null,
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenPairingSettings()
+                            },
+                        )
+                    } else if (onOpenChatSettings != null) {
+                        DropdownMenuItem(
+                            text = { Text("Chat settings") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = null,
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenChatSettings()
                             },
                         )
                     }

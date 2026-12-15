@@ -14,6 +14,7 @@ import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.CredentialRepository
 import dev.zophop.data.SettingsRepository
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.feature.calls.domain.CallCoordinator
@@ -39,6 +40,7 @@ class AppCallTransportBridge
         @ApplicationContext private val context: Context,
         private val p2pServiceManager: P2pServiceManager,
         private val chatRepository: ChatRepository,
+        private val credentialRepository: CredentialRepository,
         private val settingsRepository: SettingsRepository,
         private val ntfyClient: NtfyClient,
         private val callCoordinatorProvider: Provider<CallCoordinator>,
@@ -146,12 +148,33 @@ class AppCallTransportBridge
 
         override fun getIceConfig(): CallIceConfig {
             val settings = settingsRepository.getSettings()
+            var turnUrl = settings.p2pCallTurnUrl
+            var turnUser = settings.p2pCallTurnUsername
+            var turnPass = settings.p2pCallTurnPassword
+            val credId = settings.p2pCallTurnCredentialId.trim()
+            if (credId.isNotBlank()) {
+                val cred = kotlinx.coroutines.runBlocking { credentialRepository.getCredentialById(credId) }
+                if (cred != null) {
+                    turnUrl =
+                        cred.dataMap["relayUrl"]?.trim()?.takeIf { it.isNotBlank() }
+                            ?: cred.dataMap["serverUrl"]?.trim()?.takeIf { it.isNotBlank() }
+                            ?: cred.dataMap["url"]?.trim()?.takeIf { it.isNotBlank() }
+                            ?: turnUrl
+                    turnUser =
+                        cred.dataMap["username"]?.trim()?.takeIf { it.isNotBlank() }
+                            ?: turnUser
+                    turnPass =
+                        cred.dataMap["token"]?.takeIf { it.isNotBlank() }
+                            ?: cred.dataMap["password"]?.takeIf { it.isNotBlank() }
+                            ?: turnPass
+                }
+            }
             return IceServerConfigParser.buildIceConfig(
                 enabled = settings.p2pCallIceEnabled,
                 stunUrlsRaw = settings.p2pCallStunUrls,
-                turnUrlRaw = settings.p2pCallTurnUrl,
-                turnUsername = settings.p2pCallTurnUsername,
-                turnPassword = settings.p2pCallTurnPassword,
+                turnUrlRaw = turnUrl,
+                turnUsername = turnUser,
+                turnPassword = turnPass,
                 forceRelay = settings.p2pCallForceRelay,
             )
         }
