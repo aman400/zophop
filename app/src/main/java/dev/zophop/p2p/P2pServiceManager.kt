@@ -269,6 +269,7 @@ class P2pServiceManager
         }
 
         private val remoteTypingMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private val typingExpiryJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
         private val _remoteTypingState = MutableStateFlow<Map<String, Boolean>>(emptyMap())
         val remoteTypingState: StateFlow<Map<String, Boolean>> = _remoteTypingState.asStateFlow()
 
@@ -279,14 +280,30 @@ class P2pServiceManager
 
         private fun updateTypingState(peerId: String, isTyping: Boolean) {
             val now = System.currentTimeMillis()
+            typingExpiryJobs.remove(peerId)?.cancel()
             if (isTyping) {
-                remoteTypingMap[peerId] = now + 4000L
+                remoteTypingMap[peerId] = now + TYPING_STATE_TTL_MS
+                typingExpiryJobs[peerId] =
+                    serviceScope.launch {
+                        kotlinx.coroutines.delay(TYPING_STATE_TTL_MS)
+                        val expireAt = remoteTypingMap[peerId]
+                        if (expireAt != null && System.currentTimeMillis() >= expireAt) {
+                            remoteTypingMap.remove(peerId)
+                            publishActiveTypingMap(System.currentTimeMillis())
+                        }
+                        typingExpiryJobs.remove(peerId)
+                    }
             } else {
                 remoteTypingMap.remove(peerId)
             }
-            val activeMap = remoteTypingMap.entries
-                .filter { it.value > now }
-                .associate { it.key to true }
+            publishActiveTypingMap(now)
+        }
+
+        private fun publishActiveTypingMap(now: Long) {
+            val activeMap =
+                remoteTypingMap.entries
+                    .filter { it.value > now }
+                    .associate { it.key to true }
             _remoteTypingState.value = activeMap
         }
 
@@ -1433,6 +1450,7 @@ class P2pServiceManager
                     body = json,
                     topic = P2pConstants.TYPING_SIGNAL_TOPIC,
                     requireVpn = false,
+                    timeoutSecondsOverride = 4L,
                 )
             }
 
@@ -1442,6 +1460,7 @@ class P2pServiceManager
             topic: String = P2pConstants.DIRECT_CHAT_TOPIC,
             messageId: String = "",
             requireVpn: Boolean = false,
+            timeoutSecondsOverride: Long? = null,
             onTransportSent: (() -> Unit)? = null,
         ): Result<P2pDeliveryOutcome> =
             withContext(Dispatchers.IO) {
@@ -1452,7 +1471,9 @@ class P2pServiceManager
                 val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
                 val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
                 val liveExtras = resolveTrustedMdnsEndpoints(peer)
-                val timeoutSec = if (trimmedBody.length > LARGE_PAYLOAD_THRESHOLD_CHARS) 25L else 10L
+                val timeoutSec =
+                    timeoutSecondsOverride
+                        ?: if (trimmedBody.length > LARGE_PAYLOAD_THRESHOLD_CHARS) 25L else 10L
                 val outcome =
                     p2pClient.sendMessage(
                         P2pMessageSendRequest(
@@ -3529,6 +3550,7 @@ class P2pServiceManager
             decodedMessages: List<DecodedChatWire.Message>,
         ) {
             if (decodedMessages.isEmpty()) return
+            updateTypingState(inbound.peerId, false)
             val repo = chatRepository ?: return
             val allPeers = P2pIdentityStore.getAllPeers(credentialRepository)
             val peer = allPeers.firstOrNull { it.peerId.equals(inbound.peerId, ignoreCase = true) }
@@ -3912,6 +3934,7 @@ class P2pServiceManager
             private const val HELLO_ANNOUNCE_COOLDOWN_MS = 15_000L
             private const val MAX_FUTURE_TIMESTAMP_SKEW_MS = 300_000L
             private const val LARGE_PAYLOAD_THRESHOLD_CHARS = 128 * 1024
+        private const val TYPING_STATE_TTL_MS = 4000L
             private const val BLOB_UPLOAD_POLL_DELAY_MS = 30_000L
             private const val PEER_WAIT_POLL_DELAY_MS = 60_000L
 

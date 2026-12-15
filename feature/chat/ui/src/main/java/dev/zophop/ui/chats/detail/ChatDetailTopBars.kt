@@ -101,6 +101,7 @@ internal fun ChatDetailScaffoldTopBar(
     latestWorkflowMessage: ChatMessageEntity?,
     isRefreshingDevice: Boolean,
     isRefreshingDeviceProvider: (() -> Boolean)? = null,
+    isPeerTyping: Boolean = false,
     textSelectionMessage: ChatMessageEntity?,
     selectedMessages: List<ChatMessageEntity>,
     isSearchInChatActive: Boolean,
@@ -205,6 +206,7 @@ internal fun ChatDetailScaffoldTopBar(
                     latestWorkflowMessage = latestWorkflowMessage,
                     isRefreshingDevice = isRefreshingDevice,
                     isRefreshingDeviceProvider = isRefreshingDeviceProvider,
+                    isPeerTyping = isPeerTyping,
                     onRefreshDeviceStatus = onRefreshDeviceStatus,
                     onOpenDeliveryPolicy = onOpenDeliveryPolicy,
                     onOpenChatSettings = onOpenChatSettings,
@@ -677,6 +679,7 @@ internal fun ChatDetailTopBar(
     latestWorkflowMessage: ChatMessageEntity?,
     isRefreshingDevice: Boolean,
     isRefreshingDeviceProvider: (() -> Boolean)? = null,
+    isPeerTyping: Boolean = false,
     onRefreshDeviceStatus: (() -> Unit)?,
     onOpenDeliveryPolicy: (() -> Unit)?,
     onOpenChatSettings: (() -> Unit)? = null,
@@ -815,6 +818,7 @@ internal fun ChatDetailTopBar(
                     )
                     val subtitle =
                         when {
+                            isPeerTyping && connectedDevice != null -> "typing..."
                             connectedDevice != null ->
                                 buildString {
                                     append(if (connectedDevice.isOnline) "online" else "paired")
@@ -835,7 +839,7 @@ internal fun ChatDetailTopBar(
                         animateColorAsState(
                             targetValue =
                                 when {
-                                    connectedDevice?.isOnline == true -> MaterialTheme.colorScheme.primary
+                                    isPeerTyping || connectedDevice?.isOnline == true -> MaterialTheme.colorScheme.primary
                                     workflowVisual != null -> workflowVisual.accentColor
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },

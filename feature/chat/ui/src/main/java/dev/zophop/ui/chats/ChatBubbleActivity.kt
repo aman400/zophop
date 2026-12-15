@@ -31,6 +31,9 @@ import dev.zophop.domain.model.CredentialType
 import dev.zophop.feature.chat.domain.ChatsViewModel
 import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
 import dev.zophop.plugin.p2p.P2pIdentityStore
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 
 /**
  * Embedded, resizeable activity hosted inside Android Conversation Chat Bubbles.
@@ -151,6 +154,17 @@ class ChatBubbleActivity : FragmentActivity() {
                 remember(effectiveChatId) {
                     viewModel.getChatReactions(effectiveChatId)
                 }.collectAsState(initial = emptyList())
+            val bubblePeerId = connectedDevice?.peer?.peerId.orEmpty()
+            val isPeerTyping by
+                remember(bubblePeerId) {
+                    if (bubblePeerId.isBlank()) {
+                        flowOf(false)
+                    } else {
+                        viewModel.remoteTypingState
+                            .map { it[bubblePeerId] == true }
+                            .distinctUntilChanged()
+                    }
+                }.collectAsState(initial = false)
 
             ZopHopTheme(
                 themeMode = themeMode,
@@ -163,11 +177,17 @@ class ChatBubbleActivity : FragmentActivity() {
                         chatTitle = effectiveChatTitle,
                         messages = chatMessages,
                         connectedDevice = connectedDevice,
+                        isPeerTyping = isPeerTyping,
                         extraAliases = rawAliases,
                         isRefreshingDevice = isRefreshingConnectedDevices,
                         enableContextualActions = settings.enableSmartChatActions,
                         isBubbleMode = true,
                         reactions = chatReactions,
+                        onSendTypingSignal = { isTyping ->
+                            connectedDevice?.peer?.let { peer ->
+                                viewModel.sendTypingSignal(peer, effectiveChatId, isTyping)
+                            }
+                        },
                         onRefreshDeviceStatus = { viewModel.refreshConnectedDevicesStatus() },
                         onSendMessage =
                             if (canReplyExternal) {

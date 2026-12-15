@@ -32,6 +32,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -850,6 +851,20 @@ fun ChatDetailScreen(
         }
     }
 
+    val showTypingBubble by
+        remember(isPeerTyping, isPeerTypingProvider) {
+            derivedStateOf { isPeerTypingProvider?.invoke() ?: isPeerTyping }
+        }
+    LaunchedEffect(chatId, showTypingBubble) {
+        if (showTypingBubble && initializedScroll && !listState.isScrollInProgress) {
+            val nearBottom = listState.firstVisibleItemIndex <= 2 || !listState.canScrollForward
+            if (nearBottom) {
+                yield()
+                listState.animateScrollToItem(0)
+            }
+        }
+    }
+
     val latestMessages by rememberUpdatedState(messages)
     val latestOnMarkAsRead by rememberUpdatedState(onMarkAsRead)
     LaunchedEffect(listState) {
@@ -913,6 +928,7 @@ fun ChatDetailScreen(
                         latestWorkflowMessage = latestWorkflowMessage,
                         isRefreshingDevice = isRefreshingDevice,
                         isRefreshingDeviceProvider = isRefreshingDeviceProvider,
+                        isPeerTyping = showTypingBubble,
                         textSelectionMessage = textSelectionMessage,
                         selectedMessages = selectedMessages,
                         isSearchInChatActive = isSearchInChatActive,
@@ -1402,8 +1418,8 @@ fun ChatDetailScreen(
                             }
                         },
                         onClearNewMessagesBelow = { hasNewMessagesBelow = false },
-                        isPeerTyping = isPeerTyping,
-                        isPeerTypingProvider = isPeerTypingProvider,
+                        isPeerTyping = showTypingBubble,
+                        isPeerTypingProvider = null,
                         onCallBack =
                             if (onStartVoiceCall != null || onStartVideoCall != null) {
                                 { isVideo ->

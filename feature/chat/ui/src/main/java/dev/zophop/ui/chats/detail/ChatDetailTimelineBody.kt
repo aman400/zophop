@@ -332,7 +332,7 @@ internal fun ChatDetailBody(
                     ) {
                         ChatTypingIndicatorBubble(
                             palette = palette,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                         )
                     }
                 }
@@ -1487,13 +1487,7 @@ private fun ChatTypingIndicatorBubble(
         contentAlignment = Alignment.CenterStart,
     ) {
         Surface(
-            shape =
-                RoundedCornerShape(
-                    topStart = 4.dp,
-                    topEnd = 16.dp,
-                    bottomEnd = 16.dp,
-                    bottomStart = 16.dp,
-                ),
+            shape = resolveBubbleShape(isOutgoing = false, isFirstInGroup = true),
             color = palette.incomingBubbleBg,
             border = BorderStroke(0.5.dp, palette.incomingBorder),
             tonalElevation = 1.dp,
@@ -1503,7 +1497,13 @@ private fun ChatTypingIndicatorBubble(
             TypingDotsIndicator(
                 dotColor = palette.accent,
                 dotSize = 7.dp,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                modifier =
+                    Modifier.padding(
+                        start = 10.dp + BUBBLE_TAIL_WIDTH,
+                        end = 12.dp,
+                        top = 11.dp,
+                        bottom = 11.dp,
+                    ),
             )
         }
     }

@@ -15,6 +15,9 @@ import dev.zophop.ui.chats.ChatsScreen
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.NewChatDevicesScreen
 import dev.zophop.ui.chats.findConnectedDeviceForChat
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 
 @Suppress("LongParameterList")
 @Composable
@@ -166,8 +169,17 @@ fun ChatDetailRoute(
                 .toSet()
         }
 
-    val remoteTypingState = chatsViewModel.remoteTypingState.collectAsState()
     val peerId = connectedDevice?.peer?.peerId.orEmpty()
+    val isPeerTyping by
+        remember(peerId) {
+            if (peerId.isBlank()) {
+                flowOf(false)
+            } else {
+                chatsViewModel.remoteTypingState
+                    .map { it[peerId] == true }
+                    .distinctUntilChanged()
+            }
+        }.collectAsState(initial = false)
 
     ChatDetailScreen(
         chatId = effectiveChatId,
@@ -178,7 +190,7 @@ fun ChatDetailRoute(
         starredMessages = starredMessages,
         isLoadingInitialMessages = isLoadingInitialMessages,
         connectedDevice = connectedDevice,
-        isPeerTypingProvider = { peerId.isNotBlank() && remoteTypingState.value[peerId] == true },
+        isPeerTyping = isPeerTyping,
         extraAliases = rawAliases,
         targetMessageId = targetMessageId,
         searchHighlightQuery = searchHighlightQuery,
