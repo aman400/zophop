@@ -9,7 +9,6 @@ import androidx.work.testing.TestListenableWorkerBuilder
 import dev.zophop.data.AppSettings
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.LiveLocationMode
-import dev.zophop.data.LiveLocationPolicyStatus
 import dev.zophop.data.PeerLocationPolicyRepository
 import dev.zophop.data.PeerLocationSharePolicy
 import dev.zophop.data.SettingsRepository

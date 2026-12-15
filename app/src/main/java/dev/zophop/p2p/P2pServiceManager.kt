@@ -3952,7 +3952,7 @@ class P2pServiceManager
             private const val HELLO_ANNOUNCE_COOLDOWN_MS = 15_000L
             private const val MAX_FUTURE_TIMESTAMP_SKEW_MS = 300_000L
             private const val LARGE_PAYLOAD_THRESHOLD_CHARS = 128 * 1024
-        private const val TYPING_STATE_TTL_MS = 4000L
+            private const val TYPING_STATE_TTL_MS = 4000L
             private const val BLOB_UPLOAD_POLL_DELAY_MS = 30_000L
             private const val PEER_WAIT_POLL_DELAY_MS = 60_000L
 

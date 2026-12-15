@@ -43,12 +43,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.filled.LocationOn
-import dev.zophop.data.LiveLocationPolicyStatus
-import dev.zophop.data.PeerLocationSharePolicy
-import dev.zophop.feature.chat.domain.ChatLiveLocationSession
-import dev.zophop.plugin.p2p.P2pPeerConfig
-import dev.zophop.ui.chats.detail.PeerProfileSheet
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AccountTree
@@ -57,6 +51,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Public
@@ -119,7 +114,12 @@ import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatThreadSummary
+import dev.zophop.data.LiveLocationPolicyStatus
+import dev.zophop.data.PeerLocationSharePolicy
 import dev.zophop.data.PeerProfileImageStore
+import dev.zophop.feature.chat.domain.ChatLiveLocationSession
+import dev.zophop.plugin.p2p.P2pPeerConfig
+import dev.zophop.ui.chats.detail.PeerProfileSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
