@@ -58,6 +58,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import dev.zophop.feature.chat.domain.ChatLiveLocationSession
+import dev.zophop.feature.location.map.MapLibreStyleConfig
+import dev.zophop.feature.location.map.MapLibreStyleResolver
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
@@ -75,11 +78,11 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -626,6 +629,10 @@ internal fun WhatsAppMessageBubble(
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
     onCallBack: ((isVideo: Boolean) -> Unit)? = null,
+    liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
+    mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    onOpenLiveMap: ((ChatRichPayload, ChatLiveLocationSession?) -> Unit)? = null,
+    onStopLiveSharing: (() -> Unit)? = null,
     onRetry: () -> Unit,
 ) {
     val dragOffsetX = remember(message.id) { Animatable(0f) }
@@ -1010,6 +1017,10 @@ internal fun WhatsAppMessageBubble(
                                 onCancelTransfer = effectiveCancelTransfer,
                                 onCallBack = onCallBack,
                                 onRetryTransfer = if (canRetryOrResume) onRetry else null,
+                                liveSession = richPayload?.liveSessionId?.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] },
+                                mapLibreStyleConfig = mapLibreStyleConfig,
+                                onOpenLiveMap = onOpenLiveMap,
+                                onStopLiveSharing = onStopLiveSharing,
                             )
                         }
 
@@ -1090,31 +1101,28 @@ private fun DeletedMessageBubbleContent(
     metaColor: Color,
     inlineFooter: (@Composable () -> Unit)? = null,
 ) {
-    val body: @Composable ((TextLayoutResult) -> Unit) -> Unit = { onTextLayout ->
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(vertical = 1.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Block,
-                contentDescription = null,
-                tint = metaColor,
-                modifier = Modifier.size(15.dp),
-            )
-            Text(
-                text = ChatRichContentFormatter.formatDeletedLabel(isOutgoing),
-                style = MaterialTheme.typography.bodyMedium,
-                fontStyle = FontStyle.Italic,
-                color = metaColor,
-                onTextLayout = onTextLayout,
-            )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.padding(vertical = 1.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Block,
+            contentDescription = null,
+            tint = metaColor,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = ChatRichContentFormatter.formatDeletedLabel(isOutgoing),
+            style = MaterialTheme.typography.bodyMedium,
+            fontStyle = FontStyle.Italic,
+            color = metaColor,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (inlineFooter != null) {
+            Spacer(modifier = Modifier.width(2.dp))
+            inlineFooter()
         }
-    }
-    if (inlineFooter != null) {
-        TextWithInlineFooter(footer = inlineFooter, content = body)
-    } else {
-        body {}
     }
 }
 
@@ -1126,6 +1134,7 @@ private val contextualActionsCache = object : LruCache<String, List<ChatContextu
 private fun buildContextualActionCacheKey(message: ChatMessageEntity): String =
     "${message.direction}|${message.topic}|${message.workflowName}|${message.sender}|${message.body}"
 
+@Suppress("NestedBlockDepth")
 internal fun prewarmChatBubbleCaches(
     messages: List<ChatMessageEntity>,
     enableContextualActions: Boolean,
@@ -1143,7 +1152,7 @@ internal fun prewarmChatBubbleCaches(
         if (allowActions) {
             val cacheKey = buildContextualActionCacheKey(msg)
             val alreadyCached = synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) != null }
-            if (!alreadyCached && !ChatContextualActionEngine.mayNeedOsClassifier(msg.body)) {
+            if (!alreadyCached) {
                 val fast =
                     ChatContextualActionEngine.extractFastActions(
                         body = msg.body,
@@ -1152,8 +1161,10 @@ internal fun prewarmChatBubbleCaches(
                         workflowName = msg.workflowName,
                         direction = msg.direction,
                     )
-                synchronized(contextualActionsCache) {
-                    contextualActionsCache.put(cacheKey, fast)
+                if (!ChatContextualActionEngine.mayNeedOsClassifier(msg.body, fast)) {
+                    synchronized(contextualActionsCache) {
+                        contextualActionsCache.put(cacheKey, fast)
+                    }
                 }
             }
         }
@@ -1175,7 +1186,25 @@ private fun rememberChatContextualActions(
             if (!enabled) {
                 emptyList()
             } else {
-                synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) } ?: emptyList()
+                val cached = synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) }
+                if (cached != null) {
+                    cached
+                } else {
+                    val fast =
+                        ChatContextualActionEngine.extractFastActions(
+                            body = message.body,
+                            sender = message.sender,
+                            topic = message.topic,
+                            workflowName = message.workflowName,
+                            direction = message.direction,
+                        )
+                    if (!ChatContextualActionEngine.mayNeedOsClassifier(message.body, fast)) {
+                        synchronized(contextualActionsCache) {
+                            contextualActionsCache.put(cacheKey, fast)
+                        }
+                    }
+                    fast
+                }
             }
         }
     val actionsState =
@@ -1284,6 +1313,10 @@ private fun WhatsAppBubbleContent(
     onCancelTransfer: (() -> Unit)? = null,
     onCallBack: ((isVideo: Boolean) -> Unit)? = null,
     onRetryTransfer: (() -> Unit)? = null,
+    liveSession: ChatLiveLocationSession? = null,
+    mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    onOpenLiveMap: ((ChatRichPayload, ChatLiveLocationSession?) -> Unit)? = null,
+    onStopLiveSharing: (() -> Unit)? = null,
 ) {
     val renderPreviewCard: @Composable () -> Unit = {
         linkPreview?.let { preview ->
@@ -1343,6 +1376,10 @@ private fun WhatsAppBubbleContent(
             onSelectionInterceptClick = onBubbleClick,
             onBubbleLongClick = if (isTextSelectionActive) null else onBubbleLongClick,
             onCallBack = onCallBack,
+            liveSession = liveSession,
+            mapLibreStyleConfig = mapLibreStyleConfig,
+            onOpenLiveMap = onOpenLiveMap,
+            onStopLiveSharing = onStopLiveSharing,
         )
         renderPreviewCard()
     } else {
@@ -1419,7 +1456,7 @@ private fun SwipeReplyBubbleIndicator(
     }
 }
 
-private val BUBBLE_TAIL_WIDTH = 7.dp
+internal val BUBBLE_TAIL_WIDTH = 7.dp
 private val BUBBLE_TAIL_HEIGHT = 11.dp
 private val BUBBLE_CORNER_RADIUS = 11.dp
 
@@ -1504,7 +1541,7 @@ private class WhatsAppBubbleShape(
     }
 }
 
-private fun resolveBubbleShape(
+internal fun resolveBubbleShape(
     isOutgoing: Boolean,
     isFirstInGroup: Boolean,
 ): Shape =
@@ -1606,20 +1643,37 @@ private fun EmojiPopScaledColumn(
 }
 
 @Composable
-private fun TextWithInlineFooter(
+private fun InlineFooterText(
+    styledBody: AnnotatedString,
+    textStyle: TextStyle,
+    textColor: Color,
+    isTextSelectionActive: Boolean,
     footer: @Composable () -> Unit,
     modifier: Modifier = Modifier,
-    content: @Composable (onTextLayout: (TextLayoutResult) -> Unit) -> Unit,
 ) {
-    var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
     val gapPx = with(density) { 8.dp.roundToPx() }
     val rowGapPx = with(density) { 2.dp.roundToPx() }
 
     Layout(
         modifier = modifier,
         content = {
-            content { textLayout = it }
+            if (isTextSelectionActive) {
+                SelectionContainer {
+                    Text(
+                        text = styledBody,
+                        style = textStyle,
+                        color = textColor,
+                    )
+                }
+            } else {
+                Text(
+                    text = styledBody,
+                    style = textStyle,
+                    color = textColor,
+                )
+            }
             footer()
         },
     ) { measurables, constraints ->
@@ -1627,9 +1681,19 @@ private fun TextWithInlineFooter(
         val footerPlaceable = measurables[1].measure(looseConstraints)
         val textPlaceable = measurables[0].measure(looseConstraints)
 
-        val layout = textLayout
-        val lastLine = if (layout != null && layout.lineCount > 0) layout.lineCount - 1 else 0
-        val lastLineRight = layout?.getLineRight(lastLine)?.roundToInt() ?: textPlaceable.width
+        val measuredLayout =
+            textMeasurer.measure(
+                text = styledBody,
+                style = textStyle,
+                constraints = looseConstraints,
+            )
+        val lastLine = (measuredLayout.lineCount - 1).coerceAtLeast(0)
+        val lastLineRight =
+            if (measuredLayout.lineCount > 0) {
+                measuredLayout.getLineRight(lastLine).roundToInt()
+            } else {
+                textPlaceable.width
+            }
         val fitsInline = lastLineRight + gapPx + footerPlaceable.width <= constraints.maxWidth
 
         if (fitsInline) {
@@ -1726,25 +1790,13 @@ private fun MessageBubbleBodyText(
     val maxLinesToDisplay = if (isExpanded || emojiOnlyStyle != null || !isLongText) Int.MAX_VALUE else 7
 
     if (inlineFooter != null && emojiOnlyStyle == null && !isLongText) {
-        TextWithInlineFooter(footer = inlineFooter) { onTextLayout ->
-            if (isTextSelectionActive) {
-                SelectionContainer {
-                    Text(
-                        text = styledBody,
-                        style = textStyle,
-                        color = textColor,
-                        onTextLayout = onTextLayout,
-                    )
-                }
-            } else {
-                Text(
-                    text = styledBody,
-                    style = textStyle,
-                    color = textColor,
-                    onTextLayout = onTextLayout,
-                )
-            }
-        }
+        InlineFooterText(
+            styledBody = styledBody,
+            textStyle = textStyle,
+            textColor = textColor,
+            isTextSelectionActive = isTextSelectionActive,
+            footer = inlineFooter,
+        )
         return
     }
 

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -101,6 +103,7 @@ internal fun ChatDetailScaffoldTopBar(
     latestWorkflowMessage: ChatMessageEntity?,
     isRefreshingDevice: Boolean,
     isRefreshingDeviceProvider: (() -> Boolean)? = null,
+    isPeerTyping: Boolean = false,
     textSelectionMessage: ChatMessageEntity?,
     selectedMessages: List<ChatMessageEntity>,
     isSearchInChatActive: Boolean,
@@ -115,6 +118,9 @@ internal fun ChatDetailScaffoldTopBar(
     onStartVideoCall: (() -> Unit)? = null,
     onOpenPeerProfile: () -> Unit = {},
     onOpenStarredSheet: () -> Unit = {},
+    isLiveLocationActive: Boolean = false,
+    isAlwaysOnLocationActive: Boolean = false,
+    isLiveLocationWarning: Boolean = false,
     onTogglePin: (String) -> Unit = {},
     onToggleStar: (String) -> Unit = {},
     onBack: () -> Unit,
@@ -205,6 +211,7 @@ internal fun ChatDetailScaffoldTopBar(
                     latestWorkflowMessage = latestWorkflowMessage,
                     isRefreshingDevice = isRefreshingDevice,
                     isRefreshingDeviceProvider = isRefreshingDeviceProvider,
+                    isPeerTyping = isPeerTyping,
                     onRefreshDeviceStatus = onRefreshDeviceStatus,
                     onOpenDeliveryPolicy = onOpenDeliveryPolicy,
                     onOpenChatSettings = onOpenChatSettings,
@@ -213,6 +220,9 @@ internal fun ChatDetailScaffoldTopBar(
                     onStartVideoCall = onStartVideoCall,
                     onOpenPeerProfile = onOpenPeerProfile,
                     onOpenStarredSheet = onOpenStarredSheet,
+                    isLiveLocationActive = isLiveLocationActive,
+                    isAlwaysOnLocationActive = isAlwaysOnLocationActive,
+                    isLiveLocationWarning = isLiveLocationWarning,
                     onOpenSearch = onOpenSearch,
                     onBack = onBack,
                     onDeleteClick = onDeleteChatClick,
@@ -677,6 +687,7 @@ internal fun ChatDetailTopBar(
     latestWorkflowMessage: ChatMessageEntity?,
     isRefreshingDevice: Boolean,
     isRefreshingDeviceProvider: (() -> Boolean)? = null,
+    isPeerTyping: Boolean = false,
     onRefreshDeviceStatus: (() -> Unit)?,
     onOpenDeliveryPolicy: (() -> Unit)?,
     onOpenChatSettings: (() -> Unit)? = null,
@@ -685,6 +696,9 @@ internal fun ChatDetailTopBar(
     onStartVideoCall: (() -> Unit)? = null,
     onOpenPeerProfile: () -> Unit = {},
     onOpenStarredSheet: () -> Unit = {},
+    isLiveLocationActive: Boolean = false,
+    isAlwaysOnLocationActive: Boolean = false,
+    isLiveLocationWarning: Boolean = false,
     onOpenSearch: () -> Unit,
     onBack: () -> Unit,
     onDeleteClick: () -> Unit,
@@ -804,6 +818,50 @@ internal fun ChatDetailTopBar(
                                     .background(MaterialTheme.colorScheme.primary),
                         )
                     }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isLiveLocationActive || isLiveLocationWarning,
+                        enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(),
+                        exit = scaleOut() + fadeOut(),
+                        modifier =
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .testTag("chat_detail_avatar_location_badge"),
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                                    .padding(1.5.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            isLiveLocationWarning -> MaterialTheme.colorScheme.error
+                                            isAlwaysOnLocationActive -> MaterialTheme.colorScheme.secondary
+                                            else -> MaterialTheme.colorScheme.primary
+                                        },
+                                    ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LocationOn,
+                                contentDescription =
+                                    when {
+                                        isLiveLocationWarning -> "Location sharing paused"
+                                        isAlwaysOnLocationActive -> "Always-On location active"
+                                        else -> "Live location active"
+                                    },
+                                tint =
+                                    when {
+                                        isLiveLocationWarning -> MaterialTheme.colorScheme.onError
+                                        isAlwaysOnLocationActive -> MaterialTheme.colorScheme.onSecondary
+                                        else -> MaterialTheme.colorScheme.onPrimary
+                                    },
+                                modifier = Modifier.size(8.dp),
+                            )
+                        }
+                    }
                 }
                 Column(modifier = Modifier.weight(1f, fill = false)) {
                     Text(
@@ -815,12 +873,18 @@ internal fun ChatDetailTopBar(
                     )
                     val subtitle =
                         when {
+                            isPeerTyping && connectedDevice != null -> "typing..."
                             connectedDevice != null ->
                                 buildString {
                                     append(if (connectedDevice.isOnline) "online" else "paired")
                                     if (connectedDevice.endpointLabel.isNotBlank()) {
                                         append(" • ")
                                         append(connectedDevice.endpointLabel)
+                                    }
+                                    when {
+                                        isLiveLocationWarning -> append(" • Location paused")
+                                        isAlwaysOnLocationActive -> append(" • Always-On")
+                                        isLiveLocationActive -> append(" • Live")
                                     }
                                 }
                             workflowVisual != null -> {
@@ -835,7 +899,7 @@ internal fun ChatDetailTopBar(
                         animateColorAsState(
                             targetValue =
                                 when {
-                                    connectedDevice?.isOnline == true -> MaterialTheme.colorScheme.primary
+                                    isPeerTyping || connectedDevice?.isOnline == true -> MaterialTheme.colorScheme.primary
                                     workflowVisual != null -> workflowVisual.accentColor
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },

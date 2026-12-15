@@ -724,6 +724,41 @@ object CoreEngineNodesModule : NodePluginModule {
                         ),
                     ),
             ),
+            CredentialSpec(
+                typeId = CredentialType.MAPLIBRE_STYLE,
+                displayName = "MapLibre Map Style",
+                description = "Custom MapLibre style JSON URL and optional API key",
+                fields =
+                    listOf(
+                        ConfigFieldSpec.TextField(
+                            key = "styleUrl",
+                            label = "Style JSON URL",
+                            placeholder = "https://api.maptiler.com/maps/streets-v2/style.json",
+                            singleLine = true,
+                        ),
+                        ConfigFieldSpec.TextField(
+                            key = "apiKey",
+                            label = "API Key / Token (Optional)",
+                            singleLine = true,
+                            isSecret = true,
+                        ),
+                        ConfigFieldSpec.DropdownField(
+                            key = "authMode",
+                            label = "API Key Mode",
+                            options =
+                                listOf(
+                                    "QUERY_PARAM" to "Query Parameter (e.g. ?key=...)",
+                                    "BEARER_HEADER" to "Authorization: Bearer Header",
+                                ),
+                        ),
+                        ConfigFieldSpec.TextField(
+                            key = "keyParamName",
+                            label = "Query Param Name (Default: key)",
+                            placeholder = "key",
+                            singleLine = true,
+                        ),
+                    ),
+            ),
         )
 
     override fun validateConfig(

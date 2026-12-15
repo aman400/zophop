@@ -36,9 +36,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -49,20 +51,43 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TopAppBar
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import dev.zophop.data.LiveLocationMode
+import dev.zophop.data.LiveLocationPolicyStatus
+import dev.zophop.data.PeerLocationSharePolicy
+import dev.zophop.feature.chat.domain.ChatLiveLocationSession
+import dev.zophop.feature.location.map.MapLibreStyleConfig
+import dev.zophop.feature.location.map.MapLibreStyleResolver
+import dev.zophop.feature.location.permission.LocationPermissionHelper
+import dev.zophop.feature.location.permission.rememberLiveLocationPermissionController
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -190,6 +215,10 @@ internal fun ChatDetailBody(
     isPeerTyping: Boolean = false,
     isPeerTypingProvider: (() -> Boolean)? = null,
     onCallBack: ((isVideo: Boolean) -> Unit)? = null,
+    liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
+    mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    onOpenLiveMap: ((ChatRichPayload, ChatLiveLocationSession?) -> Unit)? = null,
+    onStopLiveSharing: (() -> Unit)? = null,
 ) {
     val showTypingBubble = isPeerTypingProvider?.invoke() ?: isPeerTyping
     if (isLoadingInitialMessages) {
@@ -332,7 +361,7 @@ internal fun ChatDetailBody(
                     ) {
                         ChatTypingIndicatorBubble(
                             palette = palette,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                         )
                     }
                 }
@@ -410,6 +439,10 @@ internal fun ChatDetailBody(
                             onPauseTransfer = onPauseTransfer,
                             onCancelQueuedMessage = onCancelQueuedMessage,
                             onCallBack = onCallBack,
+                            liveLocationSessions = liveLocationSessions,
+                            mapLibreStyleConfig = mapLibreStyleConfig,
+                            onOpenLiveMap = onOpenLiveMap,
+                            onStopLiveSharing = onStopLiveSharing,
                         )
                     }
                 }
@@ -801,6 +834,10 @@ private fun ChatTimelineItemRow(
     onPauseTransfer: ((String) -> Unit)? = null,
     onCancelQueuedMessage: ((String) -> Unit)? = null,
     onCallBack: ((isVideo: Boolean) -> Unit)? = null,
+    liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
+    mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    onOpenLiveMap: ((ChatRichPayload, ChatLiveLocationSession?) -> Unit)? = null,
+    onStopLiveSharing: (() -> Unit)? = null,
 ) {
     when (item) {
         is ChatTimelineItem.UnreadDivider -> {
@@ -921,6 +958,10 @@ private fun ChatTimelineItemRow(
                 onPauseTransfer = onPauseTransfer?.let { pauseFn -> { pauseFn(message.id) } },
                 onCancelTransfer = onCancelQueuedMessage?.let { cancelFn -> { cancelFn(message.id) } },
                 onCallBack = onCallBack,
+                liveLocationSessions = liveLocationSessions,
+                mapLibreStyleConfig = mapLibreStyleConfig,
+                onOpenLiveMap = onOpenLiveMap,
+                onStopLiveSharing = onStopLiveSharing,
                 onRetry = { onRetryMessage(message.id) },
             )
         }
@@ -1238,11 +1279,22 @@ private fun ChatQueueStatusBanner(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Suppress("LongParameterList", "CyclomaticComplexMethod", "LongMethod")
 @Composable
 internal fun PeerProfileSheet(
     connectedDevice: ConnectedChatDevice,
     onDismiss: () -> Unit,
     onUpdatePeerProfile: (P2pPeerConfig) -> Unit,
+    peerLocationPolicy: PeerLocationSharePolicy? = null,
+    incomingLiveSession: ChatLiveLocationSession? = null,
+    onToggleAlwaysLocation: ((enabled: Boolean, isApproximate: Boolean) -> Unit)? = null,
+    onViewIncomingLocationOnMap: (() -> Unit)? = null,
+    onOpenPairingSettings: (() -> Unit)? = null,
+    onOpenDeliveryPolicy: (() -> Unit)? = null,
+    onStartVoiceCall: (() -> Unit)? = null,
+    onStartVideoCall: (() -> Unit)? = null,
+    onOpenStarredSheet: (() -> Unit)? = null,
+    onOpenChatSettings: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val sheetScope = rememberCoroutineScope()
@@ -1294,23 +1346,57 @@ internal fun PeerProfileSheet(
             }
         }
 
-    ModalBottomSheet(
+    Dialog(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        properties =
+            DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
     ) {
-        Column(
+        Scaffold(
             modifier =
                 Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 32.dp),
-        ) {
-            Box(
+                    .fillMaxSize()
+                    .testTag("full_screen_peer_profile"),
+            topBar = {
+                TopAppBar(
+                    modifier = Modifier.statusBarsPadding(),
+                    title = {
+                        Text(
+                            text = connectedDevice.displayName.ifBlank { "Profile" },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                            )
+                        }
+                    },
+                )
+            },
+        ) { innerPadding ->
+            Column(
                 modifier =
                     Modifier
-                        .fillMaxWidth()
-                        .height(160.dp)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 32.dp),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(160.dp)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
             ) {
                 val currentCover = coverBitmap
                 if (currentCover != null) {
@@ -1409,32 +1495,106 @@ internal fun PeerProfileSheet(
                     }
                 }
 
-                Spacer(modifier = Modifier.height((-32).dp))
-
                 Text(
                     text = connectedDevice.displayName,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                 )
-                if (peer.deviceName.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color =
+                            if (connectedDevice.isOnline) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                    ) {
+                        Text(
+                            text = if (connectedDevice.isOnline) "Online" else "Paired",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color =
+                                if (connectedDevice.isOnline) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                    if (connectedDevice.endpointLabel.isNotBlank()) {
+                        Text(
+                            text = connectedDevice.endpointLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (peer.deviceName.isNotBlank() && peer.deviceName != connectedDevice.displayName) {
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = peer.deviceName,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(16.dp))
+
+                if (onStartVoiceCall != null || onStartVideoCall != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (onStartVoiceCall != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onStartVoiceCall()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Voice Call")
+                            }
+                        }
+                        if (onStartVideoCall != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onStartVideoCall()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Video Call")
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     OutlinedButton(
                         onClick = {
                             avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                         modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
                     ) {
                         Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
@@ -1446,6 +1606,7 @@ internal fun PeerProfileSheet(
                             coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                         modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
                     ) {
                         Icon(Icons.Default.Panorama, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
@@ -1454,7 +1615,7 @@ internal fun PeerProfileSheet(
                 }
 
                 if (peer.avatarUri.isNotBlank() || peer.coverUri.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     TextButton(
                         onClick = {
                             val avatarToDelete = peer.avatarUri
@@ -1472,8 +1633,345 @@ internal fun PeerProfileSheet(
                         Text("Remove Custom Photos")
                     }
                 }
+
+                val hasChatSettingsRows =
+                    onOpenPairingSettings != null ||
+                        onOpenDeliveryPolicy != null ||
+                        onOpenStarredSheet != null ||
+                        onOpenChatSettings != null
+                if (hasChatSettingsRows) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    androidx.compose.material3.OutlinedCard(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .testTag("peer_profile_device_settings_card"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (onOpenPairingSettings != null) {
+                                PeerProfileSettingRow(
+                                    icon = Icons.Default.Key,
+                                    title = "Device Credential & Pairing",
+                                    subtitle = "Edit peer endpoints, keys, and trust",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenPairingSettings()
+                                    },
+                                )
+                            }
+                            if (onOpenDeliveryPolicy != null) {
+                                if (onOpenPairingSettings != null) HorizontalDivider()
+                                PeerProfileSettingRow(
+                                    icon = Icons.Default.Tune,
+                                    title = "Delivery & Queue Rules",
+                                    subtitle = "VPN requirement, preconditions, and retries",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenDeliveryPolicy()
+                                    },
+                                )
+                            }
+                            if (onOpenStarredSheet != null) {
+                                if (onOpenPairingSettings != null || onOpenDeliveryPolicy != null) HorizontalDivider()
+                                PeerProfileSettingRow(
+                                    icon = Icons.Default.Star,
+                                    title = "Starred Messages",
+                                    subtitle = "View starred messages in this chat",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenStarredSheet()
+                                    },
+                                )
+                            }
+                            if (onOpenChatSettings != null) {
+                                if (onOpenPairingSettings != null || onOpenDeliveryPolicy != null || onOpenStarredSheet != null) {
+                                    HorizontalDivider()
+                                }
+                                PeerProfileSettingRow(
+                                    icon = Icons.Default.Settings,
+                                    title = "Chat & P2P Settings",
+                                    subtitle = "Relay, MapLibre, and global location options",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenChatSettings()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (peer.peerId.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    androidx.compose.material3.OutlinedCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Device Peer ID",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = peer.peerId,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+
+                if (onToggleAlwaysLocation != null) {
+                    val isAlwaysEnabled = peerLocationPolicy?.mode == LiveLocationMode.ALWAYS
+                    val isApprox = peerLocationPolicy?.isApproximate ?: false
+                    var pendingEnableApprox by remember { mutableStateOf(isApprox) }
+                    val permissionController =
+                        rememberLiveLocationPermissionController(
+                            onTimedGranted = {},
+                            onAlwaysGranted = {
+                                onToggleAlwaysLocation(true, pendingEnableApprox)
+                            },
+                        )
+                    val hasPermissionIssue =
+                        isAlwaysEnabled &&
+                            (
+                                peerLocationPolicy?.status == LiveLocationPolicyStatus.PAUSED_PERMISSION_REVOKED ||
+                                    peerLocationPolicy?.status == LiveLocationPolicyStatus.BACKGROUND_PERMISSION_MISSING ||
+                                    !LocationPermissionHelper.hasBackgroundLocationPermission(context)
+                            )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+                    androidx.compose.material3.OutlinedCard(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .testTag("peer_profile_always_location_section"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.LocationOn,
+                                    contentDescription = null,
+                                    tint =
+                                        when {
+                                            hasPermissionIssue -> MaterialTheme.colorScheme.error
+                                            isAlwaysEnabled -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                )
+                                Text(
+                                    text = "Always-On Location",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color =
+                                        when {
+                                            hasPermissionIssue -> MaterialTheme.colorScheme.errorContainer
+                                            isAlwaysEnabled -> MaterialTheme.colorScheme.primaryContainer
+                                            else -> MaterialTheme.colorScheme.surfaceVariant
+                                        },
+                                ) {
+                                    Text(
+                                        text =
+                                            when {
+                                                hasPermissionIssue -> "PAUSED"
+                                                isAlwaysEnabled -> "ACTIVE"
+                                                else -> "OFF"
+                                            },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color =
+                                            when {
+                                                hasPermissionIssue -> MaterialTheme.colorScheme.onErrorContainer
+                                                isAlwaysEnabled -> MaterialTheme.colorScheme.onPrimaryContainer
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Let ${connectedDevice.displayName} view your location anytime — even when this chat is closed.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Always share my location",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    val lastSharedText =
+                                        peerLocationPolicy?.lastSentAtMs?.takeIf { it > 0L }?.let { ts ->
+                                            val mins = ((System.currentTimeMillis() - ts) / 60_000L).coerceAtLeast(0L)
+                                            if (mins == 0L) "Last shared just now" else "Last shared ${mins}m ago"
+                                        } ?: if (isAlwaysEnabled) "Ready for peer requests" else "Not enabled"
+                                    Text(
+                                        text = lastSharedText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = isAlwaysEnabled,
+                                    onCheckedChange = { enable ->
+                                        if (!enable) {
+                                            onToggleAlwaysLocation(false, isApprox)
+                                        } else if (LocationPermissionHelper.hasBackgroundLocationPermission(context)) {
+                                            onToggleAlwaysLocation(true, isApprox)
+                                        } else {
+                                            pendingEnableApprox = isApprox
+                                            permissionController.requestAlwaysPermissions()
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("peer_profile_always_location_switch"),
+                                )
+                            }
+
+                            AnimatedVisibility(visible = isAlwaysEnabled) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = !isApprox,
+                                        onClick = { onToggleAlwaysLocation(true, false) },
+                                        label = { Text("Exact") },
+                                    )
+                                    FilterChip(
+                                        selected = isApprox,
+                                        onClick = { onToggleAlwaysLocation(true, true) },
+                                        label = { Text("Approximate (~1 km)") },
+                                    )
+                                }
+                            }
+
+                            if (hasPermissionIssue) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .testTag("peer_profile_location_permission_warning"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Warning,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = "Grant \"Allow all the time\" location access to keep Always-On sharing active.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            onClick = { LocationPermissionHelper.openAppLocationSettings(context) },
+                                        ) {
+                                            Text("Settings")
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (incomingLiveSession != null && incomingLiveSession.isEffectivelyActive()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "${connectedDevice.displayName} is sharing live location with you",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (onViewIncomingLocationOnMap != null) {
+                                            TextButton(onClick = onViewIncomingLocationOnMap) {
+                                                Text("View on Map")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun PeerProfileSettingRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -1487,13 +1985,7 @@ private fun ChatTypingIndicatorBubble(
         contentAlignment = Alignment.CenterStart,
     ) {
         Surface(
-            shape =
-                RoundedCornerShape(
-                    topStart = 4.dp,
-                    topEnd = 16.dp,
-                    bottomEnd = 16.dp,
-                    bottomStart = 16.dp,
-                ),
+            shape = resolveBubbleShape(isOutgoing = false, isFirstInGroup = true),
             color = palette.incomingBubbleBg,
             border = BorderStroke(0.5.dp, palette.incomingBorder),
             tonalElevation = 1.dp,
@@ -1503,7 +1995,13 @@ private fun ChatTypingIndicatorBubble(
             TypingDotsIndicator(
                 dotColor = palette.accent,
                 dotSize = 7.dp,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                modifier =
+                    Modifier.padding(
+                        start = 10.dp + BUBBLE_TAIL_WIDTH,
+                        end = 12.dp,
+                        top = 11.dp,
+                        bottom = 11.dp,
+                    ),
             )
         }
     }

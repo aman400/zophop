@@ -16,6 +16,7 @@ import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatThreadSummary
 import dev.zophop.data.ChatTransferState
 import dev.zophop.data.CredentialRepository
+import dev.zophop.data.PeerLocationSharePolicy
 import dev.zophop.data.SettingsRepository
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.domain.model.Credential
@@ -89,6 +90,15 @@ class ChatsViewModel @Inject constructor(
                 started = SharingStarted.WhileSubscribed(5000),
                 initialValue = 0,
             )
+
+    val liveLocationSessions: StateFlow<Map<String, ChatLiveLocationSession>> =
+        chatTransportBridge.liveLocationSessions
+
+    val peerLocationPolicies: StateFlow<Map<String, PeerLocationSharePolicy>> =
+        chatTransportBridge.peerLocationPolicies
+
+    val liveLocationPermissionWarning: StateFlow<Boolean> =
+        chatTransportBridge.liveLocationPermissionWarning
 
     val credentials: StateFlow<List<Credential>> =
         credentialRepository
@@ -588,6 +598,81 @@ class ChatsViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    fun startTimedLiveLocation(
+        peerId: String,
+        chatId: String,
+        durationMs: Long,
+        isApproximate: Boolean,
+    ) {
+        persistentMutationScope.launch {
+            chatTransportBridge.startTimedLiveLocation(
+                peerId = peerId,
+                chatId = chatId,
+                durationMs = durationMs,
+                isApproximate = isApproximate,
+            )
+        }
+    }
+
+    fun stopTimedLiveLocation(peerId: String) {
+        persistentMutationScope.launch {
+            chatTransportBridge.stopTimedLiveLocation(peerId)
+        }
+    }
+
+    fun setAlwaysLiveLocation(
+        peerId: String,
+        chatId: String,
+        enabled: Boolean,
+        isApproximate: Boolean,
+        sendAnchorMessage: Boolean = false,
+    ) {
+        persistentMutationScope.launch {
+            chatTransportBridge.setAlwaysLiveLocation(
+                peerId = peerId,
+                chatId = chatId,
+                enabled = enabled,
+                isApproximate = isApproximate,
+                sendAnchorMessage = sendAnchorMessage,
+            )
+        }
+    }
+
+    fun requestPeerLiveLocation(
+        peerId: String,
+        chatId: String,
+        sessionId: String,
+    ) {
+        persistentMutationScope.launch {
+            chatTransportBridge.requestPeerLiveLocation(peerId, chatId, sessionId)
+        }
+    }
+
+    fun sendLiveLocationWatchHeartbeat(
+        peerId: String,
+        chatId: String,
+        sessionId: String,
+        isStart: Boolean,
+    ) {
+        persistentMutationScope.launch {
+            chatTransportBridge.sendLiveLocationWatchHeartbeat(peerId, chatId, sessionId, isStart)
+        }
+    }
+
+    fun sendLiveLocationWatchStop(
+        peerId: String,
+        chatId: String,
+        sessionId: String,
+    ) {
+        persistentMutationScope.launch {
+            chatTransportBridge.sendLiveLocationWatchStop(peerId, chatId, sessionId)
+        }
+    }
+
+    fun syncLiveLocationBackgroundEngines() {
+        chatTransportBridge.syncLiveLocationBackgroundEngines()
     }
 
     fun dispose() {
