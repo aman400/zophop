@@ -2006,3 +2006,35 @@ private fun ChatTypingIndicatorBubble(
         }
     }
 }
+
+@Composable
+private fun ChatTypingIndicatorBubble(
+    palette: ChatWindowPalette,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Surface(
+            shape =
+                RoundedCornerShape(
+                    topStart = 4.dp,
+                    topEnd = 16.dp,
+                    bottomEnd = 16.dp,
+                    bottomStart = 16.dp,
+                ),
+            color = palette.incomingBubbleBg,
+            border = BorderStroke(0.5.dp, palette.incomingBorder),
+            tonalElevation = 1.dp,
+            shadowElevation = 1.dp,
+            modifier = Modifier.testTag("chat_typing_indicator_bubble"),
+        ) {
+            TypingDotsIndicator(
+                dotColor = palette.accent,
+                dotSize = 7.dp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            )
+        }
+    }
+}
