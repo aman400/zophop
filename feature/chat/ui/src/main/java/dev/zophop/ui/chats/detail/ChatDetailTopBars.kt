@@ -75,7 +75,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity

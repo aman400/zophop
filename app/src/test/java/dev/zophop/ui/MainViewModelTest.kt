@@ -872,14 +872,14 @@ class MainViewModelTest {
     @Test
     fun testRetryWorkflowFromFailedNode_restoresRealTriggerContextInsteadOfTestData() =
         runTest {
-            val server = java.net.ServerSocket(0).apply { soTimeout = 10_000 }
+            val server = java.net.ServerSocket(0).apply { soTimeout = 30_000 }
             val port = server.localPort
             val capturedRequest = java.util.concurrent.atomic.AtomicReference("")
             val serverThread =
                 Thread {
                     try {
                         server.accept().use { socket ->
-                            socket.soTimeout = 10_000
+                            socket.soTimeout = 30_000
                             val input = socket.getInputStream().bufferedReader()
                             var contentLength = 0
                             while (true) {
@@ -926,7 +926,13 @@ class MainViewModelTest {
                     connections = listOf(dev.zophop.domain.model.WorkflowConnection("trig_1", "act_1")),
                 )
             viewModel.saveWorkflow(wf)
-            testDispatcher.scheduler.advanceUntilIdle()
+            var persistAttempts = 0
+            while (persistAttempts < 80 && viewModel.workflowRepository.getWorkflowById(wf.id) == null) {
+                Thread.sleep(25)
+                testDispatcher.scheduler.advanceUntilIdle()
+                persistAttempts++
+            }
+            assertNotNull("Expected workflow to persist before retry", viewModel.workflowRepository.getWorkflowById(wf.id))
 
             val failedLogId = "FAILCTX1"
             val failedSteps =

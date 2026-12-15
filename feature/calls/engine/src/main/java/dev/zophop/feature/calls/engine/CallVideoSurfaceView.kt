@@ -162,4 +162,3 @@ class CallVideoSurfaceView(
         textureView = null
     }
 }
-

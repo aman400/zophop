@@ -26,10 +26,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
@@ -94,13 +97,9 @@ import dev.zophop.feature.backup.ExportBackupDialog
 import dev.zophop.feature.backup.ImportBackupDialog
 import dev.zophop.feature.calls.ui.hasFullScreenCallIntentPermission
 import dev.zophop.feature.calls.ui.openFullScreenIntentSettings
-import androidx.core.net.toUri
 import dev.zophop.feature.calls.ui.rememberCallPermissionController
 import dev.zophop.update.AppUpdateCheckResult
 import dev.zophop.update.GitHubAppUpdater
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Key
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
