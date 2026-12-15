@@ -2,6 +2,8 @@ package dev.zophop.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
@@ -17,6 +19,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class AppReleaseInfo(
@@ -74,6 +77,9 @@ object GitHubAppUpdater {
                         .build()
 
                 client.newCall(request).execute().use { response ->
+                    if (response.code == HTTP_FORBIDDEN || response.code == HTTP_TOO_MANY_REQUESTS) {
+                        throw IOException("GitHub API rate limit reached; try again later or open the Releases page")
+                    }
                     if (!response.isSuccessful) {
                         throw IOException("GitHub API returned HTTP ${response.code}")
                     }
@@ -160,15 +166,18 @@ object GitHubAppUpdater {
         onProgress: (Float) -> Unit,
     ): Result<File> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val updatesDir = File(context.cacheDir, "app_updates").apply { mkdirs() }
-                updatesDir.listFiles()?.forEach { old -> runCatching { old.delete() } }
-                val safeName =
-                    fileName
-                        .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                        .ifBlank { "zophop-update.apk" }
-                val outFile = File(updatesDir, safeName)
-
+            val updatesDir = File(context.cacheDir, "app_updates").apply { mkdirs() }
+            updatesDir.listFiles()?.forEach { old ->
+                if (!old.delete()) {
+                    old.deleteOnExit()
+                }
+            }
+            val safeName =
+                fileName
+                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    .ifBlank { "zophop-update.apk" }
+            val outFile = File(updatesDir, safeName)
+            try {
                 val request =
                     Request.Builder()
                         .url(downloadUrl)
@@ -201,9 +210,53 @@ object GitHubAppUpdater {
                 if (!outFile.exists() || outFile.length() == 0L) {
                     throw IOException("Downloaded APK is empty")
                 }
-                outFile
+                if (!verifyApkMatchesInstalledSignature(context, outFile)) {
+                    throw SecurityException("Downloaded APK signing certificate does not match installed ZopHop app")
+                }
+                Result.success(outFile)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                outFile.delete()
+                throw e
+            } catch (e: IOException) {
+                outFile.delete()
+                Result.failure(e)
+            } catch (e: SecurityException) {
+                outFile.delete()
+                Result.failure(e)
             }
         }
+
+    @Suppress("DEPRECATION")
+    private fun verifyApkMatchesInstalledSignature(
+        context: Context,
+        apkFile: File,
+    ): Boolean {
+        val pm = context.packageManager
+        val installedDigests =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val pkgInfo = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                pkgInfo.signingInfo?.apkContentsSigners?.map(::sha256Hex).orEmpty().toSet()
+            } else {
+                val pkgInfo = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+                pkgInfo.signatures?.map(::sha256Hex).orEmpty().toSet()
+            }
+        if (installedDigests.isEmpty()) return false
+
+        val archiveDigests =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                archiveInfo?.signingInfo?.apkContentsSigners?.map(::sha256Hex).orEmpty().toSet()
+            } else {
+                val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+                archiveInfo?.signatures?.map(::sha256Hex).orEmpty().toSet()
+            }
+        return archiveDigests.isNotEmpty() && archiveDigests.any { it in installedDigests }
+    }
+
+    private fun sha256Hex(signature: android.content.pm.Signature): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
+        return digest.joinToString("") { "%02x".format(it) }
+    }
 
     fun canRequestPackageInstalls(context: Context): Boolean =
         context.packageManager.canRequestPackageInstalls()
@@ -236,4 +289,7 @@ object GitHubAppUpdater {
             }
         context.startActivity(intent)
     }
+
+    private const val HTTP_FORBIDDEN = 403
+    private const val HTTP_TOO_MANY_REQUESTS = 429
 }

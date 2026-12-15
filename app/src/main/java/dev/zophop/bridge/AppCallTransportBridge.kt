@@ -146,14 +146,14 @@ class AppCallTransportBridge
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED
 
-        override fun getIceConfig(): CallIceConfig {
+        override suspend fun getIceConfig(): CallIceConfig {
             val settings = settingsRepository.getSettings()
             var turnUrl = settings.p2pCallTurnUrl
             var turnUser = settings.p2pCallTurnUsername
             var turnPass = settings.p2pCallTurnPassword
             val credId = settings.p2pCallTurnCredentialId.trim()
             if (credId.isNotBlank()) {
-                val cred = kotlinx.coroutines.runBlocking { credentialRepository.getCredentialById(credId) }
+                val cred = credentialRepository.getCredentialById(credId)
                 if (cred != null) {
                     turnUrl =
                         cred.dataMap["relayUrl"]?.trim()?.takeIf { it.isNotBlank() }

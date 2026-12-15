@@ -1,18 +1,22 @@
 package dev.zophop.ui.chats.detail
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -67,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -421,7 +426,7 @@ private fun WhatsAppReplyComposerBar(
     onReleaseVoiceRecording: () -> Unit = {},
     onClickLockVoiceRecording: () -> Unit = {},
 ) {
-    val hasDraft = draftState.text.isNotBlank()
+    val hasDraft by remember(draftState) { derivedStateOf { draftState.text.isNotBlank() } }
     val showMicMode = !hasDraft && canRecordVoice
 
     val textFieldInteractionSource = remember { MutableInteractionSource() }
@@ -585,8 +590,8 @@ private fun WhatsAppReplyComposerBar(
                         }
                         androidx.compose.animation.AnimatedVisibility(
                             visible = !hasDraft && onCameraClick != null,
-                            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.75f),
-                            exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.75f),
+                            enter = fadeIn(tween(150)) + expandHorizontally(tween(150)) + scaleIn(initialScale = 0.85f),
+                            exit = fadeOut(tween(100)) + shrinkHorizontally(tween(120)) + scaleOut(targetScale = 0.85f),
                         ) {
                             IconButton(
                                 onClick = { onCameraClick?.invoke() },
@@ -604,43 +609,52 @@ private fun WhatsAppReplyComposerBar(
                 }
             }
         }
-        if (showMicMode) {
-            ChatComposerMicButton(
-                containerColor = sendContainerColor,
-                onAccentColor = palette.onAccent,
-                scale = sendScale,
-                isHoldRecording = isHoldRecording,
-                onStartVoiceRecording = onStartVoiceRecording,
-                onHoldDragProgress = onHoldDragProgress,
-                onCancelVoiceRecording = onCancelVoiceRecording,
-                onLockVoiceRecording = onLockVoiceRecording,
-                onReleaseVoiceRecording = onReleaseVoiceRecording,
-                onClickLockVoiceRecording = onClickLockVoiceRecording,
-            )
-        } else {
-            FilledIconButton(
-                onClick = onSendClick,
-                enabled = hasDraft,
-                colors =
-                    IconButtonDefaults.filledIconButtonColors(
-                        containerColor = sendContainerColor,
-                        contentColor = palette.onAccent,
-                        disabledContainerColor = sendContainerColor,
-                        disabledContentColor = palette.onAccent.copy(alpha = 0.78f),
-                    ),
-                modifier =
-                    Modifier
-                        .padding(bottom = 4.dp)
-                        .size(48.dp)
-                        .graphicsLayer {
-                            scaleX = sendScale
-                            scaleY = sendScale
-                        }.testTag("chat_send_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Send,
-                    contentDescription = "Send message",
+        AnimatedContent(
+            targetState = showMicMode,
+            transitionSpec = {
+                (fadeIn(tween(140)) + scaleIn(initialScale = 0.85f, animationSpec = tween(140)))
+                    .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.85f, animationSpec = tween(100)))
+            },
+            label = "ComposerMicOrSendTransition",
+        ) { isMic ->
+            if (isMic) {
+                ChatComposerMicButton(
+                    containerColor = sendContainerColor,
+                    onAccentColor = palette.onAccent,
+                    scale = sendScale,
+                    isHoldRecording = isHoldRecording,
+                    onStartVoiceRecording = onStartVoiceRecording,
+                    onHoldDragProgress = onHoldDragProgress,
+                    onCancelVoiceRecording = onCancelVoiceRecording,
+                    onLockVoiceRecording = onLockVoiceRecording,
+                    onReleaseVoiceRecording = onReleaseVoiceRecording,
+                    onClickLockVoiceRecording = onClickLockVoiceRecording,
                 )
+            } else {
+                FilledIconButton(
+                    onClick = onSendClick,
+                    enabled = hasDraft,
+                    colors =
+                        IconButtonDefaults.filledIconButtonColors(
+                            containerColor = sendContainerColor,
+                            contentColor = palette.onAccent,
+                            disabledContainerColor = sendContainerColor,
+                            disabledContentColor = palette.onAccent.copy(alpha = 0.78f),
+                        ),
+                    modifier =
+                        Modifier
+                            .padding(bottom = 4.dp)
+                            .size(48.dp)
+                            .graphicsLayer {
+                                scaleX = sendScale
+                                scaleY = sendScale
+                            }.testTag("chat_send_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send message",
+                    )
+                }
             }
         }
     }

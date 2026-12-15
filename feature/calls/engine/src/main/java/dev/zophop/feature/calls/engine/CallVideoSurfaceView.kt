@@ -26,8 +26,8 @@ class CallVideoSurfaceView(
     private var isInitialized = false
     private var firstFrameDispatched = false
 
-    val sink: Any
-        get() = textureSink ?: surfaceRenderer!!
+    val sink: Any?
+        get() = textureSink ?: surfaceRenderer
 
     init {
         val eglContext = eglBaseContext as? EglBase.Context

@@ -48,6 +48,14 @@ import dev.zophop.domain.model.CredentialType
 import dev.zophop.p2p.P2pServerStatus
 import dev.zophop.plugin.p2p.P2pRelayClient
 
+private fun resolveRelayUrlFromCredential(credential: Credential?): String {
+    if (credential == null) return ""
+    return credential.dataMap["relayUrl"]?.trim()?.takeIf { it.isNotBlank() }
+        ?: credential.dataMap["serverUrl"]?.trim()?.takeIf { it.isNotBlank() }
+        ?: credential.dataMap["url"]?.trim()?.takeIf { it.isNotBlank() }
+        ?: ""
+}
+
 @Suppress("LongParameterList", "LongMethod")
 @Composable
 fun P2pWssRelaySettingsCard(
@@ -85,13 +93,15 @@ fun P2pWssRelaySettingsCard(
         trimmedUrl != relayUrl.trim() ||
             tokenInput.trim() != relayToken.trim()
 
+    val effectiveRelayUrl = resolveRelayUrlFromCredential(selectedCredential).ifBlank { relayUrl.trim() }
+
     val statusText =
         when {
             !relayEnabled -> "Disabled • Direct LAN & VPN endpoints only"
-            relayUrl.isBlank() -> "Enabled • Enter your wss:// relay URL below"
+            effectiveRelayUrl.isBlank() -> "Enabled • Enter your wss:// relay URL below"
             serverStatus.relayConnected -> "Connected • ${serverStatus.relayUrl}"
             serverStatus.relayLastError.isNotBlank() -> "Reconnecting • ${serverStatus.relayUrl}"
-            else -> "Connecting • $relayUrl"
+            else -> "Connecting • $effectiveRelayUrl"
         }
     val statusColor =
         if (relayEnabled && serverStatus.relayConnected) {

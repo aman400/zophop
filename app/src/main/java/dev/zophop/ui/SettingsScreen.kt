@@ -1456,10 +1456,8 @@ private fun GitHubAppUpdateSection() {
                         }
                         OutlinedButton(
                             onClick = {
-                                runCatching {
-                                    val intent = Intent(Intent.ACTION_VIEW, release.htmlUrl.toUri())
-                                    context.startActivity(intent)
-                                }
+                                val intent = Intent(Intent.ACTION_VIEW, release.htmlUrl.toUri())
+                                runCatching { context.startActivity(intent) }.getOrNull()
                             },
                             modifier = Modifier.weight(1f),
                         ) {
