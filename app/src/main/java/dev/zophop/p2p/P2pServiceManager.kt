@@ -392,12 +392,35 @@ class P2pServiceManager
             syncListenerState()
         }
 
+        private suspend fun resolveWssRelayConfig(
+            settings: dev.zophop.data.AppSettings,
+        ): Pair<String, String> {
+            val credId = settings.p2pRelayCredentialId.trim()
+            if (credId.isNotBlank()) {
+                val cred = credentialRepository.getCredentialById(credId)
+                if (cred != null) {
+                    val url =
+                        cred.dataMap["relayUrl"]?.trim()?.takeIf { it.isNotBlank() }
+                            ?: cred.dataMap["serverUrl"]?.trim()?.takeIf { it.isNotBlank() }
+                            ?: cred.dataMap["url"]?.trim()?.takeIf { it.isNotBlank() }
+                            ?: settings.p2pRelayUrl
+                    val token =
+                        cred.dataMap["token"]?.trim()?.takeIf { it.isNotBlank() }
+                            ?: cred.dataMap["password"]?.trim()?.takeIf { it.isNotBlank() }
+                            ?: settings.p2pRelayToken
+                    return url to token
+                }
+            }
+            return settings.p2pRelayUrl to settings.p2pRelayToken
+        }
+
         suspend fun shouldRunForegroundService(): Boolean {
             val settings = maybeAutoEnableForExistingPeers(settingsRepository.getSettings())
+            val (resolvedRelayUrl, _) = resolveWssRelayConfig(settings)
             val relayActive =
                 settings.globalWorkflowsEnabled &&
                     settings.p2pRelayEnabled &&
-                    settings.p2pRelayUrl.isNotBlank()
+                    resolvedRelayUrl.isNotBlank()
             return settings.isEnabled ||
                 relayActive ||
                 (
@@ -421,14 +444,15 @@ class P2pServiceManager
                         networkMode = settings.p2pNetworkMode,
                     )
                 val endpoints = P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
+                val (resolvedRelayUrl, resolvedRelayToken) = resolveWssRelayConfig(settings)
                 val shouldRunRelay =
                     settings.globalWorkflowsEnabled &&
                         settings.p2pRelayEnabled &&
-                        settings.p2pRelayUrl.isNotBlank()
+                        resolvedRelayUrl.isNotBlank()
                 relayClient.configure(
                     enabled = shouldRunRelay,
-                    rawUrl = settings.p2pRelayUrl,
-                    authToken = settings.p2pRelayToken,
+                    rawUrl = resolvedRelayUrl,
+                    authToken = resolvedRelayToken,
                     localPeerId = identity.peerId,
                 )
 

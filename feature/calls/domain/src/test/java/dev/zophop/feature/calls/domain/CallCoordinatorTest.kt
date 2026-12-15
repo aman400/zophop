@@ -1048,7 +1048,7 @@ class CallCoordinatorTest {
 
         override fun isCameraPermissionGranted(): Boolean = cameraGranted
 
-        override fun getIceConfig(): CallIceConfig = iceConfig
+        override suspend fun getIceConfig(): CallIceConfig = iceConfig
 
         override suspend fun sendWakePingIfConfigured(
             peerId: String,

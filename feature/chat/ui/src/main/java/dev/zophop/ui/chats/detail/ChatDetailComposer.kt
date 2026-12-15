@@ -1,20 +1,24 @@
 package dev.zophop.ui.chats.detail
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.content.ReceiveContentListener
@@ -41,6 +45,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
@@ -65,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +85,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -87,6 +101,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.zophop.data.ChatMessageEntity
@@ -113,6 +128,7 @@ internal fun ChatDetailComposerHost(
     isEmojiKeyboardOpen: Boolean,
     voiceRecordMode: VoiceRecordUiMode,
     canSendRichMessage: Boolean,
+    enterToSend: Boolean = false,
     hasPausedPreview: Boolean,
     audioRecorder: ChatAudioRecorder,
     audioPlayerController: ChatAudioPlayerController,
@@ -314,6 +330,7 @@ internal fun ChatDetailComposerHost(
                         onDismissReply()
                         onSendTextMessage(textToSend, replyMsg)
                     },
+                    enterToSend = enterToSend,
                     canRecordVoice = canSendRichMessage,
                     isHoldRecording = voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING,
                     onStartVoiceRecording = onStartVoiceRecording,
@@ -375,8 +392,18 @@ internal fun ChatDetailComposerHost(
     }
 }
 
+private fun shouldSendOnEnterKeyEvent(
+    keyEvent: KeyEvent,
+    enterToSend: Boolean,
+    hasDraft: Boolean,
+): Boolean {
+    if (!enterToSend || !hasDraft) return false
+    if (keyEvent.type != KeyEventType.KeyDown || keyEvent.isShiftPressed) return false
+    return keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter
+}
+
 @OptIn(ExperimentalFoundationApi::class)
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 private fun WhatsAppReplyComposerBar(
     palette: ChatWindowPalette,
@@ -389,6 +416,7 @@ private fun WhatsAppReplyComposerBar(
     onAttachClick: (() -> Unit)? = null,
     onCameraClick: (() -> Unit)? = null,
     onSendClick: () -> Unit,
+    enterToSend: Boolean = false,
     canRecordVoice: Boolean = false,
     isHoldRecording: Boolean = false,
     onStartVoiceRecording: () -> Boolean = { false },
@@ -398,7 +426,7 @@ private fun WhatsAppReplyComposerBar(
     onReleaseVoiceRecording: () -> Unit = {},
     onClickLockVoiceRecording: () -> Unit = {},
 ) {
-    val hasDraft = draftState.text.isNotBlank()
+    val hasDraft by remember(draftState) { derivedStateOf { draftState.text.isNotBlank() } }
     val showMicMode = !hasDraft && canRecordVoice
 
     val textFieldInteractionSource = remember { MutableInteractionSource() }
@@ -494,6 +522,22 @@ private fun WhatsAppReplyComposerBar(
                         )
                     },
                     lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 4),
+                    keyboardOptions =
+                        if (enterToSend) {
+                            KeyboardOptions(imeAction = ImeAction.Send)
+                        } else {
+                            KeyboardOptions.Default
+                        },
+                    onKeyboardAction =
+                        if (enterToSend) {
+                            KeyboardActionHandler {
+                                if (hasDraft) {
+                                    onSendClick()
+                                }
+                            }
+                        } else {
+                            null
+                        },
                     colors =
                         OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
@@ -507,6 +551,14 @@ private fun WhatsAppReplyComposerBar(
                         Modifier
                             .weight(1f)
                             .focusRequester(focusRequester)
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (shouldSendOnEnterKeyEvent(keyEvent, enterToSend, hasDraft)) {
+                                    onSendClick()
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                             .then(
                                 if (receiveContentListener != null) {
                                     Modifier.contentReceiver(receiveContentListener)
@@ -538,8 +590,8 @@ private fun WhatsAppReplyComposerBar(
                         }
                         androidx.compose.animation.AnimatedVisibility(
                             visible = !hasDraft && onCameraClick != null,
-                            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.75f),
-                            exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.75f),
+                            enter = fadeIn(tween(150)) + expandHorizontally(tween(150)) + scaleIn(initialScale = 0.85f),
+                            exit = fadeOut(tween(100)) + shrinkHorizontally(tween(120)) + scaleOut(targetScale = 0.85f),
                         ) {
                             IconButton(
                                 onClick = { onCameraClick?.invoke() },
@@ -557,43 +609,52 @@ private fun WhatsAppReplyComposerBar(
                 }
             }
         }
-        if (showMicMode) {
-            ChatComposerMicButton(
-                containerColor = sendContainerColor,
-                onAccentColor = palette.onAccent,
-                scale = sendScale,
-                isHoldRecording = isHoldRecording,
-                onStartVoiceRecording = onStartVoiceRecording,
-                onHoldDragProgress = onHoldDragProgress,
-                onCancelVoiceRecording = onCancelVoiceRecording,
-                onLockVoiceRecording = onLockVoiceRecording,
-                onReleaseVoiceRecording = onReleaseVoiceRecording,
-                onClickLockVoiceRecording = onClickLockVoiceRecording,
-            )
-        } else {
-            FilledIconButton(
-                onClick = onSendClick,
-                enabled = hasDraft,
-                colors =
-                    IconButtonDefaults.filledIconButtonColors(
-                        containerColor = sendContainerColor,
-                        contentColor = palette.onAccent,
-                        disabledContainerColor = sendContainerColor,
-                        disabledContentColor = palette.onAccent.copy(alpha = 0.78f),
-                    ),
-                modifier =
-                    Modifier
-                        .padding(bottom = 4.dp)
-                        .size(48.dp)
-                        .graphicsLayer {
-                            scaleX = sendScale
-                            scaleY = sendScale
-                        }.testTag("chat_send_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Send,
-                    contentDescription = "Send message",
+        AnimatedContent(
+            targetState = showMicMode,
+            transitionSpec = {
+                (fadeIn(tween(140)) + scaleIn(initialScale = 0.85f, animationSpec = tween(140)))
+                    .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.85f, animationSpec = tween(100)))
+            },
+            label = "ComposerMicOrSendTransition",
+        ) { isMic ->
+            if (isMic) {
+                ChatComposerMicButton(
+                    containerColor = sendContainerColor,
+                    onAccentColor = palette.onAccent,
+                    scale = sendScale,
+                    isHoldRecording = isHoldRecording,
+                    onStartVoiceRecording = onStartVoiceRecording,
+                    onHoldDragProgress = onHoldDragProgress,
+                    onCancelVoiceRecording = onCancelVoiceRecording,
+                    onLockVoiceRecording = onLockVoiceRecording,
+                    onReleaseVoiceRecording = onReleaseVoiceRecording,
+                    onClickLockVoiceRecording = onClickLockVoiceRecording,
                 )
+            } else {
+                FilledIconButton(
+                    onClick = onSendClick,
+                    enabled = hasDraft,
+                    colors =
+                        IconButtonDefaults.filledIconButtonColors(
+                            containerColor = sendContainerColor,
+                            contentColor = palette.onAccent,
+                            disabledContainerColor = sendContainerColor,
+                            disabledContentColor = palette.onAccent.copy(alpha = 0.78f),
+                        ),
+                    modifier =
+                        Modifier
+                            .padding(bottom = 4.dp)
+                            .size(48.dp)
+                            .graphicsLayer {
+                                scaleX = sendScale
+                                scaleY = sendScale
+                            }.testTag("chat_send_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send message",
+                    )
+                }
             }
         }
     }

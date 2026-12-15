@@ -3,19 +3,26 @@ package dev.zophop.ui.p2p
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -26,6 +33,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,8 +45,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.zophop.core.ui.components.BiometricAuthHelper
+import dev.zophop.domain.model.CredentialType
 import dev.zophop.feature.calls.domain.IceServerConfigParser
 
 @Suppress("LongParameterList", "LongMethod")
@@ -57,6 +67,9 @@ fun P2pCallTraversalSettingsCard(
     onApplyIceConfig: (stunUrls: String, turnUrl: String, username: String, password: String, forceRelay: Boolean) -> Unit,
     onSelectWakeNodeId: (String) -> Unit,
     isLockEnabled: Boolean = false,
+    selectedTurnCredentialId: String = "",
+    onSelectTurnCredentialId: (String) -> Unit = {},
+    onOpenCredentials: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var stunInput by remember(stunUrls) { mutableStateOf(stunUrls) }
@@ -64,6 +77,18 @@ fun P2pCallTraversalSettingsCard(
     var turnUserInput by remember(turnUsername) { mutableStateOf(turnUsername) }
     var turnPassInput by remember(turnPassword) { mutableStateOf(turnPassword) }
     var forceRelayInput by remember(forceRelay) { mutableStateOf(forceRelay) }
+    var showTurnCredMenu by remember { mutableStateOf(false) }
+
+    val compatibleTurnCreds =
+        remember(credentials) {
+            credentials.filter {
+                CredentialType.isCompatibleWith(it.type, CredentialType.RELAY_AUTH)
+            }
+        }
+    val selectedTurnCred =
+        remember(compatibleTurnCreds, selectedTurnCredentialId) {
+            compatibleTurnCreds.firstOrNull { it.id == selectedTurnCredentialId }
+        }
 
     val validation = remember(stunInput, turnUrlInput) { IceServerConfigParser.validate(stunInput, turnUrlInput) }
     val hasTurnUri = IceServerConfigParser.parseUrlList(turnUrlInput).any(IceServerConfigParser::isValidTurnUrl)
@@ -90,7 +115,7 @@ fun P2pCallTraversalSettingsCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
@@ -144,6 +169,82 @@ fun P2pCallTraversalSettingsCard(
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            OutlinedButton(
+                                onClick = { showTurnCredMenu = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Key,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text =
+                                        selectedTurnCred?.let { "TURN Vault: ${it.name}" }
+                                            ?: "TURN Credential: Manual / Custom",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Default.ArrowDropDown,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showTurnCredMenu,
+                                onDismissRequest = { showTurnCredMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Manual / Custom") },
+                                    onClick = {
+                                        showTurnCredMenu = false
+                                        onSelectTurnCredentialId("")
+                                    },
+                                )
+                                compatibleTurnCreds.forEach { cred ->
+                                    DropdownMenuItem(
+                                        text = { Text("${cred.name} (${cred.type})") },
+                                        onClick = {
+                                            showTurnCredMenu = false
+                                            onSelectTurnCredentialId(cred.id)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        if (onOpenCredentials != null) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            TextButton(onClick = onOpenCredentials) {
+                                Text("Vault")
+                            }
+                        }
+                    }
+
+                    if (selectedTurnCred != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Using Vault credential '${selectedTurnCred.name}' for TURN relay server",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = turnUrlInput,
                         onValueChange = { turnUrlInput = it },
@@ -157,29 +258,31 @@ fun P2pCallTraversalSettingsCard(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
-                        value = turnUserInput,
-                        onValueChange = { turnUserInput = it },
-                        label = { Text("TURN Username") },
-                        keyboardOptions =
-                            KeyboardOptions(
-                                keyboardType = KeyboardType.Text,
-                                autoCorrectEnabled = false,
-                            ),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    ProtectedRelaySecretField(
-                        value = turnPassInput,
-                        onValueChange = { turnPassInput = it },
-                        label = "TURN Password",
-                        visibilityContentDescription = "Toggle TURN Password Visibility",
-                        isLockEnabled = isLockEnabled,
-                        unlockTitle = "Unlock TURN Password",
-                        unlockSubtitle = "Authenticate using biometrics or device lock to view TURN password.",
-                        modifier = Modifier.fillMaxWidth(),
-                        fieldTestTag = "p2p_turn_password_field",
-                    )
+                    if (selectedTurnCred == null) {
+                        OutlinedTextField(
+                            value = turnUserInput,
+                            onValueChange = { turnUserInput = it },
+                            label = { Text("TURN Username") },
+                            keyboardOptions =
+                                KeyboardOptions(
+                                    keyboardType = KeyboardType.Text,
+                                    autoCorrectEnabled = false,
+                                ),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        ProtectedRelaySecretField(
+                            value = turnPassInput,
+                            onValueChange = { turnPassInput = it },
+                            label = "TURN Password",
+                            visibilityContentDescription = "Toggle TURN Password Visibility",
+                            isLockEnabled = isLockEnabled,
+                            unlockTitle = "Unlock TURN Password",
+                            unlockSubtitle = "Authenticate using biometrics or device lock to view TURN password.",
+                            modifier = Modifier.fillMaxWidth(),
+                            fieldTestTag = "p2p_turn_password_field",
+                        )
+                    }
 
                     if (missingTurnCredentials) {
                         Surface(

@@ -527,7 +527,7 @@ internal fun ChatReactionChipsRow(
     FlowRow(
         modifier =
             Modifier
-                .padding(top = 3.dp, start = 6.dp, end = 6.dp)
+                .padding(start = 6.dp, end = 6.dp)
                 .animateContentSize(
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.8f),
                 ),
@@ -701,6 +701,7 @@ internal fun ChatRichBubbleContent(
     isSelectionInterceptActive: Boolean = false,
     onSelectionInterceptClick: (() -> Unit)? = null,
     onBubbleLongClick: (() -> Unit)? = null,
+    onCallBack: ((isVideo: Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val isMediaReady = ChatTransferState.isMediaTransferComplete(message, payload)
@@ -866,6 +867,12 @@ internal fun ChatRichBubbleContent(
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
                 isDark = isDark,
+                onCallBack =
+                    if (isSelectionInterceptActive && onSelectionInterceptClick != null) {
+                        { onSelectionInterceptClick() }
+                    } else {
+                        onCallBack
+                    },
             )
     }
 }
@@ -1070,12 +1077,18 @@ private fun ChatCallBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
+    onCallBack: ((isVideo: Boolean) -> Unit)? = null,
 ) {
     val outcome = payload.callOutcome.uppercase(Locale.ROOT)
+    val isVideoCall =
+        payload.callMediaType.equals("VIDEO", ignoreCase = true) ||
+            fallbackBody.contains("video call", ignoreCase = true)
+    val callKind = if (isVideoCall) "video call" else "voice call"
     val isMissedOrFailed = outcome == "MISSED" || outcome == "DECLINED" || outcome == "BUSY" || outcome == "FAILED"
     val icon =
         when {
             !isOutgoing && isMissedOrFailed -> Icons.AutoMirrored.Filled.CallMissed
+            isVideoCall -> Icons.Default.Videocam
             isOutgoing -> Icons.AutoMirrored.Filled.CallMade
             outcome == "COMPLETED" || payload.callDurationSeconds > 0L -> Icons.AutoMirrored.Filled.CallReceived
             else -> Icons.Default.Call
@@ -1083,12 +1096,12 @@ private fun ChatCallBubbleContent(
     val tintColor = if (!isOutgoing && isMissedOrFailed) MaterialTheme.colorScheme.error else accentColor
     val title =
         when (outcome) {
-            "MISSED" -> if (isOutgoing) "Unanswered voice call" else "Missed voice call"
-            "DECLINED" -> "Declined voice call"
+            "MISSED" -> if (isOutgoing) "Unanswered $callKind" else "Missed $callKind"
+            "DECLINED" -> "Declined $callKind"
             "BUSY" -> "Line busy"
-            "CANCELED" -> "Canceled voice call"
-            "FAILED" -> "Call failed"
-            else -> if (isOutgoing) "Outgoing voice call" else "Incoming voice call"
+            "CANCELED" -> "Canceled $callKind"
+            "FAILED" -> if (isVideoCall) "Video call failed" else "Call failed"
+            else -> if (isOutgoing) "Outgoing $callKind" else "Incoming $callKind"
         }
     val subtitle =
         if (payload.callDurationSeconds > 0L) {
@@ -1105,7 +1118,16 @@ private fun ChatCallBubbleContent(
             } else {
                 MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.72f)
             },
-        modifier = Modifier.fillMaxWidth(),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .then(
+                    if (onCallBack != null) {
+                        Modifier.clickable { onCallBack(isVideoCall) }
+                    } else {
+                        Modifier
+                    },
+                ),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1127,7 +1149,10 @@ private fun ChatCallBubbleContent(
                     modifier = Modifier.size(18.dp),
                 )
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyMedium,
@@ -1139,6 +1164,24 @@ private fun ChatCallBubbleContent(
                     style = MaterialTheme.typography.labelSmall,
                     color = metaColor,
                 )
+            }
+            if (onCallBack != null) {
+                IconButton(
+                    onClick = { onCallBack(isVideoCall) },
+                    modifier =
+                        Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(accentColor.copy(alpha = 0.14f))
+                            .testTag("chat_call_bubble_callback_button"),
+                ) {
+                    Icon(
+                        imageVector = if (isVideoCall) Icons.Default.Videocam else Icons.Default.Call,
+                        contentDescription = if (isVideoCall) "Call back with video" else "Call back",
+                        tint = accentColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
