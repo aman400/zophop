@@ -1,5 +1,6 @@
 package dev.zophop.feature.calls.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
@@ -12,8 +13,11 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -92,10 +96,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -348,6 +354,7 @@ private fun VideoCallScreen(
     localVideoContent: (@Composable (Modifier, Boolean) -> Unit)?,
     remoteVideoContent: (@Composable (Modifier, Boolean, () -> Unit) -> Unit)?,
 ) {
+    val context = LocalContext.current
     val durationSeconds = rememberLiveCallDurationSeconds(state)
     val peerDisplayName = state.peerName.ifBlank { "ZopHop Peer" }
     val isIncomingRinging = state.phase == CallPhase.INCOMING_RINGING
@@ -356,8 +363,40 @@ private fun VideoCallScreen(
     val isActiveOrReconnecting =
         state.phase == CallPhase.ACTIVE || state.phase == CallPhase.RECONNECTING
 
+    val resolvedAvatarUri =
+        remember(state.avatarUri, state.peerId, peerDisplayName) {
+            state.avatarUri.ifBlank {
+                dev.zophop.data.PeerProfileImageStore.resolvePeerImagePath(
+                    context = context,
+                    peerId = state.peerId,
+                    name = peerDisplayName,
+                    isCover = false,
+                )
+            }
+        }
+    val coverBitmap by produceState<ImageBitmap?>(initialValue = null, state.coverUri, state.peerId, peerDisplayName) {
+        value =
+            withContext(Dispatchers.IO) {
+                val resolvedCoverPath =
+                    state.coverUri.ifBlank {
+                        dev.zophop.data.PeerProfileImageStore.resolvePeerImagePath(
+                            context = context,
+                            peerId = state.peerId,
+                            name = peerDisplayName,
+                            isCover = true,
+                        )
+                    }
+                if (resolvedCoverPath.isNotBlank()) {
+                    dev.zophop.data.PeerProfileImageStore.loadBitmap(context, resolvedCoverPath, maxDimPx = 1080)?.asImageBitmap()
+                } else {
+                    null
+                }
+            }
+    }
+
     var hasRemoteFirstFrame by remember(state.callId) { mutableStateOf(false) }
     var isSwapped by remember(state.callId) { mutableStateOf(false) }
+    val pipSwapScale = remember(state.callId) { Animatable(1f) }
     var controlsVisible by remember(state.callId) { mutableStateOf(true) }
     var showAudioSheet by remember { mutableStateOf(false) }
 
@@ -407,6 +446,8 @@ private fun VideoCallScreen(
             Animatable((maxHeightPx - bottomReservedPx).coerceAtLeast(0f))
         }
 
+        var hasInitializedPipPos by remember(state.callId) { mutableStateOf(false) }
+
         LaunchedEffect(maxWidthPx, maxHeightPx, effectiveControlsVisible) {
             val minX = edgeMarginPx
             val maxX = (maxWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
@@ -419,13 +460,31 @@ private fun VideoCallScreen(
             val targetX = if (currentX < (minX + maxX) / 2f) minX else maxX
             val targetY = if (currentY < (minY + maxY) / 2f) minY else maxY
 
-            pipAnimX.snapTo(targetX)
-            pipAnimY.snapTo(targetY)
+            if (!hasInitializedPipPos) {
+                pipAnimX.snapTo(targetX)
+                pipAnimY.snapTo(targetY)
+                hasInitializedPipPos = true
+            } else {
+                launch {
+                    pipAnimX.animateTo(
+                        targetX,
+                        spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+                    )
+                }
+                launch {
+                    pipAnimY.animateTo(
+                        targetY,
+                        spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+                    )
+                }
+            }
         }
 
         VideoPrimaryLayer(
             state = state,
             peerDisplayName = peerDisplayName,
+            avatarUri = resolvedAvatarUri,
+            coverBitmap = coverBitmap,
             hasCameraPermission = hasCameraPermission,
             isIncomingRinging = isIncomingRinging,
             isPreRemoteVideoPhase = isPreRemoteVideoPhase,
@@ -481,10 +540,26 @@ private fun VideoCallScreen(
                     Modifier
                         .offset { IntOffset(pipAnimX.value.roundToInt(), pipAnimY.value.roundToInt()) }
                         .size(width = pipWidthDp, height = pipHeightDp)
+                        .graphicsLayer {
+                            scaleX = pipSwapScale.value
+                            scaleY = pipSwapScale.value
+                        }
                         .shadow(10.dp, RoundedCornerShape(16.dp))
                         .clip(RoundedCornerShape(16.dp))
                         .background(WhatsAppVideoDarkAccent)
-                        .clickable { isSwapped = !isSwapped }
+                        .clickable {
+                            isSwapped = !isSwapped
+                            coroutineScope.launch {
+                                pipSwapScale.snapTo(0.88f)
+                                pipSwapScale.animateTo(
+                                    1f,
+                                    spring(
+                                        stiffness = Spring.StiffnessMediumLow,
+                                        dampingRatio = Spring.DampingRatioLowBouncy,
+                                    ),
+                                )
+                            }
+                        }
                         .pointerInput(maxWidthPx, maxHeightPx, bottomReservedPx) {
                             detectDragGestures(
                                 onDragEnd = {
@@ -567,15 +642,24 @@ private fun VideoCallScreen(
                     border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.30f)),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    VideoPipContent(
-                        state = state,
-                        peerDisplayName = peerDisplayName,
-                        hasCameraPermission = hasCameraPermission,
-                        isSwapped = isSwapped,
-                        onRemoteFirstFrame = { hasRemoteFirstFrame = true },
-                        localVideoContent = localVideoContent,
-                        remoteVideoContent = remoteVideoContent,
-                    )
+                    AnimatedContent(
+                        targetState = isSwapped,
+                        transitionSpec = {
+                            (fadeIn(tween(220)) + scaleIn(initialScale = 0.92f, animationSpec = tween(220)))
+                                .togetherWith(fadeOut(tween(180)) + scaleOut(targetScale = 0.92f, animationSpec = tween(180)))
+                        },
+                        label = "PipSwapTransition",
+                    ) { swapped ->
+                        VideoPipContent(
+                            state = state,
+                            peerDisplayName = peerDisplayName,
+                            hasCameraPermission = hasCameraPermission,
+                            isSwapped = swapped,
+                            onRemoteFirstFrame = { hasRemoteFirstFrame = true },
+                            localVideoContent = localVideoContent,
+                            remoteVideoContent = remoteVideoContent,
+                        )
+                    }
                 }
             }
         }
@@ -608,6 +692,7 @@ private fun VideoCallScreen(
         if (isIncomingRinging && !isInPictureInPictureMode) {
             VideoIncomingCenterStage(
                 peerDisplayName = peerDisplayName,
+                avatarUri = resolvedAvatarUri,
                 statusLine = formatCallStatusLine(state, durationSeconds),
                 modifier =
                     Modifier
@@ -761,6 +846,7 @@ private fun VideoTopHudOverlay(
 @Composable
 private fun VideoIncomingCenterStage(
     peerDisplayName: String,
+    avatarUri: String,
     statusLine: String,
     modifier: Modifier = Modifier,
 ) {
@@ -770,6 +856,7 @@ private fun VideoIncomingCenterStage(
     ) {
         CallAvatarWithPulse(
             peerName = peerDisplayName,
+            avatarUri = avatarUri,
             isPulsing = true,
         )
         Spacer(modifier = Modifier.height(22.dp))
@@ -807,6 +894,8 @@ private fun VideoIncomingCenterStage(
 private fun VideoPrimaryLayer(
     state: CallSessionState,
     peerDisplayName: String,
+    avatarUri: String,
+    coverBitmap: ImageBitmap?,
     hasCameraPermission: Boolean,
     isIncomingRinging: Boolean,
     isPreRemoteVideoPhase: Boolean,
@@ -821,16 +910,33 @@ private fun VideoPrimaryLayer(
 
     when {
         isIncomingRinging -> {
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(WhatsAppVideoDarkAccent, WhatsAppVideoDarkBg),
-                            ),
-                        ),
-            )
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (coverBitmap != null) {
+                    Image(
+                        bitmap = coverBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.55f)),
+                    )
+                } else {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(WhatsAppVideoDarkAccent, WhatsAppVideoDarkBg),
+                                    ),
+                                ),
+                    )
+                }
+            }
         }
         isPreRemoteVideoPhase -> {
             if (canShowLocal) {
@@ -843,51 +949,62 @@ private fun VideoPrimaryLayer(
             } else {
                 VideoFallbackAvatarStage(
                     name = peerDisplayName,
+                    avatarUri = avatarUri,
                     subtitle = if (state.isLocalVideoEnabled) "" else "Camera off",
                     isPulsing = state.phase == CallPhase.OUTGOING_RINGING,
                 )
             }
         }
-        isSwapped -> {
-            if (canShowLocal) {
-                localVideoContent(
-                    Modifier
-                        .fillMaxSize()
-                        .testTag("call_local_video_primary"),
-                    false,
-                )
-            } else {
-                VideoFallbackAvatarStage(
-                    name = "You",
-                    subtitle = "Your camera is off",
-                    isPulsing = false,
-                )
-            }
-        }
         else -> {
-            Box(modifier = Modifier.fillMaxSize()) {
-                if (canShowRemote) {
-                    remoteVideoContent(
-                        Modifier
-                            .fillMaxSize()
-                            .testTag("call_remote_video_primary"),
-                        false,
-                        onRemoteFirstFrame,
-                    )
-                }
-                val showRemotePlaceholder = !state.isRemoteVideoEnabled || !hasRemoteFirstFrame || remoteVideoContent == null
-                if (showRemotePlaceholder) {
-                    val subtitle =
-                        if (!state.isRemoteVideoEnabled) {
-                            "$peerDisplayName turned off camera"
-                        } else {
-                            "Connecting video..."
+            AnimatedContent(
+                targetState = isSwapped,
+                transitionSpec = {
+                    fadeIn(tween(240)).togetherWith(fadeOut(tween(200)))
+                },
+                label = "PrimaryVideoSwapTransition",
+            ) { swapped ->
+                if (swapped) {
+                    if (canShowLocal) {
+                        localVideoContent(
+                            Modifier
+                                .fillMaxSize()
+                                .testTag("call_local_video_primary"),
+                            false,
+                        )
+                    } else {
+                        VideoFallbackAvatarStage(
+                            name = "You",
+                            subtitle = "Your camera is off",
+                            isPulsing = false,
+                        )
+                    }
+                } else {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (canShowRemote) {
+                            remoteVideoContent(
+                                Modifier
+                                    .fillMaxSize()
+                                    .testTag("call_remote_video_primary"),
+                                false,
+                                onRemoteFirstFrame,
+                            )
                         }
-                    VideoFallbackAvatarStage(
-                        name = peerDisplayName,
-                        subtitle = subtitle,
-                        isPulsing = state.isRemoteVideoEnabled,
-                    )
+                        val showRemotePlaceholder = !state.isRemoteVideoEnabled || !hasRemoteFirstFrame || remoteVideoContent == null
+                        if (showRemotePlaceholder) {
+                            val subtitle =
+                                if (!state.isRemoteVideoEnabled) {
+                                    "$peerDisplayName turned off camera"
+                                } else {
+                                    "Connecting video..."
+                                }
+                            VideoFallbackAvatarStage(
+                                name = peerDisplayName,
+                                avatarUri = avatarUri,
+                                subtitle = subtitle,
+                                isPulsing = state.isRemoteVideoEnabled,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -967,6 +1084,7 @@ private fun PipCameraOffBadge(
 @Composable
 private fun VideoFallbackAvatarStage(
     name: String,
+    avatarUri: String = "",
     subtitle: String,
     isPulsing: Boolean,
 ) {
@@ -985,7 +1103,7 @@ private fun VideoFallbackAvatarStage(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            CallAvatarWithPulse(peerName = name, isPulsing = isPulsing)
+            CallAvatarWithPulse(peerName = name, avatarUri = avatarUri, isPulsing = isPulsing)
             if (subtitle.isNotBlank()) {
                 Text(
                     text = subtitle,
@@ -1324,10 +1442,12 @@ private fun SwipeUpCallButton(
     labelColor: Color,
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     val dragY = remember { Animatable(0f) }
     val density = LocalDensity.current
-    val triggerThresholdPx = with(density) { -50.dp.toPx() }
-    val maxDragPx = with(density) { -110.dp.toPx() }
+    val triggerThresholdPx = with(density) { -36.dp.toPx() }
+    val maxDragPx = with(density) { -96.dp.toPx() }
+    var triggeredHaptic by remember { mutableStateOf(false) }
 
     val chevronTransition = rememberInfiniteTransition(label = "SwipeUpChevron")
     val chevronOffsetY by chevronTransition.animateFloat(
@@ -1349,9 +1469,10 @@ private fun SwipeUpCallButton(
         label = "ChevronAlpha",
     )
 
-    val isDragThresholdMet = dragY.value < triggerThresholdPx
+    val isDragThresholdMet = dragY.value <= triggerThresholdPx
+    val dragProgress = (dragY.value / maxDragPx).coerceIn(0f, 1f)
     val buttonScale by animateFloatAsState(
-        targetValue = if (isDragThresholdMet) 1.10f else 1.0f,
+        targetValue = if (isDragThresholdMet) 1.12f else 1.0f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "ButtonScale",
     )
@@ -1360,68 +1481,103 @@ private fun SwipeUpCallButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.padding(bottom = 6.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-            modifier = Modifier
-                .offset(y = chevronOffsetY.dp)
-                .graphicsLayer { alpha = chevronAlpha },
-        ) {
-            Icon(
-                imageVector = Icons.Default.KeyboardArrowUp,
-                contentDescription = null,
-                tint = containerColor.copy(alpha = 0.9f),
-                modifier = Modifier.size(22.dp),
-            )
-        }
-
-        Spacer(modifier = Modifier.height(2.dp))
-
         Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .offset { IntOffset(0, dragY.value.roundToInt()) }
-                .scale(buttonScale)
-                .pointerInput(Unit) {
-                    detectVerticalDragGestures(
-                        onDragEnd = {
-                            if (dragY.value < triggerThresholdPx) {
-                                onSwipeUp()
-                            }
-                            coroutineScope.launch {
-                                dragY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
-                            }
-                        },
-                        onDragCancel = {
-                            coroutineScope.launch {
-                                dragY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
-                            }
-                        },
-                        onVerticalDrag = { change, dragAmount ->
-                            change.consume()
-                            val newY = (dragY.value + dragAmount).coerceIn(maxDragPx, 0f)
-                            coroutineScope.launch {
-                                dragY.snapTo(newY)
-                            }
-                        },
-                    )
-                },
+            contentAlignment = Alignment.BottomCenter,
+            modifier =
+                Modifier
+                    .width(84.dp)
+                    .height(148.dp)
+                    .clip(RoundedCornerShape(42.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            colors =
+                                listOf(
+                                    containerColor.copy(alpha = 0.08f + 0.22f * dragProgress),
+                                    containerColor.copy(alpha = 0.16f + 0.12f * dragProgress),
+                                ),
+                        ),
+                    ).padding(bottom = 6.dp),
         ) {
-            FilledIconButton(
-                onClick = onClick,
-                modifier = Modifier
-                    .size(72.dp)
-                    .testTag(testTag),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = containerColor,
-                    contentColor = contentColor,
-                ),
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier =
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 12.dp)
+                        .offset(y = chevronOffsetY.dp)
+                        .graphicsLayer { alpha = (chevronAlpha * (1f - dragProgress * 0.5f)).coerceIn(0f, 1f) },
             ) {
                 Icon(
-                    imageVector = icon,
-                    contentDescription = contentDescription,
-                    modifier = Modifier.size(32.dp),
+                    imageVector = Icons.Default.KeyboardArrowUp,
+                    contentDescription = null,
+                    tint = containerColor.copy(alpha = 0.95f),
+                    modifier = Modifier.size(22.dp),
                 )
+                Text(
+                    text = "Swipe up",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = labelColor.copy(alpha = 0.8f),
+                )
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier =
+                    Modifier
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    triggeredHaptic = false
+                                },
+                                onDragEnd = {
+                                    val shouldTrigger = dragY.value <= triggerThresholdPx
+                                    triggeredHaptic = false
+                                    if (shouldTrigger) {
+                                        onSwipeUp()
+                                    }
+                                    coroutineScope.launch {
+                                        dragY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                    }
+                                },
+                                onDragCancel = {
+                                    triggeredHaptic = false
+                                    coroutineScope.launch {
+                                        dragY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                    }
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val newY = (dragY.value + dragAmount).coerceIn(maxDragPx, 0f)
+                                    if (!triggeredHaptic && newY <= triggerThresholdPx) {
+                                        triggeredHaptic = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    } else if (triggeredHaptic && newY > triggerThresholdPx) {
+                                        triggeredHaptic = false
+                                    }
+                                    coroutineScope.launch {
+                                        dragY.snapTo(newY)
+                                    }
+                                },
+                            )
+                        }.offset { IntOffset(0, dragY.value.roundToInt()) }
+                        .scale(buttonScale),
+            ) {
+                FilledIconButton(
+                    onClick = onClick,
+                    modifier = Modifier
+                        .size(72.dp)
+                        .testTag(testTag),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = containerColor,
+                        contentColor = contentColor,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = contentDescription,
+                        modifier = Modifier.size(32.dp),
+                    )
+                }
             }
         }
 

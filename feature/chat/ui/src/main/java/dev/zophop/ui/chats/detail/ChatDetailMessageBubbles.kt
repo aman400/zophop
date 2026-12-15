@@ -598,6 +598,7 @@ internal fun WhatsAppMessageBubble(
     onOpenPreviewUrl: (String) -> Unit = {},
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
+    onCallBack: ((isVideo: Boolean) -> Unit)? = null,
     onRetry: () -> Unit,
 ) {
     val dragOffsetX = remember(message.id) { Animatable(0f) }
@@ -946,6 +947,7 @@ internal fun WhatsAppMessageBubble(
                                 onCycleAudioSpeed = onCycleAudioSpeed,
                                 onPauseTransfer = effectivePauseTransfer,
                                 onCancelTransfer = effectiveCancelTransfer,
+                                onCallBack = onCallBack,
                                 onRetryTransfer = if (canRetryOrResume) onRetry else null,
                             )
                         }
@@ -1207,6 +1209,7 @@ private fun WhatsAppBubbleContent(
     onCycleAudioSpeed: () -> Unit = {},
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
+    onCallBack: ((isVideo: Boolean) -> Unit)? = null,
     onRetryTransfer: (() -> Unit)? = null,
 ) {
     val renderPreviewCard: @Composable () -> Unit = {
@@ -1266,6 +1269,7 @@ private fun WhatsAppBubbleContent(
             isSelectionInterceptActive = hasActiveSelection || isTextSelectionActive,
             onSelectionInterceptClick = onBubbleClick,
             onBubbleLongClick = if (isTextSelectionActive) null else onBubbleLongClick,
+            onCallBack = onCallBack,
         )
         renderPreviewCard()
     } else {

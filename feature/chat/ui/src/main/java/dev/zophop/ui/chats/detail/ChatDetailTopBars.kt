@@ -87,7 +87,6 @@ import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.ui.chats.ChatAttachmentHelper
 import dev.zophop.ui.chats.ChatDetailSearchTopBar
 import dev.zophop.ui.chats.ConnectedChatDevice
-import dev.zophop.ui.chats.TypingDotsIndicator
 import dev.zophop.ui.chats.resolveWorkflowSourceVisual
 import dev.zophop.ui.chats.shareChatText
 import kotlinx.coroutines.Dispatchers
@@ -816,56 +815,42 @@ internal fun ChatDetailTopBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (isPeerTypingProvider?.invoke() ?: isPeerTyping) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "typing",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isDark) Color(0xFF4ADE80) else Color(0xFF25D366),
-                            )
-                            TypingDotsIndicator(
-                                dotColor = if (isDark) Color(0xFF4ADE80) else Color(0xFF25D366),
-                            )
-                        }
-                    } else {
-                        val subtitle =
-                            when {
-                                connectedDevice != null ->
-                                    buildString {
-                                        append(if (connectedDevice.isOnline) "online" else "paired")
-                                        if (connectedDevice.endpointLabel.isNotBlank()) {
-                                            append(" • ")
-                                            append(connectedDevice.endpointLabel)
-                                        }
+                    val subtitle =
+                        when {
+                            connectedDevice != null ->
+                                buildString {
+                                    append(if (connectedDevice.isOnline) "online" else "paired")
+                                    if (connectedDevice.endpointLabel.isNotBlank()) {
+                                        append(" • ")
+                                        append(connectedDevice.endpointLabel)
                                     }
-                                workflowVisual != null -> {
-                                    val detail =
-                                        latestWorkflowMessage?.workflowName?.takeIf { it.isNotBlank() }
-                                            ?: "$messageCount ${if (messageCount == 1) "message" else "messages"}"
-                                    "${workflowVisual.label} • $detail"
                                 }
-                                else -> "$messageCount ${if (messageCount == 1) "message" else "messages"}"
+                            workflowVisual != null -> {
+                                val detail =
+                                    latestWorkflowMessage?.workflowName?.takeIf { it.isNotBlank() }
+                                        ?: "$messageCount ${if (messageCount == 1) "message" else "messages"}"
+                                "${workflowVisual.label} • $detail"
                             }
-                        val subtitleColor by
-                            animateColorAsState(
-                                targetValue =
-                                    when {
-                                        connectedDevice?.isOnline == true -> MaterialTheme.colorScheme.primary
-                                        workflowVisual != null -> workflowVisual.accentColor
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                animationSpec = tween(220),
-                                label = "TopBarSubtitleColor",
-                            )
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = subtitleColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            else -> "$messageCount ${if (messageCount == 1) "message" else "messages"}"
+                        }
+                    val subtitleColor by
+                        animateColorAsState(
+                            targetValue =
+                                when {
+                                    connectedDevice?.isOnline == true -> MaterialTheme.colorScheme.primary
+                                    workflowVisual != null -> workflowVisual.accentColor
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            animationSpec = tween(220),
+                            label = "TopBarSubtitleColor",
                         )
-                    }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = subtitleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         },

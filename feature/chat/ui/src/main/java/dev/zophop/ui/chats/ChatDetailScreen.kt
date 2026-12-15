@@ -1398,6 +1398,20 @@ fun ChatDetailScreen(
                             }
                         },
                         onClearNewMessagesBelow = { hasNewMessagesBelow = false },
+                        isPeerTyping = isPeerTyping,
+                        isPeerTypingProvider = isPeerTypingProvider,
+                        onCallBack =
+                            if (onStartVoiceCall != null || onStartVideoCall != null) {
+                                { isVideo ->
+                                    if (isVideo) {
+                                        (onStartVideoCall ?: onStartVoiceCall)?.invoke()
+                                    } else {
+                                        (onStartVoiceCall ?: onStartVideoCall)?.invoke()
+                                    }
+                                }
+                            } else {
+                                null
+                            },
                     )
 
                     if (quickBarTarget != null) {

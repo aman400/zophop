@@ -123,6 +123,7 @@ import dev.zophop.ui.chats.ChatLinkPreview
 import dev.zophop.ui.chats.ChatWindowPalette
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.LocalAudioPlaybackStateFlow
+import dev.zophop.ui.chats.TypingDotsIndicator
 import dev.zophop.ui.chats.isWorkflowMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -186,7 +187,11 @@ internal fun ChatDetailBody(
     onLoadMoreOlderMessages: (() -> Unit)? = null,
     onScrollToBottom: () -> Unit = {},
     onClearNewMessagesBelow: () -> Unit = {},
+    isPeerTyping: Boolean = false,
+    isPeerTypingProvider: (() -> Boolean)? = null,
+    onCallBack: ((isVideo: Boolean) -> Unit)? = null,
 ) {
+    val showTypingBubble = isPeerTypingProvider?.invoke() ?: isPeerTyping
     if (isLoadingInitialMessages) {
         Box(
             modifier = Modifier.fillMaxSize().padding(innerPadding),
@@ -200,7 +205,7 @@ internal fun ChatDetailBody(
         return
     }
 
-    if (messages.isEmpty()) {
+    if (messages.isEmpty() && !showTypingBubble) {
         ChatEmptyStateCard(
             innerPadding = innerPadding,
             connectedDevice = connectedDevice,
@@ -320,6 +325,17 @@ internal fun ChatDetailBody(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(vertical = 10.dp),
             ) {
+                if (showTypingBubble) {
+                    item(
+                        key = "peer_typing_bubble",
+                        contentType = "typing_bubble",
+                    ) {
+                        ChatTypingIndicatorBubble(
+                            palette = palette,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                    }
+                }
                 itemsIndexed(
                     items = timelineItems,
                     key = { _, item -> item.stableKey },
@@ -393,6 +409,7 @@ internal fun ChatDetailBody(
                             onRetryMessage = onRetryMessage,
                             onPauseTransfer = onPauseTransfer,
                             onCancelQueuedMessage = onCancelQueuedMessage,
+                            onCallBack = onCallBack,
                         )
                     }
                 }
@@ -783,6 +800,7 @@ private fun ChatTimelineItemRow(
     onRetryMessage: (String) -> Unit,
     onPauseTransfer: ((String) -> Unit)? = null,
     onCancelQueuedMessage: ((String) -> Unit)? = null,
+    onCallBack: ((isVideo: Boolean) -> Unit)? = null,
 ) {
     when (item) {
         is ChatTimelineItem.UnreadDivider -> {
@@ -902,6 +920,7 @@ private fun ChatTimelineItemRow(
                 onOpenPreviewUrl = onOpenPreviewUrl,
                 onPauseTransfer = onPauseTransfer?.let { pauseFn -> { pauseFn(message.id) } },
                 onCancelTransfer = onCancelQueuedMessage?.let { cancelFn -> { cancelFn(message.id) } },
+                onCallBack = onCallBack,
                 onRetry = { onRetryMessage(message.id) },
             )
         }
@@ -1454,6 +1473,38 @@ internal fun PeerProfileSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ChatTypingIndicatorBubble(
+    palette: ChatWindowPalette,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Surface(
+            shape =
+                RoundedCornerShape(
+                    topStart = 4.dp,
+                    topEnd = 16.dp,
+                    bottomEnd = 16.dp,
+                    bottomStart = 16.dp,
+                ),
+            color = palette.incomingBubbleBg,
+            border = BorderStroke(0.5.dp, palette.incomingBorder),
+            tonalElevation = 1.dp,
+            shadowElevation = 1.dp,
+            modifier = Modifier.testTag("chat_typing_indicator_bubble"),
+        ) {
+            TypingDotsIndicator(
+                dotColor = palette.accent,
+                dotSize = 7.dp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            )
         }
     }
 }

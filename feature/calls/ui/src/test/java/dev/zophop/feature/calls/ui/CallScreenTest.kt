@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeUp
 import dev.zophop.feature.calls.domain.CallAudioDevice
 import dev.zophop.feature.calls.domain.CallAudioRoute
 import dev.zophop.feature.calls.domain.CallPhase
@@ -417,5 +418,44 @@ class CallScreenTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("call_pip_preview").assertIsDisplayed()
+    }
+
+    @Test
+    fun incomingCallScreen_swipeUpAcceptsAndDeclines() {
+        var accepted = false
+        var declined = false
+        composeRule.setContent {
+            MaterialTheme {
+                CallScreen(
+                    state =
+                        CallSessionState(
+                            callId = "call-swipe-1",
+                            peerId = "peer-1",
+                            peerName = "Alice Pixel",
+                            phase = CallPhase.INCOMING_RINGING,
+                            mediaType = P2pCallMediaType.VIDEO,
+                        ),
+                    hasMicPermission = true,
+                    hasCameraPermission = true,
+                    onRequestMicPermission = {},
+                    onAccept = { accepted = true },
+                    onDecline = { declined = true },
+                    onEndCall = {},
+                    onToggleMute = {},
+                    onSelectAudioRoute = {},
+                    onMinimize = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("call_accept_button").performTouchInput {
+            swipeUp()
+        }
+        composeRule.onNodeWithTag("call_decline_button").performTouchInput {
+            swipeUp()
+        }
+        composeRule.waitForIdle()
+        assertTrue(accepted)
+        assertTrue(declined)
     }
 }
