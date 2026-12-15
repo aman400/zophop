@@ -108,19 +108,21 @@ class EncryptedPeerLocationPolicyRepository(
 
     private fun loadPoliciesLocked(): Map<String, PeerLocationSharePolicy> {
         val stored = prefs.getString(KEY_POLICIES, "").orEmpty()
-        if (stored.isBlank()) return emptyMap()
         val decrypted =
-            if (DatabaseEncryption.isEncrypted(stored)) {
-                DatabaseEncryption.decrypt(stored)
-            } else {
-                stored
+            when {
+                stored.isBlank() -> ""
+                DatabaseEncryption.isEncrypted(stored) -> DatabaseEncryption.decrypt(stored)
+                else -> stored
             }
-        if (decrypted.isBlank()) return emptyMap()
-        return runCatching {
-            AppJson.decodeFromString<List<PeerLocationSharePolicy>>(decrypted)
-                .filter { it.peerId.isNotBlank() && it.mode != LiveLocationMode.OFF }
-                .associateBy { it.peerId }
-        }.getOrDefault(emptyMap())
+        return if (decrypted.isBlank()) {
+            emptyMap()
+        } else {
+            runCatching {
+                AppJson.decodeFromString<List<PeerLocationSharePolicy>>(decrypted)
+                    .filter { it.peerId.isNotBlank() && it.mode != LiveLocationMode.OFF }
+                    .associateBy { it.peerId }
+            }.getOrDefault(emptyMap())
+        }
     }
 
     private fun savePoliciesLocked(map: Map<String, PeerLocationSharePolicy>) {

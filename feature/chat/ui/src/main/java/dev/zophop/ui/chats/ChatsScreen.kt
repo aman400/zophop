@@ -259,7 +259,7 @@ fun ChatDeliveryStatusIcon(
     }
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 fun ChatsScreen(
     threads: List<ChatThreadSummary>,

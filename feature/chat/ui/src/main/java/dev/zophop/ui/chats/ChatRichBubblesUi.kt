@@ -2299,7 +2299,7 @@ private fun ChatContactBubbleContent(
     }
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 private fun ChatLocationBubbleContent(
     payload: ChatRichPayload,
@@ -2477,7 +2477,9 @@ private fun ChatLocationBubbleContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (isLiveMessage && isOutgoing && isLiveActive && onStopLiveSharing != null) {
+                    val showStopButton =
+                        isLiveMessage && isOutgoing && isLiveActive && onStopLiveSharing != null
+                    if (showStopButton) {
                         TextButton(
                             onClick = onStopLiveSharing,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -2953,6 +2955,7 @@ internal fun ChatContactSendSheet(
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Suppress("LongParameterList", "CyclomaticComplexMethod", "LongMethod")
 @Composable
 internal fun ChatLocationSendSheet(
     initialPayload: ChatRichPayload,

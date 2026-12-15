@@ -88,65 +88,65 @@ class LiveLocationForegroundService : Service() {
     @SuppressLint("MissingPermission")
     private fun startLocationUpdates() {
         stopLocationUpdates()
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         if (!LocationPermissionHelper.hasForegroundLocationPermission(this)) {
             coordinator.onRuntimeSecurityException(isBackground = false)
             stopSelf()
-            return
-        }
-        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
-        val providers =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                runCatching { lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false)
-            ) {
-                listOf(LocationManager.FUSED_PROVIDER)
-            } else {
-                buildList {
-                    if (LocationPermissionHelper.hasFineLocationPermission(this@LiveLocationForegroundService) &&
-                        runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)
-                    ) {
-                        add(LocationManager.GPS_PROVIDER)
-                    }
-                    if (runCatching { lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
-                        add(LocationManager.NETWORK_PROVIDER)
-                    }
-                }
-            }
-
-        for (provider in providers) {
-            val listener =
-                object : LocationListener {
-                    override fun onLocationChanged(location: Location) {
-                        val fix = location.toLocationFix()
-                        serviceScope.launch {
-                            coordinator.broadcastTimedFix(fix)
+        } else if (lm != null) {
+            val providers =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    runCatching { lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false)
+                ) {
+                    listOf(LocationManager.FUSED_PROVIDER)
+                } else {
+                    buildList {
+                        if (LocationPermissionHelper.hasFineLocationPermission(this@LiveLocationForegroundService) &&
+                            runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)
+                        ) {
+                            add(LocationManager.GPS_PROVIDER)
+                        }
+                        if (runCatching { lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
+                            add(LocationManager.NETWORK_PROVIDER)
                         }
                     }
-
-                    @Deprecated("Deprecated in Java")
-                    override fun onStatusChanged(
-                        provider: String?,
-                        status: Int,
-                        extras: Bundle?,
-                    ) {}
-
-                    override fun onProviderDisabled(provider: String) {}
-
-                    override fun onProviderEnabled(provider: String) {}
                 }
-            try {
-                lm.requestLocationUpdates(
-                    provider,
-                    MIN_TIME_MS,
-                    MIN_DISTANCE_M,
-                    listener,
-                    Looper.getMainLooper(),
-                )
-                listeners.add(listener)
-            } catch (_: SecurityException) {
-                coordinator.onRuntimeSecurityException(isBackground = false)
-                stopSelf()
-                return
-            } catch (_: Exception) {
+
+            for (provider in providers) {
+                val listener =
+                    object : LocationListener {
+                        override fun onLocationChanged(location: Location) {
+                            val fix = location.toLocationFix()
+                            serviceScope.launch {
+                                coordinator.broadcastTimedFix(fix)
+                            }
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onStatusChanged(
+                            provider: String?,
+                            status: Int,
+                            extras: Bundle?,
+                        ) {}
+
+                        override fun onProviderDisabled(provider: String) {}
+
+                        override fun onProviderEnabled(provider: String) {}
+                    }
+                try {
+                    lm.requestLocationUpdates(
+                        provider,
+                        MIN_TIME_MS,
+                        MIN_DISTANCE_M,
+                        listener,
+                        Looper.getMainLooper(),
+                    )
+                    listeners.add(listener)
+                } catch (_: SecurityException) {
+                    coordinator.onRuntimeSecurityException(isBackground = false)
+                    stopSelf()
+                    break
+                } catch (_: Exception) {
+                }
             }
         }
     }

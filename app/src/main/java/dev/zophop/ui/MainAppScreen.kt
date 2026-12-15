@@ -461,10 +461,6 @@ fun MainAppScreen(
     val queuedMessages by viewModel.queuedMessages.collectAsState()
     val queuedWorkflowLogs by viewModel.queuedWorkflowLogs.collectAsState()
     val queuedChatMessageCount by resolvedChatsViewModel.queuedChatMessageCount.collectAsState()
-    val peerLocationPolicies by resolvedChatsViewModel.peerLocationPolicies.collectAsState()
-    val liveLocationPermissionWarning by resolvedChatsViewModel.liveLocationPermissionWarning.collectAsState()
-    val hasActiveOutgoingLiveLocation =
-        remember(peerLocationPolicies) { peerLocationPolicies.values.any { it.isActiveNow() } }
     val totalQueuedCount = queuedMessages.size + queuedWorkflowLogs.size + queuedChatMessageCount
     val queuedWorkflowIds = remember(queuedWorkflowLogs) { queuedWorkflowLogs.map { it.workflowId }.toSet() }
     var showActiveExecutionSheet by remember { mutableStateOf(false) }
@@ -812,8 +808,6 @@ fun MainAppScreen(
                                         onExportBackup = { showExportBackupDialog = true },
                                         onImportBackup = { showImportBackupDialog = true },
                                         onOpenChatSettings = { showChatSettingsScreen = true },
-                                        hasActiveLiveLocation = hasActiveOutgoingLiveLocation,
-                                        hasLiveLocationWarning = liveLocationPermissionWarning,
                                     )
                                 },
                                 bottomBar = {
@@ -1136,8 +1130,6 @@ private fun MainTopAppBar(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
-    hasActiveLiveLocation: Boolean = false,
-    hasLiveLocationWarning: Boolean = false,
 ) {
     when {
         selectedTab == AppTab.WORKFLOWS && workflowControls.isSearchActive -> {
@@ -1229,8 +1221,6 @@ private fun MainTopAppBar(
                 onExportBackup = onExportBackup,
                 onImportBackup = onImportBackup,
                 onOpenChatSettings = onOpenChatSettings,
-                hasActiveLiveLocation = hasActiveLiveLocation,
-                hasLiveLocationWarning = hasLiveLocationWarning,
             )
         }
     }
@@ -1471,8 +1461,6 @@ private fun MainDefaultTopAppBar(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
-    hasActiveLiveLocation: Boolean = false,
-    hasLiveLocationWarning: Boolean = false,
 ) {
     val visibleCredentialCount =
         remember(credentials) {

@@ -1279,6 +1279,7 @@ private fun ChatQueueStatusBanner(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Suppress("LongParameterList", "CyclomaticComplexMethod", "LongMethod")
 @Composable
 internal fun PeerProfileSheet(
     connectedDevice: ConnectedChatDevice,

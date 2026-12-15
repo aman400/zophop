@@ -3081,7 +3081,7 @@ class P2pServiceManager
             Log.d(TAG, "Received P2P chunk resume request for mediaId ${request.mediaId} from ${inbound.peerId}")
         }
 
-        @Suppress("CyclomaticComplexMethod")
+        @Suppress("CyclomaticComplexMethod", "ReturnCount")
         @androidx.annotation.VisibleForTesting
         internal suspend fun handleInboundMessage(inbound: P2pInboundMessage): Int {
             if (inbound.topic.equals(P2pConstants.CHUNK_SIGNAL_TOPIC, ignoreCase = true)) {
@@ -3125,11 +3125,14 @@ class P2pServiceManager
                 }
                 return 0
             }
-            if (inbound.topic.equals(P2pConstants.LIVE_LOCATION_UPDATE_TOPIC, ignoreCase = true) ||
-                inbound.topic.equals(P2pConstants.LIVE_LOCATION_REQUEST_TOPIC, ignoreCase = true) ||
-                inbound.topic.equals(P2pConstants.LIVE_LOCATION_WATCH_TOPIC, ignoreCase = true) ||
-                inbound.topic.equals(P2pConstants.LIVE_LOCATION_STOP_TOPIC, ignoreCase = true)
-            ) {
+            val liveLocationTopics =
+                setOf(
+                    P2pConstants.LIVE_LOCATION_UPDATE_TOPIC,
+                    P2pConstants.LIVE_LOCATION_REQUEST_TOPIC,
+                    P2pConstants.LIVE_LOCATION_WATCH_TOPIC,
+                    P2pConstants.LIVE_LOCATION_STOP_TOPIC,
+                )
+            if (liveLocationTopics.any { inbound.topic.equals(it, ignoreCase = true) }) {
                 inboundLiveLocationListener?.invoke(inbound.peerId, inbound.topic, inbound.body)
                 return 0
             }

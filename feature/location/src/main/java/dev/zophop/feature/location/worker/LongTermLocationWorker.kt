@@ -27,28 +27,33 @@ class LongTermLocationWorker
     ) : CoroutineWorker(appContext, workerParams) {
         override suspend fun doWork(): Result {
             val settings = settingsRepository.getSettings()
-            if (settings.longTermLocationIdleMode != AppSettings.LONG_TERM_IDLE_PASSIVE_AND_PERIODIC) {
-                return Result.success()
-            }
-
             val alwaysPolicies =
                 policyRepository.getAllPolicies().values.filter { it.mode == LiveLocationMode.ALWAYS }
-            if (alwaysPolicies.isEmpty()) {
-                return Result.success()
+            val canRun =
+                settings.longTermLocationIdleMode == AppSettings.LONG_TERM_IDLE_PASSIVE_AND_PERIODIC &&
+                    alwaysPolicies.isNotEmpty()
+            if (canRun) {
+                if (!LocationPermissionHelper.hasBackgroundLocationPermission(applicationContext)) {
+                    coordinator.evaluatePermissionsAndUpdateState(notifyIfRevoked = true)
+                } else {
+                    sendUpdatesIfMoved(
+                        alwaysPolicies = alwaysPolicies,
+                        minDistanceMeters = settings.longTermLocationMinDistanceMeters.toFloat(),
+                    )
+                }
             }
+            return Result.success()
+        }
 
-            if (!LocationPermissionHelper.hasBackgroundLocationPermission(applicationContext)) {
-                coordinator.evaluatePermissionsAndUpdateState(notifyIfRevoked = true)
-                return Result.success()
-            }
-
+        private suspend fun sendUpdatesIfMoved(
+            alwaysPolicies: List<dev.zophop.data.PeerLocationSharePolicy>,
+            minDistanceMeters: Float,
+        ) {
             val fix =
                 LocationProviderHelper.fetchFreshFix(
                     context = applicationContext,
                     requireBackground = true,
-                ) ?: return Result.success()
-
-            val minDistanceMeters = settings.longTermLocationMinDistanceMeters.toFloat()
+                ) ?: return
             alwaysPolicies.forEach { policy ->
                 val movedEnough =
                     policy.lastSentAtMs == 0L ||
@@ -62,7 +67,6 @@ class LongTermLocationWorker
                     coordinator.sendLocationFixToPeer(policy, fix)
                 }
             }
-            return Result.success()
         }
 
         companion object {

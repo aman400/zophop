@@ -1134,6 +1134,7 @@ private val contextualActionsCache = object : LruCache<String, List<ChatContextu
 private fun buildContextualActionCacheKey(message: ChatMessageEntity): String =
     "${message.direction}|${message.topic}|${message.workflowName}|${message.sender}|${message.body}"
 
+@Suppress("NestedBlockDepth")
 internal fun prewarmChatBubbleCaches(
     messages: List<ChatMessageEntity>,
     enableContextualActions: Boolean,

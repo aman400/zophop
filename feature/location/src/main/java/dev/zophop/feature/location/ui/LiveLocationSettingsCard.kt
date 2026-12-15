@@ -49,14 +49,6 @@ import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.feature.location.map.MapLibreStyleResolver
 
-data class LiveLocationPeerSettingItem(
-    val peerId: String,
-    val displayName: String,
-    val isAlwaysOnEnabled: Boolean,
-    val isApproximate: Boolean,
-    val activeTimedExpiresAtMs: Long = 0L,
-)
-
 @OptIn(ExperimentalLayoutApi::class)
 @Suppress("LongParameterList", "LongMethod")
 @Composable
@@ -465,3 +457,11 @@ private fun IdleModeOptionRow(
         }
     }
 }
+
+data class LiveLocationPeerSettingItem(
+    val peerId: String,
+    val displayName: String,
+    val isAlwaysOnEnabled: Boolean,
+    val isApproximate: Boolean,
+    val activeTimedExpiresAtMs: Long = 0L,
+)

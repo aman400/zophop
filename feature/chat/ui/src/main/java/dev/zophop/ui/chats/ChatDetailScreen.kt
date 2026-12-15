@@ -1005,25 +1005,6 @@ fun ChatDetailScreen(
                         isLiveLocationActive = isLiveLocationActive,
                         isAlwaysOnLocationActive = peerLocationPolicy?.mode == LiveLocationMode.ALWAYS,
                         isLiveLocationWarning = isLiveLocationWarning,
-                        onOpenLiveLocation = {
-                            val targetSession = incomingActiveSession ?: activeSessionsForChat.firstOrNull()
-                            if (targetSession != null) {
-                                liveMapViewerTarget =
-                                    ChatRichPayload(
-                                        latitude = targetSession.latitude,
-                                        longitude = targetSession.longitude,
-                                        accuracyMeters = targetSession.accuracyMeters,
-                                        liveSessionId = targetSession.sessionId,
-                                        liveMode = targetSession.mode,
-                                        liveExpiresAtMs = targetSession.expiresAtMs,
-                                        isLiveActive = targetSession.isActive,
-                                        isApproximate = targetSession.isApproximate,
-                                        locationUpdatedAtMs = targetSession.updatedAtMs,
-                                    ) to targetSession
-                            } else {
-                                showPeerProfileSheet = true
-                            }
-                        },
                         onTogglePin = handleTogglePin,
                         onToggleStar = handleToggleStar,
                         onBack = onBack,

@@ -112,7 +112,9 @@ fun MapLibreLocationView(
         if (!style.isFullyLoaded) return@LaunchedEffect
         ensureMarkerLayers(style, isLiveActive)
         updateMarkerPosition(style, latitude, longitude, accuracyMeters)
-        if ((followTarget || recenterTrigger > 0) && (latitude != 0.0 || longitude != 0.0)) {
+        val shouldRecenter = followTarget || recenterTrigger > 0
+        val hasValidCoords = latitude != 0.0 || longitude != 0.0
+        if (shouldRecenter && hasValidCoords) {
             map.animateCamera(
                 CameraUpdateFactory.newLatLngZoom(LatLng(latitude, longitude), zoom),
                 450,

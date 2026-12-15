@@ -424,24 +424,24 @@ class LiveLocationCoordinator
         }
 
         private suspend fun handleInboundLocationRequest(peerId: String) {
-            val policy = policyRepository.getPolicy(peerId) ?: return
-            if (!policy.isActiveNow()) return
+            val policy = policyRepository.getPolicy(peerId)
             val nowMs = System.currentTimeMillis()
             val lastReq = requestCooldownMap[peerId] ?: 0L
-            if (nowMs - lastReq < REQUEST_COOLDOWN_MS) return
-            requestCooldownMap[peerId] = nowMs
-
-            val requireBg = policy.mode == LiveLocationMode.ALWAYS
-            if (!LocationPermissionHelper.hasForegroundLocationPermission(context) ||
-                (requireBg && !LocationPermissionHelper.hasBackgroundLocationPermission(context))
-            ) {
-                evaluatePermissionsAndUpdateState(notifyIfRevoked = true)
-                return
+            if (policy != null && policy.isActiveNow() && nowMs - lastReq >= REQUEST_COOLDOWN_MS) {
+                requestCooldownMap[peerId] = nowMs
+                val requireBg = policy.mode == LiveLocationMode.ALWAYS
+                if (!LocationPermissionHelper.hasForegroundLocationPermission(context) ||
+                    (requireBg && !LocationPermissionHelper.hasBackgroundLocationPermission(context))
+                ) {
+                    evaluatePermissionsAndUpdateState(notifyIfRevoked = true)
+                } else {
+                    val fix = LocationProviderHelper.fetchFreshFix(context, requireBackground = requireBg)
+                    if (fix != null) {
+                        policyRepository.upsertPolicy(policy.copy(lastAccessedAtMs = nowMs))
+                        sendLocationFixToPeer(policy, fix)
+                    }
+                }
             }
-
-            val fix = LocationProviderHelper.fetchFreshFix(context, requireBackground = requireBg) ?: return
-            policyRepository.upsertPolicy(policy.copy(lastAccessedAtMs = nowMs))
-            sendLocationFixToPeer(policy, fix)
         }
 
         private suspend fun handleInboundWatchLease(
@@ -588,6 +588,7 @@ class LiveLocationCoordinator
             }
         }
 
+        @Suppress("ReturnCount")
         fun evaluatePermissionsAndUpdateState(
             notifyIfRevoked: Boolean,
             forceBackgroundCheck: Boolean = false,

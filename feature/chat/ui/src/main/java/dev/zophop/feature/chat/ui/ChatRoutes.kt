@@ -116,7 +116,7 @@ fun NewChatDevicesRoute(
     )
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 fun ChatDetailRoute(
     chatsViewModel: ChatsViewModel,
