@@ -33,12 +33,16 @@ import dev.zophop.feature.calls.domain.CallCoordinator
 import dev.zophop.feature.calls.ui.hasFullScreenCallIntentPermission
 import dev.zophop.feature.calls.ui.openFullScreenIntentSettings
 import dev.zophop.feature.chat.domain.ChatsViewModel
+import dev.zophop.feature.location.engine.LiveLocationCoordinator
 import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : FragmentActivity() {
     @Inject
     lateinit var callCoordinator: CallCoordinator
+
+    @Inject
+    lateinit var liveLocationCoordinator: LiveLocationCoordinator
 
     private val viewModel: MainViewModel by viewModels()
     private val chatsViewModel: ChatsViewModel by viewModels()
@@ -140,6 +144,7 @@ class MainActivity : FragmentActivity() {
         checkPermissions()
         viewModel.checkPermissionsAndStatus()
         viewModel.discoverInstalledPlugins()
+        liveLocationCoordinator.onAppResume()
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

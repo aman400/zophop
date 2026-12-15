@@ -12,8 +12,10 @@ import dev.zophop.data.ChatRepository
 import dev.zophop.data.CredentialDao
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.DefaultWorkflowInitializer
+import dev.zophop.data.EncryptedPeerLocationPolicyRepository
 import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.data.MessageDao
+import dev.zophop.data.PeerLocationPolicyRepository
 import dev.zophop.data.PreconditionDao
 import dev.zophop.data.PreconditionRepository
 import dev.zophop.data.RoomChatRepository
@@ -58,6 +60,18 @@ object DataModule {
     @Provides
     @Singleton
     fun provideSettingsRepository(impl: EncryptedSettingsRepository): SettingsRepository = impl
+
+    @Provides
+    @Singleton
+    fun provideEncryptedPeerLocationPolicyRepository(
+        @ApplicationContext context: Context,
+    ): EncryptedPeerLocationPolicyRepository = EncryptedPeerLocationPolicyRepository(context)
+
+    @Provides
+    @Singleton
+    fun providePeerLocationPolicyRepository(
+        impl: EncryptedPeerLocationPolicyRepository,
+    ): PeerLocationPolicyRepository = impl
 
     @Provides
     @Singleton

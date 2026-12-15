@@ -217,8 +217,15 @@ class P2pServiceManager
         @Volatile
         private var inboundCallSignalListener: (suspend (P2pInboundMessage) -> Unit)? = null
 
+        @Volatile
+        private var inboundLiveLocationListener: ((peerId: String, topic: String, body: String) -> Unit)? = null
+
         fun setInboundCallSignalListener(listener: (suspend (P2pInboundMessage) -> Unit)?) {
             inboundCallSignalListener = listener
+        }
+
+        fun setInboundLiveLocationListener(listener: ((peerId: String, topic: String, body: String) -> Unit)?) {
+            inboundLiveLocationListener = listener
         }
 
         interface P2pFileTransferHandler {
@@ -3116,6 +3123,14 @@ class P2pServiceManager
                         }
                     }
                 }
+                return 0
+            }
+            if (inbound.topic.equals(P2pConstants.LIVE_LOCATION_UPDATE_TOPIC, ignoreCase = true) ||
+                inbound.topic.equals(P2pConstants.LIVE_LOCATION_REQUEST_TOPIC, ignoreCase = true) ||
+                inbound.topic.equals(P2pConstants.LIVE_LOCATION_WATCH_TOPIC, ignoreCase = true) ||
+                inbound.topic.equals(P2pConstants.LIVE_LOCATION_STOP_TOPIC, ignoreCase = true)
+            ) {
+                inboundLiveLocationListener?.invoke(inbound.peerId, inbound.topic, inbound.body)
                 return 0
             }
             if (inbound.topic.equals(P2pConstants.FILE_TRANSFER_SIGNAL_TOPIC, ignoreCase = true)) {

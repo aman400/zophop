@@ -57,10 +57,17 @@ data class AppSettings(
     val p2pRelayUrl: String = "",
     val p2pRelayToken: String = "",
     val p2pRelayCredentialId: String = "",
+    val mapLibreStyleCredentialId: String = "",
+    val mapLibreStyleUrl: String = "",
+    val longTermLocationIdleMode: String = LONG_TERM_IDLE_ON_DEMAND,
+    val longTermLocationPeriodicMinutes: Int = 30,
+    val longTermLocationMinDistanceMeters: Int = 200,
 ) {
     companion object {
         const val DEFAULT_P2P_CALL_STUN_URLS =
             "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302"
+        const val LONG_TERM_IDLE_ON_DEMAND = "ON_DEMAND_ONLY"
+        const val LONG_TERM_IDLE_PASSIVE_AND_PERIODIC = "PASSIVE_AND_PERIODIC"
     }
 
     val allowlistItems: List<String>
@@ -136,6 +143,14 @@ class EncryptedSettingsRepository(
             p2pRelayUrl = decryptPreferenceString(KEY_P2P_RELAY_URL, ""),
             p2pRelayToken = decryptPreferenceString(KEY_P2P_RELAY_TOKEN, ""),
             p2pRelayCredentialId = decryptPreferenceString(KEY_P2P_RELAY_CREDENTIAL_ID, ""),
+            mapLibreStyleCredentialId = decryptPreferenceString(KEY_MAPLIBRE_STYLE_CREDENTIAL_ID, ""),
+            mapLibreStyleUrl = decryptPreferenceString(KEY_MAPLIBRE_STYLE_URL, ""),
+            longTermLocationIdleMode =
+                getNonBlankString(KEY_LONG_TERM_LOCATION_IDLE_MODE, AppSettings.LONG_TERM_IDLE_ON_DEMAND),
+            longTermLocationPeriodicMinutes =
+                prefs.getInt(KEY_LONG_TERM_LOCATION_PERIODIC_MINUTES, 30).coerceIn(15, 120),
+            longTermLocationMinDistanceMeters =
+                prefs.getInt(KEY_LONG_TERM_LOCATION_MIN_DISTANCE_METERS, 200).coerceIn(50, 2000),
         )
     }
 
@@ -245,6 +260,23 @@ class EncryptedSettingsRepository(
             putString(KEY_P2P_RELAY_URL, encryptPreferenceValue(settings.p2pRelayUrl.trim()))
             putString(KEY_P2P_RELAY_TOKEN, encryptPreferenceValue(settings.p2pRelayToken.trim()))
             putString(KEY_P2P_RELAY_CREDENTIAL_ID, encryptPreferenceValue(settings.p2pRelayCredentialId.trim()))
+            putString(
+                KEY_MAPLIBRE_STYLE_CREDENTIAL_ID,
+                encryptPreferenceValue(settings.mapLibreStyleCredentialId.trim()),
+            )
+            putString(KEY_MAPLIBRE_STYLE_URL, encryptPreferenceValue(settings.mapLibreStyleUrl.trim()))
+            putString(
+                KEY_LONG_TERM_LOCATION_IDLE_MODE,
+                settings.longTermLocationIdleMode.ifBlank { AppSettings.LONG_TERM_IDLE_ON_DEMAND },
+            )
+            putInt(
+                KEY_LONG_TERM_LOCATION_PERIODIC_MINUTES,
+                settings.longTermLocationPeriodicMinutes.coerceIn(15, 120),
+            )
+            putInt(
+                KEY_LONG_TERM_LOCATION_MIN_DISTANCE_METERS,
+                settings.longTermLocationMinDistanceMeters.coerceIn(50, 2000),
+            )
         }
     }
 
@@ -309,6 +341,11 @@ class EncryptedSettingsRepository(
         private const val KEY_P2P_RELAY_URL = "p2p_relay_url"
         private const val KEY_P2P_RELAY_TOKEN = "p2p_relay_token"
         private const val KEY_P2P_RELAY_CREDENTIAL_ID = "p2p_relay_credential_id"
+        private const val KEY_MAPLIBRE_STYLE_CREDENTIAL_ID = "maplibre_style_credential_id"
+        private const val KEY_MAPLIBRE_STYLE_URL = "maplibre_style_url"
+        private const val KEY_LONG_TERM_LOCATION_IDLE_MODE = "long_term_location_idle_mode"
+        private const val KEY_LONG_TERM_LOCATION_PERIODIC_MINUTES = "long_term_location_periodic_minutes"
+        private const val KEY_LONG_TERM_LOCATION_MIN_DISTANCE_METERS = "long_term_location_min_distance_meters"
 
         private fun serializeIdList(ids: List<String>): String =
             ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")

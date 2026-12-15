@@ -58,6 +58,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import dev.zophop.feature.chat.domain.ChatLiveLocationSession
+import dev.zophop.feature.location.map.MapLibreStyleConfig
+import dev.zophop.feature.location.map.MapLibreStyleResolver
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
@@ -626,6 +629,10 @@ internal fun WhatsAppMessageBubble(
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
     onCallBack: ((isVideo: Boolean) -> Unit)? = null,
+    liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
+    mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    onOpenLiveMap: ((ChatRichPayload, ChatLiveLocationSession?) -> Unit)? = null,
+    onStopLiveSharing: (() -> Unit)? = null,
     onRetry: () -> Unit,
 ) {
     val dragOffsetX = remember(message.id) { Animatable(0f) }
@@ -1010,6 +1017,10 @@ internal fun WhatsAppMessageBubble(
                                 onCancelTransfer = effectiveCancelTransfer,
                                 onCallBack = onCallBack,
                                 onRetryTransfer = if (canRetryOrResume) onRetry else null,
+                                liveSession = richPayload?.liveSessionId?.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] },
+                                mapLibreStyleConfig = mapLibreStyleConfig,
+                                onOpenLiveMap = onOpenLiveMap,
+                                onStopLiveSharing = onStopLiveSharing,
                             )
                         }
 
@@ -1301,6 +1312,10 @@ private fun WhatsAppBubbleContent(
     onCancelTransfer: (() -> Unit)? = null,
     onCallBack: ((isVideo: Boolean) -> Unit)? = null,
     onRetryTransfer: (() -> Unit)? = null,
+    liveSession: ChatLiveLocationSession? = null,
+    mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    onOpenLiveMap: ((ChatRichPayload, ChatLiveLocationSession?) -> Unit)? = null,
+    onStopLiveSharing: (() -> Unit)? = null,
 ) {
     val renderPreviewCard: @Composable () -> Unit = {
         linkPreview?.let { preview ->
@@ -1360,6 +1375,10 @@ private fun WhatsAppBubbleContent(
             onSelectionInterceptClick = onBubbleClick,
             onBubbleLongClick = if (isTextSelectionActive) null else onBubbleLongClick,
             onCallBack = onCallBack,
+            liveSession = liveSession,
+            mapLibreStyleConfig = mapLibreStyleConfig,
+            onOpenLiveMap = onOpenLiveMap,
+            onStopLiveSharing = onStopLiveSharing,
         )
         renderPreviewCard()
     } else {

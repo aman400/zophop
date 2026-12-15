@@ -149,6 +149,11 @@ data class MainUiState(
     val p2pRelayUrl: String = "",
     val p2pRelayToken: String = "",
     val p2pRelayCredentialId: String = "",
+    val mapLibreStyleCredentialId: String = "",
+    val mapLibreStyleUrl: String = "",
+    val longTermLocationIdleMode: String = AppSettings.LONG_TERM_IDLE_ON_DEMAND,
+    val longTermLocationPeriodicMinutes: Int = 30,
+    val longTermLocationMinDistanceMeters: Int = 200,
     val isRegexValid: Boolean = true,
     val isUrlValid: Boolean = true,
     val retryingMessageId: String? = null,
@@ -645,6 +650,11 @@ class MainViewModel @Inject constructor(
                 p2pRelayUrl = s.p2pRelayUrl,
                 p2pRelayToken = s.p2pRelayToken,
                 p2pRelayCredentialId = s.p2pRelayCredentialId,
+                mapLibreStyleCredentialId = s.mapLibreStyleCredentialId,
+                mapLibreStyleUrl = s.mapLibreStyleUrl,
+                longTermLocationIdleMode = s.longTermLocationIdleMode,
+                longTermLocationPeriodicMinutes = s.longTermLocationPeriodicMinutes,
+                longTermLocationMinDistanceMeters = s.longTermLocationMinDistanceMeters,
                 isRegexValid = SmsFilter.isValidRegex(s.keywordRegex),
                 isUrlValid = true,
                 isBatteryOptimized = checkBatteryOptimizedInternal(),
@@ -886,6 +896,30 @@ class MainViewModel @Inject constructor(
             )
         saveCurrentSettings()
         syncP2pListenerAndService()
+    }
+
+    fun updateMapLibreStyleCredentialId(credentialId: String) {
+        _uiState.value = _uiState.value.copy(mapLibreStyleCredentialId = credentialId.trim())
+        saveCurrentSettings()
+    }
+
+    fun updateMapLibreStyleUrl(styleUrl: String) {
+        _uiState.value = _uiState.value.copy(mapLibreStyleUrl = styleUrl.trim())
+        saveCurrentSettings()
+    }
+
+    fun updateLongTermLocationConfig(
+        idleMode: String,
+        periodicMinutes: Int,
+        minDistanceMeters: Int,
+    ) {
+        _uiState.value =
+            _uiState.value.copy(
+                longTermLocationIdleMode = idleMode,
+                longTermLocationPeriodicMinutes = periodicMinutes.coerceIn(15, 120),
+                longTermLocationMinDistanceMeters = minDistanceMeters.coerceIn(50, 2000),
+            )
+        saveCurrentSettings()
     }
 
     fun triggerQueuedP2pSync() {
@@ -2124,6 +2158,11 @@ class MainViewModel @Inject constructor(
                 p2pRelayUrl = current.p2pRelayUrl,
                 p2pRelayToken = current.p2pRelayToken,
                 p2pRelayCredentialId = current.p2pRelayCredentialId,
+                mapLibreStyleCredentialId = current.mapLibreStyleCredentialId,
+                mapLibreStyleUrl = current.mapLibreStyleUrl,
+                longTermLocationIdleMode = current.longTermLocationIdleMode,
+                longTermLocationPeriodicMinutes = current.longTermLocationPeriodicMinutes,
+                longTermLocationMinDistanceMeters = current.longTermLocationMinDistanceMeters,
             )
         settingsRepo.saveSettings(settings)
     }
@@ -2218,7 +2257,26 @@ class MainViewModel @Inject constructor(
                 backupBridge = backupBridge,
                 backupService = dev.zophop.feature.backup.DefaultBackupService(backupBridge),
                 p2pServiceManager = p2pServiceManager,
-                chatTransportBridge = AppChatTransportBridge(application, credentialRepository, chatRepository, p2pServiceManager),
+                chatTransportBridge =
+                    AppChatTransportBridge(
+                        context = application,
+                        credentialRepository = credentialRepository,
+                        chatRepository = chatRepository,
+                        p2pServiceManager = p2pServiceManager,
+                        liveLocationCoordinator =
+                            dev.zophop.feature.location.engine.LiveLocationCoordinator(
+                                context = application,
+                                settingsRepository = settingsRepo,
+                                policyRepository = dev.zophop.data.EncryptedPeerLocationPolicyRepository(application),
+                                stateStore = dev.zophop.feature.location.state.LiveLocationStateStore(chatRepository),
+                                transport =
+                                    dev.zophop.bridge.AppLiveLocationTransport(
+                                        credentialRepository = credentialRepository,
+                                        chatRepository = chatRepository,
+                                        p2pServiceManager = p2pServiceManager,
+                                    ),
+                            ),
+                    ),
             )
         }
 

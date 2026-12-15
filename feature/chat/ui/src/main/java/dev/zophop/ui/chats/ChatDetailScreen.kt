@@ -58,6 +58,14 @@ import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
+import dev.zophop.data.LiveLocationMode
+import dev.zophop.data.LiveLocationPolicyStatus
+import dev.zophop.data.PeerLocationSharePolicy
+import dev.zophop.feature.chat.domain.ChatLiveLocationSession
+import dev.zophop.feature.location.map.MapLibreStyleConfig
+import dev.zophop.feature.location.map.MapLibreStyleResolver
+import dev.zophop.feature.location.permission.rememberLiveLocationPermissionController
+import dev.zophop.feature.location.ui.FullScreenLiveMapViewer
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatTransferState
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
@@ -200,6 +208,15 @@ fun ChatDetailScreen(
     onDeleteMessageForEveryone: ((String) -> Unit)? = null,
     onDeleteChat: () -> Unit,
     onUpdatePeerProfile: ((P2pPeerConfig) -> Unit)? = null,
+    liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
+    peerLocationPolicies: Map<String, PeerLocationSharePolicy> = emptyMap(),
+    mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    onStartTimedLiveLocation: ((durationMs: Long, isApproximate: Boolean) -> Unit)? = null,
+    onStopTimedLiveLocation: (() -> Unit)? = null,
+    onSetAlwaysLiveLocation: ((enabled: Boolean, isApproximate: Boolean, sendAnchorMessage: Boolean) -> Unit)? = null,
+    onRequestPeerLiveLocation: ((sessionId: String) -> Unit)? = null,
+    onSendWatchHeartbeat: ((sessionId: String, isStart: Boolean) -> Unit)? = null,
+    onSendWatchStop: ((sessionId: String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val inChatSoundPlayer: InChatSoundPlayer = remember(context) { InChatSoundPlayer(context) }
@@ -222,6 +239,48 @@ fun ChatDetailScreen(
     var scrolledToTarget by remember(chatId, targetMessageId) { mutableStateOf(false) }
     var initializedScroll by remember(chatId, targetMessageId) { mutableStateOf(false) }
     var optimisticPendingMessages by remember(chatId) { mutableStateOf<List<ChatMessageEntity>>(emptyList()) }
+    var liveMapViewerTarget by remember { mutableStateOf<Pair<ChatRichPayload, ChatLiveLocationSession?>?>(null) }
+    var pendingLiveShareRequest by remember { mutableStateOf<Triple<Long, Boolean, Boolean>?>(null) }
+
+    val peerIdForLive = connectedDevice?.peer?.peerId.orEmpty()
+    val peerLocationPolicy = if (peerIdForLive.isNotBlank()) peerLocationPolicies[peerIdForLive] else null
+    val activeSessionsForChat =
+        remember(liveLocationSessions, chatId, peerIdForLive) {
+            liveLocationSessions.values.filter {
+                (it.chatId == chatId || (peerIdForLive.isNotBlank() && it.peerId == peerIdForLive)) &&
+                    it.isEffectivelyActive()
+            }
+        }
+    val incomingActiveSession = activeSessionsForChat.firstOrNull { !it.isOutgoing }
+    val isLiveLocationActive =
+        activeSessionsForChat.isNotEmpty() || (peerLocationPolicy?.isActiveNow() == true)
+    val isLiveLocationWarning =
+        (peerLocationPolicy != null && peerLocationPolicy.isActiveNow() && peerLocationPolicy.status != LiveLocationPolicyStatus.ACTIVE) ||
+            activeSessionsForChat.any { it.isOutgoing && it.status != LiveLocationPolicyStatus.ACTIVE }
+
+    val liveLocationPermissionController =
+        rememberLiveLocationPermissionController(
+            onTimedGranted = {
+                val req = pendingLiveShareRequest ?: return@rememberLiveLocationPermissionController
+                pendingLiveShareRequest = null
+                onStartTimedLiveLocation?.invoke(req.first, req.third)
+            },
+            onAlwaysGranted = {
+                val req = pendingLiveShareRequest ?: return@rememberLiveLocationPermissionController
+                pendingLiveShareRequest = null
+                onSetAlwaysLiveLocation?.invoke(true, req.third, true)
+            },
+            onDenied = { isBackground ->
+                pendingLiveShareRequest = null
+                val msg =
+                    if (isBackground) {
+                        "Background location permission is required for Always-On sharing"
+                    } else {
+                        "Location permission is required to share live location"
+                    }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            },
+        )
 
     LaunchedEffect(messages) {
         if (optimisticPendingMessages.isNotEmpty()) {
@@ -943,6 +1002,28 @@ fun ChatDetailScreen(
                         onStartVideoCall = onStartVideoCall,
                         onOpenPeerProfile = { showPeerProfileSheet = true },
                         onOpenStarredSheet = { showStarredSheet = true },
+                        isLiveLocationActive = isLiveLocationActive,
+                        isAlwaysOnLocationActive = peerLocationPolicy?.mode == LiveLocationMode.ALWAYS,
+                        isLiveLocationWarning = isLiveLocationWarning,
+                        onOpenLiveLocation = {
+                            val targetSession = incomingActiveSession ?: activeSessionsForChat.firstOrNull()
+                            if (targetSession != null) {
+                                liveMapViewerTarget =
+                                    ChatRichPayload(
+                                        latitude = targetSession.latitude,
+                                        longitude = targetSession.longitude,
+                                        accuracyMeters = targetSession.accuracyMeters,
+                                        liveSessionId = targetSession.sessionId,
+                                        liveMode = targetSession.mode,
+                                        liveExpiresAtMs = targetSession.expiresAtMs,
+                                        isLiveActive = targetSession.isActive,
+                                        isApproximate = targetSession.isApproximate,
+                                        locationUpdatedAtMs = targetSession.updatedAtMs,
+                                    ) to targetSession
+                            } else {
+                                showPeerProfileSheet = true
+                            }
+                        },
                         onTogglePin = handleTogglePin,
                         onToggleStar = handleToggleStar,
                         onBack = onBack,
@@ -1420,6 +1501,14 @@ fun ChatDetailScreen(
                         onClearNewMessagesBelow = { hasNewMessagesBelow = false },
                         isPeerTyping = showTypingBubble,
                         isPeerTypingProvider = null,
+                        liveLocationSessions = liveLocationSessions,
+                        mapLibreStyleConfig = mapLibreStyleConfig,
+                        onOpenLiveMap = { payload, session ->
+                            liveMapViewerTarget = payload to session
+                        },
+                        onStopLiveSharing = {
+                            onStopTimedLiveLocation?.invoke()
+                        },
                         onCallBack =
                             if (onStartVoiceCall != null || onStartVideoCall != null) {
                                 { isVideo ->
@@ -1601,6 +1690,22 @@ fun ChatDetailScreen(
                 pendingLocationSheet = null
                 onSendRichMessage?.invoke(ChatMessageType.LOCATION, caption, finalLocation, null, replyMsg)
             },
+            onStartLiveLocation =
+                if (connectedDevice != null && (onStartTimedLiveLocation != null || onSetAlwaysLiveLocation != null)) {
+                    { durationMs, isAlways, isApproximate ->
+                        replyTargetMessage = null
+                        pendingLocationSheet = null
+                        pendingLiveShareRequest = Triple(durationMs, isAlways, isApproximate)
+                        if (isAlways) {
+                            liveLocationPermissionController.requestAlwaysPermissions()
+                        } else {
+                            liveLocationPermissionController.requestTimedPermissions()
+                        }
+                    }
+                } else {
+                    null
+                },
+            mapLibreStyleConfig = mapLibreStyleConfig,
             onDismissLocationSheet = { pendingLocationSheet = null },
         )
 
@@ -1656,6 +1761,93 @@ fun ChatDetailScreen(
                 onUpdatePeerProfile = { updated ->
                     onUpdatePeerProfile(updated)
                 },
+                peerLocationPolicy = peerLocationPolicy,
+                incomingLiveSession = incomingActiveSession,
+                onToggleAlwaysLocation =
+                    onSetAlwaysLiveLocation?.let { fn ->
+                        { enabled, approx -> fn(enabled, approx, false) }
+                    },
+                onViewIncomingLocationOnMap =
+                    incomingActiveSession?.let { session ->
+                        {
+                            showPeerProfileSheet = false
+                            liveMapViewerTarget =
+                                ChatRichPayload(
+                                    latitude = session.latitude,
+                                    longitude = session.longitude,
+                                    accuracyMeters = session.accuracyMeters,
+                                    liveSessionId = session.sessionId,
+                                    liveMode = session.mode,
+                                    liveExpiresAtMs = session.expiresAtMs,
+                                    isLiveActive = session.isActive,
+                                    isApproximate = session.isApproximate,
+                                    locationUpdatedAtMs = session.updatedAtMs,
+                                ) to session
+                        }
+                    },
+            )
+        }
+
+        liveMapViewerTarget?.let { (initialPayload, initialSession) ->
+            val sessionId = initialSession?.sessionId ?: initialPayload.liveSessionId
+            val liveSession =
+                sessionId.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] } ?: initialSession
+            val lat = liveSession?.latitude?.takeIf { it != 0.0 } ?: initialPayload.latitude
+            val lng = liveSession?.longitude?.takeIf { it != 0.0 } ?: initialPayload.longitude
+            val acc = liveSession?.accuracyMeters ?: initialPayload.accuracyMeters
+            val updatedAt = liveSession?.updatedAtMs?.takeIf { it > 0L } ?: initialPayload.locationUpdatedAtMs
+            val mode = liveSession?.mode?.ifBlank { initialPayload.liveMode } ?: initialPayload.liveMode
+            val expiresAt = liveSession?.expiresAtMs?.takeIf { it > 0L } ?: initialPayload.liveExpiresAtMs
+            val isOutgoingSession = liveSession?.isOutgoing ?: (mode == LiveLocationMode.ALWAYS && peerLocationPolicy?.sessionId == sessionId)
+            val active =
+                liveSession?.isEffectivelyActive()
+                    ?: (initialPayload.isLiveActive && (mode != LiveLocationMode.TIMED || expiresAt == 0L || System.currentTimeMillis() < expiresAt))
+            val approx = liveSession?.isApproximate ?: initialPayload.isApproximate
+
+            FullScreenLiveMapViewer(
+                title = chatTitle,
+                latitude = lat,
+                longitude = lng,
+                accuracyMeters = acc,
+                updatedAtMs = updatedAt,
+                mode = mode,
+                isLiveActive = active,
+                isOutgoing = isOutgoingSession,
+                isApproximate = approx,
+                expiresAtMs = expiresAt,
+                styleConfig = mapLibreStyleConfig,
+                onDismiss = { liveMapViewerTarget = null },
+                onRefreshNow =
+                    if (!isOutgoingSession && active && sessionId.isNotBlank()) {
+                        { onRequestPeerLiveLocation?.invoke(sessionId) }
+                    } else {
+                        null
+                    },
+                onStopSharing =
+                    if (isOutgoingSession && active) {
+                        {
+                            if (mode == LiveLocationMode.ALWAYS) {
+                                onSetAlwaysLiveLocation?.invoke(false, approx, false)
+                            } else {
+                                onStopTimedLiveLocation?.invoke()
+                            }
+                            liveMapViewerTarget = null
+                        }
+                    } else {
+                        null
+                    },
+                onSendWatchHeartbeat =
+                    if (!isOutgoingSession && active && sessionId.isNotBlank()) {
+                        { isStart -> onSendWatchHeartbeat?.invoke(sessionId, isStart) }
+                    } else {
+                        null
+                    },
+                onSendWatchStop =
+                    if (!isOutgoingSession && active && sessionId.isNotBlank()) {
+                        { onSendWatchStop?.invoke(sessionId) }
+                    } else {
+                        null
+                    },
             )
         }
 

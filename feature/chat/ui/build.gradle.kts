@@ -43,6 +43,7 @@ dependencies {
     implementation(project(":plugins:p2p"))
     implementation(project(":feature:chat:domain"))
     implementation(project(":feature:chat:media"))
+    implementation(project(":feature:location"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.fragment.ktx)

@@ -8,6 +8,7 @@ import androidx.compose.runtime.remember
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatThreadSummary
 import dev.zophop.feature.chat.domain.ChatsViewModel
+import dev.zophop.feature.location.map.MapLibreStyleResolver
 import dev.zophop.ui.chats.ChatDetailScreen
 import dev.zophop.ui.chats.ChatSortOption
 import dev.zophop.ui.chats.ChatThreadFilter
@@ -43,6 +44,8 @@ fun ChatsRoute(
     val isChatsLoading = threadsNullable == null
     val threads = threadsNullable.orEmpty()
     val connectedDevices by chatsViewModel.connectedChatDevices.collectAsState()
+    val liveLocationSessions by chatsViewModel.liveLocationSessions.collectAsState()
+    val peerLocationPolicies by chatsViewModel.peerLocationPolicies.collectAsState()
     val matchingMessages by
         produceState<List<ChatMessageEntity>>(initialValue = emptyList(), key1 = searchQuery) {
             value = emptyList()
@@ -55,6 +58,18 @@ fun ChatsRoute(
         threads = threads,
         isLoading = isChatsLoading,
         connectedDevices = connectedDevices,
+        liveLocationSessions = liveLocationSessions,
+        peerLocationPolicies = peerLocationPolicies,
+        onUpdatePeerProfile = { chatsViewModel.updateP2pPeerConfig(it) },
+        onSetAlwaysLiveLocation = { peerId, chatId, enabled, approx ->
+            chatsViewModel.setAlwaysLiveLocation(
+                peerId = peerId,
+                chatId = chatId,
+                enabled = enabled,
+                isApproximate = approx,
+                sendAnchorMessage = false,
+            )
+        },
         searchQuery = searchQuery,
         matchingMessages = matchingMessages,
         threadFilter = threadFilter,
@@ -180,6 +195,21 @@ fun ChatDetailRoute(
                     .distinctUntilChanged()
             }
         }.collectAsState(initial = false)
+
+    val liveLocationSessions by chatsViewModel.liveLocationSessions.collectAsState()
+    val peerLocationPolicies by chatsViewModel.peerLocationPolicies.collectAsState()
+    val chatSettings by chatsViewModel.settings.collectAsState()
+    val allCredentials by
+        remember { chatsViewModel.credentialRepository.getAllCredentialsFlow() }
+            .collectAsState(initial = emptyList())
+    val mapLibreStyleConfig =
+        remember(chatSettings, allCredentials) {
+            val cred =
+                chatSettings.mapLibreStyleCredentialId.takeIf { it.isNotBlank() }?.let { id ->
+                    allCredentials.firstOrNull { it.id == id }
+                }
+            MapLibreStyleResolver.resolve(chatSettings, cred)
+        }
 
     ChatDetailScreen(
         chatId = effectiveChatId,
@@ -313,5 +343,78 @@ fun ChatDetailRoute(
         onDeleteMessage = { msgId -> chatsViewModel.deleteChatMessage(msgId) },
         onDeleteMessageForEveryone = { msgId -> chatsViewModel.deleteChatMessageForEveryone(msgId) },
         onDeleteChat = { chatsViewModel.deleteChatThread(effectiveChatId) },
+        liveLocationSessions = liveLocationSessions,
+        peerLocationPolicies = peerLocationPolicies,
+        mapLibreStyleConfig = mapLibreStyleConfig,
+        onStartTimedLiveLocation =
+            if (connectedDevice != null) {
+                { durationMs, isApproximate ->
+                    chatsViewModel.startTimedLiveLocation(
+                        peerId = connectedDevice.peer.peerId,
+                        chatId = effectiveChatId,
+                        durationMs = durationMs,
+                        isApproximate = isApproximate,
+                    )
+                }
+            } else {
+                null
+            },
+        onStopTimedLiveLocation =
+            if (connectedDevice != null) {
+                { chatsViewModel.stopTimedLiveLocation(connectedDevice.peer.peerId) }
+            } else {
+                null
+            },
+        onSetAlwaysLiveLocation =
+            if (connectedDevice != null) {
+                { enabled, isApproximate, sendAnchor ->
+                    chatsViewModel.setAlwaysLiveLocation(
+                        peerId = connectedDevice.peer.peerId,
+                        chatId = effectiveChatId,
+                        enabled = enabled,
+                        isApproximate = isApproximate,
+                        sendAnchorMessage = sendAnchor,
+                    )
+                }
+            } else {
+                null
+            },
+        onRequestPeerLiveLocation =
+            if (connectedDevice != null) {
+                { sessionId ->
+                    chatsViewModel.requestPeerLiveLocation(
+                        peerId = connectedDevice.peer.peerId,
+                        chatId = effectiveChatId,
+                        sessionId = sessionId,
+                    )
+                }
+            } else {
+                null
+            },
+        onSendWatchHeartbeat =
+            if (connectedDevice != null) {
+                { sessionId, isStart ->
+                    chatsViewModel.sendLiveLocationWatchHeartbeat(
+                        peerId = connectedDevice.peer.peerId,
+                        chatId = effectiveChatId,
+                        sessionId = sessionId,
+                        isStart = isStart,
+                    )
+                }
+            } else {
+                null
+            },
+        onSendWatchStop =
+            if (connectedDevice != null) {
+                { sessionId ->
+                    chatsViewModel.sendLiveLocationWatchStop(
+                        peerId = connectedDevice.peer.peerId,
+                        chatId = effectiveChatId,
+                        sessionId = sessionId,
+                    )
+                }
+            } else {
+                null
+            },
     )
 }

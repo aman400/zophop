@@ -7,6 +7,7 @@ import android.os.UserManager
 import android.util.Log
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.data.SettingsRepository
+import dev.zophop.feature.location.engine.LiveLocationCoordinator
 import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.service.SmsForwarderService
 import dev.zophop.worker.ForwardingManager
@@ -34,6 +35,9 @@ class BootReceiver : BroadcastReceiver() {
 
     @Inject
     lateinit var p2pServiceManager: P2pServiceManager
+
+    @Inject
+    lateinit var liveLocationCoordinator: LiveLocationCoordinator
 
     companion object {
         private val SUPPORTED_ACTIONS =
@@ -92,6 +96,7 @@ class BootReceiver : BroadcastReceiver() {
                         }
                     }
                 }
+                runCatching { liveLocationCoordinator.restoreOnBoot() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

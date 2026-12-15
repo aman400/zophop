@@ -47,6 +47,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -86,6 +87,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -459,6 +461,10 @@ fun MainAppScreen(
     val queuedMessages by viewModel.queuedMessages.collectAsState()
     val queuedWorkflowLogs by viewModel.queuedWorkflowLogs.collectAsState()
     val queuedChatMessageCount by resolvedChatsViewModel.queuedChatMessageCount.collectAsState()
+    val peerLocationPolicies by resolvedChatsViewModel.peerLocationPolicies.collectAsState()
+    val liveLocationPermissionWarning by resolvedChatsViewModel.liveLocationPermissionWarning.collectAsState()
+    val hasActiveOutgoingLiveLocation =
+        remember(peerLocationPolicies) { peerLocationPolicies.values.any { it.isActiveNow() } }
     val totalQueuedCount = queuedMessages.size + queuedWorkflowLogs.size + queuedChatMessageCount
     val queuedWorkflowIds = remember(queuedWorkflowLogs) { queuedWorkflowLogs.map { it.workflowId }.toSet() }
     var showActiveExecutionSheet by remember { mutableStateOf(false) }
@@ -709,6 +715,7 @@ fun MainAppScreen(
                     is MainScreenDestination.ChatSettings -> {
                         ChatSettingsScreen(
                             viewModel = viewModel,
+                            chatsViewModel = resolvedChatsViewModel,
                             onOpenCredentials = {
                                 showChatSettingsScreen = false
                                 activeChatThread = null
@@ -868,6 +875,8 @@ fun MainAppScreen(
                                         onExportBackup = { showExportBackupDialog = true },
                                         onImportBackup = { showImportBackupDialog = true },
                                         onOpenChatSettings = { showChatSettingsScreen = true },
+                                        hasActiveLiveLocation = hasActiveOutgoingLiveLocation,
+                                        hasLiveLocationWarning = liveLocationPermissionWarning,
                                     )
                                 },
                                 bottomBar = {
@@ -1122,6 +1131,8 @@ private fun MainTopAppBar(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
+    hasActiveLiveLocation: Boolean = false,
+    hasLiveLocationWarning: Boolean = false,
 ) {
     when {
         selectedTab == AppTab.WORKFLOWS && workflowControls.isSearchActive -> {
@@ -1213,6 +1224,8 @@ private fun MainTopAppBar(
                 onExportBackup = onExportBackup,
                 onImportBackup = onImportBackup,
                 onOpenChatSettings = onOpenChatSettings,
+                hasActiveLiveLocation = hasActiveLiveLocation,
+                hasLiveLocationWarning = hasLiveLocationWarning,
             )
         }
     }
@@ -1453,6 +1466,8 @@ private fun MainDefaultTopAppBar(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
+    hasActiveLiveLocation: Boolean = false,
+    hasLiveLocationWarning: Boolean = false,
 ) {
     val visibleCredentialCount =
         remember(credentials) {

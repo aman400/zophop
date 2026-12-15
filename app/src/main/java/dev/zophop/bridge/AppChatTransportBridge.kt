@@ -12,9 +12,12 @@ import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.CredentialRepository
+import dev.zophop.data.PeerLocationSharePolicy
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.domain.engine.executors.ExternalNotificationReplyRegistry
+import dev.zophop.feature.chat.domain.ChatLiveLocationSession
 import dev.zophop.feature.chat.domain.ChatTransportBridge
+import dev.zophop.feature.location.engine.LiveLocationCoordinator
 import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
 import dev.zophop.plugin.p2p.P2pConstants
@@ -25,8 +28,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
 import javax.inject.Inject
@@ -40,6 +46,7 @@ class AppChatTransportBridge
         private val credentialRepository: CredentialRepository,
         private val chatRepository: ChatRepository,
         private val p2pServiceManager: P2pServiceManager,
+        private val liveLocationCoordinator: LiveLocationCoordinator,
     ) : ChatTransportBridge {
         private val appContext = context.applicationContext ?: context
         private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -58,6 +65,39 @@ class AppChatTransportBridge
 
         override val remoteTypingState: StateFlow<Map<String, Boolean>> =
             p2pServiceManager.remoteTypingState
+
+        override val liveLocationSessions: StateFlow<Map<String, ChatLiveLocationSession>> =
+            liveLocationCoordinator.liveSessions
+                .map { map ->
+                    map.mapValues { (_, s) ->
+                        ChatLiveLocationSession(
+                            sessionId = s.sessionId,
+                            chatId = s.chatId,
+                            peerId = s.peerId,
+                            isOutgoing = s.isOutgoing,
+                            mode = s.mode,
+                            isActive = s.isActive,
+                            isApproximate = s.isApproximate,
+                            latitude = s.latitude,
+                            longitude = s.longitude,
+                            accuracyMeters = s.accuracyMeters,
+                            bearingDegrees = s.bearingDegrees,
+                            speedMps = s.speedMps,
+                            updatedAtMs = s.updatedAtMs,
+                            expiresAtMs = s.expiresAtMs,
+                            stoppedAtMs = s.stoppedAtMs,
+                            status = s.status,
+                        )
+                    }
+                }.stateIn(backgroundScope, SharingStarted.Eagerly, emptyMap())
+
+        override val peerLocationPolicies: StateFlow<Map<String, PeerLocationSharePolicy>> =
+            liveLocationCoordinator.policies
+
+        override val liveLocationPermissionWarning: StateFlow<Boolean> =
+            liveLocationCoordinator.permissionWarningState
+                .map { it.hasAnyWarning }
+                .stateIn(backgroundScope, SharingStarted.Eagerly, false)
 
         override suspend fun sendTypingSignal(
             peer: P2pPeerConfig,
@@ -372,5 +412,63 @@ class AppChatTransportBridge
                     errorMessage = result.exceptionOrNull()?.message.orEmpty(),
                 )
             }
+        }
+
+        override suspend fun startTimedLiveLocation(
+            peerId: String,
+            chatId: String,
+            durationMs: Long,
+            isApproximate: Boolean,
+        ): Result<String> =
+            liveLocationCoordinator.startTimedSharing(
+                peerId = peerId,
+                chatId = chatId,
+                durationMs = durationMs,
+                isApproximate = isApproximate,
+            )
+
+        override suspend fun stopTimedLiveLocation(peerId: String) {
+            liveLocationCoordinator.stopTimedSharing(peerId)
+        }
+
+        override suspend fun setAlwaysLiveLocation(
+            peerId: String,
+            chatId: String,
+            enabled: Boolean,
+            isApproximate: Boolean,
+            sendAnchorMessage: Boolean,
+        ) {
+            liveLocationCoordinator.setAlwaysSharingPolicy(
+                peerId = peerId,
+                chatId = chatId,
+                enabled = enabled,
+                isApproximate = isApproximate,
+                sendAnchorMessage = sendAnchorMessage,
+            )
+        }
+
+        override suspend fun requestPeerLiveLocation(
+            peerId: String,
+            chatId: String,
+            sessionId: String,
+        ) {
+            liveLocationCoordinator.requestPeerLocation(peerId, chatId, sessionId)
+        }
+
+        override suspend fun sendLiveLocationWatchHeartbeat(
+            peerId: String,
+            chatId: String,
+            sessionId: String,
+            isStart: Boolean,
+        ) {
+            liveLocationCoordinator.sendWatchHeartbeat(peerId, chatId, sessionId, isStart)
+        }
+
+        override suspend fun sendLiveLocationWatchStop(
+            peerId: String,
+            chatId: String,
+            sessionId: String,
+        ) {
+            liveLocationCoordinator.sendWatchStop(peerId, chatId, sessionId)
         }
     }
