@@ -2,4 +2,5 @@
 <paths>
     <cache-path name="backups" path="backups/" />
     <cache-path name="chat_share" path="chat_share/" />
+    <cache-path name="app_updates" path="app_updates/" />
 </paths>

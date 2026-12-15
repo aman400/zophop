@@ -38,8 +38,10 @@ import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
@@ -92,7 +94,10 @@ import dev.zophop.feature.backup.ExportBackupDialog
 import dev.zophop.feature.backup.ImportBackupDialog
 import dev.zophop.feature.calls.ui.hasFullScreenCallIntentPermission
 import dev.zophop.feature.calls.ui.openFullScreenIntentSettings
+import androidx.core.net.toUri
 import dev.zophop.feature.calls.ui.rememberCallPermissionController
+import dev.zophop.update.AppUpdateCheckResult
+import dev.zophop.update.GitHubAppUpdater
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Key
@@ -248,7 +253,7 @@ fun SettingsScreen(
         matchesSettingsQuery(
             trimmedQuery,
             "About ZopHop",
-            "v${BuildConfig.VERSION_NAME} official website docs documentation",
+            "v${BuildConfig.VERSION_NAME} official website docs documentation check update github release",
         )
     val hasAnySettingsMatch =
         showGlobalSwitch ||
@@ -1252,6 +1257,8 @@ private fun AboutAppCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
+            GitHubAppUpdateSection()
+
             Button(
                 onClick = onVisitWebsite,
                 modifier = Modifier.fillMaxWidth(),
@@ -1265,6 +1272,205 @@ private fun AboutAppCard(
                 Text("Visit Official Website & Docs")
             }
         }
+    }
+}
+
+@Composable
+private fun GitHubAppUpdateSection() {
+    val context = LocalContext.current
+    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+    var isChecking by remember { mutableStateOf(false) }
+    var checkResult by remember { mutableStateOf<AppUpdateCheckResult?>(null) }
+    var checkError by remember { mutableStateOf<String?>(null) }
+    var isDownloading by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf(0f) }
+    var downloadError by remember { mutableStateOf<String?>(null) }
+
+    OutlinedButton(
+        onClick = {
+            if (isChecking || isDownloading) return@OutlinedButton
+            isChecking = true
+            checkError = null
+            downloadError = null
+            coroutineScope.launch {
+                val result = GitHubAppUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
+                isChecking = false
+                result
+                    .onSuccess { checkResult = it }
+                    .onFailure { err -> checkError = err.message ?: "Failed to check GitHub releases" }
+            }
+        },
+        enabled = !isChecking && !isDownloading,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("settings_check_update_button"),
+    ) {
+        if (isChecking) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Checking GitHub Releases...")
+        } else {
+            Icon(
+                imageVector = Icons.Default.Download,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Check for Updates")
+        }
+    }
+
+    checkError?.let { errorMsg ->
+        Surface(
+            color = MaterialTheme.colorScheme.errorContainer,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = "Update check failed: $errorMsg",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.padding(10.dp),
+            )
+        }
+    }
+
+    when (val currentResult = checkResult) {
+        is AppUpdateCheckResult.UpToDate -> {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "You're on the latest version (v${currentResult.currentVersion})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
+        }
+
+        is AppUpdateCheckResult.UpdateAvailable -> {
+            val release = currentResult.latestRelease
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Update available: ${release.releaseName.ifBlank { release.tagName }}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    if (release.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = release.releaseNotes.take(280),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (isDownloading) {
+                        LinearProgressIndicator(
+                            progress = { downloadProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "Downloading APK (${(downloadProgress * 100).toInt()}%)...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    downloadError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val apkUrl = release.apkDownloadUrl
+                        if (!apkUrl.isNullOrBlank()) {
+                            Button(
+                                enabled = !isDownloading,
+                                onClick = {
+                                    if (!GitHubAppUpdater.canRequestPackageInstalls(context)) {
+                                        Toast.makeText(
+                                            context,
+                                            "Allow ZopHop to install app updates, then tap Download & Install again.",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                        GitHubAppUpdater.openInstallPermissionSettings(context)
+                                        return@Button
+                                    }
+                                    isDownloading = true
+                                    downloadProgress = 0f
+                                    downloadError = null
+                                    coroutineScope.launch {
+                                        val fileRes =
+                                            GitHubAppUpdater.downloadApk(
+                                                context = context,
+                                                downloadUrl = apkUrl,
+                                                fileName = release.apkFileName ?: "zophop-${release.versionName}.apk",
+                                                onProgress = { progress -> downloadProgress = progress },
+                                            )
+                                        isDownloading = false
+                                        fileRes
+                                            .onSuccess { apkFile ->
+                                                runCatching {
+                                                    GitHubAppUpdater.launchApkInstaller(context, apkFile)
+                                                }.onFailure { installErr ->
+                                                    downloadError = installErr.message ?: "Unable to launch installer"
+                                                }
+                                            }.onFailure { err ->
+                                                downloadError = err.message ?: "APK download failed"
+                                            }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Download & Install", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    val intent = Intent(Intent.ACTION_VIEW, release.htmlUrl.toUri())
+                                    context.startActivity(intent)
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("GitHub Release", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
+        null -> Unit
     }
 }
 
