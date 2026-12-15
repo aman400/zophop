@@ -1,8 +1,14 @@
 package dev.zophop.feature.location.ui
 
 import android.graphics.Color
+import android.os.Build
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -11,8 +17,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -52,10 +60,33 @@ fun MapLibreLocationView(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestOnMapClick by rememberUpdatedState(onMapClick)
+    val isInspectionOrRobolectric =
+        LocalInspectionMode.current || Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
 
-    remember(styleConfig) {
-        MapLibreInitializer.ensureInitialized(context, styleConfig)
-        true
+    val mapLibreReady =
+        remember(styleConfig, isInspectionOrRobolectric) {
+            if (isInspectionOrRobolectric) {
+                false
+            } else {
+                runCatching {
+                    MapLibreInitializer.ensureInitialized(context, styleConfig)
+                    true
+                }.getOrDefault(false)
+            }
+        }
+
+    if (!mapLibreReady) {
+        Box(
+            modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Default.LocationOn,
+                contentDescription = "Map preview",
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
+        return
     }
 
     val mapView =
