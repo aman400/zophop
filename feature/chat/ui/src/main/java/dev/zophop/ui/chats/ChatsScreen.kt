@@ -270,6 +270,8 @@ fun ChatsScreen(
     peerLocationPolicies: Map<String, PeerLocationSharePolicy> = emptyMap(),
     onUpdatePeerProfile: ((P2pPeerConfig) -> Unit)? = null,
     onSetAlwaysLiveLocation: ((peerId: String, chatId: String, enabled: Boolean, isApproximate: Boolean) -> Unit)? = null,
+    onOpenPairingSettings: ((ConnectedChatDevice) -> Unit)? = null,
+    onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
     searchQuery: String = "",
     matchingMessages: List<ChatMessageEntity> = emptyList(),
     threadFilter: ChatThreadFilter? = null,
@@ -547,6 +549,8 @@ fun ChatsScreen(
                 onSetAlwaysLiveLocation?.let { fn ->
                     { enabled, approx -> fn(peerId, freshDevice.chatId, enabled, approx) }
                 },
+            onOpenPairingSettings = onOpenPairingSettings?.let { fn -> { fn(freshDevice) } },
+            onOpenDeliveryPolicy = onOpenDeliveryPolicy?.let { fn -> { fn(freshDevice) } },
         )
     }
 
@@ -1341,26 +1345,20 @@ private fun WhatsAppThreadRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier =
-                Modifier
-                    .size(52.dp)
-                    .then(
-                        if (onAvatarClick != null) {
-                            Modifier
-                                .clip(CircleShape)
-                                .clickable(onClick = onAvatarClick)
-                        } else {
-                            Modifier
-                        },
-                    ),
-        ) {
+        Box(modifier = Modifier.size(52.dp)) {
             Box(
                 modifier =
                     Modifier
                         .size(52.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .then(
+                            if (onAvatarClick != null) {
+                                Modifier.clickable(onClick = onAvatarClick)
+                            } else {
+                                Modifier
+                            },
+                        ),
                 contentAlignment = Alignment.Center,
             ) {
                 val currentAvatar = avatarBitmap

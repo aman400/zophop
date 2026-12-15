@@ -169,4 +169,6 @@ interface ChatTransportBridge {
         chatId: String,
         sessionId: String,
     ) {}
+
+    fun syncLiveLocationBackgroundEngines() {}
 }

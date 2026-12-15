@@ -36,6 +36,8 @@ fun ChatsRoute(
     onRequestFullScreenIntentPermission: () -> Unit = {},
     onOpenChat: (ChatThreadSummary) -> Unit,
     onOpenSearchedMessage: (ChatMessageEntity) -> Unit,
+    onOpenPairingSettings: ((ConnectedChatDevice) -> Unit)? = null,
+    onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
 ) {
     val threadsNullable by
         remember {
@@ -83,6 +85,8 @@ fun ChatsRoute(
         onRequestFullScreenIntentPermission = onRequestFullScreenIntentPermission,
         onOpenChat = onOpenChat,
         onOpenSearchedMessage = onOpenSearchedMessage,
+        onOpenPairingSettings = onOpenPairingSettings,
+        onOpenDeliveryPolicy = onOpenDeliveryPolicy,
         onDeleteChat = { chatId -> chatsViewModel.deleteChatThread(chatId) },
     )
 }
@@ -199,6 +203,9 @@ fun ChatDetailRoute(
     val liveLocationSessions by chatsViewModel.liveLocationSessions.collectAsState()
     val peerLocationPolicies by chatsViewModel.peerLocationPolicies.collectAsState()
     val chatSettings by chatsViewModel.settings.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        chatsViewModel.refreshSettings()
+    }
     val allCredentials by
         remember { chatsViewModel.credentialRepository.getAllCredentialsFlow() }
             .collectAsState(initial = emptyList())

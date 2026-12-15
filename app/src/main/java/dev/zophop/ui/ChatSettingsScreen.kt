@@ -231,13 +231,19 @@ fun ChatSettingsScreen(
                     credentials = credentials,
                     peerItems = peerItems,
                     hasBackgroundPermissionWarning = hasLiveLocWarning,
-                    onSelectStyleCredentialId = { viewModel.updateMapLibreStyleCredentialId(it) },
+                    onSelectStyleCredentialId = {
+                        viewModel.updateMapLibreStyleCredentialId(it)
+                        chatsViewModel?.refreshSettings()
+                    },
                     onSaveStyleUrl = { url ->
                         viewModel.updateMapLibreStyleUrl(url)
+                        chatsViewModel?.refreshSettings()
                         Toast.makeText(context, "Updated MapLibre style URL", Toast.LENGTH_SHORT).show()
                     },
                     onUpdateLongTermConfig = { mode, minutes, meters ->
                         viewModel.updateLongTermLocationConfig(mode, minutes, meters)
+                        chatsViewModel?.refreshSettings()
+                        chatsViewModel?.syncLiveLocationBackgroundEngines()
                     },
                     onTogglePeerAlwaysOn = { peerId, enabled, approx ->
                         chatsViewModel?.setAlwaysLiveLocation(

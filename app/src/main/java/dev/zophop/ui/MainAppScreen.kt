@@ -544,6 +544,25 @@ fun MainAppScreen(
             }
         }
 
+    var policyTargetDevice by remember { mutableStateOf<ConnectedChatDevice?>(null) }
+    var pairingSettingsTargetDevice by remember { mutableStateOf<ConnectedChatDevice?>(null) }
+    val rootContext = LocalContext.current
+    val openDeliveryPolicyForDevice: (ConnectedChatDevice) -> Unit = { device ->
+        if (uiState.lockCredentialsWithBiometric) {
+            BiometricAuthHelper.requestBiometricUnlock(
+                context = rootContext,
+                title = "Unlock Queue & Precondition Rules",
+                subtitle = "Authenticate to view or modify queue & precondition rules for ${device.displayName}.",
+                onSuccess = { policyTargetDevice = device },
+                onError = { message ->
+                    Toast.makeText(rootContext, message, Toast.LENGTH_SHORT).show()
+                },
+            )
+        } else {
+            policyTargetDevice = device
+        }
+    }
+
     // Only intercept back navigation at root when on a secondary tab
     BackHandler(enabled = currentDestination is MainScreenDestination.MainTabs && selectedTab != AppTab.CHATS) {
         isChatSearchActive = false
@@ -726,9 +745,6 @@ fun MainAppScreen(
                         )
                     }
                     is MainScreenDestination.ViewChat -> {
-                        var policyTargetDevice by remember { mutableStateOf<ConnectedChatDevice?>(null) }
-                        var pairingSettingsTargetDevice by remember { mutableStateOf<ConnectedChatDevice?>(null) }
-                        val chatContext = LocalContext.current
                         ChatDetailRoute(
                             chatsViewModel = resolvedChatsViewModel,
                             chatId = destination.chatId,
@@ -739,21 +755,7 @@ fun MainAppScreen(
                             enterToSend = uiState.enterToSend,
                             onOpenChatSettings = { showChatSettingsScreen = true },
                             onOpenPairingSettings = { device -> pairingSettingsTargetDevice = device },
-                            onOpenDeliveryPolicy = { device ->
-                                if (uiState.lockCredentialsWithBiometric) {
-                                    BiometricAuthHelper.requestBiometricUnlock(
-                                        context = chatContext,
-                                        title = "Unlock Queue & Precondition Rules",
-                                        subtitle = "Authenticate to view or modify queue & precondition rules for ${device.displayName}.",
-                                        onSuccess = { policyTargetDevice = device },
-                                        onError = { message ->
-                                            Toast.makeText(chatContext, message, Toast.LENGTH_SHORT).show()
-                                        },
-                                    )
-                                } else {
-                                    policyTargetDevice = device
-                                }
-                            },
+                            onOpenDeliveryPolicy = openDeliveryPolicyForDevice,
                             onStartVoiceCall =
                                 if (callCoordinator != null) {
                                     { device ->
@@ -785,71 +787,6 @@ fun MainAppScreen(
                                 },
                             onBack = { activeChatThread = null },
                         )
-                        policyTargetDevice?.let { device ->
-                            P2pPeerDeliveryPolicyBottomSheet(
-                                peer = device.peer,
-                                globalRequireVpn = uiState.p2pChatRequireVpn,
-                                globalRequireHealthCheck = uiState.p2pChatRequireHealthCheck,
-                                globalPreconditionIds = uiState.p2pChatPreconditionIds,
-                                globalMaxAutoRetries = uiState.p2pChatMaxAutoRetries,
-                                availablePreconditions = preconditions,
-                                onDismiss = { policyTargetDevice = null },
-                                onSave = { reqVpn, reqHealth, precIds, maxRetries ->
-                                    resolvedChatsViewModel.updatePeerDeliveryPolicy(
-                                        peerId = device.peer.peerId,
-                                        requireVpnOverride = reqVpn,
-                                        requireHealthCheckOverride = reqHealth,
-                                        preconditionIds = precIds,
-                                        maxAutoRetriesOverride = maxRetries,
-                                    )
-                                    policyTargetDevice = null
-                                },
-                            )
-                        }
-                        pairingSettingsTargetDevice?.let { device ->
-                            val matchedCredential =
-                                remember(credentials, device.peer.credentialId, device.peer.peerId) {
-                                    credentials.firstOrNull { cred ->
-                                        cred.type.equals(CredentialType.P2P_PEER, ignoreCase = true) &&
-                                            (
-                                                (device.peer.credentialId.isNotBlank() && cred.id == device.peer.credentialId) ||
-                                                    (
-                                                        device.peer.peerId.isNotBlank() &&
-                                                            cred.dataMap["peerId"]?.equals(device.peer.peerId, ignoreCase = true) == true
-                                                    )
-                                            )
-                                    }
-                                }
-                            if (matchedCredential != null) {
-                                val linkedWorkflowCount =
-                                    remember(workflows, matchedCredential.id) {
-                                        workflows.count { wf ->
-                                            wf.nodes.any { it.configJson.contains(matchedCredential.id) }
-                                        }
-                                    }
-                                val linkedPreconditionCount =
-                                    remember(preconditions, matchedCredential.id) {
-                                        preconditions.count { it.credentialId == matchedCredential.id }
-                                    }
-                                CredentialBottomSheet(
-                                    credential = matchedCredential,
-                                    linkedWorkflowCount = linkedWorkflowCount,
-                                    linkedPreconditionCount = linkedPreconditionCount,
-                                    isLockEnabled = uiState.lockCredentialsWithBiometric,
-                                    onDismiss = { pairingSettingsTargetDevice = null },
-                                    onSave = { updated ->
-                                        viewModel.saveCredential(updated)
-                                        pairingSettingsTargetDevice = null
-                                    },
-                                )
-                            } else {
-                                P2pPairingBottomSheet(
-                                    viewModel = viewModel,
-                                    targetRepairCredentialId = device.peer.credentialId.takeIf { it.isNotBlank() },
-                                    onDismiss = { pairingSettingsTargetDevice = null },
-                                )
-                            }
-                        }
                     }
                     is MainScreenDestination.MainTabs -> {
                         ZopHopSpriteBackdrop(seedKey = "tab_${selectedTab.name}") {
@@ -1001,6 +938,8 @@ fun MainAppScreen(
                                             },
                                             onEditPrecondition = { activeEditingPrecondition = it },
                                             onOpenChatSettings = { showChatSettingsScreen = true },
+                                            onOpenPairingSettings = { device -> pairingSettingsTargetDevice = device },
+                                            onOpenDeliveryPolicy = openDeliveryPolicyForDevice,
                                             onOpenCredentials = { selectedTab = AppTab.CREDENTIALS },
                                             onProcessQueueNow = { viewModel.processQueueNow() },
                                             isLockEnabled = uiState.lockCredentialsWithBiometric,
@@ -1092,6 +1031,72 @@ fun MainAppScreen(
                         }
                     },
                 )
+            }
+
+            policyTargetDevice?.let { device ->
+                P2pPeerDeliveryPolicyBottomSheet(
+                    peer = device.peer,
+                    globalRequireVpn = uiState.p2pChatRequireVpn,
+                    globalRequireHealthCheck = uiState.p2pChatRequireHealthCheck,
+                    globalPreconditionIds = uiState.p2pChatPreconditionIds,
+                    globalMaxAutoRetries = uiState.p2pChatMaxAutoRetries,
+                    availablePreconditions = preconditions,
+                    onDismiss = { policyTargetDevice = null },
+                    onSave = { reqVpn, reqHealth, precIds, maxRetries ->
+                        resolvedChatsViewModel.updatePeerDeliveryPolicy(
+                            peerId = device.peer.peerId,
+                            requireVpnOverride = reqVpn,
+                            requireHealthCheckOverride = reqHealth,
+                            preconditionIds = precIds,
+                            maxAutoRetriesOverride = maxRetries,
+                        )
+                        policyTargetDevice = null
+                    },
+                )
+            }
+            pairingSettingsTargetDevice?.let { device ->
+                val matchedCredential =
+                    remember(credentials, device.peer.credentialId, device.peer.peerId) {
+                        credentials.firstOrNull { cred ->
+                            cred.type.equals(CredentialType.P2P_PEER, ignoreCase = true) &&
+                                (
+                                    (device.peer.credentialId.isNotBlank() && cred.id == device.peer.credentialId) ||
+                                        (
+                                            device.peer.peerId.isNotBlank() &&
+                                                cred.dataMap["peerId"]?.equals(device.peer.peerId, ignoreCase = true) == true
+                                        )
+                                )
+                        }
+                    }
+                if (matchedCredential != null) {
+                    val linkedWorkflowCount =
+                        remember(workflows, matchedCredential.id) {
+                            workflows.count { wf ->
+                                wf.nodes.any { it.configJson.contains(matchedCredential.id) }
+                            }
+                        }
+                    val linkedPreconditionCount =
+                        remember(preconditions, matchedCredential.id) {
+                            preconditions.count { it.credentialId == matchedCredential.id }
+                        }
+                    CredentialBottomSheet(
+                        credential = matchedCredential,
+                        linkedWorkflowCount = linkedWorkflowCount,
+                        linkedPreconditionCount = linkedPreconditionCount,
+                        isLockEnabled = uiState.lockCredentialsWithBiometric,
+                        onDismiss = { pairingSettingsTargetDevice = null },
+                        onSave = { updated ->
+                            viewModel.saveCredential(updated)
+                            pairingSettingsTargetDevice = null
+                        },
+                    )
+                } else {
+                    P2pPairingBottomSheet(
+                        viewModel = viewModel,
+                        targetRepairCredentialId = device.peer.credentialId.takeIf { it.isNotBlank() },
+                        onDismiss = { pairingSettingsTargetDevice = null },
+                    )
+                }
             }
             if (activeCallState.isCallInProgress && callCoordinator != null) {
                 ActiveCallBanner(
@@ -2002,6 +2007,8 @@ private fun MainTabContent(
     onViewQueue: (Workflow) -> Unit,
     onEditPrecondition: (PreconditionEntity) -> Unit,
     onOpenChatSettings: () -> Unit = {},
+    onOpenPairingSettings: ((ConnectedChatDevice) -> Unit)? = null,
+    onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
     onOpenCredentials: () -> Unit = {},
     onProcessQueueNow: (() -> Unit)? = null,
     isLockEnabled: Boolean = false,
@@ -2058,6 +2065,8 @@ private fun MainTabContent(
                 onRequestFullScreenIntentPermission = onRequestFullScreenIntentPermission,
                 onOpenChat = onOpenChat,
                 onOpenSearchedMessage = onOpenSearchedMessage,
+                onOpenPairingSettings = onOpenPairingSettings,
+                onOpenDeliveryPolicy = onOpenDeliveryPolicy,
             )
         }
         AppTab.PRECONDITIONS -> {

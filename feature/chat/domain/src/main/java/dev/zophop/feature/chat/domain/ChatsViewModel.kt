@@ -671,6 +671,10 @@ class ChatsViewModel @Inject constructor(
         }
     }
 
+    fun syncLiveLocationBackgroundEngines() {
+        chatTransportBridge.syncLiveLocationBackgroundEngines()
+    }
+
     fun dispose() {
         viewModelScope.coroutineContext.cancelChildren()
     }

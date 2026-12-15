@@ -1785,6 +1785,12 @@ fun ChatDetailScreen(
                                 ) to session
                         }
                     },
+                onOpenPairingSettings = onOpenPairingSettings,
+                onOpenDeliveryPolicy = onOpenDeliveryPolicy,
+                onStartVoiceCall = onStartVoiceCall,
+                onStartVideoCall = onStartVideoCall,
+                onOpenStarredSheet = { showStarredSheet = true },
+                onOpenChatSettings = onOpenChatSettings,
             )
         }
 

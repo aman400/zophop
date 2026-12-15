@@ -112,6 +112,7 @@ class LiveLocationCoordinator
             val policy =
                 PeerLocationSharePolicy(
                     peerId = peerId,
+                    chatId = chatId,
                     mode = LiveLocationMode.TIMED,
                     isApproximate = isApproximate,
                     expiresAtMs = expiresAtMs,
@@ -171,14 +172,18 @@ class LiveLocationCoordinator
                 policyRepository.removePolicy(peerId)
             }
             if (sessionId.isNotBlank()) {
-                stateStore.markStopped(sessionId)
+                stateStore.markStopped(
+                    sessionId = sessionId,
+                    chatId = policy?.chatId?.ifBlank { "p2p:$peerId" } ?: "p2p:$peerId",
+                    peerId = peerId,
+                )
                 transport.sendLiveLocationControl(
                     peerId = peerId,
                     topic = P2pConstants.LIVE_LOCATION_STOP_TOPIC,
                     payload =
                         P2pLiveLocationControlPayload(
                             sessionId = sessionId,
-                            chatId = "p2p:$peerId",
+                            chatId = policy?.chatId?.ifBlank { "p2p:$peerId" } ?: "p2p:$peerId",
                             action = "STOP",
                             reason = reason,
                         ),
@@ -251,6 +256,7 @@ class LiveLocationCoordinator
             val updated =
                 PeerLocationSharePolicy(
                     peerId = peerId,
+                    chatId = chatId,
                     mode = LiveLocationMode.ALWAYS,
                     isApproximate = isApproximate,
                     expiresAtMs = 0L,
@@ -510,10 +516,11 @@ class LiveLocationCoordinator
                     policy.isApproximate,
                 )
             val nowMs = System.currentTimeMillis()
+            val resolvedChatId = policy.chatId.ifBlank { "p2p:${policy.peerId}" }
             val payload =
                 P2pLiveLocationUpdatePayload(
                     sessionId = policy.sessionId,
-                    chatId = "p2p:${policy.peerId}",
+                    chatId = resolvedChatId,
                     latitude = lat,
                     longitude = lng,
                     accuracyMeters = acc,
@@ -538,7 +545,7 @@ class LiveLocationCoordinator
             stateStore.upsertAndPersist(
                 LiveLocationState(
                     sessionId = policy.sessionId,
-                    chatId = "p2p:${policy.peerId}",
+                    chatId = resolvedChatId,
                     peerId = policy.peerId,
                     isOutgoing = true,
                     mode = policy.mode,
@@ -611,6 +618,27 @@ class LiveLocationCoordinator
             if (timedRevoked) {
                 stateStore.updateOutgoingStatus(LiveLocationPolicyStatus.PAUSED_PERMISSION_REVOKED)
                 stopForegroundServiceIfNoActiveTimed(force = true)
+                if (!prevWarning.timedRevoked) {
+                    val activeTimed =
+                        allPolicies.filter { it.mode == LiveLocationMode.TIMED && it.isActiveNow() }
+                    scope.launch {
+                        activeTimed.forEach { policy ->
+                            if (policy.sessionId.isNotBlank()) {
+                                transport.sendLiveLocationControl(
+                                    peerId = policy.peerId,
+                                    topic = P2pConstants.LIVE_LOCATION_STOP_TOPIC,
+                                    payload =
+                                        P2pLiveLocationControlPayload(
+                                            sessionId = policy.sessionId,
+                                            chatId = policy.chatId.ifBlank { "p2p:${policy.peerId}" },
+                                            action = "STOP",
+                                            reason = "PERMISSION_REVOKED",
+                                        ),
+                                )
+                            }
+                        }
+                    }
+                }
                 if (notifyIfRevoked) {
                     LocationPermissionHelper.postPermissionRevokedNotification(
                         context = context,

@@ -68,23 +68,30 @@ fun MapLibreLocationView(
     var styleReady by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner, mapView) {
+        var isDestroyed = false
+        val destroyOnce = {
+            if (!isDestroyed) {
+                isDestroyed = true
+                runCatching { mapView.onPause() }
+                runCatching { mapView.onStop() }
+                runCatching { mapView.onDestroy() }
+            }
+        }
         val observer =
             LifecycleEventObserver { _, event ->
                 when (event) {
-                    Lifecycle.Event.ON_START -> mapView.onStart()
-                    Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                    Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                    Lifecycle.Event.ON_STOP -> mapView.onStop()
-                    Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
+                    Lifecycle.Event.ON_START -> if (!isDestroyed) mapView.onStart()
+                    Lifecycle.Event.ON_RESUME -> if (!isDestroyed) mapView.onResume()
+                    Lifecycle.Event.ON_PAUSE -> if (!isDestroyed) mapView.onPause()
+                    Lifecycle.Event.ON_STOP -> if (!isDestroyed) mapView.onStop()
+                    Lifecycle.Event.ON_DESTROY -> destroyOnce()
                     else -> Unit
                 }
             }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            mapView.onPause()
-            mapView.onStop()
-            mapView.onDestroy()
+            destroyOnce()
         }
     }
 

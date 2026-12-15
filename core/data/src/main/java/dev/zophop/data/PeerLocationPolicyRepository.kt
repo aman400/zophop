@@ -24,6 +24,7 @@ object LiveLocationPolicyStatus {
 @Serializable
 data class PeerLocationSharePolicy(
     val peerId: String,
+    val chatId: String = "",
     val mode: String = LiveLocationMode.OFF,
     val isApproximate: Boolean = false,
     val expiresAtMs: Long = 0L,

@@ -471,4 +471,8 @@ class AppChatTransportBridge
         ) {
             liveLocationCoordinator.sendWatchStop(peerId, chatId, sessionId)
         }
+
+        override fun syncLiveLocationBackgroundEngines() {
+            liveLocationCoordinator.syncBackgroundEngines()
+        }
     }

@@ -52,17 +52,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -1282,6 +1288,12 @@ internal fun PeerProfileSheet(
     incomingLiveSession: ChatLiveLocationSession? = null,
     onToggleAlwaysLocation: ((enabled: Boolean, isApproximate: Boolean) -> Unit)? = null,
     onViewIncomingLocationOnMap: (() -> Unit)? = null,
+    onOpenPairingSettings: (() -> Unit)? = null,
+    onOpenDeliveryPolicy: (() -> Unit)? = null,
+    onStartVoiceCall: (() -> Unit)? = null,
+    onStartVideoCall: (() -> Unit)? = null,
+    onOpenStarredSheet: (() -> Unit)? = null,
+    onOpenChatSettings: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val sheetScope = rememberCoroutineScope()
@@ -1482,32 +1494,106 @@ internal fun PeerProfileSheet(
                     }
                 }
 
-                Spacer(modifier = Modifier.height((-32).dp))
-
                 Text(
                     text = connectedDevice.displayName,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                 )
-                if (peer.deviceName.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color =
+                            if (connectedDevice.isOnline) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                    ) {
+                        Text(
+                            text = if (connectedDevice.isOnline) "Online" else "Paired",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color =
+                                if (connectedDevice.isOnline) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                    if (connectedDevice.endpointLabel.isNotBlank()) {
+                        Text(
+                            text = connectedDevice.endpointLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (peer.deviceName.isNotBlank() && peer.deviceName != connectedDevice.displayName) {
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = peer.deviceName,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(16.dp))
+
+                if (onStartVoiceCall != null || onStartVideoCall != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (onStartVoiceCall != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onStartVoiceCall()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Voice Call")
+                            }
+                        }
+                        if (onStartVideoCall != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onStartVideoCall()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Video Call")
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     OutlinedButton(
                         onClick = {
                             avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                         modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
                     ) {
                         Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
@@ -1519,6 +1605,7 @@ internal fun PeerProfileSheet(
                             coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                         modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
                     ) {
                         Icon(Icons.Default.Panorama, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
@@ -1527,7 +1614,7 @@ internal fun PeerProfileSheet(
                 }
 
                 if (peer.avatarUri.isNotBlank() || peer.coverUri.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     TextButton(
                         onClick = {
                             val avatarToDelete = peer.avatarUri
@@ -1545,6 +1632,99 @@ internal fun PeerProfileSheet(
                         Text("Remove Custom Photos")
                     }
                 }
+
+                val hasChatSettingsRows =
+                    onOpenPairingSettings != null ||
+                        onOpenDeliveryPolicy != null ||
+                        onOpenStarredSheet != null ||
+                        onOpenChatSettings != null
+                if (hasChatSettingsRows) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    androidx.compose.material3.OutlinedCard(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .testTag("peer_profile_device_settings_card"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (onOpenPairingSettings != null) {
+                                PeerProfileSettingRow(
+                                    icon = Icons.Default.Key,
+                                    title = "Device Credential & Pairing",
+                                    subtitle = "Edit peer endpoints, keys, and trust",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenPairingSettings()
+                                    },
+                                )
+                            }
+                            if (onOpenDeliveryPolicy != null) {
+                                if (onOpenPairingSettings != null) HorizontalDivider()
+                                PeerProfileSettingRow(
+                                    icon = Icons.Default.Tune,
+                                    title = "Delivery & Queue Rules",
+                                    subtitle = "VPN requirement, preconditions, and retries",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenDeliveryPolicy()
+                                    },
+                                )
+                            }
+                            if (onOpenStarredSheet != null) {
+                                if (onOpenPairingSettings != null || onOpenDeliveryPolicy != null) HorizontalDivider()
+                                PeerProfileSettingRow(
+                                    icon = Icons.Default.Star,
+                                    title = "Starred Messages",
+                                    subtitle = "View starred messages in this chat",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenStarredSheet()
+                                    },
+                                )
+                            }
+                            if (onOpenChatSettings != null) {
+                                if (onOpenPairingSettings != null || onOpenDeliveryPolicy != null || onOpenStarredSheet != null) {
+                                    HorizontalDivider()
+                                }
+                                PeerProfileSettingRow(
+                                    icon = Icons.Default.Settings,
+                                    title = "Chat & P2P Settings",
+                                    subtitle = "Relay, MapLibre, and global location options",
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenChatSettings()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (peer.peerId.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    androidx.compose.material3.OutlinedCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Device Peer ID",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = peer.peerId,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
 
                 if (onToggleAlwaysLocation != null) {
                     val isAlwaysEnabled = peerLocationPolicy?.mode == LiveLocationMode.ALWAYS
@@ -1749,6 +1929,48 @@ internal fun PeerProfileSheet(
             }
         }
     }
+}
+
+@Composable
+private fun PeerProfileSettingRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
