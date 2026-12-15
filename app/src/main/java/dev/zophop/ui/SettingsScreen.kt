@@ -26,11 +26,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
@@ -39,8 +41,10 @@ import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
@@ -63,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -93,10 +98,8 @@ import dev.zophop.feature.backup.ImportBackupDialog
 import dev.zophop.feature.calls.ui.hasFullScreenCallIntentPermission
 import dev.zophop.feature.calls.ui.openFullScreenIntentSettings
 import dev.zophop.feature.calls.ui.rememberCallPermissionController
-import dev.zophop.ui.p2p.P2pCallTraversalSettingsCard
-import dev.zophop.ui.p2p.P2pListenerSettingsCard
-import dev.zophop.ui.p2p.P2pPairingBottomSheet
-import dev.zophop.ui.p2p.P2pWssRelaySettingsCard
+import dev.zophop.update.AppUpdateCheckResult
+import dev.zophop.update.GitHubAppUpdater
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -110,6 +113,8 @@ fun SettingsScreen(
     onRequestNotificationPermission: () -> Unit,
     searchQuery: String = "",
     onClearSearch: (() -> Unit)? = null,
+    onOpenChatSettings: () -> Unit = {},
+    onOpenCredentials: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val discoveredPlugins by viewModel.discoveredPlugins.collectAsState()
@@ -119,9 +124,6 @@ fun SettingsScreen(
     var showNotificationPermissionRationaleDialog by remember { mutableStateOf(false) }
     var showExportBackupDialog by remember { mutableStateOf(false) }
     var showImportBackupDialog by remember { mutableStateOf(false) }
-    var showP2pPairingSheet by remember { mutableStateOf(false) }
-    val p2pServerStatus by viewModel.p2pServerStatus.collectAsState()
-    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
     val uiPrefs = remember(context) { context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE) }
 
     LaunchedEffect(hasNotificationPermission) {
@@ -204,11 +206,17 @@ fun SettingsScreen(
             "Time Format",
             "12-hour 24-hour system clock am pm timestamp chats logs workflows",
         )
-    val showSmartChatActions =
+    val showChatSettings =
         matchesSettingsQuery(
             trimmedQuery,
-            "Smart Chat Actions",
-            "On-Device Contextual Chips copy otp maps calendar contact chats",
+            "Chat & P2P Settings",
+            "smart chat actions sounds p2p device listener port network mode wss signaling relay stun turn wake",
+        )
+    val showCredentialsLink =
+        matchesSettingsQuery(
+            trimmedQuery,
+            "Credentials & Vault",
+            "blob server ntfy gotify relay bearer token basic auth credentials vault",
         )
     val showVaultLock =
         matchesSettingsQuery(
@@ -221,24 +229,6 @@ fun SettingsScreen(
             trimmedQuery,
             "Concurrency & Execution Queue",
             "Max Parallel Executions Max Queue Size Queue Expiry Timeout retry delay",
-        )
-    val showP2pListener =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "P2P Device Listener",
-            "peer mTLS port network mode endpoint pairing rotate tls key certificate chat vpn healthcheck precondition retry",
-        )
-    val showP2pWssRelay =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "WSS Signaling Relay",
-            "wss websocket relay signaling nat cgnat off-lan call chat wake",
-        )
-    val showP2pCallTraversal =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "P2P Voice Calls STUN TURN Wake",
-            "voice call stun turn relay ice nat traversal wake ping ntfy gotify",
         )
     val showPermissions =
         matchesSettingsQuery(
@@ -262,19 +252,17 @@ fun SettingsScreen(
         matchesSettingsQuery(
             trimmedQuery,
             "About ZopHop",
-            "v${BuildConfig.VERSION_NAME} official website docs documentation",
+            "v${BuildConfig.VERSION_NAME} official website docs documentation check update github release",
         )
     val hasAnySettingsMatch =
         showGlobalSwitch ||
             showExecutionAlerts ||
             showTheme ||
             showTimeFormat ||
-            showSmartChatActions ||
+            showChatSettings ||
+            showCredentialsLink ||
             showVaultLock ||
             showConcurrency ||
-            showP2pListener ||
-            showP2pWssRelay ||
-            showP2pCallTraversal ||
             showPermissions ||
             showBackup ||
             showInstalledPlugins ||
@@ -351,17 +339,26 @@ fun SettingsScreen(
                 }
             }
 
-            if (showSmartChatActions) {
-                item(key = "settings_smart_chat") {
-                    SmartChatActionsCard(
-                        checked = uiState.enableSmartChatActions,
-                        onCheckedChange = { viewModel.toggleSmartChatActions(it) },
+            if (showChatSettings) {
+                item(key = "settings_chat_p2p_nav") {
+                    SettingsNavigationCard(
+                        icon = Icons.AutoMirrored.Filled.Chat,
+                        title = "Chat & P2P Settings",
+                        subtitle = "Smart actions, sounds, P2P listener, WSS signaling & STUN/TURN relay",
+                        onClick = onOpenChatSettings,
+                        testTag = "settings_chat_p2p_card",
                     )
                 }
-                item(key = "settings_in_chat_sounds") {
-                    InChatSoundsCard(
-                        checked = uiState.enableInChatSounds,
-                        onCheckedChange = { viewModel.toggleInChatSounds(it) },
+            }
+
+            if (showCredentialsLink) {
+                item(key = "settings_credentials_nav") {
+                    SettingsNavigationCard(
+                        icon = Icons.Default.Key,
+                        title = "Credentials & Vault",
+                        subtitle = "Configure Blob Server, Relay Server, ntfy, Gotify & other credentials",
+                        onClick = onOpenCredentials,
+                        testTag = "settings_credentials_card",
                     )
                 }
             }
@@ -384,85 +381,6 @@ fun SettingsScreen(
                         onMaxQueueChange = { viewModel.updateMaxExecutionQueueSize(it) },
                         queueTimeoutMinutes = uiState.expiryMinutes.toIntOrNull() ?: 10,
                         onQueueTimeoutMinutesChange = { viewModel.updateExpiryMinutes(it.toString()) },
-                    )
-                }
-            }
-
-            if (showP2pListener) {
-                item(key = "settings_p2p_listener") {
-                    P2pListenerSettingsCard(
-                        p2pEnabled = uiState.p2pServerEnabled,
-                        listenPort = uiState.p2pListenPort,
-                        networkMode = uiState.p2pNetworkMode,
-                        serverStatus = p2pServerStatus,
-                        onToggleEnabled = { viewModel.toggleP2pServerEnabled(it) },
-                        onApplyPort = { viewModel.updateP2pListenPort(it) },
-                        onSelectNetworkMode = { viewModel.updateP2pNetworkMode(it) },
-                        onRefreshEndpoints = { viewModel.refreshLocalP2pEndpoints() },
-                        onOpenPairing = { showP2pPairingSheet = true },
-                        onRotateDeviceCert = {
-                            coroutineScope.launch {
-                                val (rotated, notified) = viewModel.rotateLocalP2pIdentity()
-                                Toast.makeText(
-                                    context,
-                                    "Rotated TLS key (v${rotated.keyVersion}). Notified $notified peer(s).",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        },
-                        p2pChatRequireVpn = uiState.p2pChatRequireVpn,
-                        p2pChatRequireHealthCheck = uiState.p2pChatRequireHealthCheck,
-                        p2pChatPreconditionIds = uiState.p2pChatPreconditionIds,
-                        p2pChatMaxAutoRetries = uiState.p2pChatMaxAutoRetries,
-                        p2pChatRetryIntervalSeconds = uiState.p2pChatRetryIntervalSeconds,
-                        p2pChatQueueTimeoutMinutes = uiState.p2pChatQueueTimeoutMinutes,
-                        availablePreconditions = preconditions,
-                        onToggleChatRequireVpn = { viewModel.updateP2pChatRequireVpn(it) },
-                        onToggleChatRequireHealthCheck = { viewModel.updateP2pChatRequireHealthCheck(it) },
-                        onUpdateChatPreconditionIds = { viewModel.updateP2pChatPreconditionIds(it) },
-                        onUpdateChatRetryConfig = { retries, interval, timeout ->
-                            viewModel.updateP2pChatRetryConfig(retries, interval, timeout)
-                            Toast.makeText(context, "Updated P2P chat retry policy", Toast.LENGTH_SHORT).show()
-                        },
-                    )
-                }
-            }
-
-            if (showP2pWssRelay) {
-                item(key = "settings_p2p_wss_relay") {
-                    P2pWssRelaySettingsCard(
-                        relayEnabled = uiState.p2pRelayEnabled,
-                        relayUrl = uiState.p2pRelayUrl,
-                        relayToken = uiState.p2pRelayToken,
-                        serverStatus = p2pServerStatus,
-                        onToggleRelayEnabled = { viewModel.updateP2pRelayEnabled(it) },
-                        onApplyRelayConfig = { url, token ->
-                            viewModel.updateP2pRelayConfig(url, token)
-                            Toast.makeText(context, "Updated WSS signaling relay config", Toast.LENGTH_SHORT).show()
-                        },
-                        isLockEnabled = uiState.lockCredentialsWithBiometric,
-                    )
-                }
-            }
-
-            if (showP2pCallTraversal) {
-                item(key = "settings_p2p_call_traversal") {
-                    P2pCallTraversalSettingsCard(
-                        iceEnabled = uiState.p2pCallIceEnabled,
-                        stunUrls = uiState.p2pCallStunUrls,
-                        turnUrl = uiState.p2pCallTurnUrl,
-                        turnUsername = uiState.p2pCallTurnUsername,
-                        turnPassword = uiState.p2pCallTurnPassword,
-                        forceRelay = uiState.p2pCallForceRelay,
-                        wakeNodeId = uiState.p2pCallWakeNodeId,
-                        credentials = credentials,
-                        onToggleIceEnabled = { viewModel.updateP2pCallIceEnabled(it) },
-                        onApplyIceConfig = { stun, turn, user, pass, forceRelay ->
-                            viewModel.updateP2pCallIceServers(stun, turn, user, pass, forceRelay)
-                            Toast.makeText(context, "Updated voice call STUN/TURN config", Toast.LENGTH_SHORT).show()
-                        },
-                        onSelectWakeNodeId = { viewModel.updateP2pCallWakeNodeId(it) },
-                        isLockEnabled = uiState.lockCredentialsWithBiometric,
                     )
                 }
             }
@@ -568,13 +486,6 @@ fun SettingsScreen(
             backupService = viewModel.backupService,
             isBiometricLockEnabled = uiState.lockCredentialsWithBiometric,
             onDismiss = { showImportBackupDialog = false },
-        )
-    }
-
-    if (showP2pPairingSheet) {
-        P2pPairingBottomSheet(
-            viewModel = viewModel,
-            onDismiss = { showP2pPairingSheet = false },
         )
     }
 
@@ -874,113 +785,55 @@ private fun TimeFormatSettingsCard(
 }
 
 @Composable
-private fun SmartChatActionsCard(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+private fun SettingsNavigationCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    testTag: String,
 ) {
     OutlinedCard(
-        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag(testTag),
         colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
                 Text(
-                    text = "Smart Chat Actions",
+                    text = title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "On-Device Contextual Chips",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "Show offline Copy OTP, Open Maps, Save Contact, and Calendar chips in chats",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    modifier = Modifier.testTag("smart_chat_actions_switch"),
-                    checked = checked,
-                    onCheckedChange = onCheckedChange,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun InChatSoundsCard(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    OutlinedCard(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Notifications,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
                 Text(
-                    text = "In-Chat Sound Effects",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Message Audio Feedback",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "Play subtle sounds when sending and receiving messages inside an active chat",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    modifier = Modifier.testTag("in_chat_sounds_switch"),
-                    checked = checked,
-                    onCheckedChange = onCheckedChange,
-                )
-            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -1403,6 +1256,8 @@ private fun AboutAppCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
+            GitHubAppUpdateSection()
+
             Button(
                 onClick = onVisitWebsite,
                 modifier = Modifier.fillMaxWidth(),
@@ -1416,6 +1271,203 @@ private fun AboutAppCard(
                 Text("Visit Official Website & Docs")
             }
         }
+    }
+}
+
+@Composable
+private fun GitHubAppUpdateSection() {
+    val context = LocalContext.current
+    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+    var isChecking by remember { mutableStateOf(false) }
+    var checkResult by remember { mutableStateOf<AppUpdateCheckResult?>(null) }
+    var checkError by remember { mutableStateOf<String?>(null) }
+    var isDownloading by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf(0f) }
+    var downloadError by remember { mutableStateOf<String?>(null) }
+
+    OutlinedButton(
+        onClick = {
+            if (isChecking || isDownloading) return@OutlinedButton
+            isChecking = true
+            checkError = null
+            downloadError = null
+            coroutineScope.launch {
+                val result = GitHubAppUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
+                isChecking = false
+                result
+                    .onSuccess { checkResult = it }
+                    .onFailure { err -> checkError = err.message ?: "Failed to check GitHub releases" }
+            }
+        },
+        enabled = !isChecking && !isDownloading,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("settings_check_update_button"),
+    ) {
+        if (isChecking) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Checking GitHub Releases...")
+        } else {
+            Icon(
+                imageVector = Icons.Default.Download,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Check for Updates")
+        }
+    }
+
+    checkError?.let { errorMsg ->
+        Surface(
+            color = MaterialTheme.colorScheme.errorContainer,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = "Update check failed: $errorMsg",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.padding(10.dp),
+            )
+        }
+    }
+
+    when (val currentResult = checkResult) {
+        is AppUpdateCheckResult.UpToDate -> {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "You're on the latest version (v${currentResult.currentVersion})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
+        }
+
+        is AppUpdateCheckResult.UpdateAvailable -> {
+            val release = currentResult.latestRelease
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Update available: ${release.releaseName.ifBlank { release.tagName }}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    if (release.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = release.releaseNotes.take(280),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (isDownloading) {
+                        LinearProgressIndicator(
+                            progress = { downloadProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "Downloading APK (${(downloadProgress * 100).toInt()}%)...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    downloadError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val apkUrl = release.apkDownloadUrl
+                        if (!apkUrl.isNullOrBlank()) {
+                            Button(
+                                enabled = !isDownloading,
+                                onClick = {
+                                    if (!GitHubAppUpdater.canRequestPackageInstalls(context)) {
+                                        Toast.makeText(
+                                            context,
+                                            "Allow ZopHop to install app updates, then tap Download & Install again.",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                        GitHubAppUpdater.openInstallPermissionSettings(context)
+                                        return@Button
+                                    }
+                                    isDownloading = true
+                                    downloadProgress = 0f
+                                    downloadError = null
+                                    coroutineScope.launch {
+                                        val fileRes =
+                                            GitHubAppUpdater.downloadApk(
+                                                context = context,
+                                                downloadUrl = apkUrl,
+                                                fileName = release.apkFileName ?: "zophop-${release.versionName}.apk",
+                                                onProgress = { progress -> downloadProgress = progress },
+                                            )
+                                        isDownloading = false
+                                        fileRes
+                                            .onSuccess { apkFile ->
+                                                runCatching {
+                                                    GitHubAppUpdater.launchApkInstaller(context, apkFile)
+                                                }.onFailure { installErr ->
+                                                    downloadError = installErr.message ?: "Unable to launch installer"
+                                                }
+                                            }.onFailure { err ->
+                                                downloadError = err.message ?: "APK download failed"
+                                            }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Download & Install", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val intent = Intent(Intent.ACTION_VIEW, release.htmlUrl.toUri())
+                                runCatching { context.startActivity(intent) }.getOrNull()
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("GitHub Release", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
+        null -> Unit
     }
 }
 

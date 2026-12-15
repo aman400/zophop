@@ -36,7 +36,7 @@ interface CallTransportBridge {
 
     fun isCameraPermissionGranted(): Boolean = false
 
-    fun getIceConfig(): CallIceConfig = CallIceConfig()
+    suspend fun getIceConfig(): CallIceConfig = CallIceConfig()
 
     suspend fun sendWakePingIfConfigured(
         peerId: String,

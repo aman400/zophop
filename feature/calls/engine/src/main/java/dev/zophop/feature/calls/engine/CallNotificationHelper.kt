@@ -6,6 +6,13 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.Ringtone
@@ -18,6 +25,9 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.drawable.IconCompat
+import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.feature.calls.domain.CallPhase
 import dev.zophop.feature.calls.domain.CallSessionState
 
@@ -105,10 +115,16 @@ object CallNotificationHelper {
         ensureChannels(context)
         val callerName = state.peerName.ifBlank { "ZopHop Peer" }
         val incomingSubtitle = if (state.isVideoCall) "Incoming video call" else "Incoming voice call"
+        val avatarBitmap = loadCircularPeerAvatar(context, state.avatarUri, state.peerId, callerName)
         val caller =
             Person.Builder()
                 .setName(callerName)
                 .setImportant(true)
+                .apply {
+                    if (avatarBitmap != null) {
+                        setIcon(IconCompat.createWithBitmap(avatarBitmap))
+                    }
+                }
                 .build()
 
         val answerPendingIntent =
@@ -180,6 +196,11 @@ object CallNotificationHelper {
                 .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
                 .setOngoing(true)
                 .setAutoCancel(false)
+                .apply {
+                    if (avatarBitmap != null) {
+                        setLargeIcon(avatarBitmap)
+                    }
+                }
                 .addPerson(caller)
                 .setStyle(
                     NotificationCompat.CallStyle.forIncomingCall(
@@ -205,12 +226,21 @@ object CallNotificationHelper {
         isMuted: Boolean,
         launchIntent: Intent?,
         isVideo: Boolean = false,
+        peerId: String = "",
+        avatarUri: String = "",
     ): Notification {
         ensureChannels(context)
+        val safePeerName = peerName.ifBlank { "ZopHop Peer" }
+        val avatarBitmap = loadCircularPeerAvatar(context, avatarUri, peerId, safePeerName)
         val caller =
             Person.Builder()
-                .setName(peerName.ifBlank { "ZopHop Peer" })
+                .setName(safePeerName)
                 .setImportant(true)
+                .apply {
+                    if (avatarBitmap != null) {
+                        setIcon(IconCompat.createWithBitmap(avatarBitmap))
+                    }
+                }
                 .build()
         val hangupPendingIntent = actionPendingIntent(context, ACTION_CALL_HANGUP, 201)
         val mutePendingIntent = actionPendingIntent(context, ACTION_CALL_TOGGLE_MUTE, 202)
@@ -236,6 +266,11 @@ object CallNotificationHelper {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setUsesChronometer(statusText.equals("Connected", ignoreCase = true))
+                .apply {
+                    if (avatarBitmap != null) {
+                        setLargeIcon(avatarBitmap)
+                    }
+                }
                 .setStyle(NotificationCompat.CallStyle.forOngoingCall(caller, hangupPendingIntent))
                 .addAction(
                     android.R.drawable.ic_btn_speak_now,
@@ -282,14 +317,19 @@ object CallNotificationHelper {
                 )
             }
         val title = if (state.isVideoCall) "Missed video call" else "Missed voice call"
+        val safePeerName = state.peerName.ifBlank { "ZopHop Peer" }
+        val avatarBitmap = loadCircularPeerAvatar(context, state.avatarUri, state.peerId, safePeerName)
         val notification =
             NotificationCompat.Builder(context, CHANNEL_MISSED_CALLS)
                 .setSmallIcon(android.R.drawable.sym_call_missed)
                 .setContentTitle(title)
-                .setContentText(state.peerName.ifBlank { "ZopHop Peer" })
+                .setContentText(safePeerName)
                 .setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
                 .apply {
+                    if (avatarBitmap != null) {
+                        setLargeIcon(avatarBitmap)
+                    }
                     if (contentIntent != null) {
                         setContentIntent(contentIntent)
                     }
@@ -423,6 +463,48 @@ object CallNotificationHelper {
             else ->
                 if (state.isVideoCall) "Encrypted video call" else "Encrypted voice call"
         }
+
+    private fun loadCircularPeerAvatar(
+        context: Context,
+        avatarUri: String,
+        peerId: String,
+        peerName: String,
+    ): Bitmap? {
+        val resolvedPath =
+            PeerProfileImageStore.resolvePeerImagePath(
+                context = context,
+                pathOrUri = avatarUri,
+                peerId = peerId,
+                name = peerName,
+                isCover = false,
+            )
+        val source =
+            resolvedPath
+                .takeIf { it.isNotBlank() }
+                ?.let { PeerProfileImageStore.loadBitmap(context, it, maxDimPx = 192) }
+                ?: return null
+        val sizePx = 128
+        val srcWidth = source.width.coerceAtLeast(1)
+        val srcHeight = source.height.coerceAtLeast(1)
+        val cropSize = minOf(srcWidth, srcHeight)
+        val srcLeft = (srcWidth - cropSize) / 2
+        val srcTop = (srcHeight - cropSize) / 2
+        val srcRect = Rect(srcLeft, srcTop, srcLeft + cropSize, srcTop + cropSize)
+        val dstRect = Rect(0, 0, sizePx, sizePx)
+
+        val square = createBitmap(sizePx, sizePx)
+        val squareCanvas = Canvas(square)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        squareCanvas.drawBitmap(source, srcRect, dstRect, paint)
+
+        val output = createBitmap(sizePx, sizePx)
+        val outCanvas = Canvas(output)
+        val ovalPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        outCanvas.drawOval(RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat()), ovalPaint)
+        ovalPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        outCanvas.drawBitmap(square, 0f, 0f, ovalPaint)
+        return output
+    }
 
     private fun actionPendingIntent(
         context: Context,

@@ -38,6 +38,7 @@ data class AppSettings(
     val p2pNetworkMode: String = "VPN_AND_LAN",
     val enableSmartChatActions: Boolean = true,
     val enableInChatSounds: Boolean = true,
+    val enterToSend: Boolean = false,
     val p2pChatRequireVpn: Boolean = false,
     val p2pChatRequireHealthCheck: Boolean = false,
     val p2pChatPreconditionIds: List<String> = emptyList(),
@@ -51,9 +52,11 @@ data class AppSettings(
     val p2pCallTurnPassword: String = "",
     val p2pCallForceRelay: Boolean = false,
     val p2pCallWakeNodeId: String = "",
+    val p2pCallTurnCredentialId: String = "",
     val p2pRelayEnabled: Boolean = false,
     val p2pRelayUrl: String = "",
     val p2pRelayToken: String = "",
+    val p2pRelayCredentialId: String = "",
 ) {
     companion object {
         const val DEFAULT_P2P_CALL_STUN_URLS =
@@ -114,6 +117,7 @@ class EncryptedSettingsRepository(
             p2pNetworkMode = getNonBlankString(KEY_P2P_NETWORK_MODE, "VPN_AND_LAN"),
             enableSmartChatActions = prefs.getBoolean(KEY_ENABLE_SMART_CHAT_ACTIONS, true),
             enableInChatSounds = prefs.getBoolean(KEY_ENABLE_IN_CHAT_SOUNDS, true),
+            enterToSend = prefs.getBoolean(KEY_ENTER_TO_SEND, false),
             p2pChatRequireVpn = prefs.getBoolean(KEY_P2P_CHAT_REQUIRE_VPN, false),
             p2pChatRequireHealthCheck = prefs.getBoolean(KEY_P2P_CHAT_REQUIRE_HEALTH_CHECK, false),
             p2pChatPreconditionIds = deserializeIdList(prefs.getString(KEY_P2P_CHAT_PRECONDITION_IDS, "")),
@@ -127,9 +131,11 @@ class EncryptedSettingsRepository(
             p2pCallTurnPassword = decryptPreferenceString(KEY_P2P_CALL_TURN_PASSWORD, ""),
             p2pCallForceRelay = prefs.getBoolean(KEY_P2P_CALL_FORCE_RELAY, false),
             p2pCallWakeNodeId = decryptPreferenceString(KEY_P2P_CALL_WAKE_NODE_ID, ""),
+            p2pCallTurnCredentialId = decryptPreferenceString(KEY_P2P_CALL_TURN_CREDENTIAL_ID, ""),
             p2pRelayEnabled = prefs.getBoolean(KEY_P2P_RELAY_ENABLED, false),
             p2pRelayUrl = decryptPreferenceString(KEY_P2P_RELAY_URL, ""),
             p2pRelayToken = decryptPreferenceString(KEY_P2P_RELAY_TOKEN, ""),
+            p2pRelayCredentialId = decryptPreferenceString(KEY_P2P_RELAY_CREDENTIAL_ID, ""),
         )
     }
 
@@ -220,6 +226,7 @@ class EncryptedSettingsRepository(
             putString(KEY_P2P_NETWORK_MODE, settings.p2pNetworkMode)
             putBoolean(KEY_ENABLE_SMART_CHAT_ACTIONS, settings.enableSmartChatActions)
             putBoolean(KEY_ENABLE_IN_CHAT_SOUNDS, settings.enableInChatSounds)
+            putBoolean(KEY_ENTER_TO_SEND, settings.enterToSend)
             putBoolean(KEY_P2P_CHAT_REQUIRE_VPN, settings.p2pChatRequireVpn)
             putBoolean(KEY_P2P_CHAT_REQUIRE_HEALTH_CHECK, settings.p2pChatRequireHealthCheck)
             putString(KEY_P2P_CHAT_PRECONDITION_IDS, serializeIdList(settings.p2pChatPreconditionIds))
@@ -233,9 +240,11 @@ class EncryptedSettingsRepository(
             putString(KEY_P2P_CALL_TURN_PASSWORD, encryptPreferenceValue(settings.p2pCallTurnPassword))
             putBoolean(KEY_P2P_CALL_FORCE_RELAY, settings.p2pCallForceRelay)
             putString(KEY_P2P_CALL_WAKE_NODE_ID, encryptPreferenceValue(settings.p2pCallWakeNodeId.trim()))
+            putString(KEY_P2P_CALL_TURN_CREDENTIAL_ID, encryptPreferenceValue(settings.p2pCallTurnCredentialId.trim()))
             putBoolean(KEY_P2P_RELAY_ENABLED, settings.p2pRelayEnabled)
             putString(KEY_P2P_RELAY_URL, encryptPreferenceValue(settings.p2pRelayUrl.trim()))
             putString(KEY_P2P_RELAY_TOKEN, encryptPreferenceValue(settings.p2pRelayToken.trim()))
+            putString(KEY_P2P_RELAY_CREDENTIAL_ID, encryptPreferenceValue(settings.p2pRelayCredentialId.trim()))
         }
     }
 
@@ -281,6 +290,7 @@ class EncryptedSettingsRepository(
         private const val KEY_P2P_NETWORK_MODE = "p2p_network_mode"
         private const val KEY_ENABLE_SMART_CHAT_ACTIONS = "enable_smart_chat_actions"
         private const val KEY_ENABLE_IN_CHAT_SOUNDS = "enable_in_chat_sounds"
+        private const val KEY_ENTER_TO_SEND = "enter_to_send"
         private const val KEY_P2P_CHAT_REQUIRE_VPN = "p2p_chat_require_vpn"
         private const val KEY_P2P_CHAT_REQUIRE_HEALTH_CHECK = "p2p_chat_require_health_check"
         private const val KEY_P2P_CHAT_PRECONDITION_IDS = "p2p_chat_precondition_ids"
@@ -294,9 +304,11 @@ class EncryptedSettingsRepository(
         private const val KEY_P2P_CALL_TURN_PASSWORD = "p2p_call_turn_password"
         private const val KEY_P2P_CALL_FORCE_RELAY = "p2p_call_force_relay"
         private const val KEY_P2P_CALL_WAKE_NODE_ID = "p2p_call_wake_node_id"
+        private const val KEY_P2P_CALL_TURN_CREDENTIAL_ID = "p2p_call_turn_credential_id"
         private const val KEY_P2P_RELAY_ENABLED = "p2p_relay_enabled"
         private const val KEY_P2P_RELAY_URL = "p2p_relay_url"
         private const val KEY_P2P_RELAY_TOKEN = "p2p_relay_token"
+        private const val KEY_P2P_RELAY_CREDENTIAL_ID = "p2p_relay_credential_id"
 
         private fun serializeIdList(ids: List<String>): String =
             ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")

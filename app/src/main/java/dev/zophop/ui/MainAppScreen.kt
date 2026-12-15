@@ -95,6 +95,7 @@ import dev.zophop.core.ui.AppTimeFormat
 import dev.zophop.core.ui.LocalAppTimeFormat
 import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.core.ui.components.CancelExecutionConfirmDialog
+import dev.zophop.core.ui.components.CredentialBottomSheet
 import dev.zophop.core.ui.components.ZopHopSpriteBackdrop
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatThreadSummary
@@ -229,6 +230,8 @@ sealed class MainScreenDestination {
 
     object NewChat : MainScreenDestination()
 
+    object ChatSettings : MainScreenDestination()
+
     data class EditWorkflow(
         val workflow: Workflow,
     ) : MainScreenDestination()
@@ -277,7 +280,19 @@ fun MainAppScreen(
     var showAddPreconditionScreen by remember { mutableStateOf(false) }
     var activeCreatePreconditionCallback by remember { mutableStateOf<((PreconditionEntity) -> Unit)?>(null) }
     var showNewChatScreen by remember { mutableStateOf(false) }
+    var showChatSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showP2pPairingSheet by remember { mutableStateOf(false) }
+    var initialPairingUriForSheet by remember { mutableStateOf<String?>(null) }
+    val pendingPairingUri by viewModel.pendingPairingUri.collectAsState()
+
+    androidx.compose.runtime.LaunchedEffect(pendingPairingUri) {
+        val uri = pendingPairingUri
+        if (!uri.isNullOrBlank()) {
+            initialPairingUriForSheet = uri
+            showP2pPairingSheet = true
+            viewModel.clearPendingPairingUri()
+        }
+    }
     var activeChatThread by remember { mutableStateOf<ChatOpenTarget?>(null) }
     var isChatSearchActive by rememberSaveable { mutableStateOf(false) }
     var chatSearchQuery by rememberSaveable { mutableStateOf("") }
@@ -427,7 +442,11 @@ fun MainAppScreen(
     if (showP2pPairingSheet) {
         P2pPairingBottomSheet(
             viewModel = viewModel,
-            onDismiss = { showP2pPairingSheet = false },
+            initialPairingUri = initialPairingUriForSheet,
+            onDismiss = {
+                showP2pPairingSheet = false
+                initialPairingUriForSheet = null
+            },
         )
     }
 
@@ -495,6 +514,7 @@ fun MainAppScreen(
             activeLogsWorkflow,
             showAddPreconditionScreen,
             activeEditingPrecondition,
+            showChatSettingsScreen,
             showNewChatScreen,
             activeChatThread,
         ) {
@@ -505,6 +525,7 @@ fun MainAppScreen(
                     MainScreenDestination.EditPrecondition(
                         activeEditingPrecondition,
                     )
+                showChatSettingsScreen -> MainScreenDestination.ChatSettings
                 activeChatThread != null ->
                     MainScreenDestination.ViewChat(
                         chatId = activeChatThread!!.chatId,
@@ -518,16 +539,18 @@ fun MainAppScreen(
         }
 
     // Only intercept back navigation at root when on a secondary tab
-    BackHandler(enabled = currentDestination is MainScreenDestination.MainTabs && selectedTab != AppTab.WORKFLOWS) {
+    BackHandler(enabled = currentDestination is MainScreenDestination.MainTabs && selectedTab != AppTab.CHATS) {
         isChatSearchActive = false
         chatSearchQuery = ""
+        isWorkflowSearchActive = false
+        workflowSearchQuery = ""
         isPreconditionSearchActive = false
         preconditionSearchQuery = ""
         isCredentialSearchActive = false
         credentialSearchQuery = ""
         isSettingsSearchActive = false
         settingsSearchQuery = ""
-        selectedTab = AppTab.WORKFLOWS
+        selectedTab = AppTab.CHATS
     }
     BackHandler(
         enabled =
@@ -679,11 +702,25 @@ fun MainAppScreen(
                                 activeChatThread = ChatOpenTarget(device.chatId, device.displayName)
                             },
                             onOpenPairing = { showP2pPairingSheet = true },
+                            onOpenChatSettings = { showChatSettingsScreen = true },
                             onBack = { showNewChatScreen = false },
+                        )
+                    }
+                    is MainScreenDestination.ChatSettings -> {
+                        ChatSettingsScreen(
+                            viewModel = viewModel,
+                            onOpenCredentials = {
+                                showChatSettingsScreen = false
+                                activeChatThread = null
+                                showNewChatScreen = false
+                                selectedTab = AppTab.CREDENTIALS
+                            },
+                            onBack = { showChatSettingsScreen = false },
                         )
                     }
                     is MainScreenDestination.ViewChat -> {
                         var policyTargetDevice by remember { mutableStateOf<ConnectedChatDevice?>(null) }
+                        var pairingSettingsTargetDevice by remember { mutableStateOf<ConnectedChatDevice?>(null) }
                         val chatContext = LocalContext.current
                         ChatDetailRoute(
                             chatsViewModel = resolvedChatsViewModel,
@@ -692,6 +729,9 @@ fun MainAppScreen(
                             targetMessageId = destination.targetMessageId,
                             searchHighlightQuery = destination.highlightQuery,
                             enableContextualActions = uiState.enableSmartChatActions,
+                            enterToSend = uiState.enterToSend,
+                            onOpenChatSettings = { showChatSettingsScreen = true },
+                            onOpenPairingSettings = { device -> pairingSettingsTargetDevice = device },
                             onOpenDeliveryPolicy = { device ->
                                 if (uiState.lockCredentialsWithBiometric) {
                                     BiometricAuthHelper.requestBiometricUnlock(
@@ -759,6 +799,50 @@ fun MainAppScreen(
                                 },
                             )
                         }
+                        pairingSettingsTargetDevice?.let { device ->
+                            val matchedCredential =
+                                remember(credentials, device.peer.credentialId, device.peer.peerId) {
+                                    credentials.firstOrNull { cred ->
+                                        cred.type.equals(CredentialType.P2P_PEER, ignoreCase = true) &&
+                                            (
+                                                (device.peer.credentialId.isNotBlank() && cred.id == device.peer.credentialId) ||
+                                                    (
+                                                        device.peer.peerId.isNotBlank() &&
+                                                            cred.dataMap["peerId"]?.equals(device.peer.peerId, ignoreCase = true) == true
+                                                    )
+                                            )
+                                    }
+                                }
+                            if (matchedCredential != null) {
+                                val linkedWorkflowCount =
+                                    remember(workflows, matchedCredential.id) {
+                                        workflows.count { wf ->
+                                            wf.nodes.any { it.configJson.contains(matchedCredential.id) }
+                                        }
+                                    }
+                                val linkedPreconditionCount =
+                                    remember(preconditions, matchedCredential.id) {
+                                        preconditions.count { it.credentialId == matchedCredential.id }
+                                    }
+                                CredentialBottomSheet(
+                                    credential = matchedCredential,
+                                    linkedWorkflowCount = linkedWorkflowCount,
+                                    linkedPreconditionCount = linkedPreconditionCount,
+                                    isLockEnabled = uiState.lockCredentialsWithBiometric,
+                                    onDismiss = { pairingSettingsTargetDevice = null },
+                                    onSave = { updated ->
+                                        viewModel.saveCredential(updated)
+                                        pairingSettingsTargetDevice = null
+                                    },
+                                )
+                            } else {
+                                P2pPairingBottomSheet(
+                                    viewModel = viewModel,
+                                    targetRepairCredentialId = device.peer.credentialId.takeIf { it.isNotBlank() },
+                                    onDismiss = { pairingSettingsTargetDevice = null },
+                                )
+                            }
+                        }
                     }
                     is MainScreenDestination.MainTabs -> {
                         ZopHopSpriteBackdrop(seedKey = "tab_${selectedTab.name}") {
@@ -783,6 +867,7 @@ fun MainAppScreen(
                                         queuedCount = totalQueuedCount,
                                         onExportBackup = { showExportBackupDialog = true },
                                         onImportBackup = { showImportBackupDialog = true },
+                                        onOpenChatSettings = { showChatSettingsScreen = true },
                                     )
                                 },
                                 bottomBar = {
@@ -906,6 +991,8 @@ fun MainAppScreen(
                                                 activeLogsWorkflow = it
                                             },
                                             onEditPrecondition = { activeEditingPrecondition = it },
+                                            onOpenChatSettings = { showChatSettingsScreen = true },
+                                            onOpenCredentials = { selectedTab = AppTab.CREDENTIALS },
                                             onProcessQueueNow = { viewModel.processQueueNow() },
                                             isLockEnabled = uiState.lockCredentialsWithBiometric,
                                         )
@@ -1034,6 +1121,7 @@ private fun MainTopAppBar(
     queuedCount: Int = 0,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
+    onOpenChatSettings: () -> Unit = {},
 ) {
     when {
         selectedTab == AppTab.WORKFLOWS && workflowControls.isSearchActive -> {
@@ -1124,6 +1212,7 @@ private fun MainTopAppBar(
                 queuedCount = queuedCount,
                 onExportBackup = onExportBackup,
                 onImportBackup = onImportBackup,
+                onOpenChatSettings = onOpenChatSettings,
             )
         }
     }
@@ -1363,6 +1452,7 @@ private fun MainDefaultTopAppBar(
     queuedCount: Int,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
+    onOpenChatSettings: () -> Unit = {},
 ) {
     val visibleCredentialCount =
         remember(credentials) {
@@ -1448,6 +1538,7 @@ private fun MainDefaultTopAppBar(
                 onRequestClearAllChats = onRequestClearAllChats,
                 onExportBackup = onExportBackup,
                 onImportBackup = onImportBackup,
+                onOpenChatSettings = onOpenChatSettings,
             )
         },
         colors =
@@ -1529,6 +1620,7 @@ private fun MainTopBarOverflowMenu(
     onRequestClearAllChats: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
+    onOpenChatSettings: () -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
 
@@ -1543,6 +1635,23 @@ private fun MainTopBarOverflowMenu(
             expanded = showMenu,
             onDismissRequest = { showMenu = false },
         ) {
+            if (selectedTab == AppTab.CHATS) {
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("Chat settings")
+                        }
+                    },
+                    onClick = {
+                        showMenu = false
+                        onOpenChatSettings()
+                    },
+                )
+            }
             if (selectedTab == AppTab.CHATS && unreadChatCount > 0) {
                 DropdownMenuItem(
                     text = {
@@ -1550,38 +1659,17 @@ private fun MainTopBarOverflowMenu(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(
+                                Icons.Default.DoneAll,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
                             Text("Mark all read")
                         }
                     },
                     onClick = {
                         showMenu = false
                         onMarkAllChatsRead()
-                    },
-                )
-            }
-            if (selectedTab == AppTab.CHATS && hasAnyChats) {
-                DropdownMenuItem(
-                    text = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.DeleteSweep,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "Clear all chats",
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    },
-                    onClick = {
-                        showMenu = false
-                        onRequestClearAllChats()
                     },
                 )
             }
@@ -1615,6 +1703,31 @@ private fun MainTopBarOverflowMenu(
                     onImportBackup()
                 },
             )
+            if (selectedTab == AppTab.CHATS && hasAnyChats) {
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.DeleteSweep,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Clear all chats",
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    },
+                    onClick = {
+                        showMenu = false
+                        onRequestClearAllChats()
+                    },
+                )
+            }
         }
     }
 }
@@ -1873,6 +1986,8 @@ private fun MainTabContent(
     onViewLogs: (Workflow) -> Unit,
     onViewQueue: (Workflow) -> Unit,
     onEditPrecondition: (PreconditionEntity) -> Unit,
+    onOpenChatSettings: () -> Unit = {},
+    onOpenCredentials: () -> Unit = {},
     onProcessQueueNow: (() -> Unit)? = null,
     isLockEnabled: Boolean = false,
 ) {
@@ -1977,6 +2092,8 @@ private fun MainTabContent(
                 onRequestNotificationPermission = onRequestNotificationPermission,
                 searchQuery = if (settingsControls.isSearchActive) settingsControls.searchQuery else "",
                 onClearSearch = settingsControls.onCloseSearch,
+                onOpenChatSettings = onOpenChatSettings,
+                onOpenCredentials = onOpenCredentials,
             )
         }
     }

@@ -12,6 +12,7 @@ object CredentialType {
     const val NTFY_AUTH = "NTFY_AUTH"
     const val GOTIFY_AUTH = "GOTIFY_AUTH"
     const val BLOB_AUTH = "BLOB_AUTH"
+    const val RELAY_AUTH = "RELAY_AUTH"
     const val P2P_PEER = "P2P_PEER"
     const val P2P_IDENTITY = "P2P_IDENTITY"
 
@@ -24,6 +25,11 @@ object CredentialType {
             NTFY_AUTH -> credentialType == NTFY_AUTH || credentialType == BEARER_TOKEN || credentialType == HEADER_SET
             GOTIFY_AUTH -> credentialType == GOTIFY_AUTH
             BLOB_AUTH -> credentialType == BLOB_AUTH || credentialType == BEARER_TOKEN
+            RELAY_AUTH ->
+                credentialType == RELAY_AUTH ||
+                    credentialType == BEARER_TOKEN ||
+                    credentialType == BASIC_AUTH ||
+                    credentialType == HEADER_SET
             P2P_PEER -> credentialType == P2P_PEER
             P2P_IDENTITY -> credentialType == P2P_IDENTITY
             BEARER_TOKEN -> credentialType == BEARER_TOKEN || credentialType == HEADER_SET

@@ -83,6 +83,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -119,8 +120,10 @@ import dev.zophop.plugin.p2p.P2pMdnsDiscoveryState
 import dev.zophop.plugin.p2p.P2pPairingPayload
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.MainViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
@@ -230,6 +233,7 @@ fun P2pPairingBottomSheet(
     viewModel: MainViewModel,
     targetRepairCredentialId: String? = null,
     initialTab: Int = PAIRING_MODE_CONNECT,
+    initialPairingUri: String? = null,
     onDismiss: () -> Unit,
     onPaired: (P2pPeerConfig) -> Unit = {},
 ) {
@@ -239,7 +243,7 @@ fun P2pPairingBottomSheet(
 
     var selectedMode by remember {
         mutableIntStateOf(
-            if (targetRepairCredentialId != null) {
+            if (targetRepairCredentialId != null || !initialPairingUri.isNullOrBlank()) {
                 PAIRING_MODE_CONNECT
             } else {
                 initialTab.coerceIn(PAIRING_MODE_CONNECT, PAIRING_MODE_MY_QR)
@@ -387,6 +391,7 @@ fun P2pPairingBottomSheet(
                                         localPeerId = serverStatus.peerId,
                                         pairedByPeerId = pairedByPeerId,
                                         targetRepairCredentialId = targetRepairCredentialId,
+                                        initialPairingUri = initialPairingUri,
                                         resetCounter = resetCounter,
                                         isWorking = isWorking,
                                         onWorkingChange = { isWorking = it },
@@ -465,6 +470,7 @@ private fun ConnectModeContentHost(
     localPeerId: String,
     pairedByPeerId: Map<String, Credential>,
     targetRepairCredentialId: String?,
+    initialPairingUri: String?,
     resetCounter: Int,
     isWorking: Boolean,
     onWorkingChange: (Boolean) -> Unit,
@@ -479,7 +485,7 @@ private fun ConnectModeContentHost(
     val discoveredPeers by viewModel.discoveredMdnsPeers.collectAsState()
     val discoveryState by viewModel.mdnsDiscoveryState.collectAsState()
 
-    var manualUri by remember { mutableStateOf("") }
+    var manualUri by remember(initialPairingUri) { mutableStateOf(initialPairingUri.orEmpty()) }
     var customAlias by remember { mutableStateOf("") }
     var allowOfflineSave by remember { mutableStateOf(false) }
     var showCameraScanner by remember { mutableStateOf(false) }
@@ -1928,15 +1934,7 @@ private fun MyQrAndPinContent(
     onRegenerateQr: () -> Unit,
     onRetryListener: () -> Unit,
 ) {
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var showExpandedQr by remember { mutableStateOf(false) }
-
-    LaunchedEffect(session) {
-        while (session != null) {
-            nowMs = System.currentTimeMillis()
-            delay(1.seconds)
-        }
-    }
 
     ListenerStatusCard(
         serverStatus = serverStatus,
@@ -1967,16 +1965,23 @@ private fun MyQrAndPinContent(
             }
         }
     val qrUri = remember(effectivePayload) { effectivePayload.toQrUri() }
-    val qrBitmap = remember(qrUri) { QrCodeBitmapHelper.generateQrBitmap(qrUri, 840) }
-    val remainingSec = ((session.expiresAtMs - nowMs) / 1000L).coerceAtLeast(0L)
-    val totalSec = ((session.expiresAtMs - session.payload.generatedAtMs) / 1000L).takeIf { it > 0L }
-        ?: (SESSION_TTL_ESTIMATE_MS / 1000L)
-    val progress = (remainingSec.toFloat() / totalSec.toFloat()).coerceIn(0f, 1f)
+    val qrBitmap by produceState<ImageBitmap?>(initialValue = null, qrUri) {
+        value =
+            withContext(Dispatchers.Default) {
+                QrCodeBitmapHelper.generateQrBitmap(qrUri, 840)
+            }
+    }
 
     if (showExpandedQr && qrBitmap != null) {
-        val largeQrBitmap = remember(qrUri) { QrCodeBitmapHelper.generateQrBitmap(qrUri, 1024) } ?: qrBitmap
+        val largeQrBitmap by produceState<ImageBitmap?>(initialValue = qrBitmap, qrUri) {
+            value =
+                withContext(Dispatchers.Default) {
+                    QrCodeBitmapHelper.generateQrBitmap(qrUri, 1024)
+                } ?: qrBitmap
+        }
+        val remainingSec = ((session.expiresAtMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
         ExpandedQrCodeDialog(
-            qrBitmap = largeQrBitmap,
+            qrBitmap = largeQrBitmap ?: qrBitmap!!,
             deviceName = effectivePayload.deviceName,
             remainingSec = remainingSec,
             onDismiss = { showExpandedQr = false },
@@ -1988,11 +1993,19 @@ private fun MyQrAndPinContent(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (qrBitmap != null) {
+        val currentQr = qrBitmap
+        if (currentQr != null) {
             PairingQrPreviewCard(
-                qrBitmap = qrBitmap,
+                qrBitmap = currentQr,
                 onExpandClick = { showExpandedQr = true },
             )
+        } else {
+            Box(
+                modifier = Modifier.size(264.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator()
+            }
         }
 
         Row(
@@ -2026,51 +2039,11 @@ private fun MyQrAndPinContent(
             }
         }
 
-        Surface(
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
-                        Text(
-                            text = "Nearby 6-Digit Pairing PIN",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                        Text(
-                            text = session.shortPinCode.chunked(3).joinToString(" "),
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                    }
-                    Text(
-                        text = if (remainingSec > 0) "${remainingSec}s left" else "Renewing...",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(999.dp)),
-                )
-            }
-        }
+        PairingPinCountdownCard(
+            shortPinCode = session.shortPinCode,
+            expiresAtMs = session.expiresAtMs,
+            generatedAtMs = session.payload.generatedAtMs,
+        )
 
         OutlinedCard(
             modifier = Modifier.fillMaxWidth(),
@@ -2388,6 +2361,73 @@ internal fun PairingQrPreviewCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PairingPinCountdownCard(
+    shortPinCode: String,
+    expiresAtMs: Long,
+    generatedAtMs: Long,
+) {
+    var nowMs by remember(expiresAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(expiresAtMs) {
+        while (nowMs < expiresAtMs) {
+            delay(1.seconds)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+
+    val remainingSec = ((expiresAtMs - nowMs) / 1000L).coerceAtLeast(0L)
+    val totalSec = ((expiresAtMs - generatedAtMs) / 1000L).takeIf { it > 0L }
+        ?: (SESSION_TTL_ESTIMATE_MS / 1000L)
+    val progress = (remainingSec.toFloat() / totalSec.toFloat()).coerceIn(0f, 1f)
+
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        text = "Nearby 6-Digit Pairing PIN",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    Text(
+                        text = shortPinCode.chunked(3).joinToString(" "),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+                Text(
+                    text = if (remainingSec > 0) "${remainingSec}s left" else "Renewing...",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(999.dp)),
             )
         }
     }

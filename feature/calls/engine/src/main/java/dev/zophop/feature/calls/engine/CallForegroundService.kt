@@ -27,6 +27,8 @@ class CallForegroundService : Service() {
         startId: Int,
     ): Int {
         val peerName = intent?.getStringExtra(EXTRA_PEER_NAME).orEmpty().ifBlank { "ZopHop Peer" }
+        val peerId = intent?.getStringExtra(EXTRA_PEER_ID).orEmpty()
+        val avatarUri = intent?.getStringExtra(EXTRA_AVATAR_URI).orEmpty()
         val isVideo = intent?.getBooleanExtra(EXTRA_IS_VIDEO, false) == true
         val fallbackLabel = if (isVideo) "Encrypted video call" else "Encrypted voice call"
         val statusText = intent?.getStringExtra(EXTRA_STATUS_TEXT).orEmpty().ifBlank { fallbackLabel }
@@ -40,6 +42,8 @@ class CallForegroundService : Service() {
                 isMuted = isMuted,
                 launchIntent = launchIntent,
                 isVideo = isVideo,
+                peerId = peerId,
+                avatarUri = avatarUri,
             )
 
         val hasMicPermission =
@@ -95,16 +99,21 @@ class CallForegroundService : Service() {
     companion object {
         private const val TAG = "CallForegroundService"
         private const val EXTRA_PEER_NAME = "extra_peer_name"
+        private const val EXTRA_PEER_ID = "extra_peer_id"
+        private const val EXTRA_AVATAR_URI = "extra_avatar_uri"
         private const val EXTRA_STATUS_TEXT = "extra_status_text"
         private const val EXTRA_IS_MUTED = "extra_is_muted"
         private const val EXTRA_IS_VIDEO = "extra_is_video"
 
+        @Suppress("LongParameterList")
         fun startOrUpdate(
             context: Context,
             peerName: String,
             statusText: String,
             isMuted: Boolean,
             isVideo: Boolean = false,
+            peerId: String = "",
+            avatarUri: String = "",
         ) {
             val appContext = context.applicationContext ?: context
             val hasMicPermission =
@@ -114,6 +123,8 @@ class CallForegroundService : Service() {
             val intent =
                 Intent(appContext, CallForegroundService::class.java).apply {
                     putExtra(EXTRA_PEER_NAME, peerName)
+                    putExtra(EXTRA_PEER_ID, peerId)
+                    putExtra(EXTRA_AVATAR_URI, avatarUri)
                     putExtra(EXTRA_STATUS_TEXT, statusText)
                     putExtra(EXTRA_IS_MUTED, isMuted)
                     putExtra(EXTRA_IS_VIDEO, isVideo)

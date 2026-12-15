@@ -13,6 +13,10 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.AudioAttributes
 import android.media.RingtoneManager
@@ -90,6 +94,7 @@ object ChatNotificationHelper {
 
     const val EXTRA_OPEN_CHAT_ID = "open_chat_id"
     const val EXTRA_OPEN_CHAT_TITLE = "open_chat_title"
+    const val EXTRA_OPEN_PEER_ID = "open_peer_id"
     const val EXTRA_CHAT_ID = "chat_id"
     const val EXTRA_CHAT_TITLE = "chat_title"
     const val EXTRA_PEER_ID = "peer_id"
@@ -110,6 +115,7 @@ object ChatNotificationHelper {
     private const val MAX_STACKED_MESSAGES = 10
     private const val AVATAR_SIZE_PX = 96
     private const val ADAPTIVE_AVATAR_SIZE_PX = 108
+    private const val ADAPTIVE_CUSTOM_AVATAR_SIZE_PX = 192
     private const val AVATAR_TEXT_SIZE_RATIO = 0.42f
     private const val ADAPTIVE_AVATAR_TEXT_RATIO = 0.30f
     private const val BUBBLE_DESIRED_HEIGHT_DP = 600
@@ -172,21 +178,51 @@ object ChatNotificationHelper {
         val effectiveShortcutKey = peerId.ifBlank { effectiveChatId }
         val shortcutId = shortcutIdForChat(effectiveShortcutKey)
 
+        val normalizedChatId = normalizeChatKey(effectiveChatId)
+        val normalizedTitle = normalizeChatKey(safeTitle)
+        val normalizedPeerId = normalizeChatKey(peerId)
+        val duplicateIds =
+            runCatching { ShortcutManagerCompat.getDynamicShortcuts(context) }
+                .getOrDefault(emptyList())
+                .asSequence()
+                .filter { existing ->
+                    existing.id != shortcutId &&
+                        run {
+                            val existingChatId = normalizeChatKey(existing.intent?.getStringExtra(EXTRA_OPEN_CHAT_ID).orEmpty())
+                            val existingPeerId = normalizeChatKey(existing.intent?.getStringExtra(EXTRA_OPEN_PEER_ID).orEmpty())
+                            val existingTitle = normalizeChatKey(existing.shortLabel?.toString().orEmpty())
+                            (normalizedChatId.isNotBlank() && existingChatId == normalizedChatId) ||
+                                (normalizedPeerId.isNotBlank() && existingPeerId == normalizedPeerId) ||
+                                (normalizedPeerId.isNotBlank() && existingChatId == normalizedPeerId) ||
+                                (existingPeerId.isBlank() && normalizedTitle.isNotBlank() && existingTitle == normalizedTitle)
+                        }
+                }.map { it.id }
+                .toMutableSet()
         if (effectiveShortcutKey != effectiveChatId) {
-            removeConversationShortcut(context, effectiveChatId)
+            duplicateIds.add(shortcutIdForChat(effectiveChatId))
+        }
+        if (duplicateIds.isNotEmpty()) {
+            val idList = duplicateIds.toList()
+            runCatching { ShortcutManagerCompat.removeDynamicShortcuts(context, idList) }
+            runCatching { ShortcutManagerCompat.removeLongLivedShortcuts(context, idList) }
         }
 
         val avatarPath = PeerProfileImageStore.resolvePeerImagePath(context, peerId = peerId, name = safeTitle)
         val customAvatar = if (avatarPath.isNotBlank()) PeerProfileImageStore.loadBitmap(context, avatarPath, maxDimPx = 192) else null
-        val adaptiveIcon = customAvatar?.let { IconCompat.createWithAdaptiveBitmap(it) }
-            ?: IconCompat.createWithAdaptiveBitmap(createAdaptiveAvatarBitmap(safeTitle))
+        val adaptiveIcon =
+            customAvatar?.let {
+                IconCompat.createWithAdaptiveBitmap(createCenterCroppedSquareBitmap(it, ADAPTIVE_CUSTOM_AVATAR_SIZE_PX))
+            } ?: IconCompat.createWithAdaptiveBitmap(createAdaptiveAvatarBitmap(safeTitle))
         val chatPartner = buildChatPartnerPerson(safeTitle, shortcutId, adaptiveIcon)
         val shortcutIntent =
             Intent(Intent.ACTION_VIEW).apply {
                 setClassName(context, "dev.zophop.ui.MainActivity")
-                data = "zophop://chat/${Uri.encode(normalizeChatKey(effectiveChatId))}".toUri()
+                data = "zophop://chat/${Uri.encode(normalizedChatId)}".toUri()
                 putExtra(EXTRA_OPEN_CHAT_ID, effectiveChatId)
                 putExtra(EXTRA_OPEN_CHAT_TITLE, safeTitle)
+                if (peerId.isNotBlank()) {
+                    putExtra(EXTRA_OPEN_PEER_ID, peerId)
+                }
             }
         val shortcut =
             ShortcutInfoCompat.Builder(context, shortcutId)
@@ -209,9 +245,21 @@ object ChatNotificationHelper {
         chatId: String,
     ) {
         if (context == null || chatId.isBlank()) return
-        runCatching {
-            ShortcutManagerCompat.removeLongLivedShortcuts(context, listOf(shortcutIdForChat(chatId)))
-        }
+        val normalizedTarget = normalizeChatKey(chatId)
+        val matchingIds =
+            runCatching { ShortcutManagerCompat.getDynamicShortcuts(context) }
+                .getOrDefault(emptyList())
+                .asSequence()
+                .filter { existing ->
+                    val existingChatId = normalizeChatKey(existing.intent?.getStringExtra(EXTRA_OPEN_CHAT_ID).orEmpty())
+                    val existingPeerId = normalizeChatKey(existing.intent?.getStringExtra(EXTRA_OPEN_PEER_ID).orEmpty())
+                    existingChatId == normalizedTarget || existingPeerId == normalizedTarget
+                }.map { it.id }
+                .toMutableSet()
+        matchingIds.add(shortcutIdForChat(chatId))
+        val idList = matchingIds.toList()
+        runCatching { ShortcutManagerCompat.removeDynamicShortcuts(context, idList) }
+        runCatching { ShortcutManagerCompat.removeLongLivedShortcuts(context, idList) }
     }
 
     fun hasPostNotificationPermission(context: Context): Boolean =
@@ -603,12 +651,23 @@ object ChatNotificationHelper {
 
         val avatarPath = PeerProfileImageStore.resolvePeerImagePath(context, peerId = resolvedPeerId, name = displayTitle)
         val customAvatar = if (avatarPath.isNotBlank()) PeerProfileImageStore.loadBitmap(context, avatarPath, maxDimPx = 192) else null
-        val avatarBitmap = customAvatar ?: createAvatarBitmap(displayTitle)
-        val adaptiveAvatarIcon = customAvatar?.let { IconCompat.createWithAdaptiveBitmap(it) }
-            ?: IconCompat.createWithAdaptiveBitmap(createAdaptiveAvatarBitmap(displayTitle))
+        val avatarBitmap =
+            customAvatar?.let { createCircularAvatarBitmap(it, AVATAR_SIZE_PX) }
+                ?: createAvatarBitmap(displayTitle)
+        val adaptiveAvatarIcon =
+            customAvatar?.let {
+                IconCompat.createWithAdaptiveBitmap(createCenterCroppedSquareBitmap(it, ADAPTIVE_CUSTOM_AVATAR_SIZE_PX))
+            } ?: IconCompat.createWithAdaptiveBitmap(createAdaptiveAvatarBitmap(displayTitle))
         val shortcut = publishConversationShortcut(context, chatId, displayTitle, resolvedPeerId)
         val chatPartner = buildChatPartnerPerson(displayTitle.ifBlank { chatId }, shortcut.id, adaptiveAvatarIcon)
-        val style = buildMessagingStyle(displayTitle, effectiveMessages, avatarBitmap, shortcut.id)
+        val style =
+            buildMessagingStyle(
+                displayTitle = displayTitle,
+                messages = effectiveMessages,
+                avatarBitmap = avatarBitmap,
+                shortcutId = shortcut.id,
+                isPeerDirectChat = resolvedPeerId.isNotBlank(),
+            )
         val openPendingIntent = buildOpenChatPendingIntent(context, chatId, displayTitle, notificationId)
         val bubbleMetadata =
             buildBubbleMetadata(
@@ -943,6 +1002,7 @@ object ChatNotificationHelper {
         messages: List<ChatMessageEntity>,
         avatarBitmap: Bitmap,
         shortcutId: String,
+        isPeerDirectChat: Boolean = false,
     ): NotificationCompat.MessagingStyle {
         val localUser =
             Person.Builder()
@@ -952,8 +1012,11 @@ object ChatNotificationHelper {
         val incomingMessages = messages.filter { it.direction != ChatDirection.OUTGOING }
         val distinctIncomingSenders = incomingMessages.map { it.sender.trim().lowercase() }.distinct()
         val isGroup =
-            distinctIncomingSenders.size > 1 ||
-                incomingMessages.lastOrNull()?.sender?.equals(displayTitle, ignoreCase = true) == false
+            !isPeerDirectChat &&
+                (
+                    distinctIncomingSenders.size > 1 ||
+                        incomingMessages.lastOrNull()?.sender?.equals(displayTitle, ignoreCase = true) == false
+                )
         val avatarIcon = IconCompat.createWithBitmap(avatarBitmap)
 
         val style =
@@ -966,8 +1029,8 @@ object ChatNotificationHelper {
             if (msg.direction == ChatDirection.OUTGOING) {
                 style.addMessage(msgText, msg.timestamp, null as Person?)
             } else {
-                val senderName = msg.sender.ifBlank { "System" }
-                val matchesPartner = senderName.equals(displayTitle, ignoreCase = true)
+                val senderName = msg.sender.ifBlank { displayTitle.ifBlank { "System" } }
+                val matchesPartner = isPeerDirectChat || senderName.equals(displayTitle, ignoreCase = true)
                 val senderIcon =
                     if (matchesPartner) {
                         avatarIcon
@@ -1043,6 +1106,39 @@ object ChatNotificationHelper {
         val textY = radius - (textPaint.descent() + textPaint.ascent()) / 2f
         canvas.drawText(initials, radius, textY, textPaint)
         return bitmap
+    }
+
+    private fun createCenterCroppedSquareBitmap(
+        source: Bitmap,
+        sizePx: Int,
+    ): Bitmap {
+        val srcWidth = source.width.coerceAtLeast(1)
+        val srcHeight = source.height.coerceAtLeast(1)
+        val cropSize = minOf(srcWidth, srcHeight)
+        val srcLeft = (srcWidth - cropSize) / 2
+        val srcTop = (srcHeight - cropSize) / 2
+        val srcRect = Rect(srcLeft, srcTop, srcLeft + cropSize, srcTop + cropSize)
+        val dstRect = Rect(0, 0, sizePx, sizePx)
+        val output = createBitmap(sizePx, sizePx)
+        val canvas = Canvas(output)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(source, srcRect, dstRect, paint)
+        return output
+    }
+
+    private fun createCircularAvatarBitmap(
+        source: Bitmap,
+        sizePx: Int,
+    ): Bitmap {
+        val square = createCenterCroppedSquareBitmap(source, sizePx)
+        val output = createBitmap(sizePx, sizePx)
+        val canvas = Canvas(output)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val rect = RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
+        canvas.drawOval(rect, paint)
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        canvas.drawBitmap(square, 0f, 0f, paint)
+        return output
     }
 
     private fun extractInitials(name: String): String {
