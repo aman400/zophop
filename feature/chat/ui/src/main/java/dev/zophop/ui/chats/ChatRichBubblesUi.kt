@@ -527,7 +527,7 @@ internal fun ChatReactionChipsRow(
     FlowRow(
         modifier =
             Modifier
-                .padding(top = 3.dp, start = 6.dp, end = 6.dp)
+                .padding(start = 6.dp, end = 6.dp)
                 .animateContentSize(
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.8f),
                 ),

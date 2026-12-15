@@ -59,14 +59,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -75,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.zophop.core.ui.rememberUse24HourTime
@@ -117,6 +127,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 @Composable
@@ -386,20 +397,36 @@ internal fun WhatsAppPhotoAlbumBubble(
                 )
             }
             val minBubbleWidth = 220.dp.coerceAtMost(maxBubbleWidth)
+            val tailGroupPaddingModifier =
+                if (isFirstInGroup) {
+                    Modifier
+                } else {
+                    Modifier.padding(
+                        start = if (!isOutgoing) BUBBLE_TAIL_WIDTH else 0.dp,
+                        end = if (isOutgoing) BUBBLE_TAIL_WIDTH else 0.dp,
+                    )
+                }
             Box {
                 Surface(
                     modifier =
                         Modifier
                             .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
+                            .then(tailGroupPaddingModifier)
                             .widthIn(min = minBubbleWidth, max = maxBubbleWidth)
                             .clip(bubbleShape),
                     shape = bubbleShape,
                     color = bubbleColor,
                     border = bubbleBorder,
-                    shadowElevation = 0.8.dp,
+                    shadowElevation = 1.dp,
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        modifier =
+                            Modifier.padding(
+                                start = if (!isOutgoing && isFirstInGroup) 8.dp + BUBBLE_TAIL_WIDTH else 8.dp,
+                                end = if (isOutgoing && isFirstInGroup) 8.dp + BUBBLE_TAIL_WIDTH else 8.dp,
+                                top = 6.dp,
+                                bottom = 6.dp,
+                            ),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (showIncomingSender) {
@@ -466,8 +493,8 @@ internal fun WhatsAppPhotoAlbumBubble(
                             Modifier
                                 .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
                                 .offset(
-                                    x = if (isOutgoing) (-6).dp else 6.dp,
-                                    y = 24.dp,
+                                    x = if (isOutgoing) (-8).dp else 8.dp,
+                                    y = 14.dp,
                                 ),
                     ) {
                         ChatReactionChipsRow(
@@ -481,7 +508,7 @@ internal fun WhatsAppPhotoAlbumBubble(
             }
         }
         if (reactionsForAlbum.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(16.dp))
         }
         val pausedAlbumMsgs = album.items.filter { !it.first.isDeleted && ChatTransferState.isPaused(it.second) }
         val cancelledAlbumMsgs =
@@ -838,11 +865,21 @@ internal fun WhatsAppMessageBubble(
                 if (hasStructuredContent || hasRichExtras) {
                     210.dp.coerceAtMost(maxBubbleWidth)
                 } else {
-                    84.dp
+                    64.dp
+                }
+            val tailGroupPaddingModifier =
+                if (isFirstInGroup) {
+                    Modifier
+                } else {
+                    Modifier.padding(
+                        start = if (!isOutgoing) BUBBLE_TAIL_WIDTH else 0.dp,
+                        end = if (isOutgoing) BUBBLE_TAIL_WIDTH else 0.dp,
+                    )
                 }
             val surfaceBaseModifier =
                 Modifier
                     .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
+                    .then(tailGroupPaddingModifier)
                     .widthIn(min = minBubbleWidth, max = maxBubbleWidth)
                     .clip(bubbleShape)
             val bubbleModifier =
@@ -855,17 +892,29 @@ internal fun WhatsAppMessageBubble(
                     )
                 }
 
+            val isPlainTextMessage =
+                !isDeleted &&
+                    !(isWorkflow && sourceVisual != null) &&
+                    (richPayload == null || message.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)) &&
+                    contextualActions.isEmpty()
+
             Box {
                 Surface(
                     modifier = bubbleModifier,
                     shape = bubbleShape,
                     color = bubbleColor,
                     border = bubbleBorder,
-                    shadowElevation = 0.8.dp,
+                    shadowElevation = 1.dp,
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier =
+                            Modifier.padding(
+                                start = if (!isOutgoing && isFirstInGroup) 9.dp + BUBBLE_TAIL_WIDTH else 9.dp,
+                                end = if (isOutgoing && isFirstInGroup) 9.dp + BUBBLE_TAIL_WIDTH else 9.dp,
+                                top = 5.dp,
+                                bottom = 5.dp,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         if (showIncomingSender) {
                             Text(
@@ -910,10 +959,21 @@ internal fun WhatsAppMessageBubble(
                             )
                         }
 
+                        val footerContent: @Composable () -> Unit = {
+                            MessageBubbleFooter(
+                                message = message,
+                                isWorkflow = isWorkflow,
+                                timeLabel = timeLabel,
+                                metaColor = metaColor,
+                                isOutgoing = isOutgoing,
+                            )
+                        }
+
                         if (isDeleted) {
                             DeletedMessageBubbleContent(
                                 isOutgoing = isOutgoing,
                                 metaColor = metaColor,
+                                inlineFooter = footerContent,
                             )
                         } else {
                             WhatsAppBubbleContent(
@@ -935,6 +995,7 @@ internal fun WhatsAppMessageBubble(
                                 isDark = isDark,
                                 hasActiveSelection = hasActiveSelection,
                                 isTextSelectionActive = isTextSelectionActive,
+                                inlineFooter = if (isPlainTextMessage) footerContent else null,
                                 onBubbleClick = onClick,
                                 onBubbleLongClick = onLongClick,
                                 onEntityClick = onEntityClick,
@@ -952,14 +1013,16 @@ internal fun WhatsAppMessageBubble(
                             )
                         }
 
-                        MessageBubbleFooter(
-                            message = message,
-                            isWorkflow = isWorkflow,
-                            timeLabel = timeLabel,
-                            metaColor = metaColor,
-                            isOutgoing = isOutgoing,
-                            modifier = Modifier.align(Alignment.End),
-                        )
+                        if (!isDeleted && !isPlainTextMessage) {
+                            MessageBubbleFooter(
+                                message = message,
+                                isWorkflow = isWorkflow,
+                                timeLabel = timeLabel,
+                                metaColor = metaColor,
+                                isOutgoing = isOutgoing,
+                                modifier = Modifier.align(Alignment.End),
+                            )
+                        }
                     }
                 }
 
@@ -969,8 +1032,8 @@ internal fun WhatsAppMessageBubble(
                             Modifier
                                 .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
                                 .offset(
-                                    x = if (isOutgoing) (-6).dp else 6.dp,
-                                    y = 24.dp,
+                                    x = if (isOutgoing) (-8).dp else 8.dp,
+                                    y = 14.dp,
                                 ),
                     ) {
                         ChatReactionChipsRow(
@@ -985,7 +1048,7 @@ internal fun WhatsAppMessageBubble(
         }
 
         if (!isDeleted && reactionsForMessage.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(16.dp))
         }
 
         if (isTransferPaused) {
@@ -1025,24 +1088,33 @@ internal fun WhatsAppMessageBubble(
 private fun DeletedMessageBubbleContent(
     isOutgoing: Boolean,
     metaColor: Color,
+    inlineFooter: (@Composable () -> Unit)? = null,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(vertical = 2.dp),
-    ) {
-        Icon(
-            imageVector = Icons.Outlined.Block,
-            contentDescription = null,
-            tint = metaColor,
-            modifier = Modifier.size(15.dp),
-        )
-        Text(
-            text = ChatRichContentFormatter.formatDeletedLabel(isOutgoing),
-            style = MaterialTheme.typography.bodyMedium,
-            fontStyle = FontStyle.Italic,
-            color = metaColor,
-        )
+    val body: @Composable ((TextLayoutResult) -> Unit) -> Unit = { onTextLayout ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(vertical = 1.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Block,
+                contentDescription = null,
+                tint = metaColor,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = ChatRichContentFormatter.formatDeletedLabel(isOutgoing),
+                style = MaterialTheme.typography.bodyMedium,
+                fontStyle = FontStyle.Italic,
+                color = metaColor,
+                onTextLayout = onTextLayout,
+            )
+        }
+    }
+    if (inlineFooter != null) {
+        TextWithInlineFooter(footer = inlineFooter, content = body)
+    } else {
+        body {}
     }
 }
 
@@ -1197,6 +1269,7 @@ private fun WhatsAppBubbleContent(
     isDark: Boolean,
     hasActiveSelection: Boolean,
     isTextSelectionActive: Boolean,
+    inlineFooter: (@Composable () -> Unit)? = null,
     onBubbleClick: () -> Unit,
     onBubbleLongClick: () -> Unit,
     onEntityClick: (ChatDetectedEntity) -> Unit,
@@ -1288,6 +1361,7 @@ private fun WhatsAppBubbleContent(
             linkColor = linkColor,
             isTextSelectionActive = isTextSelectionActive,
             emojiOnlyStyle = emojiOnlyStyle,
+            inlineFooter = inlineFooter,
             onEntityClick = onEntityClick,
         )
     }
@@ -1345,18 +1419,99 @@ private fun SwipeReplyBubbleIndicator(
     }
 }
 
+private val BUBBLE_TAIL_WIDTH = 7.dp
+private val BUBBLE_TAIL_HEIGHT = 11.dp
+private val BUBBLE_CORNER_RADIUS = 11.dp
+
+private class WhatsAppBubbleShape(
+    private val isOutgoing: Boolean,
+    private val hasTail: Boolean,
+    private val cornerRadius: Dp = BUBBLE_CORNER_RADIUS,
+    private val tailWidth: Dp = BUBBLE_TAIL_WIDTH,
+    private val tailHeight: Dp = BUBBLE_TAIL_HEIGHT,
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        if (!hasTail) {
+            val r = with(density) { cornerRadius.toPx() }
+            val path =
+                Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            left = 0f,
+                            top = 0f,
+                            right = size.width,
+                            bottom = size.height,
+                            radiusX = r,
+                            radiusY = r,
+                        ),
+                    )
+                }
+            return Outline.Generic(path)
+        }
+
+        val w = size.width
+        val h = size.height
+        val tw = with(density) { tailWidth.toPx() }.coerceAtMost(w * 0.25f)
+        val th = with(density) { tailHeight.toPx() }.coerceAtMost(h * 0.6f)
+        val r = with(density) { cornerRadius.toPx() }.coerceAtMost(minOf((w - tw) / 2f, h / 2f))
+        val tipR = with(density) { 2.dp.toPx() }
+
+        val path =
+            Path().apply {
+                if (isOutgoing) {
+                    val bodyRight = w - tw
+                    moveTo(r, 0f)
+                    lineTo(w - tipR, 0f)
+                    quadraticTo(w, 0f, w - tipR * 0.6f, tipR * 1.1f)
+                    cubicTo(
+                        w - tw * 0.25f,
+                        th * 0.45f,
+                        bodyRight,
+                        th * 0.72f,
+                        bodyRight,
+                        th,
+                    )
+                    lineTo(bodyRight, h - r)
+                    arcTo(Rect(bodyRight - 2 * r, h - 2 * r, bodyRight, h), 0f, 90f, false)
+                    arcTo(Rect(0f, h - 2 * r, 2 * r, h), 90f, 90f, false)
+                    arcTo(Rect(0f, 0f, 2 * r, 2 * r), 180f, 90f, false)
+                    close()
+                } else {
+                    val bodyLeft = tw
+                    moveTo(bodyLeft, th)
+                    cubicTo(
+                        bodyLeft,
+                        th * 0.72f,
+                        tw * 0.25f,
+                        th * 0.45f,
+                        tipR * 0.6f,
+                        tipR * 1.1f,
+                    )
+                    quadraticTo(0f, 0f, tipR, 0f)
+                    lineTo(w - r, 0f)
+                    arcTo(Rect(w - 2 * r, 0f, w, 2 * r), -90f, 90f, false)
+                    arcTo(Rect(w - 2 * r, h - 2 * r, w, h), 0f, 90f, false)
+                    arcTo(Rect(bodyLeft, h - 2 * r, bodyLeft + 2 * r, h), 90f, 90f, false)
+                    lineTo(bodyLeft, th)
+                    close()
+                }
+            }
+        return Outline.Generic(path)
+    }
+}
+
 private fun resolveBubbleShape(
     isOutgoing: Boolean,
     isFirstInGroup: Boolean,
-): RoundedCornerShape =
-    when {
-        isOutgoing && isFirstInGroup ->
-            RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomEnd = 16.dp, bottomStart = 16.dp)
-        !isOutgoing && isFirstInGroup ->
-            RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 16.dp)
-        else ->
-            RoundedCornerShape(16.dp)
-    }
+): Shape =
+    WhatsAppBubbleShape(
+        isOutgoing = isOutgoing,
+        hasTail = isFirstInGroup,
+    )
 
 @Composable
 private fun HeartbeatPulseText(
@@ -1451,6 +1606,57 @@ private fun EmojiPopScaledColumn(
 }
 
 @Composable
+private fun TextWithInlineFooter(
+    footer: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable (onTextLayout: (TextLayoutResult) -> Unit) -> Unit,
+) {
+    var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val density = LocalDensity.current
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val rowGapPx = with(density) { 2.dp.roundToPx() }
+
+    Layout(
+        modifier = modifier,
+        content = {
+            content { textLayout = it }
+            footer()
+        },
+    ) { measurables, constraints ->
+        val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val footerPlaceable = measurables[1].measure(looseConstraints)
+        val textPlaceable = measurables[0].measure(looseConstraints)
+
+        val layout = textLayout
+        val lastLine = if (layout != null && layout.lineCount > 0) layout.lineCount - 1 else 0
+        val lastLineRight = layout?.getLineRight(lastLine)?.roundToInt() ?: textPlaceable.width
+        val fitsInline = lastLineRight + gapPx + footerPlaceable.width <= constraints.maxWidth
+
+        if (fitsInline) {
+            val totalWidth = max(textPlaceable.width, lastLineRight + gapPx + footerPlaceable.width)
+            val totalHeight = max(textPlaceable.height, footerPlaceable.height)
+            layout(totalWidth, totalHeight) {
+                textPlaceable.placeRelative(0, 0)
+                footerPlaceable.placeRelative(
+                    x = totalWidth - footerPlaceable.width,
+                    y = totalHeight - footerPlaceable.height,
+                )
+            }
+        } else {
+            val totalWidth = max(textPlaceable.width, footerPlaceable.width)
+            val totalHeight = textPlaceable.height + rowGapPx + footerPlaceable.height
+            layout(totalWidth, totalHeight) {
+                textPlaceable.placeRelative(0, 0)
+                footerPlaceable.placeRelative(
+                    x = totalWidth - footerPlaceable.width,
+                    y = textPlaceable.height + rowGapPx,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun MessageBubbleBodyText(
     messageId: String = "",
     body: String,
@@ -1461,6 +1667,7 @@ private fun MessageBubbleBodyText(
     linkColor: Color,
     isTextSelectionActive: Boolean,
     emojiOnlyStyle: EmojiOnlyStyle? = null,
+    inlineFooter: (@Composable () -> Unit)? = null,
     onEntityClick: (ChatDetectedEntity) -> Unit,
 ) {
     val styledBody =
@@ -1480,8 +1687,8 @@ private fun MessageBubbleBodyText(
     val baseStyle =
         MaterialTheme.typography.bodyMedium.copy(
             fontSize = 15.sp,
-            lineHeight = 21.5.sp,
-            letterSpacing = 0.2.sp,
+            lineHeight = 20.5.sp,
+            letterSpacing = 0.15.sp,
         )
     val textStyle =
         remember(emojiOnlyStyle, baseStyle) {
@@ -1498,13 +1705,16 @@ private fun MessageBubbleBodyText(
     val stateKey = remember(messageId, body) { messageId.ifBlank { body.hashCode().toString() } }
     val isHeart = remember(body) { isSingleHeartEmoji(body) }
     if (isHeart) {
-        HeartbeatPulseText(
-            messageKey = stateKey,
-            styledBody = styledBody,
-            textStyle = textStyle,
-            textColor = textColor,
-            isTextSelectionActive = isTextSelectionActive,
-        )
+        Column(horizontalAlignment = Alignment.End) {
+            HeartbeatPulseText(
+                messageKey = stateKey,
+                styledBody = styledBody,
+                textStyle = textStyle,
+                textColor = textColor,
+                isTextSelectionActive = isTextSelectionActive,
+            )
+            inlineFooter?.invoke()
+        }
         return
     }
 
@@ -1514,6 +1724,29 @@ private fun MessageBubbleBodyText(
         }
     var isExpanded by rememberSaveable(stateKey) { mutableStateOf(false) }
     val maxLinesToDisplay = if (isExpanded || emojiOnlyStyle != null || !isLongText) Int.MAX_VALUE else 7
+
+    if (inlineFooter != null && emojiOnlyStyle == null && !isLongText) {
+        TextWithInlineFooter(footer = inlineFooter) { onTextLayout ->
+            if (isTextSelectionActive) {
+                SelectionContainer {
+                    Text(
+                        text = styledBody,
+                        style = textStyle,
+                        color = textColor,
+                        onTextLayout = onTextLayout,
+                    )
+                }
+            } else {
+                Text(
+                    text = styledBody,
+                    style = textStyle,
+                    color = textColor,
+                    onTextLayout = onTextLayout,
+                )
+            }
+        }
+        return
+    }
 
     val renderContent: @Composable (Modifier) -> Unit = { containerModifier ->
         Column(modifier = containerModifier) {
@@ -1548,6 +1781,11 @@ private fun MessageBubbleBodyText(
                             .padding(top = 4.dp, bottom = 2.dp)
                             .clickable { isExpanded = !isExpanded },
                 )
+            }
+            if (inlineFooter != null) {
+                Box(modifier = Modifier.align(Alignment.End)) {
+                    inlineFooter()
+                }
             }
         }
     }
