@@ -773,11 +773,17 @@ class LiveLocationCoordinator
                 val all = policyRepository.getAllPolicies().values
                 all.filter { it.mode == LiveLocationMode.TIMED }.forEach { policy ->
                     if (policy.isActiveNow(now)) {
-                        if (LocationPermissionHelper.hasForegroundLocationPermission(context)) {
+                        val canStartLocationFgsFromBoot =
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                LocationPermissionHelper.hasBackgroundLocationPermission(context)
+                            } else {
+                                LocationPermissionHelper.hasForegroundLocationPermission(context)
+                            }
+                        if (canStartLocationFgsFromBoot) {
                             startForegroundServiceIfNeeded()
                             scheduleTimedExpiryCheck()
                         } else {
-                            evaluatePermissionsAndUpdateState(notifyIfRevoked = true)
+                            evaluatePermissionsAndUpdateState(notifyIfRevoked = true, forceBackgroundCheck = true)
                         }
                     } else {
                         stopTimedSharing(policy.peerId, reason = "EXPIRED")

@@ -42,10 +42,7 @@ object MapLibreInitializer {
                     .addInterceptor { chain ->
                         val request = chain.request()
                         val config = activeConfig.get()
-                        val host = request.url.host.lowercase()
-                        val targetHost = config?.styleHost()
-                        val matchesHost = targetHost == null || host == targetHost || host.endsWith(".$targetHost")
-                        if (config == null || !matchesHost) {
+                        if (config == null || !shouldAttachAuth(request.url, config)) {
                             return@addInterceptor chain.proceed(request)
                         }
                         val builder = request.newBuilder()
@@ -81,6 +78,16 @@ object MapLibreInitializer {
             HttpRequestUtil.setOkHttpClient(okHttpClient)
             initialized = true
         }
+    }
+
+    internal fun shouldAttachAuth(
+        requestUrl: okhttp3.HttpUrl,
+        config: MapLibreStyleConfig,
+    ): Boolean {
+        val targetHost = config.styleHost() ?: return false
+        if (!requestUrl.isHttps) return false
+        val host = requestUrl.host.lowercase()
+        return host == targetHost || host.endsWith(".$targetHost")
     }
 
     fun updateActiveConfig(config: MapLibreStyleConfig) {

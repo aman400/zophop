@@ -60,4 +60,34 @@ class MapLibreStyleResolverTest {
         assertEquals("tok_abc", config.apiKey)
         assertEquals(MapLibreStyleResolver.AUTH_MODE_BEARER_HEADER, config.authMode)
     }
+
+    @Test
+    fun `shouldAttachAuth requires valid matching https host`() {
+        val validConfig =
+            dev.zophop.feature.location.map.MapLibreStyleConfig(
+                styleUrl = "https://api.maptiler.com/maps/streets-v2/style.json",
+                apiKey = "secret",
+            )
+        val invalidConfig =
+            dev.zophop.feature.location.map.MapLibreStyleConfig(
+                styleUrl = "not a valid uri",
+                apiKey = "secret",
+            )
+        val matchingUrl = "https://tiles.api.maptiler.com/v4/1/2/3.pbf".let { okhttp3.HttpUrl.Companion.run { it.toHttpUrl() } }
+        val cleartextUrl = "http://api.maptiler.com/style.json".let { okhttp3.HttpUrl.Companion.run { it.toHttpUrl() } }
+        val otherHostUrl = "https://evil.example.com/style.json".let { okhttp3.HttpUrl.Companion.run { it.toHttpUrl() } }
+
+        org.junit.Assert.assertTrue(
+            dev.zophop.feature.location.map.MapLibreInitializer.shouldAttachAuth(matchingUrl, validConfig),
+        )
+        org.junit.Assert.assertFalse(
+            dev.zophop.feature.location.map.MapLibreInitializer.shouldAttachAuth(cleartextUrl, validConfig),
+        )
+        org.junit.Assert.assertFalse(
+            dev.zophop.feature.location.map.MapLibreInitializer.shouldAttachAuth(otherHostUrl, validConfig),
+        )
+        org.junit.Assert.assertFalse(
+            dev.zophop.feature.location.map.MapLibreInitializer.shouldAttachAuth(otherHostUrl, invalidConfig),
+        )
+    }
 }

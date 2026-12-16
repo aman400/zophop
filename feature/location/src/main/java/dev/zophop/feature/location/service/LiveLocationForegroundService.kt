@@ -53,18 +53,20 @@ class LiveLocationForegroundService : Service() {
                 coordinator.stopAllTimedSharing(reason = "USER_STOPPED")
                 stopSelf()
             }
-            return START_NOT_STICKY
-        }
-
-        if (!LocationPermissionHelper.hasForegroundLocationPermission(this)) {
+        } else if (!LocationPermissionHelper.hasForegroundLocationPermission(this)) {
             coordinator.onRuntimeSecurityException(isBackground = false)
-            stopSelf()
-            return START_NOT_STICKY
+            stopSelf(startId)
+        } else if (promoteToForeground(startId)) {
+            startLocationUpdates()
+            startHeartbeat()
         }
+        return START_NOT_STICKY
+    }
 
+    private fun promoteToForeground(startId: Int): Boolean {
         ensureNotificationChannel()
         val notification = buildOngoingNotification()
-        try {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIFICATION_ID,
@@ -74,15 +76,16 @@ class LiveLocationForegroundService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            true
         } catch (_: SecurityException) {
             coordinator.onRuntimeSecurityException(isBackground = false)
-            stopSelf()
-            return START_NOT_STICKY
+            stopSelf(startId)
+            false
+        } catch (_: IllegalStateException) {
+            coordinator.onRuntimeSecurityException(isBackground = true)
+            stopSelf(startId)
+            false
         }
-
-        startLocationUpdates()
-        startHeartbeat()
-        return START_STICKY
     }
 
     @SuppressLint("MissingPermission")
