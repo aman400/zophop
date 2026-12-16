@@ -605,8 +605,29 @@ class ChatsViewModel @Inject constructor(
         }
     }
 
+    fun validateUsernameAvailable(rawUsername: String): String? {
+        val normalized = P2pIdentityStore.normalizeUsername(rawUsername)
+        val conflictingPeer =
+            if (P2pIdentityStore.isValidUsername(normalized)) {
+                connectedChatDevices.value.firstOrNull {
+                    it.peer.username.isNotBlank() &&
+                        P2pIdentityStore.normalizeUsername(it.peer.username) == normalized
+                }
+            } else {
+                null
+            }
+        return when {
+            !P2pIdentityStore.isValidUsername(normalized) ->
+                "3–24 chars: lowercase letters, digits, underscores; must start with a letter"
+            conflictingPeer != null ->
+                "@$normalized is already used by ${conflictingPeer.displayName}"
+            else -> null
+        }
+    }
+
     fun updateMyProfile(
         deviceName: String? = null,
+        username: String? = null,
         avatarUri: String? = null,
         coverUri: String? = null,
     ) {
@@ -629,6 +650,7 @@ class ChatsViewModel @Inject constructor(
                 runCatching {
                     chatTransportBridge.updateLocalProfile(
                         deviceName = deviceName,
+                        username = username,
                         avatarUri = avatarUri,
                         coverUri = coverUri,
                     )

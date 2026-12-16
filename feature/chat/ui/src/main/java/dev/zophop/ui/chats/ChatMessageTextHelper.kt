@@ -19,6 +19,7 @@ import android.text.style.URLSpan
 import android.text.util.Linkify
 import android.widget.Toast
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -32,8 +33,10 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.domain.engine.executors.ChatContextualAction
 import dev.zophop.domain.engine.executors.ChatContextualActionType
+import dev.zophop.plugin.p2p.P2pIdentity
 
 private const val MIN_PHONE_DIGITS = 7
 private const val MAX_PHONE_DIGITS = 15
@@ -47,6 +50,130 @@ private val TIME_ONLY_REGEX = Regex("^\\d{1,2}:\\d{2}(?::\\d{2})?$")
 private val PHONE_CANDIDATE_REGEX =
     Regex("(?<![\\w.@:/])(?:\\+\\d[\\d\\s().-]{5,18}\\d|\\(?\\d{2,5}\\)?[\\s.-]\\d{2,5}(?:[\\s.-]\\d{2,6})+|[1-9]\\d{9})(?![\\w.@:/])")
 private val INLINE_CODE_REGEX = Regex("`([^`]+)`")
+internal val MENTION_TOKEN_REGEX = Regex("@([a-z][a-z0-9_]{2,23})(?![a-z0-9_])")
+
+data class ChatMentionCandidate(
+    val peerId: String,
+    val displayName: String,
+    val username: String,
+    val avatarUri: String = "",
+    val isSelf: Boolean = false,
+)
+
+data class ActiveMentionToken(
+    val start: Int,
+    val end: Int,
+    val query: String,
+)
+
+data class ChatMentionConfig(
+    val knownUsernames: Set<String> = emptySet(),
+    val mentionDisplayNames: Map<String, String> = emptyMap(),
+    val selfUsername: String = "",
+    val onMentionClick: ((String) -> Unit)? = null,
+)
+
+internal val LocalChatMentionConfig = staticCompositionLocalOf { ChatMentionConfig() }
+
+fun buildChatMentionCandidates(
+    connectedDevice: ConnectedChatDevice?,
+    localIdentity: P2pIdentity?,
+): List<ChatMentionCandidate> =
+    buildList {
+        val peer = connectedDevice?.peer
+        if (peer != null && peer.username.isNotBlank()) {
+            add(
+                ChatMentionCandidate(
+                    peerId = peer.peerId,
+                    displayName = connectedDevice.displayName.ifBlank { peer.deviceName },
+                    username = peer.username,
+                    avatarUri = peer.avatarUri,
+                    isSelf = false,
+                ),
+            )
+        }
+        if (localIdentity != null && localIdentity.username.isNotBlank()) {
+            add(
+                ChatMentionCandidate(
+                    peerId = PeerProfileImageStore.SELF_PROFILE_ID,
+                    displayName = localIdentity.deviceName,
+                    username = localIdentity.username,
+                    avatarUri = localIdentity.avatarUri,
+                    isSelf = true,
+                ),
+            )
+        }
+    }
+
+fun extractActiveMentionToken(
+    text: CharSequence,
+    cursorIndex: Int,
+): ActiveMentionToken? {
+    val cursor = cursorIndex.coerceIn(0, text.length)
+    var index = cursor - 1
+    while (index >= 0 && !text[index].isWhitespace()) {
+        index--
+    }
+    val tokenStart = index + 1
+    val query =
+        if (tokenStart < cursor && text[tokenStart] == '@') {
+            text.subSequence(tokenStart + 1, cursor).toString()
+        } else {
+            null
+        }
+    return if (query != null && !query.contains('@')) {
+        ActiveMentionToken(start = tokenStart, end = cursor, query = query)
+    } else {
+        null
+    }
+}
+
+fun filterMentionCandidates(
+    candidates: List<ChatMentionCandidate>,
+    query: String,
+): List<ChatMentionCandidate> {
+    val cleanQuery = query.trim().removePrefix("@")
+    return candidates
+        .filter { candidate ->
+            candidate.username.isNotBlank() &&
+                (
+                    cleanQuery.isEmpty() ||
+                        candidate.username.contains(cleanQuery, ignoreCase = true) ||
+                        candidate.displayName.contains(cleanQuery, ignoreCase = true)
+                )
+        }.sortedWith(
+            compareBy<ChatMentionCandidate>(
+                { it.isSelf },
+                {
+                    if (cleanQuery.isEmpty()) {
+                        0
+                    } else if (
+                        it.username.startsWith(cleanQuery, ignoreCase = true) ||
+                        it.displayName.startsWith(cleanQuery, ignoreCase = true)
+                    ) {
+                        0
+                    } else {
+                        1
+                    }
+                },
+                { it.displayName.lowercase() },
+            ),
+        )
+}
+
+fun applyMentionSelection(
+    draftState: TextFieldState,
+    token: ActiveMentionToken,
+    username: String,
+) {
+    draftState.edit {
+        val safeStart = token.start.coerceIn(0, length)
+        val safeEnd = token.end.coerceIn(safeStart, length)
+        val insertion = "@$username "
+        replace(safeStart, safeEnd, insertion)
+        selection = TextRange(safeStart + insertion.length)
+    }
+}
 
 private val detectedEntityCache =
     object : LinkedHashMap<String, List<ChatDetectedEntity>>(ENTITY_CACHE_CAPACITY, 0.75f, true) {
@@ -227,7 +354,7 @@ internal fun normalizeTelTarget(rawPhone: String): String =
 
 private val DEFAULT_ENTITY_HIGHLIGHT = Color(0xFF059669)
 
-internal fun buildChatMessageAnnotatedText(
+fun buildChatMessageAnnotatedText(
     body: String,
     entities: List<ChatDetectedEntity>,
     highlightQuery: String,
@@ -235,19 +362,34 @@ internal fun buildChatMessageAnnotatedText(
     enableLinkClicks: Boolean = true,
     highlightColor: Color = DEFAULT_ENTITY_HIGHLIGHT,
     highlightBackground: Color = DEFAULT_ENTITY_HIGHLIGHT.copy(alpha = 0.22f),
+    knownUsernames: Set<String> = emptySet(),
+    mentionDisplayNames: Map<String, String> = emptyMap(),
+    selfUsername: String = "",
+    onMentionClick: ((String) -> Unit)? = null,
     onEntityClick: (ChatDetectedEntity) -> Unit,
 ): AnnotatedString {
     val trimmedQuery = highlightQuery.trim()
+    val allKnownUsernames = knownUsernames + mentionDisplayNames.keys
     val hasCodeBlocks = body.contains('`')
-    if (entities.isEmpty() && trimmedQuery.isEmpty() && !hasCodeBlocks) {
+    val hasMentions = allKnownUsernames.isNotEmpty() && body.contains('@')
+    val hasFormatting = entities.isNotEmpty() || trimmedQuery.isNotEmpty() || hasCodeBlocks
+    if (!hasFormatting && !hasMentions) {
         return AnnotatedString(body)
     }
 
+    val resolvedMentions =
+        if (hasMentions) {
+            resolveDisplayMentions(body, allKnownUsernames, mentionDisplayNames)
+        } else {
+            null
+        }
+    val displayBody = resolvedMentions?.displayBody ?: body
+
     return buildAnnotatedString {
-        append(body)
+        append(displayBody)
 
         if (hasCodeBlocks) {
-            for (match in INLINE_CODE_REGEX.findAll(body)) {
+            for (match in INLINE_CODE_REGEX.findAll(displayBody)) {
                 val start = match.range.first
                 val end = match.range.last + 1
                 addStyle(
@@ -271,7 +413,11 @@ internal fun buildChatMessageAnnotatedText(
                 fontWeight = FontWeight.Medium,
             )
         val linkStyles = TextLinkStyles(style = linkSpanStyle)
+        val indexMap = resolvedMentions?.origToDisplay
         for (entity in entities) {
+            val start = indexMap?.getOrNull(entity.start) ?: entity.start
+            val end = indexMap?.getOrNull(entity.end) ?: entity.end
+            if (start < 0 || end <= start || end > displayBody.length) continue
             if (enableLinkClicks) {
                 addLink(
                     clickable =
@@ -280,22 +426,33 @@ internal fun buildChatMessageAnnotatedText(
                             styles = linkStyles,
                             linkInteractionListener = { onEntityClick(entity) },
                         ),
-                    start = entity.start,
-                    end = entity.end,
+                    start = start,
+                    end = end,
                 )
             } else {
                 addStyle(
                     style = linkSpanStyle,
-                    start = entity.start,
-                    end = entity.end,
+                    start = start,
+                    end = end,
                 )
             }
         }
 
+        if (resolvedMentions != null && resolvedMentions.spans.isNotEmpty()) {
+            addMentionStyles(
+                spans = resolvedMentions.spans,
+                selfUsername = selfUsername,
+                linkColor = linkColor,
+                highlightColor = highlightColor,
+                enableLinkClicks = enableLinkClicks,
+                onMentionClick = onMentionClick,
+            )
+        }
+
         if (trimmedQuery.isNotEmpty()) {
             var startIndex = 0
-            while (startIndex < body.length) {
-                val matchIndex = body.indexOf(trimmedQuery, startIndex = startIndex, ignoreCase = true)
+            while (startIndex < displayBody.length) {
+                val matchIndex = displayBody.indexOf(trimmedQuery, startIndex = startIndex, ignoreCase = true)
                 if (matchIndex < 0) break
                 val endIndex = matchIndex + trimmedQuery.length
                 addStyle(
@@ -310,6 +467,116 @@ internal fun buildChatMessageAnnotatedText(
                 )
                 startIndex = endIndex
             }
+        }
+    }
+}
+
+private data class ResolvedMentionSpan(
+    val username: String,
+    val start: Int,
+    val end: Int,
+)
+
+private data class ResolvedBodyMentions(
+    val displayBody: String,
+    val origToDisplay: IntArray,
+    val spans: List<ResolvedMentionSpan>,
+)
+
+private fun resolveDisplayMentions(
+    body: String,
+    knownUsernames: Set<String>,
+    mentionDisplayNames: Map<String, String>,
+): ResolvedBodyMentions {
+    val matches =
+        MENTION_TOKEN_REGEX
+            .findAll(body)
+            .filter { match ->
+                val start = match.range.first
+                val validBoundary = start == 0 || !body[start - 1].isLetterOrDigit()
+                validBoundary && match.groupValues[1] in knownUsernames
+            }.toList()
+    if (matches.isEmpty()) {
+        return ResolvedBodyMentions(
+            displayBody = body,
+            origToDisplay = IntArray(body.length + 1) { it },
+            spans = emptyList(),
+        )
+    }
+
+    val out = StringBuilder(body.length)
+    val origToDisplay = IntArray(body.length + 1)
+    val spans = ArrayList<ResolvedMentionSpan>(matches.size)
+    var cursor = 0
+    for (match in matches) {
+        val origStart = match.range.first
+        val origEnd = match.range.last + 1
+        while (cursor < origStart) {
+            origToDisplay[cursor] = out.length
+            out.append(body[cursor])
+            cursor++
+        }
+        val username = match.groupValues[1]
+        val friendlyName = mentionDisplayNames[username]?.trim().orEmpty()
+        val replacement = if (friendlyName.isNotEmpty()) "@$friendlyName" else match.value
+        val displayStart = out.length
+        origToDisplay[origStart] = displayStart
+        out.append(replacement)
+        val displayEnd = out.length
+        for (idx in (origStart + 1) until origEnd) {
+            origToDisplay[idx] = displayEnd
+        }
+        cursor = origEnd
+        spans += ResolvedMentionSpan(username = username, start = displayStart, end = displayEnd)
+    }
+    while (cursor < body.length) {
+        origToDisplay[cursor] = out.length
+        out.append(body[cursor])
+        cursor++
+    }
+    origToDisplay[body.length] = out.length
+    return ResolvedBodyMentions(
+        displayBody = out.toString(),
+        origToDisplay = origToDisplay,
+        spans = spans,
+    )
+}
+
+@Suppress("LongParameterList")
+private fun AnnotatedString.Builder.addMentionStyles(
+    spans: List<ResolvedMentionSpan>,
+    selfUsername: String,
+    linkColor: Color,
+    highlightColor: Color,
+    enableLinkClicks: Boolean,
+    onMentionClick: ((String) -> Unit)?,
+) {
+    for (span in spans) {
+        val isSelf = selfUsername.isNotBlank() && span.username.equals(selfUsername, ignoreCase = true)
+        val mentionTint = if (isSelf) highlightColor else linkColor
+        val mentionStyle =
+            SpanStyle(
+                color = mentionTint,
+                fontWeight = FontWeight.SemiBold,
+                background = mentionTint.copy(alpha = 0.14f),
+            )
+        if (enableLinkClicks && onMentionClick != null) {
+            addLink(
+                clickable =
+                    LinkAnnotation.Clickable(
+                        tag = "mention:${span.username}",
+                        styles = TextLinkStyles(style = mentionStyle),
+                        linkInteractionListener = { onMentionClick(span.username) },
+                    ),
+                start = span.start,
+                end = span.end,
+            )
+        } else {
+            addStyle(
+                style = mentionStyle,
+                start = span.start,
+                end = span.end,
+            )
         }
     }
 }

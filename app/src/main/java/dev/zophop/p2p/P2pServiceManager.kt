@@ -345,6 +345,9 @@ class P2pServiceManager
                     wasRelayConnected = relayState.isConnected
                 }
             }
+            serviceScope.launch {
+                runCatching { P2pIdentityStore.migrateExistingUsernames(credentialRepository) }
+            }
         }
 
         private val tlsServer =
@@ -399,6 +402,36 @@ class P2pServiceManager
                 },
                 onPeerAuthenticatedRequest = { peerId ->
                     triggerOpportunisticPeerSync(peerId)
+                },
+                onPairProfileImageSave = { peerId, avatarB64, coverB64 ->
+                    val avatarPath =
+                        if (avatarB64.isNotBlank()) {
+                            resolveInboundProfileImagePath(
+                                peerId = peerId,
+                                existingPath = "",
+                                encodedBase64 = avatarB64,
+                                maxBytes = PeerProfileImageStore.MAX_REMOTE_AVATAR_BYTES,
+                                isCover = false,
+                            )
+                        } else {
+                            ""
+                        }
+                    val coverPath =
+                        if (coverB64.isNotBlank()) {
+                            resolveInboundProfileImagePath(
+                                peerId = peerId,
+                                existingPath = "",
+                                encodedBase64 = coverB64,
+                                maxBytes = PeerProfileImageStore.MAX_REMOTE_COVER_BYTES,
+                                isCover = true,
+                            )
+                        } else {
+                            ""
+                        }
+                    avatarPath to coverPath
+                },
+                onBuildLocalPairProfile = { identity ->
+                    buildProfileSyncPayload(identity)
                 },
             )
 
@@ -787,6 +820,7 @@ class P2pServiceManager
                     pairingToken = P2pCrypto.generateNonce(),
                     keyVersion = identity.keyVersion,
                     generatedAtMs = nowMs,
+                    username = identity.username,
                 )
             val session =
                 ActivePairingSession(
@@ -874,6 +908,7 @@ class P2pServiceManager
                         .filter { it.isNotBlank() }
                         .distinct()
 
+                val localPairProfile = buildProfileSyncPayload(localIdentity)
                 var handshakeResponse: dev.zophop.plugin.p2p.P2pPairResponse? = null
                 var lastError: Throwable? = null
                 for (endpoint in candidates) {
@@ -887,6 +922,9 @@ class P2pServiceManager
                             localIdentity = localIdentity,
                             localVpnEndpoint = localEndpoints.vpnEndpoint,
                             localLanEndpoint = localEndpoints.lanEndpoint,
+                            localProfileUpdatedAt = localPairProfile.profileUpdatedAt,
+                            localAvatarBase64 = localPairProfile.avatarBase64,
+                            localCoverBase64 = localPairProfile.coverBase64,
                         )
                     if (res.isSuccess) {
                         handshakeResponse = res.getOrNull()
@@ -924,30 +962,16 @@ class P2pServiceManager
                         payload.sharedSecret
                     }
                 val peerConfig =
-                    P2pPeerConfig(
-                        credentialId = existing?.credentialId.orEmpty(),
-                        name =
-                            customAlias.trim().ifBlank {
-                                existing?.name?.ifBlank { payload.deviceName } ?: payload.deviceName
-                            },
-                        peerId = payload.peerId,
-                        deviceName = handshakeResponse?.deviceName ?: payload.deviceName,
+                    buildQrPairedPeerConfig(
+                        payload = payload,
+                        customAlias = customAlias,
+                        existing = existing,
+                        handshakeResponse = handshakeResponse,
                         primaryEndpoint = primaryEp,
                         fallbackEndpoint = fallbackEp,
-                        pinSha256 = normalizedPin,
-                        previousPinSha256 = existing?.pinSha256?.takeIf { it != normalizedPin }.orEmpty(),
-                        sharedSecret = activeSharedSecret,
-                        previousSharedSecret = existing?.sharedSecret?.takeIf { it != activeSharedSecret }.orEmpty(),
-                        keyVersion = maxOf(existing?.keyVersion ?: 1, handshakeResponse?.keyVersion ?: payload.keyVersion),
-                        lastSeenAt = if (handshakeResponse != null) System.currentTimeMillis() else 0L,
-                        requireVpnOverride = existing?.requireVpnOverride,
-                        requireHealthCheckOverride = existing?.requireHealthCheckOverride,
-                        preconditionIds = existing?.preconditionIds.orEmpty(),
-                        maxAutoRetriesOverride = existing?.maxAutoRetriesOverride,
-                        avatarUri = existing?.avatarUri.orEmpty(),
-                        coverUri = existing?.coverUri.orEmpty(),
-                        remoteProfileUpdatedAt = existing?.remoteProfileUpdatedAt ?: 0L,
-                        syncedLocalProfileUpdatedAt = existing?.syncedLocalProfileUpdatedAt ?: 0L,
+                        normalizedPin = normalizedPin,
+                        activeSharedSecret = activeSharedSecret,
+                        localProfileUpdatedAt = localPairProfile.profileUpdatedAt,
                     )
                 val saved = P2pIdentityStore.upsertPeer(credentialRepository, peerConfig, existing?.credentialId)
                 val savedPeer = P2pIdentityStore.credentialToPeer(saved)
@@ -955,6 +979,97 @@ class P2pServiceManager
                 serviceScope.launch { syncLocalProfileToPeer(savedPeer) }
                 Result.success(savedPeer)
             }
+
+        @Suppress("LongParameterList")
+        private fun buildQrPairedPeerConfig(
+            payload: P2pPairingPayload,
+            customAlias: String,
+            existing: P2pPeerConfig?,
+            handshakeResponse: dev.zophop.plugin.p2p.P2pPairResponse?,
+            primaryEndpoint: String,
+            fallbackEndpoint: String,
+            normalizedPin: String,
+            activeSharedSecret: String,
+            localProfileUpdatedAt: Long,
+        ): P2pPeerConfig {
+            val (resolvedUsername, resolvedAvatarUri, resolvedCoverUri) =
+                resolvePairedProfileState(
+                    peerId = payload.peerId,
+                    fallbackUsername = payload.username,
+                    handshakeResponse = handshakeResponse,
+                    existing = existing,
+                )
+            return P2pPeerConfig(
+                credentialId = existing?.credentialId.orEmpty(),
+                name =
+                    customAlias.trim().ifBlank {
+                        existing?.name?.ifBlank { payload.deviceName } ?: payload.deviceName
+                    },
+                peerId = payload.peerId,
+                deviceName = handshakeResponse?.deviceName ?: payload.deviceName,
+                username = resolvedUsername,
+                primaryEndpoint = primaryEndpoint,
+                fallbackEndpoint = fallbackEndpoint,
+                pinSha256 = normalizedPin,
+                previousPinSha256 = existing?.pinSha256?.takeIf { it != normalizedPin }.orEmpty(),
+                sharedSecret = activeSharedSecret,
+                previousSharedSecret = existing?.sharedSecret?.takeIf { it != activeSharedSecret }.orEmpty(),
+                keyVersion = maxOf(existing?.keyVersion ?: 1, handshakeResponse?.keyVersion ?: payload.keyVersion),
+                lastSeenAt = handshakeResponse?.let { System.currentTimeMillis() } ?: 0L,
+                requireVpnOverride = existing?.requireVpnOverride,
+                requireHealthCheckOverride = existing?.requireHealthCheckOverride,
+                preconditionIds = existing?.preconditionIds.orEmpty(),
+                maxAutoRetriesOverride = existing?.maxAutoRetriesOverride,
+                avatarUri = resolvedAvatarUri,
+                coverUri = resolvedCoverUri,
+                remoteProfileUpdatedAt = maxOf(existing?.remoteProfileUpdatedAt ?: 0L, handshakeResponse?.profileUpdatedAt ?: 0L),
+                syncedLocalProfileUpdatedAt =
+                    maxOf(
+                        existing?.syncedLocalProfileUpdatedAt ?: 0L,
+                        handshakeResponse?.let { localProfileUpdatedAt } ?: 0L,
+                    ),
+            )
+        }
+
+        private fun resolvePairedProfileState(
+            peerId: String,
+            fallbackUsername: String,
+            handshakeResponse: dev.zophop.plugin.p2p.P2pPairResponse?,
+            existing: P2pPeerConfig?,
+        ): Triple<String, String, String> {
+            val resolvedUsername =
+                listOf(handshakeResponse?.username.orEmpty(), fallbackUsername, existing?.username.orEmpty())
+                    .firstOrNull { it.isNotBlank() && P2pIdentityStore.isValidUsername(it) }
+                    ?.let(P2pIdentityStore::normalizeUsername)
+                    .orEmpty()
+            val avatarB64 = handshakeResponse?.avatarBase64.orEmpty()
+            val resolvedAvatarUri =
+                if (avatarB64.isNotBlank()) {
+                    resolveInboundProfileImagePath(
+                        peerId = peerId,
+                        existingPath = existing?.avatarUri.orEmpty(),
+                        encodedBase64 = avatarB64,
+                        maxBytes = PeerProfileImageStore.MAX_REMOTE_AVATAR_BYTES,
+                        isCover = false,
+                    )
+                } else {
+                    existing?.avatarUri.orEmpty()
+                }
+            val coverB64 = handshakeResponse?.coverBase64.orEmpty()
+            val resolvedCoverUri =
+                if (coverB64.isNotBlank()) {
+                    resolveInboundProfileImagePath(
+                        peerId = peerId,
+                        existingPath = existing?.coverUri.orEmpty(),
+                        encodedBase64 = coverB64,
+                        maxBytes = PeerProfileImageStore.MAX_REMOTE_COVER_BYTES,
+                        isCover = true,
+                    )
+                } else {
+                    existing?.coverUri.orEmpty()
+                }
+            return Triple(resolvedUsername, resolvedAvatarUri, resolvedCoverUri)
+        }
 
         suspend fun completeMdnsPinPairing(
             discoveredPeer: DiscoveredMdnsPeer,
@@ -1006,6 +1121,7 @@ class P2pServiceManager
                     return@withContext Result.failure(IllegalArgumentException("No reachable endpoint advertised by mDNS peer"))
                 }
 
+                val localPairProfile = buildProfileSyncPayload(localIdentity)
                 var response: dev.zophop.plugin.p2p.P2pPairResponse? = null
                 var lastError: Throwable? = null
                 for (endpoint in candidates) {
@@ -1019,6 +1135,9 @@ class P2pServiceManager
                             localIdentity = localIdentity,
                             localVpnEndpoint = localEndpoints.vpnEndpoint,
                             localLanEndpoint = localEndpoints.lanEndpoint,
+                            localProfileUpdatedAt = localPairProfile.profileUpdatedAt,
+                            localAvatarBase64 = localPairProfile.avatarBase64,
+                            localCoverBase64 = localPairProfile.coverBase64,
                         )
                     if (res.isSuccess) {
                         response = res.getOrNull()
@@ -1045,6 +1164,13 @@ class P2pServiceManager
                         incomingLan = resolvedLan,
                     )
                 val normalizedPin = P2pCrypto.normalizePin(pairResp.pinSha256)
+                val (resolvedUsername, resolvedAvatarUri, resolvedCoverUri) =
+                    resolvePairedProfileState(
+                        peerId = discoveredPeer.peerId,
+                        fallbackUsername = discoveredPeer.username,
+                        handshakeResponse = pairResp,
+                        existing = existing,
+                    )
 
                 val peerConfig =
                     P2pPeerConfig(
@@ -1052,6 +1178,7 @@ class P2pServiceManager
                         name = customAlias.trim().ifBlank { existing?.name?.ifBlank { pairResp.deviceName } ?: pairResp.deviceName },
                         peerId = discoveredPeer.peerId,
                         deviceName = pairResp.deviceName,
+                        username = resolvedUsername,
                         primaryEndpoint = primaryEp,
                         fallbackEndpoint = fallbackEp,
                         pinSha256 = normalizedPin,
@@ -1064,10 +1191,10 @@ class P2pServiceManager
                         requireHealthCheckOverride = existing?.requireHealthCheckOverride,
                         preconditionIds = existing?.preconditionIds.orEmpty(),
                         maxAutoRetriesOverride = existing?.maxAutoRetriesOverride,
-                        avatarUri = existing?.avatarUri.orEmpty(),
-                        coverUri = existing?.coverUri.orEmpty(),
-                        remoteProfileUpdatedAt = existing?.remoteProfileUpdatedAt ?: 0L,
-                        syncedLocalProfileUpdatedAt = existing?.syncedLocalProfileUpdatedAt ?: 0L,
+                        avatarUri = resolvedAvatarUri,
+                        coverUri = resolvedCoverUri,
+                        remoteProfileUpdatedAt = maxOf(existing?.remoteProfileUpdatedAt ?: 0L, pairResp.profileUpdatedAt),
+                        syncedLocalProfileUpdatedAt = maxOf(existing?.syncedLocalProfileUpdatedAt ?: 0L, localPairProfile.profileUpdatedAt),
                     )
                 val saved = P2pIdentityStore.upsertPeer(credentialRepository, peerConfig, existing?.credentialId)
                 val savedPeer = P2pIdentityStore.credentialToPeer(saved)
@@ -2985,7 +3112,7 @@ class P2pServiceManager
                         resp.receiverLanEndpoint.trim().trimEnd('/').takeIf {
                             P2pNetworkUtils.isValidPeerEndpointUrl(it, allowLoopback)
                         }.orEmpty()
-                    val updatedPeer =
+                    val mergedPeer =
                         if (validVpn.isNotBlank() || validLan.isNotBlank() || resp.receiverDeviceName.isNotBlank()) {
                             P2pIdentityStore.mergePeerEndpoints(
                                 credentialRepository = credentialRepository,
@@ -2997,6 +3124,23 @@ class P2pServiceManager
                             ) ?: peer
                         } else {
                             peer
+                        }
+                    val normalizedRemoteUsername =
+                        resp.receiverUsername
+                            .takeIf { it.isNotBlank() && P2pIdentityStore.isValidUsername(it) }
+                            ?.let(P2pIdentityStore::normalizeUsername)
+                            .orEmpty()
+                    val updatedPeer =
+                        if (normalizedRemoteUsername.isNotBlank() && normalizedRemoteUsername != mergedPeer.username) {
+                            P2pIdentityStore.credentialToPeer(
+                                P2pIdentityStore.upsertPeer(
+                                    credentialRepository = credentialRepository,
+                                    peer = mergedPeer.copy(username = normalizedRemoteUsername),
+                                    targetCredentialId = mergedPeer.credentialId,
+                                ),
+                            )
+                        } else {
+                            mergedPeer
                         }
                     lastPeerHelloMs[peer.peerId] = currentTimeMsProvider()
                     if (resp.pendingMessageCount > 0) {
@@ -3545,6 +3689,7 @@ class P2pServiceManager
             return P2pProfileSyncPayload(
                 profileUpdatedAt = localIdentity.profileUpdatedAt,
                 deviceName = localIdentity.deviceName,
+                username = localIdentity.username,
                 avatarBase64 = avatarBytes?.let { encoder.encodeToString(it) }.orEmpty(),
                 coverBase64 = coverBytes?.let { encoder.encodeToString(it) }.orEmpty(),
             )
@@ -3633,6 +3778,7 @@ class P2pServiceManager
                 coverUri = nextCoverPath,
                 remoteProfileUpdatedAt = incomingTs,
                 deviceName = payload.deviceName,
+                username = payload.username,
             )
         }
 

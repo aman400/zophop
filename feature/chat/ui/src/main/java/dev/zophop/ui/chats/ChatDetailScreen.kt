@@ -215,6 +215,9 @@ fun ChatDetailScreen(
     onRequestPeerLiveLocation: ((sessionId: String) -> Unit)? = null,
     onSendWatchHeartbeat: ((sessionId: String, isStart: Boolean) -> Unit)? = null,
     onSendWatchStop: ((sessionId: String) -> Unit)? = null,
+    mentionCandidates: List<ChatMentionCandidate> = emptyList(),
+    selfUsername: String = "",
+    onOpenMyProfile: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val inChatSoundPlayer: InChatSoundPlayer = remember(context) { InChatSoundPlayer(context) }
@@ -965,7 +968,28 @@ fun ChatDetailScreen(
         }
     }
 
-    CompositionLocalProvider(LocalAudioPlaybackStateFlow provides audioPlayerController.playbackState) {
+    val mentionConfig =
+        remember(mentionCandidates, selfUsername, connectedDevice) {
+            ChatMentionConfig(
+                knownUsernames = mentionCandidates.map { it.username }.filter { it.isNotBlank() }.toSet(),
+                mentionDisplayNames =
+                    mentionCandidates
+                        .filter { it.username.isNotBlank() && it.displayName.isNotBlank() }
+                        .associate { it.username to it.displayName },
+                selfUsername = selfUsername,
+                onMentionClick = { clickedUsername ->
+                    if (selfUsername.isNotBlank() && clickedUsername.equals(selfUsername, ignoreCase = true)) {
+                        onOpenMyProfile?.invoke()
+                    } else if (connectedDevice != null && connectedDevice.peer.username.equals(clickedUsername, ignoreCase = true)) {
+                        showPeerProfileSheet = true
+                    }
+                },
+            )
+        }
+    CompositionLocalProvider(
+        LocalAudioPlaybackStateFlow provides audioPlayerController.playbackState,
+        LocalChatMentionConfig provides mentionConfig,
+    ) {
         Box(
             modifier =
                 Modifier
@@ -1361,6 +1385,7 @@ fun ChatDetailScreen(
                                     }
                                 }
                             },
+                            mentionCandidates = mentionCandidates,
                         )
                     }
                 },

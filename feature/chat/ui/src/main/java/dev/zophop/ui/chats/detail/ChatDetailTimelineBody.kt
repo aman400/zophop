@@ -4,6 +4,7 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -33,7 +34,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1293,7 +1293,17 @@ internal fun PeerProfileSheet(
 ) {
     val context = LocalContext.current
     val peer = connectedDevice.peer
-    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, peer.avatarUri) {
+    val initialAvatarBitmap =
+        remember(peer.avatarUri, peer.peerId, connectedDevice.displayName) {
+            PeerProfileImageStore
+                .getCachedBitmapForPeer(
+                    pathOrUri = peer.avatarUri,
+                    peerId = peer.peerId,
+                    name = connectedDevice.displayName,
+                    maxDimPx = 256,
+                )?.asImageBitmap()
+        }
+    val avatarBitmap by produceState<ImageBitmap?>(initialValue = initialAvatarBitmap, peer.avatarUri) {
         value =
             if (peer.avatarUri.isNotBlank()) {
                 withContext(Dispatchers.IO) {
@@ -1303,7 +1313,18 @@ internal fun PeerProfileSheet(
                 null
             }
     }
-    val coverBitmap by produceState<ImageBitmap?>(initialValue = null, peer.coverUri) {
+    val initialCoverBitmap =
+        remember(peer.coverUri, peer.peerId, connectedDevice.displayName) {
+            PeerProfileImageStore
+                .getCachedBitmapForPeer(
+                    pathOrUri = peer.coverUri,
+                    peerId = peer.peerId,
+                    name = connectedDevice.displayName,
+                    isCover = true,
+                    maxDimPx = 720,
+                )?.asImageBitmap()
+        }
+    val coverBitmap by produceState<ImageBitmap?>(initialValue = initialCoverBitmap, peer.coverUri) {
         value =
             if (peer.coverUri.isNotBlank()) {
                 withContext(Dispatchers.IO) {
@@ -1355,8 +1376,8 @@ internal fun PeerProfileSheet(
                     Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
-                        .navigationBarsPadding()
                         .verticalScroll(rememberScrollState())
+                        .animateContentSize()
                         .padding(bottom = 32.dp),
             ) {
                 Box(
@@ -1433,6 +1454,25 @@ internal fun PeerProfileSheet(
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                     )
+                    if (peer.username.isNotBlank()) {
+                        val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
+                        Text(
+                            text = "@${peer.username}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier =
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        clipboardManager.setText(androidx.compose.ui.text.AnnotatedString("@${peer.username}"))
+                                        Toast
+                                            .makeText(context, "Copied @${peer.username}", Toast.LENGTH_SHORT)
+                                            .show()
+                                    }.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    .testTag("peer_profile_username_text"),
+                        )
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

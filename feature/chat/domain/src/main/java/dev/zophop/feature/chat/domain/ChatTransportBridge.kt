@@ -178,6 +178,7 @@ interface ChatTransportBridge {
 
     suspend fun updateLocalProfile(
         deviceName: String? = null,
+        username: String? = null,
         avatarUri: String? = null,
         coverUri: String? = null,
     ): P2pIdentity = throw UnsupportedOperationException("Local identity unavailable")

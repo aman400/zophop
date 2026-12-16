@@ -482,6 +482,7 @@ class AppChatTransportBridge
 
         override suspend fun updateLocalProfile(
             deviceName: String?,
+            username: String?,
             avatarUri: String?,
             coverUri: String?,
         ): P2pIdentity {
@@ -489,6 +490,7 @@ class AppChatTransportBridge
                 P2pIdentityStore.updateLocalProfile(
                     credentialRepository = credentialRepository,
                     deviceName = deviceName,
+                    username = username,
                     avatarUri = avatarUri,
                     coverUri = coverUri,
                 )

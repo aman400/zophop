@@ -3,6 +3,7 @@ package dev.zophop.p2p
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -36,11 +37,16 @@ import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.plugin.p2p.P2pProfileSyncPayload
 import dev.zophop.plugin.p2p.P2pTlsServer
 import dev.zophop.ui.TestApp
+import dev.zophop.ui.chats.ChatMentionCandidate
 import dev.zophop.ui.chats.ChatSortOption
 import dev.zophop.ui.chats.ChatThreadFilter
 import dev.zophop.ui.chats.ChatsScreen
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.MyProfileSettingsCard
+import dev.zophop.ui.chats.applyMentionSelection
+import dev.zophop.ui.chats.buildChatMessageAnnotatedText
+import dev.zophop.ui.chats.extractActiveMentionToken
+import dev.zophop.ui.chats.filterMentionCandidates
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -214,6 +220,7 @@ class P2pProfileSyncTest {
                 P2pIdentityStore.updateLocalProfile(
                     credentialRepository = credRepoA,
                     deviceName = "Alice Pixel",
+                    username = "alice_pixel",
                     avatarUri = avatarPath,
                     coverUri = coverPath,
                     profileUpdatedAt = 5_000L,
@@ -236,6 +243,7 @@ class P2pProfileSyncTest {
             assertTrue(File(peerAOnB!!.avatarUri).exists())
             assertTrue(File(peerAOnB!!.coverUri).exists())
             assertEquals("Alice Pixel", peerAOnB!!.deviceName)
+            assertEquals("alice_pixel", peerAOnB!!.username)
             assertEquals(5_000L, peerAOnB!!.remoteProfileUpdatedAt)
 
             val peerBOnA = P2pIdentityStore.findPeerByPeerId(credRepoA, idB.peerId)
@@ -380,5 +388,104 @@ class P2pProfileSyncTest {
         composeRule.onNodeWithText("My Profile (My Pixel)").assertIsDisplayed()
         composeRule.onNodeWithTag("chat_settings_my_profile_card").performClick()
         assertTrue(clicked)
+    }
+
+    @Test
+    fun usernameMigration_generatesUniqueUsernamesForLegacyIdentityAndPeers() =
+        runBlocking {
+            assertTrue(P2pIdentityStore.isValidUsername("@Alice_9a3f"))
+            assertEquals("alice_9a3f", P2pIdentityStore.normalizeUsername("  @Alice_9a3f "))
+            assertFalse(P2pIdentityStore.isValidUsername("123bad"))
+            assertFalse(P2pIdentityStore.isValidUsername("ab"))
+
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val db =
+                Room
+                    .inMemoryDatabaseBuilder(application, AppDatabase::class.java)
+                    .allowMainThreadQueries()
+                    .build()
+            try {
+                val credRepo = RoomCredentialRepository(db.credentialDao())
+                val legacyIdentity = P2pIdentityStore.ensureLocalIdentity(credRepo, defaultDeviceName = "My Pixel")
+                assertTrue(P2pIdentityStore.isValidUsername(legacyIdentity.username))
+
+                P2pIdentityStore.upsertPeer(
+                    credRepo,
+                    P2pPeerConfig(
+                        peerId = "peer-alice-1",
+                        deviceName = "Alice",
+                        pinSha256 = "pin-1",
+                        sharedSecret = "sec-1",
+                    ),
+                )
+                P2pIdentityStore.upsertPeer(
+                    credRepo,
+                    P2pPeerConfig(
+                        peerId = "peer-alice-2",
+                        deviceName = "Alice",
+                        pinSha256 = "pin-2",
+                        sharedSecret = "sec-2",
+                    ),
+                )
+
+                P2pIdentityStore.migrateExistingUsernames(credRepo)
+
+                val peers = P2pIdentityStore.getAllPeers(credRepo)
+                assertEquals(2, peers.size)
+                assertTrue(peers.all { P2pIdentityStore.isValidUsername(it.username) })
+                assertEquals(2, peers.map { it.username }.toSet().size)
+            } finally {
+                db.close()
+            }
+        }
+
+    @Test
+    fun mentions_extractFilterApplyAndHighlight() {
+        val alice =
+            ChatMentionCandidate(
+                peerId = "peer-alice",
+                displayName = "Alice",
+                username = "alice_9a3f",
+                isSelf = false,
+            )
+        val self =
+            ChatMentionCandidate(
+                peerId = PeerProfileImageStore.SELF_PROFILE_ID,
+                displayName = "My Pixel",
+                username = "my_pixel_1234",
+                isSelf = true,
+            )
+
+        val token = extractActiveMentionToken("Hey @Ali", cursorIndex = 8)
+        assertNotNull(token)
+        assertEquals("Ali", token!!.query)
+        assertEquals(4, token.start)
+        assertEquals(8, token.end)
+
+        val matches = filterMentionCandidates(listOf(self, alice), token.query)
+        assertEquals(listOf(alice), matches)
+
+        val draft = TextFieldState("Hey @Ali")
+        applyMentionSelection(draft, token, matches.first().username)
+        assertEquals("Hey @alice_9a3f ", draft.text.toString())
+
+        val clicked = mutableListOf<String>()
+        val annotated =
+            buildChatMessageAnnotatedText(
+                body = "Hi @alice_9a3f and @unknown_user!",
+                entities = emptyList(),
+                highlightQuery = "",
+                linkColor = androidx.compose.ui.graphics.Color.Blue,
+                knownUsernames = setOf("alice_9a3f", "my_pixel_1234"),
+                mentionDisplayNames = mapOf("alice_9a3f" to "Alice", "my_pixel_1234" to "My Pixel"),
+                selfUsername = "my_pixel_1234",
+                onMentionClick = { clicked += it },
+                onEntityClick = {},
+            )
+        assertEquals("Hi @Alice and @unknown_user!", annotated.text)
+        val linkAnnotations = annotated.getLinkAnnotations(0, annotated.length)
+        assertEquals(1, linkAnnotations.size)
+        val link = linkAnnotations.first().item as androidx.compose.ui.text.LinkAnnotation.Clickable
+        assertEquals("mention:alice_9a3f", link.tag)
     }
 }

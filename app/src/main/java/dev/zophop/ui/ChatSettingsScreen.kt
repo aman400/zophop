@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -30,6 +31,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,15 +68,14 @@ fun ChatSettingsScreen(
     val uiState by viewModel.uiState.collectAsState()
     val p2pServerStatus by viewModel.p2pServerStatus.collectAsState()
     val preconditionsState by viewModel.preconditions.collectAsState()
-    val peerPolicies by
-        (chatsViewModel?.peerLocationPolicies ?: kotlinx.coroutines.flow.MutableStateFlow(emptyMap()))
-            .collectAsState()
-    val connectedDevices by
-        (chatsViewModel?.connectedChatDevices ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList()))
-            .collectAsState()
-    val hasLiveLocWarning by
-        (chatsViewModel?.liveLocationPermissionWarning ?: kotlinx.coroutines.flow.MutableStateFlow(false))
-            .collectAsState()
+    val emptyPeerPolicies = remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, dev.zophop.data.PeerLocationSharePolicy>()) }
+    val emptyConnectedDevices = remember { kotlinx.coroutines.flow.MutableStateFlow(emptyList<dev.zophop.ui.chats.ConnectedChatDevice>()) }
+    val emptyWarning = remember { kotlinx.coroutines.flow.MutableStateFlow(false) }
+    val emptyIdentity = remember { kotlinx.coroutines.flow.MutableStateFlow<dev.zophop.plugin.p2p.P2pIdentity?>(null) }
+
+    val peerPolicies by (chatsViewModel?.peerLocationPolicies ?: emptyPeerPolicies).collectAsState()
+    val connectedDevices by (chatsViewModel?.connectedChatDevices ?: emptyConnectedDevices).collectAsState()
+    val hasLiveLocWarning by (chatsViewModel?.liveLocationPermissionWarning ?: emptyWarning).collectAsState()
     val credentialsState by viewModel.credentials.collectAsState()
     val preconditions = preconditionsState.orEmpty()
     val credentials = credentialsState.orEmpty()
@@ -82,10 +83,13 @@ fun ChatSettingsScreen(
     val coroutineScope = rememberCoroutineScope()
     var showP2pPairingSheet by remember { mutableStateOf(false) }
     var showMyProfileSheet by remember { mutableStateOf(false) }
-    val localIdentity by
-        (chatsViewModel?.localIdentity ?: kotlinx.coroutines.flow.MutableStateFlow(null))
-            .collectAsState()
+    val localIdentity by (chatsViewModel?.localIdentity ?: emptyIdentity).collectAsState()
 
+    LaunchedEffect(chatsViewModel) {
+        chatsViewModel?.ensureLocalIdentity()
+    }
+
+    val listState = rememberLazyListState()
     BackHandler(onBack = onBack)
 
     Scaffold(
@@ -104,6 +108,7 @@ fun ChatSettingsScreen(
         },
     ) { innerPadding ->
         LazyColumn(
+            state = listState,
             modifier =
                 Modifier
                     .fillMaxSize()

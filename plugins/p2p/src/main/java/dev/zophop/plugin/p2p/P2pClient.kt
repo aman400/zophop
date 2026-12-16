@@ -390,6 +390,9 @@ class P2pClient(
         localIdentity: P2pIdentity,
         localVpnEndpoint: String,
         localLanEndpoint: String,
+        localProfileUpdatedAt: Long = localIdentity.profileUpdatedAt,
+        localAvatarBase64: String = "",
+        localCoverBase64: String = "",
     ): Result<P2pPairResponse> {
         val cleanEndpoint = targetEndpoint.trim().trimEnd('/')
         val validUrl =
@@ -414,6 +417,10 @@ class P2pClient(
                 timestamp = timestamp,
                 nonce = nonce,
                 keyVersion = localIdentity.keyVersion,
+                senderUsername = localIdentity.username,
+                senderProfileUpdatedAt = localProfileUpdatedAt,
+                senderAvatarBase64 = localAvatarBase64,
+                senderCoverBase64 = localCoverBase64,
             )
         val unsignedBytes = AppJson.encodeToString(unsigned).toByteArray(StandardCharsets.UTF_8)
         val sig =
@@ -482,6 +489,7 @@ class P2pClient(
                         nonce = nonce,
                         keyVersion = peer.keyVersion,
                         senderProfileUpdatedAt = localIdentity.profileUpdatedAt,
+                        senderUsername = localIdentity.username,
                     )
                 AppJson.encodeToString(helloReq).toByteArray(StandardCharsets.UTF_8)
             },

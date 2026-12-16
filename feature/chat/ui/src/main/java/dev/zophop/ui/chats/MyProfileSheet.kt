@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,16 +29,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Panorama
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -91,7 +95,17 @@ fun MyProfileSettingsCard(
     val context = LocalContext.current
     val avatarUri = localIdentity?.avatarUri.orEmpty()
     val displayName = localIdentity?.deviceName?.ifBlank { null } ?: P2pIdentityStore.defaultLocalDeviceName()
-    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, avatarUri) {
+    val initialAvatarBitmap =
+        remember(avatarUri, displayName) {
+            PeerProfileImageStore
+                .getCachedBitmapForPeer(
+                    pathOrUri = avatarUri,
+                    peerId = PeerProfileImageStore.SELF_PROFILE_ID,
+                    name = displayName,
+                    maxDimPx = 160,
+                )?.asImageBitmap()
+        }
+    val avatarBitmap by produceState<ImageBitmap?>(initialValue = initialAvatarBitmap, avatarUri) {
         value =
             if (avatarUri.isNotBlank()) {
                 withContext(Dispatchers.IO) {
@@ -155,9 +169,18 @@ fun MyProfileSettingsCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Set your profile photo & cover image visible to paired peers",
+                    text =
+                        buildString {
+                            val uname = localIdentity?.username.orEmpty()
+                            if (uname.isNotBlank()) {
+                                append("@$uname • ")
+                            }
+                            append("Set your profile photo, name & username visible to paired peers")
+                        },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Icon(
@@ -226,10 +249,11 @@ fun MyProfileSheet(
         onPickCover = {
             coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         },
-        onUpdateDisplayName = { newName ->
-            chatsViewModel.updateMyProfile(deviceName = newName)
-            Toast.makeText(context, "Display name updated & syncing to peers", Toast.LENGTH_SHORT).show()
+        onUpdateProfileInfo = { newName, newUsername ->
+            chatsViewModel.updateMyProfile(deviceName = newName, username = newUsername)
+            Toast.makeText(context, "Profile updated & syncing to peers", Toast.LENGTH_SHORT).show()
         },
+        validateUsername = { raw -> chatsViewModel.validateUsernameAvailable(raw) },
         onRemovePhotos = {
             chatsViewModel.updateMyProfile(avatarUri = "", coverUri = "")
             Toast.makeText(context, "Profile photos removed & syncing to peers", Toast.LENGTH_SHORT).show()
@@ -244,16 +268,35 @@ internal fun MyProfileSheetContent(
     onDismiss: () -> Unit,
     onPickAvatar: () -> Unit,
     onPickCover: () -> Unit,
-    onUpdateDisplayName: (String) -> Unit,
+    onUpdateProfileInfo: (name: String, username: String) -> Unit,
+    validateUsername: (String) -> String? = { raw ->
+        if (P2pIdentityStore.isValidUsername(raw)) {
+            null
+        } else {
+            "3–24 chars: lowercase letters, digits, underscores; must start with a letter"
+        }
+    },
     onRemovePhotos: () -> Unit,
 ) {
     val context = LocalContext.current
     val avatarUri = localIdentity?.avatarUri.orEmpty()
     val coverUri = localIdentity?.coverUri.orEmpty()
     val displayName = localIdentity?.deviceName?.ifBlank { null } ?: P2pIdentityStore.defaultLocalDeviceName()
-    var showRenameDialog by remember { mutableStateOf(false) }
+    val username = localIdentity?.username.orEmpty()
+    var showEditNameDialog by remember { mutableStateOf(false) }
+    var showEditUsernameDialog by remember { mutableStateOf(false) }
 
-    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, avatarUri) {
+    val initialAvatarBitmap =
+        remember(avatarUri, displayName) {
+            PeerProfileImageStore
+                .getCachedBitmapForPeer(
+                    pathOrUri = avatarUri,
+                    peerId = PeerProfileImageStore.SELF_PROFILE_ID,
+                    name = displayName,
+                    maxDimPx = 256,
+                )?.asImageBitmap()
+        }
+    val avatarBitmap by produceState<ImageBitmap?>(initialValue = initialAvatarBitmap, avatarUri) {
         value =
             if (avatarUri.isNotBlank()) {
                 withContext(Dispatchers.IO) {
@@ -263,7 +306,18 @@ internal fun MyProfileSheetContent(
                 null
             }
     }
-    val coverBitmap by produceState<ImageBitmap?>(initialValue = null, coverUri) {
+    val initialCoverBitmap =
+        remember(coverUri, displayName) {
+            PeerProfileImageStore
+                .getCachedBitmapForPeer(
+                    pathOrUri = coverUri,
+                    peerId = PeerProfileImageStore.SELF_PROFILE_ID,
+                    name = displayName,
+                    isCover = true,
+                    maxDimPx = 720,
+                )?.asImageBitmap()
+        }
+    val coverBitmap by produceState<ImageBitmap?>(initialValue = initialCoverBitmap, coverUri) {
         value =
             if (coverUri.isNotBlank()) {
                 withContext(Dispatchers.IO) {
@@ -313,8 +367,8 @@ internal fun MyProfileSheetContent(
                     Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
-                        .navigationBarsPadding()
                         .verticalScroll(rememberScrollState())
+                        .animateContentSize()
                         .padding(bottom = 32.dp),
             ) {
                 Box(
@@ -419,31 +473,26 @@ internal fun MyProfileSheetContent(
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+
+                    if (username.isNotBlank()) {
                         Text(
-                            text = displayName,
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            text = "@$username",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.testTag("my_profile_username_text"),
                         )
-                        IconButton(
-                            onClick = { showRenameDialog = true },
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Edit display name",
-                                modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
                     }
 
                     if (!localIdentity?.peerId.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = "Peer ID: ${localIdentity.peerId.take(12)}…",
                             style = MaterialTheme.typography.bodySmall,
@@ -499,6 +548,37 @@ internal fun MyProfileSheetContent(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
+                    OutlinedCard(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .testTag("my_profile_identity_card"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            MyProfileSettingRow(
+                                icon = Icons.Default.Person,
+                                title = "Display Name",
+                                subtitle = displayName,
+                                onClick = { showEditNameDialog = true },
+                                modifier = Modifier.testTag("my_profile_edit_name_row"),
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                            )
+                            MyProfileSettingRow(
+                                icon = Icons.Default.AlternateEmail,
+                                title = "Username",
+                                subtitle = if (username.isNotBlank()) "@$username" else "Set a unique @username for mentions",
+                                onClick = { showEditUsernameDialog = true },
+                                modifier = Modifier.testTag("my_profile_edit_username_row"),
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -516,7 +596,7 @@ internal fun MyProfileSheetContent(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "Your profile photo, cover image, and display name are automatically shared with your paired peers over encrypted P2P.",
+                                text = "Your profile photo, cover image, display name, and @username are automatically shared with your paired peers over encrypted P2P.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -527,10 +607,11 @@ internal fun MyProfileSheetContent(
         }
     }
 
-    if (showRenameDialog) {
+    if (showEditNameDialog) {
         var nameInput by remember(displayName) { mutableStateOf(displayName) }
+        val trimmedName = nameInput.trim()
         AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
+            onDismissRequest = { showEditNameDialog = false },
             title = { Text("Display Name") },
             text = {
                 OutlinedTextField(
@@ -538,28 +619,119 @@ internal fun MyProfileSheetContent(
                     onValueChange = { nameInput = it.take(40) },
                     label = { Text("Visible to paired peers") },
                     singleLine = true,
+                    supportingText = { Text("${nameInput.length}/40") },
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
-                        val cleaned = nameInput.trim()
-                        if (cleaned.isNotBlank()) {
-                            onUpdateDisplayName(cleaned)
-                            showRenameDialog = false
+                        if (trimmedName.isNotBlank()) {
+                            onUpdateProfileInfo(trimmedName, username)
+                            showEditNameDialog = false
                         }
                     },
-                    enabled = nameInput.trim().isNotBlank(),
+                    enabled = trimmedName.isNotBlank(),
                 ) {
                     Text("Save")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) {
+                TextButton(onClick = { showEditNameDialog = false }) {
                     Text("Cancel")
                 }
             },
+        )
+    }
+
+    if (showEditUsernameDialog) {
+        var usernameInput by remember(username) { mutableStateOf(username) }
+        val normalizedUsername = P2pIdentityStore.normalizeUsername(usernameInput)
+        val usernameError = validateUsername(normalizedUsername)
+        AlertDialog(
+            onDismissRequest = { showEditUsernameDialog = false },
+            title = { Text("Username") },
+            text = {
+                OutlinedTextField(
+                    value = usernameInput,
+                    onValueChange = { raw ->
+                        usernameInput = P2pIdentityStore.normalizeUsername(raw).take(24)
+                    },
+                    label = { Text("Unique handle") },
+                    prefix = { Text("@") },
+                    singleLine = true,
+                    isError = usernameError != null,
+                    supportingText = {
+                        Text(
+                            text = usernameError ?: "Used for @mentions (3–24 chars: a-z, 0-9, _)",
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (usernameError == null) {
+                            onUpdateProfileInfo(displayName, normalizedUsername)
+                            showEditUsernameDialog = false
+                        }
+                    },
+                    enabled = usernameError == null,
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditUsernameDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun MyProfileSettingRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(22.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = "Edit $title",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
