@@ -272,6 +272,7 @@ private fun VoiceCallScreen(
                     peerName = state.peerName.ifBlank { "ZopHop Peer" },
                     avatarUri = state.avatarUri,
                     isPulsing = isRinging,
+                    isSpeaking = state.phase == CallPhase.ACTIVE && state.isRemoteSpeaking,
                 )
 
                 Spacer(modifier = Modifier.height(24.dp))
@@ -297,6 +298,12 @@ private fun VoiceCallScreen(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     modifier = Modifier.testTag("call_status_label"),
+                )
+
+                RemotePeerMediaStatusPills(
+                    state = state,
+                    darkOverlayStyle = coverBitmap != null,
+                    modifier = Modifier.padding(top = 12.dp),
                 )
 
                 AnimatedVisibility(visible = !hasMicPermission && state.isCallInProgress) {
@@ -689,6 +696,18 @@ private fun VideoCallScreen(
             )
         }
 
+        if (!effectiveControlsVisible && !isInPictureInPictureMode && state.phase == CallPhase.ACTIVE) {
+            RemotePeerMediaStatusPills(
+                state = state,
+                darkOverlayStyle = true,
+                modifier =
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 14.dp),
+            )
+        }
+
         if (isIncomingRinging && !isInPictureInPictureMode) {
             VideoIncomingCenterStage(
                 peerDisplayName = peerDisplayName,
@@ -821,6 +840,11 @@ private fun VideoTopHudOverlay(
                         Color.White.copy(alpha = 0.85f)
                     },
                 modifier = Modifier.testTag("call_status_label"),
+            )
+            RemotePeerMediaStatusPills(
+                state = state,
+                darkOverlayStyle = true,
+                modifier = Modifier.padding(top = 8.dp),
             )
         }
 
@@ -1002,6 +1026,7 @@ private fun VideoPrimaryLayer(
                                 avatarUri = avatarUri,
                                 subtitle = subtitle,
                                 isPulsing = state.isRemoteVideoEnabled,
+                                isSpeaking = state.phase == CallPhase.ACTIVE && state.isRemoteSpeaking,
                             )
                         }
                     }
@@ -1087,6 +1112,7 @@ private fun VideoFallbackAvatarStage(
     avatarUri: String = "",
     subtitle: String,
     isPulsing: Boolean,
+    isSpeaking: Boolean = false,
 ) {
     Box(
         modifier =
@@ -1103,7 +1129,12 @@ private fun VideoFallbackAvatarStage(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            CallAvatarWithPulse(peerName = name, avatarUri = avatarUri, isPulsing = isPulsing)
+            CallAvatarWithPulse(
+                peerName = name,
+                avatarUri = avatarUri,
+                isPulsing = isPulsing,
+                isSpeaking = isSpeaking,
+            )
             if (subtitle.isNotBlank()) {
                 Text(
                     text = subtitle,
@@ -1342,10 +1373,136 @@ private fun CallTopHeader(
 }
 
 @Composable
+private fun RemotePeerMediaStatusPills(
+    state: CallSessionState,
+    darkOverlayStyle: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (state.phase != CallPhase.ACTIVE) return
+    val showSpeaking = state.isRemoteSpeaking && !state.isRemoteMuted
+    val showAudioMuted = state.isRemoteMuted
+    val showVideoMuted = state.isVideoCall && !state.isRemoteVideoEnabled
+    if (!showSpeaking && !showAudioMuted && !showVideoMuted) return
+
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showSpeaking) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = WhatsAppAcceptGreen.copy(alpha = 0.22f),
+                border = BorderStroke(1.dp, WhatsAppAcceptGreen.copy(alpha = 0.7f)),
+                modifier = Modifier.testTag("call_remote_speaking_indicator"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = "Remote peer speaking",
+                        tint = if (darkOverlayStyle) Color.White else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Speaking",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (darkOverlayStyle) Color.White else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+        if (showAudioMuted) {
+            val containerColor =
+                if (darkOverlayStyle) {
+                    Color.Black.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                }
+            val contentColor =
+                if (darkOverlayStyle) {
+                    Color(0xFFFF8A80)
+                } else {
+                    MaterialTheme.colorScheme.onErrorContainer
+                }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = containerColor,
+                border = BorderStroke(1.dp, contentColor.copy(alpha = 0.4f)),
+                modifier = Modifier.testTag("call_remote_muted_indicator"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MicOff,
+                        contentDescription = "Remote audio muted",
+                        tint = contentColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Muted",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = contentColor,
+                    )
+                }
+            }
+        }
+        if (showVideoMuted) {
+            val containerColor =
+                if (darkOverlayStyle) {
+                    Color.Black.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                }
+            val contentColor =
+                if (darkOverlayStyle) {
+                    Color.White.copy(alpha = 0.9f)
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = containerColor,
+                border = BorderStroke(1.dp, contentColor.copy(alpha = 0.3f)),
+                modifier = Modifier.testTag("call_remote_video_muted_indicator"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VideocamOff,
+                        contentDescription = "Remote video off",
+                        tint = contentColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Video off",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = contentColor,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun CallAvatarWithPulse(
     peerName: String,
     avatarUri: String = "",
     isPulsing: Boolean,
+    isSpeaking: Boolean = false,
 ) {
     val context = LocalContext.current
     val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, avatarUri) {
@@ -1360,37 +1517,44 @@ private fun CallAvatarWithPulse(
     }
     val initials = remember(peerName) { computePeerInitials(peerName) }
     val pulseTransition = rememberInfiniteTransition(label = "CallRingPulse")
+    val animateRings = isPulsing || isSpeaking
     val pulseScale1 by pulseTransition.animateFloat(
         initialValue = 1f,
-        targetValue = if (isPulsing) 1.34f else 1f,
+        targetValue = if (animateRings) 1.34f else 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1100),
+            animation = tween(if (isSpeaking && !isPulsing) 650 else 1100),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "CallPulseScale1",
     )
     val pulseScale2 by pulseTransition.animateFloat(
         initialValue = 1f,
-        targetValue = if (isPulsing) 1.18f else 1.05f,
+        targetValue = if (animateRings) 1.18f else 1.05f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1100, delayMillis = 350),
+            animation = tween(if (isSpeaking && !isPulsing) 650 else 1100, delayMillis = 220),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "CallPulseScale2",
     )
+    val ringColor =
+        if (isSpeaking && !isPulsing) {
+            WhatsAppAcceptGreen
+        } else {
+            MaterialTheme.colorScheme.primary
+        }
 
     Box(
         modifier = Modifier.size(168.dp),
         contentAlignment = Alignment.Center,
     ) {
-        if (isPulsing) {
+        if (animateRings) {
             Box(
                 modifier =
                     Modifier
                         .size(124.dp)
                         .scale(pulseScale1)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                        .background(ringColor.copy(alpha = if (isSpeaking && !isPulsing) 0.18f else 0.12f)),
             )
             Box(
                 modifier =
@@ -1398,7 +1562,7 @@ private fun CallAvatarWithPulse(
                         .size(124.dp)
                         .scale(pulseScale2)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                        .background(ringColor.copy(alpha = if (isSpeaking && !isPulsing) 0.32f else 0.22f)),
             )
         }
         Box(
