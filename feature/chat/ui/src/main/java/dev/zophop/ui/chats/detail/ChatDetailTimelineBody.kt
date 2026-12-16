@@ -441,6 +441,8 @@ internal fun ChatDetailBody(
                             onCallBack = onCallBack,
                             liveLocationSessions = liveLocationSessions,
                             mapLibreStyleConfig = mapLibreStyleConfig,
+                            peerAvatarUri = connectedDevice?.peer?.avatarUri.orEmpty(),
+                            peerId = connectedDevice?.peer?.peerId.orEmpty(),
                             onOpenLiveMap = onOpenLiveMap,
                             onStopLiveSharing = onStopLiveSharing,
                         )
@@ -836,6 +838,8 @@ private fun ChatTimelineItemRow(
     onCallBack: ((isVideo: Boolean) -> Unit)? = null,
     liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
     mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    peerAvatarUri: String = "",
+    peerId: String = "",
     onOpenLiveMap: ((ChatRichPayload, ChatLiveLocationSession?) -> Unit)? = null,
     onStopLiveSharing: (() -> Unit)? = null,
 ) {
@@ -960,6 +964,8 @@ private fun ChatTimelineItemRow(
                 onCallBack = onCallBack,
                 liveLocationSessions = liveLocationSessions,
                 mapLibreStyleConfig = mapLibreStyleConfig,
+                peerAvatarUri = peerAvatarUri,
+                peerId = peerId,
                 onOpenLiveMap = onOpenLiveMap,
                 onStopLiveSharing = onStopLiveSharing,
                 onRetry = { onRetryMessage(message.id) },

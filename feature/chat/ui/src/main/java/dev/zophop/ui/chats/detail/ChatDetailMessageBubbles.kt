@@ -631,6 +631,8 @@ internal fun WhatsAppMessageBubble(
     onCallBack: ((isVideo: Boolean) -> Unit)? = null,
     liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
     mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    peerAvatarUri: String = "",
+    peerId: String = "",
     onOpenLiveMap: ((ChatRichPayload, ChatLiveLocationSession?) -> Unit)? = null,
     onStopLiveSharing: (() -> Unit)? = null,
     onRetry: () -> Unit,
@@ -1019,6 +1021,9 @@ internal fun WhatsAppMessageBubble(
                                 onRetryTransfer = if (canRetryOrResume) onRetry else null,
                                 liveSession = richPayload?.liveSessionId?.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] },
                                 mapLibreStyleConfig = mapLibreStyleConfig,
+                                markerTitle = if (isOutgoing) "You" else chatTitle,
+                                markerAvatarUri = if (isOutgoing) "" else peerAvatarUri,
+                                markerPeerId = if (isOutgoing) "" else peerId,
                                 onOpenLiveMap = onOpenLiveMap,
                                 onStopLiveSharing = onStopLiveSharing,
                             )
@@ -1315,6 +1320,9 @@ private fun WhatsAppBubbleContent(
     onRetryTransfer: (() -> Unit)? = null,
     liveSession: ChatLiveLocationSession? = null,
     mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    markerTitle: String = if (isOutgoing) "You" else "",
+    markerAvatarUri: String = "",
+    markerPeerId: String = "",
     onOpenLiveMap: ((ChatRichPayload, ChatLiveLocationSession?) -> Unit)? = null,
     onStopLiveSharing: (() -> Unit)? = null,
 ) {
@@ -1378,6 +1386,9 @@ private fun WhatsAppBubbleContent(
             onCallBack = onCallBack,
             liveSession = liveSession,
             mapLibreStyleConfig = mapLibreStyleConfig,
+            markerTitle = markerTitle,
+            markerAvatarUri = markerAvatarUri,
+            markerPeerId = markerPeerId,
             onOpenLiveMap = onOpenLiveMap,
             onStopLiveSharing = onStopLiveSharing,
         )

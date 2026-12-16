@@ -1,5 +1,6 @@
 package dev.zophop.feature.location.ui
 
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
 import androidx.compose.foundation.background
@@ -14,6 +15,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -27,22 +29,27 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.zophop.feature.location.map.MapLibreInitializer
 import dev.zophop.feature.location.map.MapLibreStyleConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.Point
 
 private const val SOURCE_PEER_MARKER = "zophop_peer_marker_source"
 private const val LAYER_PEER_ACCURACY = "zophop_peer_accuracy_layer"
-private const val LAYER_PEER_HALO = "zophop_peer_halo_layer"
-private const val LAYER_PEER_DOT = "zophop_peer_dot_layer"
+private const val LAYER_PEER_SYMBOL = "zophop_peer_symbol_layer"
+private const val IMAGE_PEER_AVATAR = "zophop_peer_avatar_image"
 
+@Suppress("LongParameterList")
 @Composable
 fun MapLibreLocationView(
     latitude: Double,
@@ -55,6 +62,9 @@ fun MapLibreLocationView(
     followTarget: Boolean = true,
     recenterTrigger: Int = 0,
     isLiveActive: Boolean = false,
+    markerTitle: String = "",
+    markerAvatarUri: String = "",
+    markerPeerId: String = "",
     onMapClick: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -88,6 +98,26 @@ fun MapLibreLocationView(
         }
         return
     }
+
+    val markerBitmap by
+        produceState<Bitmap?>(
+            initialValue = null,
+            markerTitle,
+            markerAvatarUri,
+            markerPeerId,
+            isLiveActive,
+        ) {
+            value =
+                withContext(Dispatchers.IO) {
+                    MapMarkerBitmapHelper.createUserMarkerBitmap(
+                        context = context,
+                        displayName = markerTitle,
+                        avatarUri = markerAvatarUri,
+                        peerId = markerPeerId,
+                        isLiveActive = isLiveActive,
+                    )
+                }
+        }
 
     val mapView =
         remember {
@@ -131,17 +161,17 @@ fun MapLibreLocationView(
         MapLibreInitializer.updateActiveConfig(styleConfig)
         styleReady = false
         map.setStyle(Style.Builder().fromUri(styleConfig.effectiveStyleUrl())) { style ->
-            ensureMarkerLayers(style, isLiveActive)
+            ensureMarkerLayers(style, isLiveActive, markerBitmap)
             updateMarkerPosition(style, latitude, longitude, accuracyMeters)
             styleReady = true
         }
     }
 
-    LaunchedEffect(latitude, longitude, accuracyMeters, isLiveActive, styleReady, recenterTrigger) {
+    LaunchedEffect(latitude, longitude, accuracyMeters, isLiveActive, markerBitmap, styleReady, recenterTrigger) {
         val map = mapLibreMap ?: return@LaunchedEffect
         val style = map.style ?: return@LaunchedEffect
         if (!style.isFullyLoaded) return@LaunchedEffect
-        ensureMarkerLayers(style, isLiveActive)
+        ensureMarkerLayers(style, isLiveActive, markerBitmap)
         updateMarkerPosition(style, latitude, longitude, accuracyMeters)
         val shouldRecenter = followTarget || recenterTrigger > 0
         val hasValidCoords = latitude != 0.0 || longitude != 0.0
@@ -181,7 +211,7 @@ fun MapLibreLocationView(
                             )
                         }
                         map.setStyle(Style.Builder().fromUri(styleConfig.effectiveStyleUrl())) { style ->
-                            ensureMarkerLayers(style, isLiveActive)
+                            ensureMarkerLayers(style, isLiveActive, markerBitmap)
                             updateMarkerPosition(style, latitude, longitude, accuracyMeters)
                             styleReady = true
                         }
@@ -195,22 +225,25 @@ fun MapLibreLocationView(
 private fun ensureMarkerLayers(
     style: Style,
     isLiveActive: Boolean,
+    markerBitmap: Bitmap?,
 ) {
     if (style.getSource(SOURCE_PEER_MARKER) == null) {
         style.addSource(GeoJsonSource(SOURCE_PEER_MARKER))
     }
+    if (markerBitmap != null) {
+        style.addImage(IMAGE_PEER_AVATAR, markerBitmap)
+    }
+
     val accuracyFill =
-        if (isLiveActive) Color.argb(48, 16, 185, 129) else Color.argb(32, 100, 116, 139)
+        if (isLiveActive) Color.argb(48, 16, 185, 129) else Color.argb(32, 59, 130, 246)
     val accuracyStroke =
-        if (isLiveActive) Color.argb(140, 16, 185, 129) else Color.argb(110, 100, 116, 139)
-    val dotColor =
-        if (isLiveActive) Color.rgb(16, 185, 129) else Color.rgb(100, 116, 139)
+        if (isLiveActive) Color.argb(140, 16, 185, 129) else Color.argb(110, 59, 130, 246)
 
     val existingAccuracy = style.getLayerAs<CircleLayer>(LAYER_PEER_ACCURACY)
     if (existingAccuracy == null) {
         style.addLayer(
             CircleLayer(LAYER_PEER_ACCURACY, SOURCE_PEER_MARKER).withProperties(
-                PropertyFactory.circleRadius(26f),
+                PropertyFactory.circleRadius(32f),
                 PropertyFactory.circleColor(accuracyFill),
                 PropertyFactory.circleStrokeWidth(1.5f),
                 PropertyFactory.circleStrokeColor(accuracyStroke),
@@ -222,24 +255,17 @@ private fun ensureMarkerLayers(
             PropertyFactory.circleStrokeColor(accuracyStroke),
         )
     }
-    if (style.getLayer(LAYER_PEER_HALO) == null) {
+
+    if (style.getLayer(LAYER_PEER_SYMBOL) == null && markerBitmap != null) {
         style.addLayer(
-            CircleLayer(LAYER_PEER_HALO, SOURCE_PEER_MARKER).withProperties(
-                PropertyFactory.circleRadius(11f),
-                PropertyFactory.circleColor(Color.WHITE),
+            SymbolLayer(LAYER_PEER_SYMBOL, SOURCE_PEER_MARKER).withProperties(
+                PropertyFactory.iconImage(IMAGE_PEER_AVATAR),
+                PropertyFactory.iconAllowOverlap(true),
+                PropertyFactory.iconIgnorePlacement(true),
+                PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                PropertyFactory.iconSize(0.85f),
             ),
         )
-    }
-    val existingDot = style.getLayerAs<CircleLayer>(LAYER_PEER_DOT)
-    if (existingDot == null) {
-        style.addLayer(
-            CircleLayer(LAYER_PEER_DOT, SOURCE_PEER_MARKER).withProperties(
-                PropertyFactory.circleRadius(8f),
-                PropertyFactory.circleColor(dotColor),
-            ),
-        )
-    } else {
-        existingDot.setProperties(PropertyFactory.circleColor(dotColor))
     }
 }
 
@@ -252,7 +278,7 @@ private fun updateMarkerPosition(
     val source = style.getSourceAs<GeoJsonSource>(SOURCE_PEER_MARKER) ?: return
     val feature = Feature.fromGeometry(Point.fromLngLat(longitude, latitude))
     source.setGeoJson(feature)
-    val radiusDp = (accuracyMeters / 8f).coerceIn(18f, 48f)
+    val radiusDp = (accuracyMeters / 7f).coerceIn(26f, 56f)
     style.getLayerAs<CircleLayer>(LAYER_PEER_ACCURACY)?.setProperties(
         PropertyFactory.circleRadius(radiusDp),
     )

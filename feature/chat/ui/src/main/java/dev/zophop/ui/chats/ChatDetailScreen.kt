@@ -1803,6 +1803,9 @@ fun ChatDetailScreen(
                 isApproximate = approx,
                 expiresAtMs = expiresAt,
                 styleConfig = mapLibreStyleConfig,
+                markerTitle = if (isOutgoingSession) "You" else chatTitle,
+                markerAvatarUri = if (isOutgoingSession) "" else connectedDevice?.peer?.avatarUri.orEmpty(),
+                markerPeerId = if (isOutgoingSession) "" else peerIdForLive,
                 onDismiss = { liveMapViewerTarget = null },
                 onRefreshNow =
                     if (!isOutgoingSession && active && sessionId.isNotBlank()) {

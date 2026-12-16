@@ -721,6 +721,9 @@ internal fun ChatRichBubbleContent(
     onCallBack: ((isVideo: Boolean) -> Unit)? = null,
     liveSession: ChatLiveLocationSession? = null,
     mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    markerTitle: String = if (isOutgoing) "You" else message.sender,
+    markerAvatarUri: String = "",
+    markerPeerId: String = "",
     onOpenLiveMap: ((ChatRichPayload, ChatLiveLocationSession?) -> Unit)? = null,
     onStopLiveSharing: (() -> Unit)? = null,
 ) {
@@ -878,6 +881,9 @@ internal fun ChatRichBubbleContent(
                 isDark = isDark,
                 liveSession = liveSession,
                 styleConfig = mapLibreStyleConfig,
+                markerTitle = markerTitle,
+                markerAvatarUri = if (isOutgoing) "" else markerAvatarUri,
+                markerPeerId = if (isOutgoing) "" else markerPeerId,
                 onLongClick = onBubbleLongClick,
                 onStopLiveSharing = onStopLiveSharing,
                 onOpenMaps = {
@@ -2311,6 +2317,9 @@ private fun ChatLocationBubbleContent(
     isDark: Boolean,
     liveSession: ChatLiveLocationSession? = null,
     styleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    markerTitle: String = if (isOutgoing) "You" else "",
+    markerAvatarUri: String = "",
+    markerPeerId: String = "",
     onLongClick: (() -> Unit)? = null,
     onStopLiveSharing: (() -> Unit)? = null,
     onOpenMaps: () -> Unit,
@@ -2364,6 +2373,9 @@ private fun ChatLocationBubbleContent(
                             interactive = false,
                             followTarget = true,
                             isLiveActive = isLiveActive,
+                            markerTitle = markerTitle,
+                            markerAvatarUri = markerAvatarUri,
+                            markerPeerId = markerPeerId,
                             onMapClick = onOpenMaps,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -3328,6 +3340,7 @@ internal fun ChatLocationSendSheet(
                         followTarget = true,
                         recenterTrigger = recenterTrigger,
                         isLiveActive = selectedDurationOption > 0,
+                        markerTitle = "You",
                         modifier = Modifier.fillMaxSize(),
                     )
                     FilledTonalIconButton(

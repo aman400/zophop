@@ -66,6 +66,9 @@ fun FullScreenLiveMapViewer(
     isApproximate: Boolean,
     expiresAtMs: Long,
     styleConfig: MapLibreStyleConfig,
+    markerTitle: String = title,
+    markerAvatarUri: String = "",
+    markerPeerId: String = "",
     onDismiss: () -> Unit,
     onRefreshNow: (() -> Unit)? = null,
     onStopSharing: (() -> Unit)? = null,
@@ -281,6 +284,9 @@ fun FullScreenLiveMapViewer(
                     followTarget = followTarget,
                     recenterTrigger = recenterTrigger,
                     isLiveActive = isLiveActive,
+                    markerTitle = markerTitle,
+                    markerAvatarUri = markerAvatarUri,
+                    markerPeerId = markerPeerId,
                 )
 
                 FilledTonalIconButton(
