@@ -21,6 +21,7 @@ import dev.zophop.feature.location.engine.LiveLocationCoordinator
 import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
 import dev.zophop.plugin.p2p.P2pConstants
+import dev.zophop.plugin.p2p.P2pIdentity
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.chats.PreparedMediaAttachment
@@ -474,5 +475,26 @@ class AppChatTransportBridge
 
         override fun syncLiveLocationBackgroundEngines() {
             liveLocationCoordinator.syncBackgroundEngines()
+        }
+
+        override suspend fun ensureLocalIdentity(): P2pIdentity =
+            P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+
+        override suspend fun updateLocalProfile(
+            deviceName: String?,
+            avatarUri: String?,
+            coverUri: String?,
+        ): P2pIdentity {
+            val updated =
+                P2pIdentityStore.updateLocalProfile(
+                    credentialRepository = credentialRepository,
+                    deviceName = deviceName,
+                    avatarUri = avatarUri,
+                    coverUri = coverUri,
+                )
+            backgroundScope.launch {
+                p2pServiceManager.syncLocalProfileToAllPeers()
+            }
+            return updated
         }
     }

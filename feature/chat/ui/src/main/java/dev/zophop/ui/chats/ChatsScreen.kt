@@ -118,7 +118,6 @@ import dev.zophop.data.LiveLocationPolicyStatus
 import dev.zophop.data.PeerLocationSharePolicy
 import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.feature.chat.domain.ChatLiveLocationSession
-import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.chats.detail.PeerProfileSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -268,7 +267,6 @@ fun ChatsScreen(
     remoteTypingState: Map<String, Boolean> = emptyMap(),
     liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
     peerLocationPolicies: Map<String, PeerLocationSharePolicy> = emptyMap(),
-    onUpdatePeerProfile: ((P2pPeerConfig) -> Unit)? = null,
     onSetAlwaysLiveLocation: ((peerId: String, chatId: String, enabled: Boolean, isApproximate: Boolean) -> Unit)? = null,
     onOpenPairingSettings: ((ConnectedChatDevice) -> Unit)? = null,
     onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
@@ -540,9 +538,6 @@ fun ChatsScreen(
         PeerProfileSheet(
             connectedDevice = freshDevice,
             onDismiss = { profileTargetDevice = null },
-            onUpdatePeerProfile = { updated ->
-                onUpdatePeerProfile?.invoke(updated)
-            },
             peerLocationPolicy = policy,
             incomingLiveSession = incomingSession,
             onToggleAlwaysLocation =

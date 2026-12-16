@@ -62,7 +62,6 @@ fun ChatsRoute(
         connectedDevices = connectedDevices,
         liveLocationSessions = liveLocationSessions,
         peerLocationPolicies = peerLocationPolicies,
-        onUpdatePeerProfile = { chatsViewModel.updateP2pPeerConfig(it) },
         onSetAlwaysLiveLocation = { peerId, chatId, enabled, approx ->
             chatsViewModel.setAlwaysLiveLocation(
                 peerId = peerId,
@@ -243,7 +242,6 @@ fun ChatDetailRoute(
             }
         },
         onRefreshDeviceStatus = { chatsViewModel.refreshConnectedDevicesStatus() },
-        onUpdatePeerProfile = { chatsViewModel.updateP2pPeerConfig(it) },
         onLoadMoreOlderMessages = { chatsViewModel.loadMoreOlderMessages(effectiveChatId) },
         onSendMessage =
             if (canReplyExternal) {

@@ -46,7 +46,17 @@ object P2pConstants {
     const val LIVE_LOCATION_REQUEST_TOPIC = "chat.live_location.req"
     const val LIVE_LOCATION_WATCH_TOPIC = "chat.live_location.watch"
     const val LIVE_LOCATION_STOP_TOPIC = "chat.live_location.stop"
+    const val PROFILE_SYNC_TOPIC = "chat.profile"
+    const val PROFILE_EVENT_ID_PREFIX = "prof_"
 }
+
+@Serializable
+data class P2pProfileSyncPayload(
+    val profileUpdatedAt: Long = 0L,
+    val deviceName: String = "",
+    val avatarBase64: String = "",
+    val coverBase64: String = "",
+)
 
 @Serializable
 data class P2pEnvelope(
@@ -163,6 +173,7 @@ data class P2pHelloRequest(
     val timestamp: Long,
     val nonce: String,
     val keyVersion: Int = 1,
+    val senderProfileUpdatedAt: Long = 0L,
 )
 
 @Serializable
@@ -174,6 +185,7 @@ data class P2pHelloResponse(
     val receiverLanEndpoint: String = "",
     val keyVersion: Int = 1,
     val pendingMessageCount: Int = 0,
+    val receiverProfileUpdatedAt: Long = 0L,
 )
 
 @Serializable
@@ -401,6 +413,9 @@ data class P2pIdentity(
     val previousPrivateKey: String = "",
     val previousPinSha256: String = "",
     val keyVersion: Int = 1,
+    val avatarUri: String = "",
+    val coverUri: String = "",
+    val profileUpdatedAt: Long = 0L,
 )
 
 data class P2pPeerConfig(
@@ -423,4 +438,6 @@ data class P2pPeerConfig(
     val maxAutoRetriesOverride: Int? = null,
     val avatarUri: String = "",
     val coverUri: String = "",
+    val remoteProfileUpdatedAt: Long = 0L,
+    val syncedLocalProfileUpdatedAt: Long = 0L,
 )

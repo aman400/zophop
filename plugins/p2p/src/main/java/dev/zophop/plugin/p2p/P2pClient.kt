@@ -481,6 +481,7 @@ class P2pClient(
                         timestamp = timestamp,
                         nonce = nonce,
                         keyVersion = peer.keyVersion,
+                        senderProfileUpdatedAt = localIdentity.profileUpdatedAt,
                     )
                 AppJson.encodeToString(helloReq).toByteArray(StandardCharsets.UTF_8)
             },

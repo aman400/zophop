@@ -74,6 +74,29 @@ object P2pIdentityStore {
         return updated
     }
 
+    suspend fun updateLocalProfile(
+        credentialRepository: CredentialRepository,
+        deviceName: String? = null,
+        avatarUri: String? = null,
+        coverUri: String? = null,
+        profileUpdatedAt: Long = System.currentTimeMillis(),
+    ): P2pIdentity {
+        val current = ensureLocalIdentity(credentialRepository)
+        val nextName = deviceName?.trim()?.takeIf { it.isNotBlank() } ?: current.deviceName
+        val nextAvatar = avatarUri ?: current.avatarUri
+        val nextCover = coverUri ?: current.coverUri
+        val updated =
+            current.copy(
+                deviceName = nextName,
+                avatarUri = nextAvatar,
+                coverUri = nextCover,
+                profileUpdatedAt = maxOf(profileUpdatedAt, current.profileUpdatedAt + 1L),
+            )
+        val existing = findLocalIdentityCredential(credentialRepository)
+        credentialRepository.saveCredential(identityToCredential(updated, existing?.name))
+        return updated
+    }
+
     suspend fun findLocalIdentityCredential(credentialRepository: CredentialRepository): Credential? {
         val byKnownId = credentialRepository.getCredentialById(P2pConstants.LOCAL_IDENTITY_CREDENTIAL_ID)
         if (byKnownId != null && byKnownId.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true)) {
@@ -341,6 +364,39 @@ object P2pIdentityStore {
         return updated
     }
 
+    suspend fun markPeerLocalProfileSynced(
+        credentialRepository: CredentialRepository,
+        peerId: String,
+        profileUpdatedAt: Long,
+    ): P2pPeerConfig? {
+        val existing = findPeerByPeerId(credentialRepository, peerId) ?: return null
+        if (existing.syncedLocalProfileUpdatedAt >= profileUpdatedAt) return existing
+        val updated = existing.copy(syncedLocalProfileUpdatedAt = profileUpdatedAt)
+        upsertPeer(credentialRepository, updated, targetCredentialId = existing.credentialId)
+        return updated
+    }
+
+    suspend fun updatePeerRemoteProfile(
+        credentialRepository: CredentialRepository,
+        peerId: String,
+        avatarUri: String,
+        coverUri: String,
+        remoteProfileUpdatedAt: Long,
+        deviceName: String = "",
+    ): P2pPeerConfig? {
+        val existing = findPeerByPeerId(credentialRepository, peerId) ?: return null
+        if (remoteProfileUpdatedAt < existing.remoteProfileUpdatedAt) return existing
+        val updated =
+            existing.copy(
+                avatarUri = avatarUri,
+                coverUri = coverUri,
+                remoteProfileUpdatedAt = remoteProfileUpdatedAt,
+                deviceName = deviceName.trim().ifBlank { existing.deviceName },
+            )
+        upsertPeer(credentialRepository, updated, targetCredentialId = existing.credentialId)
+        return updated
+    }
+
     fun credentialToIdentity(credential: Credential): P2pIdentity {
         val data = credential.dataMap
         return P2pIdentity(
@@ -357,6 +413,9 @@ object P2pIdentityStore {
             previousPrivateKey = data["previousPrivateKey"].orEmpty(),
             previousPinSha256 = data["previousPinSha256"].orEmpty(),
             keyVersion = data["keyVersion"]?.toIntOrNull() ?: 1,
+            avatarUri = data["avatarUri"].orEmpty().trim(),
+            coverUri = data["coverUri"].orEmpty().trim(),
+            profileUpdatedAt = data["profileUpdatedAt"]?.toLongOrNull() ?: 0L,
         )
     }
 
@@ -377,6 +436,9 @@ object P2pIdentityStore {
                 "previousCertPem" to identity.previousCertPem,
                 "previousPrivateKey" to identity.previousPrivateKey,
                 "keyVersion" to identity.keyVersion.toString(),
+                "avatarUri" to identity.avatarUri,
+                "coverUri" to identity.coverUri,
+                "profileUpdatedAt" to identity.profileUpdatedAt.toString(),
             )
         return Credential(
             id = identity.credentialId.ifBlank { P2pConstants.LOCAL_IDENTITY_CREDENTIAL_ID },
@@ -415,6 +477,8 @@ object P2pIdentityStore {
             maxAutoRetriesOverride = data["maxAutoRetriesOverride"]?.takeIf { it.isNotBlank() }?.toIntOrNull(),
             avatarUri = data["avatarUri"].orEmpty().trim(),
             coverUri = data["coverUri"].orEmpty().trim(),
+            remoteProfileUpdatedAt = data["remoteProfileUpdatedAt"]?.toLongOrNull() ?: 0L,
+            syncedLocalProfileUpdatedAt = data["syncedLocalProfileUpdatedAt"]?.toLongOrNull() ?: 0L,
         )
     }
 
@@ -441,6 +505,8 @@ object P2pIdentityStore {
                 "maxAutoRetriesOverride" to (peer.maxAutoRetriesOverride?.toString() ?: ""),
                 "avatarUri" to peer.avatarUri,
                 "coverUri" to peer.coverUri,
+                "remoteProfileUpdatedAt" to peer.remoteProfileUpdatedAt.toString(),
+                "syncedLocalProfileUpdatedAt" to peer.syncedLocalProfileUpdatedAt.toString(),
             )
         return Credential(
             id = peer.credentialId.ifBlank { UUID.randomUUID().toString() },

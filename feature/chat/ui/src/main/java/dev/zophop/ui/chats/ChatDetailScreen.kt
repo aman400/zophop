@@ -69,7 +69,6 @@ import dev.zophop.feature.location.map.MapLibreStyleConfig
 import dev.zophop.feature.location.map.MapLibreStyleResolver
 import dev.zophop.feature.location.permission.rememberLiveLocationPermissionController
 import dev.zophop.feature.location.ui.FullScreenLiveMapViewer
-import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.chats.detail.ChatDetailBackHandler
 import dev.zophop.ui.chats.detail.ChatDetailBody
 import dev.zophop.ui.chats.detail.ChatDetailComposerHost
@@ -207,7 +206,6 @@ fun ChatDetailScreen(
     onDeleteMessage: (String) -> Unit,
     onDeleteMessageForEveryone: ((String) -> Unit)? = null,
     onDeleteChat: () -> Unit,
-    onUpdatePeerProfile: ((P2pPeerConfig) -> Unit)? = null,
     liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
     peerLocationPolicies: Map<String, PeerLocationSharePolicy> = emptyMap(),
     mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
@@ -1735,13 +1733,10 @@ fun ChatDetailScreen(
             },
         )
 
-        if (showPeerProfileSheet && connectedDevice != null && onUpdatePeerProfile != null) {
+        if (showPeerProfileSheet && connectedDevice != null) {
             PeerProfileSheet(
                 connectedDevice = connectedDevice,
                 onDismiss = { showPeerProfileSheet = false },
-                onUpdatePeerProfile = { updated ->
-                    onUpdatePeerProfile(updated)
-                },
                 peerLocationPolicy = peerLocationPolicy,
                 incomingLiveSession = incomingActiveSession,
                 onToggleAlwaysLocation =

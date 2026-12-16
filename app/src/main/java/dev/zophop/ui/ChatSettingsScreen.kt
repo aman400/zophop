@@ -47,6 +47,8 @@ import dev.zophop.feature.chat.domain.ChatsViewModel
 import dev.zophop.feature.location.permission.LocationPermissionHelper
 import dev.zophop.feature.location.ui.LiveLocationPeerSettingItem
 import dev.zophop.feature.location.ui.LiveLocationSettingsCard
+import dev.zophop.ui.chats.MyProfileSettingsCard
+import dev.zophop.ui.chats.MyProfileSheet
 import dev.zophop.ui.p2p.P2pCallTraversalSettingsCard
 import dev.zophop.ui.p2p.P2pListenerSettingsCard
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
@@ -79,6 +81,10 @@ fun ChatSettingsScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     var showP2pPairingSheet by remember { mutableStateOf(false) }
+    var showMyProfileSheet by remember { mutableStateOf(false) }
+    val localIdentity by
+        (chatsViewModel?.localIdentity ?: kotlinx.coroutines.flow.MutableStateFlow(null))
+            .collectAsState()
 
     BackHandler(onBack = onBack)
 
@@ -106,6 +112,15 @@ fun ChatSettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (chatsViewModel != null) {
+                item(key = "chat_settings_my_profile") {
+                    MyProfileSettingsCard(
+                        localIdentity = localIdentity,
+                        onClick = { showMyProfileSheet = true },
+                    )
+                }
+            }
+
             item(key = "chat_settings_smart_actions") {
                 SmartChatActionsCard(
                     checked = uiState.enableSmartChatActions,
@@ -312,6 +327,13 @@ fun ChatSettingsScreen(
         P2pPairingBottomSheet(
             viewModel = viewModel,
             onDismiss = { showP2pPairingSheet = false },
+        )
+    }
+
+    if (showMyProfileSheet && chatsViewModel != null) {
+        MyProfileSheet(
+            chatsViewModel = chatsViewModel,
+            onDismiss = { showMyProfileSheet = false },
         )
     }
 }

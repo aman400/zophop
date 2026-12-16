@@ -2,9 +2,6 @@ package dev.zophop.ui.chats.detail
 
 import android.content.Context
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
@@ -54,15 +51,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Panorama
-import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
@@ -70,7 +62,6 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -142,7 +133,6 @@ import dev.zophop.feature.location.map.MapLibreStyleConfig
 import dev.zophop.feature.location.map.MapLibreStyleResolver
 import dev.zophop.feature.location.permission.LocationPermissionHelper
 import dev.zophop.feature.location.permission.rememberLiveLocationPermissionController
-import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.chats.ChatDetectedEntity
 import dev.zophop.ui.chats.ChatLinkPreview
 import dev.zophop.ui.chats.ChatWindowPalette
@@ -1290,7 +1280,6 @@ private fun ChatQueueStatusBanner(
 internal fun PeerProfileSheet(
     connectedDevice: ConnectedChatDevice,
     onDismiss: () -> Unit,
-    onUpdatePeerProfile: (P2pPeerConfig) -> Unit,
     peerLocationPolicy: PeerLocationSharePolicy? = null,
     incomingLiveSession: ChatLiveLocationSession? = null,
     onToggleAlwaysLocation: ((enabled: Boolean, isApproximate: Boolean) -> Unit)? = null,
@@ -1303,7 +1292,6 @@ internal fun PeerProfileSheet(
     onOpenChatSettings: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val sheetScope = rememberCoroutineScope()
     val peer = connectedDevice.peer
     val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, peer.avatarUri) {
         value =
@@ -1325,32 +1313,6 @@ internal fun PeerProfileSheet(
                 null
             }
     }
-
-    val avatarPicker =
-        rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            if (uri != null) {
-                sheetScope.launch {
-                    val path =
-                        withContext(Dispatchers.IO) {
-                            PeerProfileImageStore.savePeerImage(context, peer.peerId, uri, isCover = false)
-                        }
-                    onUpdatePeerProfile(peer.copy(avatarUri = path))
-                }
-            }
-        }
-
-    val coverPicker =
-        rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            if (uri != null) {
-                sheetScope.launch {
-                    val path =
-                        withContext(Dispatchers.IO) {
-                            PeerProfileImageStore.savePeerImage(context, peer.peerId, uri, isCover = true)
-                        }
-                    onUpdatePeerProfile(peer.copy(coverUri = path))
-                }
-            }
-        }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1423,22 +1385,6 @@ internal fun PeerProfileSheet(
                                     ),
                                 ),
                     )
-                    IconButton(
-                        onClick = {
-                            coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        modifier =
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .background(Color.Black.copy(alpha = 0.45f), CircleShape),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CameraAlt,
-                            contentDescription = "Change Cover",
-                            tint = Color.White,
-                        )
-                    }
                 }
 
                 Column(
@@ -1460,10 +1406,7 @@ internal fun PeerProfileSheet(
                                     .size(96.dp)
                                     .clip(CircleShape)
                                     .border(3.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                    .clickable {
-                                        avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                    },
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center,
                         ) {
                             val currentAvatar = avatarBitmap
@@ -1482,22 +1425,6 @@ internal fun PeerProfileSheet(
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
                             }
-                        }
-                        Box(
-                            modifier =
-                                Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Edit Profile Picture",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(16.dp),
-                            )
                         }
                     }
 
@@ -1589,55 +1516,6 @@ internal fun PeerProfileSheet(
                             }
                         }
                         Spacer(modifier = Modifier.height(10.dp))
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Profile Photo")
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Icon(Icons.Default.Panorama, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Cover Photo")
-                        }
-                    }
-
-                    if (peer.avatarUri.isNotBlank() || peer.coverUri.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        TextButton(
-                            onClick = {
-                                val avatarToDelete = peer.avatarUri
-                                val coverToDelete = peer.coverUri
-                                onUpdatePeerProfile(peer.copy(avatarUri = "", coverUri = ""))
-                                sheetScope.launch(Dispatchers.IO) {
-                                    if (avatarToDelete.isNotBlank()) PeerProfileImageStore.deletePeerImage(avatarToDelete)
-                                    if (coverToDelete.isNotBlank()) PeerProfileImageStore.deletePeerImage(coverToDelete)
-                                }
-                            },
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        ) {
-                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Remove Custom Photos")
-                        }
                     }
 
                     val hasChatSettingsRows =

@@ -6,6 +6,7 @@ import dev.zophop.data.LiveLocationMode
 import dev.zophop.data.LiveLocationPolicyStatus
 import dev.zophop.data.PeerLocationSharePolicy
 import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
+import dev.zophop.plugin.p2p.P2pIdentity
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.chats.PreparedMediaAttachment
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -171,4 +172,13 @@ interface ChatTransportBridge {
     ) {}
 
     fun syncLiveLocationBackgroundEngines() {}
+
+    suspend fun ensureLocalIdentity(): P2pIdentity =
+        throw UnsupportedOperationException("Local identity unavailable")
+
+    suspend fun updateLocalProfile(
+        deviceName: String? = null,
+        avatarUri: String? = null,
+        coverUri: String? = null,
+    ): P2pIdentity = throw UnsupportedOperationException("Local identity unavailable")
 }

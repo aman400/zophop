@@ -421,6 +421,10 @@ class P2pTlsServer(
                 requireHealthCheckOverride = existingPeer?.requireHealthCheckOverride,
                 preconditionIds = existingPeer?.preconditionIds.orEmpty(),
                 maxAutoRetriesOverride = existingPeer?.maxAutoRetriesOverride,
+                avatarUri = existingPeer?.avatarUri.orEmpty(),
+                coverUri = existingPeer?.coverUri.orEmpty(),
+                remoteProfileUpdatedAt = existingPeer?.remoteProfileUpdatedAt ?: 0L,
+                syncedLocalProfileUpdatedAt = existingPeer?.syncedLocalProfileUpdatedAt ?: 0L,
             )
         val saved = P2pIdentityStore.upsertPeer(credentialRepository, peerConfig, existingPeer?.credentialId)
         onPeerPaired(P2pIdentityStore.credentialToPeer(saved))
@@ -530,6 +534,7 @@ class P2pTlsServer(
                         receiverLanEndpoint = localEndpoints.lanEndpoint,
                         keyVersion = identity.keyVersion,
                         pendingMessageCount = pendingCount,
+                        receiverProfileUpdatedAt = identity.profileUpdatedAt,
                     )
                 call.respondText(AppJson.encodeToString(resp), ContentType.Application.Json, HttpStatusCode.OK)
             }
