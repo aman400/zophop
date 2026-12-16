@@ -185,6 +185,16 @@ class ChatBubbleActivity : FragmentActivity() {
                 }
             }.collectAsState(initial = false)
 
+        val localIdentity by viewModel.localIdentity.collectAsState()
+        var showMyProfileSheet by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            viewModel.ensureLocalIdentity()
+        }
+        val mentionCandidates =
+            remember(connectedDevice, localIdentity) {
+                buildChatMentionCandidates(connectedDevice, localIdentity)
+            }
+
         ZopHopTheme(
             themeMode = themeMode,
             themePalette = themePalette,
@@ -365,7 +375,17 @@ class ChatBubbleActivity : FragmentActivity() {
                         } else {
                             null
                         },
+                    mentionCandidates = mentionCandidates,
+                    selfUsername = localIdentity?.username.orEmpty(),
+                    onOpenMyProfile = { showMyProfileSheet = true },
                 )
+
+                if (showMyProfileSheet) {
+                    MyProfileSheet(
+                        chatsViewModel = viewModel,
+                        onDismiss = { showMyProfileSheet = false },
+                    )
+                }
             }
         }
     }

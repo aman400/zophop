@@ -1,10 +1,13 @@
 package dev.zophop.feature.chat.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatThreadSummary
 import dev.zophop.feature.chat.domain.ChatsViewModel
@@ -14,7 +17,9 @@ import dev.zophop.ui.chats.ChatSortOption
 import dev.zophop.ui.chats.ChatThreadFilter
 import dev.zophop.ui.chats.ChatsScreen
 import dev.zophop.ui.chats.ConnectedChatDevice
+import dev.zophop.ui.chats.MyProfileSheet
 import dev.zophop.ui.chats.NewChatDevicesScreen
+import dev.zophop.ui.chats.buildChatMentionCandidates
 import dev.zophop.ui.chats.findConnectedDeviceForChat
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
@@ -62,7 +67,6 @@ fun ChatsRoute(
         connectedDevices = connectedDevices,
         liveLocationSessions = liveLocationSessions,
         peerLocationPolicies = peerLocationPolicies,
-        onUpdatePeerProfile = { chatsViewModel.updateP2pPeerConfig(it) },
         onSetAlwaysLiveLocation = { peerId, chatId, enabled, approx ->
             chatsViewModel.setAlwaysLiveLocation(
                 peerId = peerId,
@@ -203,8 +207,11 @@ fun ChatDetailRoute(
     val liveLocationSessions by chatsViewModel.liveLocationSessions.collectAsState()
     val peerLocationPolicies by chatsViewModel.peerLocationPolicies.collectAsState()
     val chatSettings by chatsViewModel.settings.collectAsState()
-    androidx.compose.runtime.LaunchedEffect(Unit) {
+    val localIdentity by chatsViewModel.localIdentity.collectAsState()
+    var showMyProfileSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
         chatsViewModel.refreshSettings()
+        chatsViewModel.ensureLocalIdentity()
     }
     val allCredentials by
         remember { chatsViewModel.credentialRepository.getAllCredentialsFlow() }
@@ -216,6 +223,10 @@ fun ChatDetailRoute(
                     allCredentials.firstOrNull { it.id == id }
                 }
             MapLibreStyleResolver.resolve(chatSettings, cred)
+        }
+    val mentionCandidates =
+        remember(connectedDevice, localIdentity) {
+            buildChatMentionCandidates(connectedDevice, localIdentity)
         }
 
     ChatDetailScreen(
@@ -243,7 +254,6 @@ fun ChatDetailRoute(
             }
         },
         onRefreshDeviceStatus = { chatsViewModel.refreshConnectedDevicesStatus() },
-        onUpdatePeerProfile = { chatsViewModel.updateP2pPeerConfig(it) },
         onLoadMoreOlderMessages = { chatsViewModel.loadMoreOlderMessages(effectiveChatId) },
         onSendMessage =
             if (canReplyExternal) {
@@ -423,5 +433,15 @@ fun ChatDetailRoute(
             } else {
                 null
             },
+        mentionCandidates = mentionCandidates,
+        selfUsername = localIdentity?.username.orEmpty(),
+        onOpenMyProfile = { showMyProfileSheet = true },
     )
+
+    if (showMyProfileSheet) {
+        MyProfileSheet(
+            chatsViewModel = chatsViewModel,
+            onDismiss = { showMyProfileSheet = false },
+        )
+    }
 }

@@ -110,7 +110,9 @@ class ChatsViewModelTest {
             val deferred =
                 async {
                     withTimeout(5.seconds) {
-                        viewModel.connectedChatDevices.first { it.isNotEmpty() }
+                        viewModel.connectedChatDevices.first { list ->
+                            list.isNotEmpty() && list.first().unreadCount == 3 && list.first().isOnline
+                        }
                     }
                 }
             while (!deferred.isCompleted) {

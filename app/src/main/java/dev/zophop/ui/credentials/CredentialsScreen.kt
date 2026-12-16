@@ -1023,6 +1023,17 @@ fun CredentialCardItem(
                 }
 
                 if (credential.type == CredentialType.P2P_PEER) {
+                    val username = credential.dataMap["username"].orEmpty().trim()
+                    if (username.isNotBlank()) {
+                        Text(
+                            text = "@$username",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     val ep = credential.dataMap["primaryEndpoint"].orEmpty().ifBlank { credential.dataMap["fallbackEndpoint"].orEmpty() }
                     val kv = credential.dataMap["keyVersion"].orEmpty().ifBlank { "1" }
                     if (ep.isNotBlank()) {

@@ -95,10 +95,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -111,6 +113,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.p2p.ActivePairingSession
@@ -1447,9 +1450,14 @@ internal fun NearbyPeerCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                PairingPeerAvatarBadge(
+                    peerId = peer.peerId,
+                    displayName = peer.deviceName,
+                    size = 40.dp,
+                )
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1495,6 +1503,16 @@ internal fun NearbyPeerCard(
                                 )
                             }
                         }
+                    }
+                    if (peer.username.isNotBlank()) {
+                        Text(
+                            text = "@${peer.username}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     Text(
                         text = "${peer.peerId.take(12)} • ${peer.vpnEndpoint.ifBlank { peer.lanEndpoint }}",
@@ -1891,29 +1909,98 @@ internal fun ParsedQrValidationBanner(validation: QrUriValidation) {
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(
+                Row(
                     modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text =
-                            if (validation.isTargetRepair) {
-                                "Ready to re-pair: ${validation.payload.deviceName}"
-                            } else {
-                                "Ready to pair: ${validation.payload.deviceName}"
-                            },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    PairingPeerAvatarBadge(
+                        peerId = validation.payload.peerId,
+                        displayName = validation.payload.deviceName,
+                        size = 38.dp,
                     )
-                    Text(
-                        text = "Peer ID: ${validation.payload.peerId.take(16)} • ${endpoint.ifBlank { "No endpoint" }}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text =
+                                if (validation.isTargetRepair) {
+                                    "Ready to re-pair: ${validation.payload.deviceName}"
+                                } else {
+                                    "Ready to pair: ${validation.payload.deviceName}"
+                                },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        if (validation.payload.username.isNotBlank()) {
+                            Text(
+                                text = "@${validation.payload.username}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Text(
+                            text = "Peer ID: ${validation.payload.peerId.take(16)} • ${endpoint.ifBlank { "No endpoint" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PairingPeerAvatarBadge(
+    peerId: String,
+    displayName: String,
+    size: androidx.compose.ui.unit.Dp,
+) {
+    val context = LocalContext.current
+    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, peerId, displayName) {
+        value =
+            withContext(Dispatchers.IO) {
+                val path =
+                    PeerProfileImageStore.resolvePeerImagePath(
+                        context = context,
+                        pathOrUri = "",
+                        peerId = peerId,
+                        name = displayName,
+                    )
+                if (path.isNotBlank()) {
+                    PeerProfileImageStore.loadBitmap(context, path, maxDimPx = 128)?.asImageBitmap()
+                } else {
+                    null
+                }
+            }
+    }
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.size(size),
+    ) {
+        val currentAvatar = avatarBitmap
+        if (currentAvatar != null) {
+            Image(
+                bitmap = currentAvatar,
+                contentDescription = displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = displayName.take(2).uppercase(Locale.ROOT).ifBlank { "ZP" },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
             }
         }
     }
@@ -1997,6 +2084,8 @@ private fun MyQrAndPinContent(
         if (currentQr != null) {
             PairingQrPreviewCard(
                 qrBitmap = currentQr,
+                deviceName = effectivePayload.deviceName,
+                username = effectivePayload.username,
                 onExpandClick = { showExpandedQr = true },
             )
         } else {
@@ -2198,24 +2287,133 @@ internal fun PairingSuccessContent(
     onPairAnother: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val displayName = peer.name.ifBlank { peer.deviceName }.ifBlank { peer.peerId }
+    val avatarBitmap by produceState<ImageBitmap?>(initialValue = null, peer.avatarUri, peer.peerId, displayName) {
+        value =
+            withContext(Dispatchers.IO) {
+                val path =
+                    PeerProfileImageStore.resolvePeerImagePath(
+                        context = context,
+                        pathOrUri = peer.avatarUri,
+                        peerId = peer.peerId,
+                        name = displayName,
+                    )
+                if (path.isNotBlank()) PeerProfileImageStore.loadBitmap(context, path, maxDimPx = 256)?.asImageBitmap() else null
+            }
+    }
+    val coverBitmap by produceState<ImageBitmap?>(initialValue = null, peer.coverUri, peer.peerId, displayName) {
+        value =
+            withContext(Dispatchers.IO) {
+                val path =
+                    PeerProfileImageStore.resolvePeerImagePath(
+                        context = context,
+                        pathOrUri = peer.coverUri,
+                        peerId = peer.peerId,
+                        name = displayName,
+                        isCover = true,
+                    )
+                if (path.isNotBlank()) PeerProfileImageStore.loadBitmap(context, path, maxDimPx = 720)?.asImageBitmap() else null
+            }
+    }
     Column(
         modifier = modifier.testTag("pairing_success_view"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.primaryContainer,
-            shape = CircleShape,
-            modifier = Modifier.size(72.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Default.CheckCircle,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(42.dp),
-                )
+        val currentCover = coverBitmap
+        val currentAvatar = avatarBitmap
+        if (currentCover != null || currentAvatar != null) {
+            OutlinedCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    if (currentCover != null) {
+                        Image(
+                            bitmap = currentCover,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(96.dp),
+                        )
+                    } else {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(56.dp)
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
+                        )
+                    }
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = if (currentCover != null) 60.dp else 20.dp, start = 14.dp, end = 14.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface),
+                            modifier = Modifier.size(56.dp),
+                        ) {
+                            if (currentAvatar != null) {
+                                Image(
+                                    bitmap = currentAvatar,
+                                    contentDescription = displayName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = displayName.take(2).uppercase(Locale.ROOT),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = displayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (peer.username.isNotBlank()) {
+                                Text(
+                                    text = "@${peer.username}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = CircleShape,
+                modifier = Modifier.size(72.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(42.dp),
+                    )
+                }
             }
         }
         Column(
@@ -2227,6 +2425,14 @@ internal fun PairingSuccessContent(
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
             )
+            if (currentCover == null && currentAvatar == null && peer.username.isNotBlank()) {
+                Text(
+                    text = "@${peer.username}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
             Text(
                 text = "$displayName is now verified with SPKI-pinned TLS.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -2313,12 +2519,79 @@ internal fun AutoRenewPairingSessionEffect(
 @Composable
 internal fun PairingQrPreviewCard(
     qrBitmap: ImageBitmap,
+    deviceName: String = "",
+    username: String = "",
     onExpandClick: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val selfAvatar by produceState<ImageBitmap?>(initialValue = null, deviceName) {
+        value =
+            withContext(Dispatchers.IO) {
+                val path =
+                    PeerProfileImageStore.resolvePeerImagePath(
+                        context = context,
+                        pathOrUri = "",
+                        peerId = PeerProfileImageStore.SELF_PROFILE_ID,
+                        name = deviceName,
+                    )
+                if (path.isNotBlank()) PeerProfileImageStore.loadBitmap(context, path, maxDimPx = 128)?.asImageBitmap() else null
+            }
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        if (deviceName.isNotBlank() || username.isNotBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    val currentSelfAvatar = selfAvatar
+                    if (currentSelfAvatar != null) {
+                        Image(
+                            bitmap = currentSelfAvatar,
+                            contentDescription = deviceName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = deviceName.take(2).uppercase(Locale.ROOT).ifBlank { "ME" },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
+                }
+                Column {
+                    if (deviceName.isNotBlank()) {
+                        Text(
+                            text = deviceName,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (username.isNotBlank()) {
+                        Text(
+                            text = "@$username",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
         Surface(
             color = Color.White,
             shape = RoundedCornerShape(16.dp),

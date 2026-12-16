@@ -121,11 +121,7 @@
 # ------------------------------------------------------------------------------
 # WebRTC, Call Engine, Telecom & Audio/Video Call Libraries
 # ------------------------------------------------------------------------------
-# Preserve native WebRTC JNI dispatches and SurfaceViewRenderer reflection
--keep class org.webrtc.** { *; }
--keepclassmembers class org.webrtc.** { *; }
--dontwarn org.webrtc.**
-
+# WebRTC rules are provided by :core:webrtc consumer-rules.pro.
 # Preserve ZopHop WebRTC call engine implementation, signaling, and call plugins
 -keep class dev.zophop.feature.calls.engine.** { *; }
 -keepclassmembers class dev.zophop.feature.calls.engine.** { *; }

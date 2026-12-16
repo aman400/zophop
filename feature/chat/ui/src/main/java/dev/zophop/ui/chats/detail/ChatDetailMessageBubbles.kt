@@ -115,6 +115,7 @@ import dev.zophop.ui.chats.ChatReactionChipsRow
 import dev.zophop.ui.chats.ChatRichBubbleContent
 import dev.zophop.ui.chats.ChatWindowPalette
 import dev.zophop.ui.chats.EmojiOnlyStyle
+import dev.zophop.ui.chats.LocalChatMentionConfig
 import dev.zophop.ui.chats.WorkflowSourceVisual
 import dev.zophop.ui.chats.analyzeEmojiOnlyMessage
 import dev.zophop.ui.chats.buildChatMessageAnnotatedText
@@ -1745,8 +1746,17 @@ private fun MessageBubbleBodyText(
     inlineFooter: (@Composable () -> Unit)? = null,
     onEntityClick: (ChatDetectedEntity) -> Unit,
 ) {
+    val mentionConfig = LocalChatMentionConfig.current
     val styledBody =
-        remember(body, detectedEntities, highlightQuery, linkColor, highlightColor, isTextSelectionActive) {
+        remember(
+            body,
+            detectedEntities,
+            highlightQuery,
+            linkColor,
+            highlightColor,
+            isTextSelectionActive,
+            mentionConfig,
+        ) {
             buildChatMessageAnnotatedText(
                 body = body,
                 entities = detectedEntities,
@@ -1755,6 +1765,10 @@ private fun MessageBubbleBodyText(
                 enableLinkClicks = !isTextSelectionActive,
                 highlightColor = highlightColor,
                 highlightBackground = highlightColor.copy(alpha = 0.22f),
+                knownUsernames = mentionConfig.knownUsernames,
+                mentionDisplayNames = mentionConfig.mentionDisplayNames,
+                selfUsername = mentionConfig.selfUsername,
+                onMentionClick = mentionConfig.onMentionClick,
                 onEntityClick = onEntityClick,
             )
         }

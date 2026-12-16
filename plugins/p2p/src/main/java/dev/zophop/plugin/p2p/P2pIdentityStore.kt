@@ -5,9 +5,64 @@ import dev.zophop.data.CredentialRepository
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import kotlinx.coroutines.flow.firstOrNull
+import java.util.Locale
 import java.util.UUID
 
 object P2pIdentityStore {
+    val USERNAME_REGEX: Regex = Regex("^[a-z][a-z0-9_]{2,23}$")
+    private const val MAX_USERNAME_LENGTH = 24
+
+    fun normalizeUsername(raw: String): String =
+        raw.trim().removePrefix("@").lowercase(Locale.ROOT)
+
+    fun isValidUsername(raw: String): Boolean =
+        USERNAME_REGEX.matches(normalizeUsername(raw))
+
+    fun generateDefaultUsername(
+        name: String,
+        peerId: String,
+        existingUsernames: Set<String> = emptySet(),
+    ): String {
+        val rawSlug =
+            name
+                .trim()
+                .lowercase(Locale.ROOT)
+                .replace(Regex("[^a-z0-9_]+"), "_")
+                .replace(Regex("_+"), "_")
+                .trim('_')
+        val baseSlug =
+            when {
+                rawSlug.isEmpty() -> "user"
+                rawSlug[0] !in 'a'..'z' -> "u_$rawSlug"
+                else -> rawSlug
+            }
+        val cleanPeerId =
+            peerId
+                .lowercase(Locale.ROOT)
+                .replace(Regex("[^a-z0-9]"), "")
+                .ifBlank { "0000" }
+
+        fun buildCandidate(suffix: String): String {
+            val cleanSuffix = suffix.take(MAX_USERNAME_LENGTH - 2).ifBlank { "0000" }
+            val maxSlugLen = (MAX_USERNAME_LENGTH - 1 - cleanSuffix.length).coerceAtLeast(1)
+            val slug = baseSlug.take(maxSlugLen).trimEnd('_').ifBlank { "u" }
+            val candidate = "${slug}_$cleanSuffix"
+            return if (USERNAME_REGEX.matches(candidate)) candidate else "user_${cleanSuffix.take(18)}".take(MAX_USERNAME_LENGTH)
+        }
+
+        val lengthCandidate =
+            (4..minOf(8, cleanPeerId.length))
+                .asSequence()
+                .map { len -> buildCandidate(cleanPeerId.take(len)) }
+                .firstOrNull { it !in existingUsernames }
+        return lengthCandidate
+            ?: generateSequence(0) { it + 1 }
+                .map { counter ->
+                    val suffix = if (counter == 0) cleanPeerId.take(4) else "${cleanPeerId.take(4)}$counter"
+                    buildCandidate(suffix)
+                }.first { it !in existingUsernames }
+    }
+
     suspend fun ensureLocalIdentity(
         credentialRepository: CredentialRepository,
         defaultPort: Int = P2pConstants.DEFAULT_PORT,
@@ -17,25 +72,73 @@ object P2pIdentityStore {
         val existing = findLocalIdentityCredential(credentialRepository)
         val parsed = existing?.let(::credentialToIdentity)
         if (parsed != null && parsed.certPem.isNotBlank() && parsed.privateKey.isNotBlank()) {
-            return parsed
+            return if (parsed.username.isBlank()) {
+                val migrated =
+                    parsed.copy(
+                        username = generateDefaultUsername(parsed.deviceName, parsed.peerId),
+                        profileUpdatedAt = maxOf(parsed.profileUpdatedAt, System.currentTimeMillis()),
+                    )
+                credentialRepository.saveCredential(identityToCredential(migrated, existing.name))
+                migrated
+            } else {
+                parsed
+            }
         }
 
         val peerId = parsed?.peerId?.takeIf { it.isNotBlank() } ?: P2pCrypto.generatePeerId()
+        val resolvedName = parsed?.deviceName?.ifBlank { defaultDeviceName } ?: defaultDeviceName
+        val resolvedUsername =
+            parsed?.username?.takeIf(::isValidUsername)?.let(::normalizeUsername)
+                ?: generateDefaultUsername(resolvedName, peerId)
         val generated = P2pCrypto.generateSelfSignedIdentity(peerId)
         val newIdentity =
             P2pIdentity(
                 credentialId = existing?.id ?: P2pConstants.LOCAL_IDENTITY_CREDENTIAL_ID,
                 peerId = peerId,
-                deviceName = parsed?.deviceName?.ifBlank { defaultDeviceName } ?: defaultDeviceName,
+                deviceName = resolvedName,
                 listenPort = parsed?.listenPort ?: defaultPort.coerceIn(P2pConstants.MIN_PORT, P2pConstants.MAX_PORT),
                 networkMode = parsed?.networkMode?.ifBlank { defaultNetworkMode } ?: defaultNetworkMode,
                 certPem = generated.certPem,
                 privateKey = generated.privateKeyBase64,
                 pinSha256 = generated.pinSha256,
                 keyVersion = parsed?.keyVersion ?: 1,
+                username = resolvedUsername,
+                avatarUri = parsed?.avatarUri.orEmpty(),
+                coverUri = parsed?.coverUri.orEmpty(),
+                profileUpdatedAt = parsed?.profileUpdatedAt ?: 0L,
             )
         credentialRepository.saveCredential(identityToCredential(newIdentity, existing?.name))
         return newIdentity
+    }
+
+    suspend fun migrateExistingUsernames(credentialRepository: CredentialRepository) {
+        val local = ensureLocalIdentity(credentialRepository)
+        val peers = getAllPeers(credentialRepository)
+        val used = mutableSetOf<String>()
+        if (local.username.isNotBlank()) {
+            used += normalizeUsername(local.username)
+        }
+        peers.forEach { peer ->
+            if (peer.username.isNotBlank()) {
+                used += normalizeUsername(peer.username)
+            }
+        }
+        peers.forEach { peer ->
+            if (peer.username.isBlank()) {
+                val generated =
+                    generateDefaultUsername(
+                        name = peer.deviceName.ifBlank { peer.name },
+                        peerId = peer.peerId.ifBlank { peer.credentialId },
+                        existingUsernames = used,
+                    )
+                used += generated
+                upsertPeer(
+                    credentialRepository = credentialRepository,
+                    peer = peer.copy(username = generated),
+                    targetCredentialId = peer.credentialId,
+                )
+            }
+        }
     }
 
     suspend fun rotateLocalIdentityCert(credentialRepository: CredentialRepository): P2pIdentity {
@@ -68,6 +171,41 @@ object P2pIdentityStore {
                 deviceName = deviceName?.trim()?.takeIf { it.isNotBlank() } ?: current.deviceName,
                 listenPort = listenPort?.coerceIn(P2pConstants.MIN_PORT, P2pConstants.MAX_PORT) ?: current.listenPort,
                 networkMode = networkMode?.takeIf { it.isNotBlank() } ?: current.networkMode,
+            )
+        val existing = findLocalIdentityCredential(credentialRepository)
+        credentialRepository.saveCredential(identityToCredential(updated, existing?.name))
+        return updated
+    }
+
+    suspend fun updateLocalProfile(
+        credentialRepository: CredentialRepository,
+        deviceName: String? = null,
+        username: String? = null,
+        avatarUri: String? = null,
+        coverUri: String? = null,
+        profileUpdatedAt: Long = System.currentTimeMillis(),
+    ): P2pIdentity {
+        val current = ensureLocalIdentity(credentialRepository)
+        val nextName = deviceName?.trim()?.takeIf { it.isNotBlank() } ?: current.deviceName
+        val nextUsername =
+            if (username != null) {
+                val normalized = normalizeUsername(username)
+                require(isValidUsername(normalized)) {
+                    "Username must be 3-24 lowercase characters starting with a letter (a-z, 0-9, _)"
+                }
+                normalized
+            } else {
+                current.username
+            }
+        val nextAvatar = avatarUri ?: current.avatarUri
+        val nextCover = coverUri ?: current.coverUri
+        val updated =
+            current.copy(
+                deviceName = nextName,
+                username = nextUsername,
+                avatarUri = nextAvatar,
+                coverUri = nextCover,
+                profileUpdatedAt = maxOf(profileUpdatedAt, current.profileUpdatedAt + 1L),
             )
         val existing = findLocalIdentityCredential(credentialRepository)
         credentialRepository.saveCredential(identityToCredential(updated, existing?.name))
@@ -341,6 +479,46 @@ object P2pIdentityStore {
         return updated
     }
 
+    suspend fun markPeerLocalProfileSynced(
+        credentialRepository: CredentialRepository,
+        peerId: String,
+        profileUpdatedAt: Long,
+    ): P2pPeerConfig? {
+        val existing = findPeerByPeerId(credentialRepository, peerId) ?: return null
+        if (existing.syncedLocalProfileUpdatedAt >= profileUpdatedAt) return existing
+        val updated = existing.copy(syncedLocalProfileUpdatedAt = profileUpdatedAt)
+        upsertPeer(credentialRepository, updated, targetCredentialId = existing.credentialId)
+        return updated
+    }
+
+    suspend fun updatePeerRemoteProfile(
+        credentialRepository: CredentialRepository,
+        peerId: String,
+        avatarUri: String,
+        coverUri: String,
+        remoteProfileUpdatedAt: Long,
+        deviceName: String = "",
+        username: String = "",
+    ): P2pPeerConfig? {
+        val existing = findPeerByPeerId(credentialRepository, peerId) ?: return null
+        if (remoteProfileUpdatedAt < existing.remoteProfileUpdatedAt) return existing
+        val nextUsername =
+            username
+                .takeIf { it.isNotBlank() && isValidUsername(it) }
+                ?.let(::normalizeUsername)
+                ?: existing.username
+        val updated =
+            existing.copy(
+                avatarUri = avatarUri,
+                coverUri = coverUri,
+                remoteProfileUpdatedAt = remoteProfileUpdatedAt,
+                deviceName = deviceName.trim().ifBlank { existing.deviceName },
+                username = nextUsername,
+            )
+        upsertPeer(credentialRepository, updated, targetCredentialId = existing.credentialId)
+        return updated
+    }
+
     fun credentialToIdentity(credential: Credential): P2pIdentity {
         val data = credential.dataMap
         return P2pIdentity(
@@ -357,6 +535,10 @@ object P2pIdentityStore {
             previousPrivateKey = data["previousPrivateKey"].orEmpty(),
             previousPinSha256 = data["previousPinSha256"].orEmpty(),
             keyVersion = data["keyVersion"]?.toIntOrNull() ?: 1,
+            username = data["username"].orEmpty().trim().let { if (it.isBlank()) "" else normalizeUsername(it) },
+            avatarUri = data["avatarUri"].orEmpty().trim(),
+            coverUri = data["coverUri"].orEmpty().trim(),
+            profileUpdatedAt = data["profileUpdatedAt"]?.toLongOrNull() ?: 0L,
         )
     }
 
@@ -377,6 +559,10 @@ object P2pIdentityStore {
                 "previousCertPem" to identity.previousCertPem,
                 "previousPrivateKey" to identity.previousPrivateKey,
                 "keyVersion" to identity.keyVersion.toString(),
+                "username" to identity.username,
+                "avatarUri" to identity.avatarUri,
+                "coverUri" to identity.coverUri,
+                "profileUpdatedAt" to identity.profileUpdatedAt.toString(),
             )
         return Credential(
             id = identity.credentialId.ifBlank { P2pConstants.LOCAL_IDENTITY_CREDENTIAL_ID },
@@ -393,6 +579,7 @@ object P2pIdentityStore {
             name = credential.name,
             peerId = data["peerId"].orEmpty().trim(),
             deviceName = data["deviceName"].orEmpty().trim(),
+            username = data["username"].orEmpty().trim().let { if (it.isBlank()) "" else normalizeUsername(it) },
             primaryEndpoint = data["primaryEndpoint"].orEmpty().trim().trimEnd('/'),
             fallbackEndpoint = data["fallbackEndpoint"].orEmpty().trim().trimEnd('/'),
             blobServerUrl = data["blobServerUrl"].orEmpty().trim(),
@@ -415,6 +602,8 @@ object P2pIdentityStore {
             maxAutoRetriesOverride = data["maxAutoRetriesOverride"]?.takeIf { it.isNotBlank() }?.toIntOrNull(),
             avatarUri = data["avatarUri"].orEmpty().trim(),
             coverUri = data["coverUri"].orEmpty().trim(),
+            remoteProfileUpdatedAt = data["remoteProfileUpdatedAt"]?.toLongOrNull() ?: 0L,
+            syncedLocalProfileUpdatedAt = data["syncedLocalProfileUpdatedAt"]?.toLongOrNull() ?: 0L,
         )
     }
 
@@ -426,6 +615,7 @@ object P2pIdentityStore {
             linkedMapOf(
                 "peerId" to peer.peerId,
                 "deviceName" to peer.deviceName,
+                "username" to peer.username,
                 "primaryEndpoint" to peer.primaryEndpoint.trim().trimEnd('/'),
                 "fallbackEndpoint" to peer.fallbackEndpoint.trim().trimEnd('/'),
                 "blobServerUrl" to peer.blobServerUrl.trim(),
@@ -441,6 +631,8 @@ object P2pIdentityStore {
                 "maxAutoRetriesOverride" to (peer.maxAutoRetriesOverride?.toString() ?: ""),
                 "avatarUri" to peer.avatarUri,
                 "coverUri" to peer.coverUri,
+                "remoteProfileUpdatedAt" to peer.remoteProfileUpdatedAt.toString(),
+                "syncedLocalProfileUpdatedAt" to peer.syncedLocalProfileUpdatedAt.toString(),
             )
         return Credential(
             id = peer.credentialId.ifBlank { UUID.randomUUID().toString() },
