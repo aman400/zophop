@@ -27,6 +27,8 @@ interface CallMediaEngine {
 
         fun onRemoteVideoStateChanged(enabled: Boolean) {}
 
+        fun onRemoteSpeakingChanged(isSpeaking: Boolean) {}
+
         fun onLocalCameraFacingChanged(isFront: Boolean) {}
     }
 

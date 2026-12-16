@@ -29,8 +29,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -48,6 +51,7 @@ import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RTCStats
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
@@ -116,6 +120,15 @@ class WebRtcCallMediaEngine
 
         @Volatile
         private var remoteVideoTrack: VideoTrack? = null
+
+        @Volatile
+        private var remoteSpeakingJob: Job? = null
+
+        @Volatile
+        private var lastRemoteSpeaking = false
+
+        @Volatile
+        private var lastRemoteAudioActivityMs = 0L
 
         @Volatile
         private var localVideoSink: VideoSink? = null
@@ -504,9 +517,14 @@ class WebRtcCallMediaEngine
                         if (isDisposingOrClosed) return
                         when (newState) {
                             PeerConnection.PeerConnectionState.CONNECTED -> notifyConnectedWithDetectedTransport()
-                            PeerConnection.PeerConnectionState.DISCONNECTED -> listener?.onReconnecting()
-                            PeerConnection.PeerConnectionState.FAILED ->
+                            PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                                stopRemoteSpeakingMonitor()
+                                listener?.onReconnecting()
+                            }
+                            PeerConnection.PeerConnectionState.FAILED -> {
+                                stopRemoteSpeakingMonitor()
                                 listener?.onIceRestartRequested("Peer connection interrupted")
+                            }
                             else -> Unit
                         }
                     }
@@ -517,9 +535,14 @@ class WebRtcCallMediaEngine
                             PeerConnection.IceConnectionState.CONNECTED,
                             PeerConnection.IceConnectionState.COMPLETED,
                             -> notifyConnectedWithDetectedTransport()
-                            PeerConnection.IceConnectionState.DISCONNECTED -> listener?.onReconnecting()
-                            PeerConnection.IceConnectionState.FAILED ->
+                            PeerConnection.IceConnectionState.DISCONNECTED -> {
+                                stopRemoteSpeakingMonitor()
+                                listener?.onReconnecting()
+                            }
+                            PeerConnection.IceConnectionState.FAILED -> {
+                                stopRemoteSpeakingMonitor()
                                 listener?.onIceRestartRequested("Audio ICE connection interrupted")
+                            }
                             else -> Unit
                         }
                     }
@@ -648,6 +671,7 @@ class WebRtcCallMediaEngine
         }
 
         private fun releaseMediaResourcesLocked(clearUiSinks: Boolean) {
+            stopRemoteSpeakingMonitor()
             stopCameraCaptureLocked()
             val localSink = localVideoSink
             if (localSink != null) {
@@ -1393,6 +1417,7 @@ class WebRtcCallMediaEngine
                     CallTransportMode.DIRECT_P2P
                 }
             listener?.onConnected(fallback)
+            startRemoteSpeakingMonitor()
             val pc = peerConnection ?: return
             runCatching {
                 pc.getStats { report ->
@@ -1422,6 +1447,45 @@ class WebRtcCallMediaEngine
             }
         }
 
+        private fun startRemoteSpeakingMonitor() {
+            if (remoteSpeakingJob?.isActive == true || isDisposingOrClosed) return
+            remoteSpeakingJob =
+                engineScope.launch {
+                    while (isActive && !isDisposingOrClosed) {
+                        val pc = peerConnection
+                        if (pc != null) {
+                            runCatching {
+                                pc.getStats { report ->
+                                    if (isDisposingOrClosed) return@getStats
+                                    val statsMap = report?.statsMap ?: return@getStats
+                                    val audioLevel = extractRemoteAudioLevel(statsMap)
+                                    val now = System.currentTimeMillis()
+                                    if (audioLevel != null && audioLevel > REMOTE_SPEAKING_AUDIO_LEVEL_THRESHOLD) {
+                                        lastRemoteAudioActivityMs = now
+                                    }
+                                    val isSpeaking = (now - lastRemoteAudioActivityMs) <= REMOTE_SPEAKING_HANGOVER_MS
+                                    if (isSpeaking != lastRemoteSpeaking) {
+                                        lastRemoteSpeaking = isSpeaking
+                                        listener?.onRemoteSpeakingChanged(isSpeaking)
+                                    }
+                                }
+                            }
+                        }
+                        delay(REMOTE_SPEAKING_POLL_INTERVAL_MS)
+                    }
+                }
+        }
+
+        private fun stopRemoteSpeakingMonitor() {
+            remoteSpeakingJob?.cancel()
+            remoteSpeakingJob = null
+            lastRemoteAudioActivityMs = 0L
+            if (lastRemoteSpeaking) {
+                lastRemoteSpeaking = false
+                listener?.onRemoteSpeakingChanged(false)
+            }
+        }
+
         private data class RankedAudioDevice(
             val priority: Int,
             val device: CallAudioDevice,
@@ -1435,6 +1499,28 @@ class WebRtcCallMediaEngine
             private const val VIDEO_CAPTURE_HEIGHT = 720
             private const val VIDEO_CAPTURE_FPS = 30
             private const val SDP_OPERATION_TIMEOUT_MS = 10_000L
+            private const val REMOTE_SPEAKING_POLL_INTERVAL_MS = 250L
+            private const val REMOTE_SPEAKING_AUDIO_LEVEL_THRESHOLD = 0.02
+            private const val REMOTE_SPEAKING_HANGOVER_MS = 550L
+
+            internal fun extractRemoteAudioLevel(statsMap: Map<String, RTCStats>): Double? {
+                var maxLevel: Double? = null
+                for (stat in statsMap.values) {
+                    val isRemoteAudioInbound =
+                        stat.type == "inbound-rtp" &&
+                            (stat.members["kind"] == "audio" || stat.members["mediaType"] == "audio")
+                    val isRemoteAudioTrack =
+                        stat.type == "track" &&
+                            stat.members["remoteSource"] == true &&
+                            (stat.members["kind"] == "audio" || stat.members["audioLevel"] != null)
+                    if (!isRemoteAudioInbound && !isRemoteAudioTrack) continue
+                    val level = (stat.members["audioLevel"] as? Number)?.toDouble() ?: continue
+                    if (maxLevel == null || level > maxLevel) {
+                        maxLevel = level
+                    }
+                }
+                return maxLevel
+            }
 
             internal fun resolveTransportModeFromCandidates(
                 localCandidateType: String,
