@@ -1406,9 +1406,9 @@ private fun GitHubAppUpdateSection() {
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         val apkUrl = release.apkDownloadUrl
                         if (!apkUrl.isNullOrBlank()) {
@@ -1448,9 +1448,9 @@ private fun GitHubAppUpdateSection() {
                                             }
                                     }
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Download & Install", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Download & Install", maxLines = 1)
                             }
                         }
                         OutlinedButton(
@@ -1458,9 +1458,9 @@ private fun GitHubAppUpdateSection() {
                                 val intent = Intent(Intent.ACTION_VIEW, release.htmlUrl.toUri())
                                 runCatching { context.startActivity(intent) }.getOrNull()
                             },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("GitHub Release", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("GitHub Release", maxLines = 1)
                         }
                     }
                 }
