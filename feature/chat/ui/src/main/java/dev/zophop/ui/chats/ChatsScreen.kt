@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Public
@@ -113,7 +114,12 @@ import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatThreadSummary
+import dev.zophop.data.LiveLocationPolicyStatus
+import dev.zophop.data.PeerLocationSharePolicy
 import dev.zophop.data.PeerProfileImageStore
+import dev.zophop.feature.chat.domain.ChatLiveLocationSession
+import dev.zophop.plugin.p2p.P2pPeerConfig
+import dev.zophop.ui.chats.detail.PeerProfileSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -253,13 +259,19 @@ fun ChatDeliveryStatusIcon(
     }
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 fun ChatsScreen(
     threads: List<ChatThreadSummary>,
     isLoading: Boolean = false,
     connectedDevices: List<ConnectedChatDevice> = emptyList(),
     remoteTypingState: Map<String, Boolean> = emptyMap(),
+    liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
+    peerLocationPolicies: Map<String, PeerLocationSharePolicy> = emptyMap(),
+    onUpdatePeerProfile: ((P2pPeerConfig) -> Unit)? = null,
+    onSetAlwaysLiveLocation: ((peerId: String, chatId: String, enabled: Boolean, isApproximate: Boolean) -> Unit)? = null,
+    onOpenPairingSettings: ((ConnectedChatDevice) -> Unit)? = null,
+    onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
     searchQuery: String = "",
     matchingMessages: List<ChatMessageEntity> = emptyList(),
     threadFilter: ChatThreadFilter? = null,
@@ -310,6 +322,7 @@ fun ChatsScreen(
     var dismissedNotificationBanner by rememberSaveable { mutableStateOf(false) }
     var dismissedFullScreenBanner by rememberSaveable { mutableStateOf(false) }
     var showNotificationPermissionRationaleDialog by remember { mutableStateOf(false) }
+    var profileTargetDevice by remember { mutableStateOf<ConnectedChatDevice?>(null) }
 
     var localThreadFilter by rememberSaveable { mutableStateOf(ChatThreadFilter.ALL) }
     var localSortOption by rememberSaveable { mutableStateOf(ChatSortOption.RECENT_DESC) }
@@ -497,6 +510,8 @@ fun ChatsScreen(
                         threads = filteredThreads,
                         connectedDevices = connectedDevices,
                         remoteTypingState = remoteTypingState,
+                        liveLocationSessions = liveLocationSessions,
+                        peerLocationPolicies = peerLocationPolicies,
                         allThreadIds = allThreadIds,
                         showNotificationBanner = showNotificationBanner,
                         onEnableNotifications = requestEnableNotifications,
@@ -506,10 +521,37 @@ fun ChatsScreen(
                         onDismissFullScreenCallBanner = { dismissedFullScreenBanner = true },
                         onOpenChat = onOpenChat,
                         onLongClickThread = { pendingDeleteThread = it },
+                        onOpenPeerProfile = { device -> profileTargetDevice = device },
                         modifier = Modifier.weight(1f),
                     )
                 }
             }
+    }
+
+    profileTargetDevice?.let { device ->
+        val freshDevice =
+            connectedDevices.firstOrNull { it.peer.peerId == device.peer.peerId } ?: device
+        val peerId = freshDevice.peer.peerId
+        val policy = peerLocationPolicies[peerId]
+        val incomingSession =
+            liveLocationSessions.values.firstOrNull {
+                !it.isOutgoing && it.peerId == peerId && it.isEffectivelyActive()
+            }
+        PeerProfileSheet(
+            connectedDevice = freshDevice,
+            onDismiss = { profileTargetDevice = null },
+            onUpdatePeerProfile = { updated ->
+                onUpdatePeerProfile?.invoke(updated)
+            },
+            peerLocationPolicy = policy,
+            incomingLiveSession = incomingSession,
+            onToggleAlwaysLocation =
+                onSetAlwaysLiveLocation?.let { fn ->
+                    { enabled, approx -> fn(peerId, freshDevice.chatId, enabled, approx) }
+                },
+            onOpenPairingSettings = onOpenPairingSettings?.let { fn -> { fn(freshDevice) } },
+            onOpenDeliveryPolicy = onOpenDeliveryPolicy?.let { fn -> { fn(freshDevice) } },
+        )
     }
 
     if (showNotificationPermissionRationaleDialog) {
@@ -658,8 +700,11 @@ private fun ChatsThreadListContent(
     onDismissFullScreenCallBanner: () -> Unit,
     onOpenChat: (ChatThreadSummary) -> Unit,
     onLongClickThread: (ChatThreadSummary) -> Unit,
+    onOpenPeerProfile: ((ConnectedChatDevice) -> Unit)? = null,
     modifier: Modifier = Modifier,
     remoteTypingState: Map<String, Boolean> = emptyMap(),
+    liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
+    peerLocationPolicies: Map<String, PeerLocationSharePolicy> = emptyMap(),
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -707,13 +752,32 @@ private fun ChatsThreadListContent(
                 }
             val peerId = linkedDevice?.peer?.peerId.orEmpty()
             val isPeerTyping = peerId.isNotBlank() && remoteTypingState[peerId] == true
+            val peerPolicy = if (peerId.isNotBlank()) peerLocationPolicies[peerId] else null
+            val hasActiveSession =
+                liveLocationSessions.values.any {
+                    (it.chatId == thread.chatId || (peerId.isNotBlank() && it.peerId == peerId)) &&
+                        it.isEffectivelyActive()
+                }
+            val isLiveLocationActive = hasActiveSession || (peerPolicy?.isActiveNow() == true)
+            val isLiveLocationWarning =
+                peerPolicy != null &&
+                    peerPolicy.isActiveNow() &&
+                    peerPolicy.status != LiveLocationPolicyStatus.ACTIVE
             WhatsAppThreadListItem(
                 thread = thread,
                 linkedDevice = linkedDevice,
                 isPeerTyping = isPeerTyping,
+                isLiveLocationActive = isLiveLocationActive,
+                isLiveLocationWarning = isLiveLocationWarning,
                 highlightQuery = "",
                 onClick = { onOpenChat(thread) },
                 onLongClick = { onLongClickThread(thread) },
+                onAvatarClick =
+                    if (linkedDevice != null && onOpenPeerProfile != null) {
+                        { onOpenPeerProfile(linkedDevice) }
+                    } else {
+                        null
+                    },
                 modifier = Modifier.animateItem(),
             )
         }
@@ -725,9 +789,12 @@ private fun WhatsAppThreadListItem(
     thread: ChatThreadSummary,
     linkedDevice: ConnectedChatDevice?,
     isPeerTyping: Boolean = false,
+    isLiveLocationActive: Boolean = false,
+    isLiveLocationWarning: Boolean = false,
     highlightQuery: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onAvatarClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier) {
@@ -743,9 +810,12 @@ private fun WhatsAppThreadListItem(
                 thread = thread,
                 linkedDevice = linkedDevice,
                 isPeerTyping = isPeerTyping,
+                isLiveLocationActive = isLiveLocationActive,
+                isLiveLocationWarning = isLiveLocationWarning,
                 highlightQuery = highlightQuery,
                 onClick = onClick,
                 onLongClick = onLongClick,
+                onAvatarClick = onAvatarClick,
             )
             HorizontalDivider(
                 modifier = Modifier.padding(start = 78.dp, end = 16.dp),
@@ -1192,9 +1262,12 @@ private fun WhatsAppThreadRow(
     thread: ChatThreadSummary,
     linkedDevice: ConnectedChatDevice?,
     isPeerTyping: Boolean = false,
+    isLiveLocationActive: Boolean = false,
+    isLiveLocationWarning: Boolean = false,
     highlightQuery: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onAvatarClick: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val use24Hour = rememberUse24HourTime()
@@ -1278,7 +1351,14 @@ private fun WhatsAppThreadRow(
                     Modifier
                         .size(52.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .then(
+                            if (onAvatarClick != null) {
+                                Modifier.clickable(onClick = onAvatarClick)
+                            } else {
+                                Modifier
+                            },
+                        ),
                 contentAlignment = Alignment.Center,
             ) {
                 val currentAvatar = avatarBitmap
@@ -1321,6 +1401,45 @@ private fun WhatsAppThreadRow(
                             .clip(CircleShape)
                             .background(dotColor),
                 )
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isLiveLocationActive || isLiveLocationWarning,
+                enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(),
+                exit = scaleOut() + fadeOut(),
+                modifier =
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .testTag("thread_avatar_location_badge"),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(1.5.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isLiveLocationWarning) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.tertiary
+                                },
+                            ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LocationOn,
+                        contentDescription = "Live location active",
+                        tint =
+                            if (isLiveLocationWarning) {
+                                MaterialTheme.colorScheme.onError
+                            } else {
+                                MaterialTheme.colorScheme.onTertiary
+                            },
+                        modifier = Modifier.size(10.dp),
+                    )
+                }
             }
         }
 

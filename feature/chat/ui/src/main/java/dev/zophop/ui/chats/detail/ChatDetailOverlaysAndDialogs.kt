@@ -32,6 +32,8 @@ import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatTransferState
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
+import dev.zophop.feature.location.map.MapLibreStyleConfig
+import dev.zophop.feature.location.map.MapLibreStyleResolver
 import dev.zophop.ui.chats.ChatAttachmentPickerSheet
 import dev.zophop.ui.chats.ChatContactSendSheet
 import dev.zophop.ui.chats.ChatDetectedEntity
@@ -86,6 +88,8 @@ internal fun ChatDetailRichOverlays(
     onDismissContactSheet: () -> Unit,
     onRefreshLocation: () -> Unit,
     onSendLocation: (ChatRichPayload, String) -> Unit,
+    onStartLiveLocation: ((durationMs: Long, isAlways: Boolean, isApproximate: Boolean) -> Unit)? = null,
+    mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
     onDismissLocationSheet: () -> Unit,
 ) {
     showEmojiPickerForMessage?.let { targetMsg ->
@@ -205,8 +209,10 @@ internal fun ChatDetailRichOverlays(
     pendingLocationSheet?.let { initialLocation ->
         ChatLocationSendSheet(
             initialPayload = initialLocation,
+            styleConfig = mapLibreStyleConfig,
             onRefreshCurrentLocation = onRefreshLocation,
             onSend = onSendLocation,
+            onStartLiveLocation = onStartLiveLocation,
             onDismiss = onDismissLocationSheet,
         )
     }

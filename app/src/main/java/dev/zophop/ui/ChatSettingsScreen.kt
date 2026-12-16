@@ -42,6 +42,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.zophop.data.LiveLocationMode
+import dev.zophop.feature.chat.domain.ChatsViewModel
+import dev.zophop.feature.location.permission.LocationPermissionHelper
+import dev.zophop.feature.location.ui.LiveLocationPeerSettingItem
+import dev.zophop.feature.location.ui.LiveLocationSettingsCard
 import dev.zophop.ui.p2p.P2pCallTraversalSettingsCard
 import dev.zophop.ui.p2p.P2pListenerSettingsCard
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
@@ -54,10 +59,20 @@ fun ChatSettingsScreen(
     viewModel: MainViewModel,
     onOpenCredentials: () -> Unit,
     onBack: () -> Unit,
+    chatsViewModel: ChatsViewModel? = null,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val p2pServerStatus by viewModel.p2pServerStatus.collectAsState()
     val preconditionsState by viewModel.preconditions.collectAsState()
+    val peerPolicies by
+        (chatsViewModel?.peerLocationPolicies ?: kotlinx.coroutines.flow.MutableStateFlow(emptyMap()))
+            .collectAsState()
+    val connectedDevices by
+        (chatsViewModel?.connectedChatDevices ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList()))
+            .collectAsState()
+    val hasLiveLocWarning by
+        (chatsViewModel?.liveLocationPermissionWarning ?: kotlinx.coroutines.flow.MutableStateFlow(false))
+            .collectAsState()
     val credentialsState by viewModel.credentials.collectAsState()
     val preconditions = preconditionsState.orEmpty()
     val credentials = credentialsState.orEmpty()
@@ -189,6 +204,58 @@ fun ChatSettingsScreen(
                     selectedTurnCredentialId = uiState.p2pCallTurnCredentialId,
                     onSelectTurnCredentialId = { viewModel.updateP2pCallTurnCredentialId(it) },
                     onOpenCredentials = onOpenCredentials,
+                )
+            }
+
+            item(key = "chat_settings_live_location") {
+                val peerItems =
+                    remember(connectedDevices, peerPolicies) {
+                        connectedDevices.map { dev ->
+                            val policy = peerPolicies[dev.peer.peerId]
+                            LiveLocationPeerSettingItem(
+                                peerId = dev.peer.peerId,
+                                displayName = dev.displayName,
+                                isAlwaysOnEnabled = policy?.mode == LiveLocationMode.ALWAYS,
+                                isApproximate = policy?.isApproximate ?: false,
+                                activeTimedExpiresAtMs =
+                                    if (policy?.mode == LiveLocationMode.TIMED) policy.expiresAtMs else 0L,
+                            )
+                        }
+                    }
+                LiveLocationSettingsCard(
+                    styleCredentialId = uiState.mapLibreStyleCredentialId,
+                    styleUrl = uiState.mapLibreStyleUrl,
+                    idleMode = uiState.longTermLocationIdleMode,
+                    periodicMinutes = uiState.longTermLocationPeriodicMinutes,
+                    minDistanceMeters = uiState.longTermLocationMinDistanceMeters,
+                    credentials = credentials,
+                    peerItems = peerItems,
+                    hasBackgroundPermissionWarning = hasLiveLocWarning,
+                    onSelectStyleCredentialId = {
+                        viewModel.updateMapLibreStyleCredentialId(it)
+                        chatsViewModel?.refreshSettings()
+                    },
+                    onSaveStyleUrl = { url ->
+                        viewModel.updateMapLibreStyleUrl(url)
+                        chatsViewModel?.refreshSettings()
+                        Toast.makeText(context, "Updated MapLibre style URL", Toast.LENGTH_SHORT).show()
+                    },
+                    onUpdateLongTermConfig = { mode, minutes, meters ->
+                        viewModel.updateLongTermLocationConfig(mode, minutes, meters)
+                        chatsViewModel?.refreshSettings()
+                        chatsViewModel?.syncLiveLocationBackgroundEngines()
+                    },
+                    onTogglePeerAlwaysOn = { peerId, enabled, approx ->
+                        chatsViewModel?.setAlwaysLiveLocation(
+                            peerId = peerId,
+                            chatId = "p2p:$peerId",
+                            enabled = enabled,
+                            isApproximate = approx,
+                            sendAnchorMessage = false,
+                        )
+                    },
+                    onOpenCredentials = onOpenCredentials,
+                    onOpenAppSettings = { LocationPermissionHelper.openAppLocationSettings(context) },
                 )
             }
 

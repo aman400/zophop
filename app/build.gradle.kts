@@ -133,6 +133,7 @@ dependencies {
     implementation(project(":feature:workflows"))
     implementation(project(":feature:preconditions"))
     implementation(project(":feature:backup"))
+    implementation(project(":feature:location"))
     implementation(project(":feature:chat:domain"))
     implementation(project(":feature:chat:media"))
     implementation(project(":feature:chat:ui"))

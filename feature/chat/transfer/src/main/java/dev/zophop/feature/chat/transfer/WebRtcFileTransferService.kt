@@ -24,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import javax.inject.Inject
+import kotlin.time.Duration.Companion.milliseconds
 
 @AndroidEntryPoint
 class WebRtcFileTransferService : Service() {
@@ -44,7 +45,11 @@ class WebRtcFileTransferService : Service() {
         super.onCreate()
         createNotificationChannel()
         acquireTransferLocks()
-        promoteToForeground(buildNotification(emptyList()))
+        if (!promoteToForeground(buildNotification(emptyList()))) {
+            coordinator.pauseAllActive("Foreground transfer service not permitted from background")
+            stopSelf()
+            return
+        }
         observeTransfers()
     }
 
@@ -92,7 +97,7 @@ class WebRtcFileTransferService : Service() {
                         val now = System.currentTimeMillis()
                         val remainingDelay = NOTIFY_THROTTLE_MS - (now - lastNotifyMs)
                         if (remainingDelay > 0L) {
-                            delay(remainingDelay)
+                            delay(remainingDelay.milliseconds)
                         }
                         val latestList = coordinator.activeTransfers.value.values.toList()
                         if (latestList.isNotEmpty()) {
@@ -104,7 +109,7 @@ class WebRtcFileTransferService : Service() {
                         val graceMs = if (hadTransfers) IDLE_STOP_GRACE_MS else INITIAL_IDLE_GRACE_MS
                         idleStopJob =
                             serviceScope.launch {
-                                delay(graceMs)
+                                delay(graceMs.milliseconds)
                                 if (coordinator.activeTransfers.value.isEmpty()) {
                                     ServiceCompat.stopForeground(
                                         this@WebRtcFileTransferService,
@@ -118,14 +123,21 @@ class WebRtcFileTransferService : Service() {
             }
     }
 
-    private fun promoteToForeground(notification: Notification) {
+    private fun promoteToForeground(notification: Notification): Boolean {
         val fgsType =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             } else {
                 0
             }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+        return try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+            true
+        } catch (_: IllegalStateException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
     }
 
     private fun buildNotification(transfers: List<ActiveTransferSummary>): Notification {

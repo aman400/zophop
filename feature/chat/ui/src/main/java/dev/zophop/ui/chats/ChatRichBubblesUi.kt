@@ -35,8 +35,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,6 +62,7 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -66,12 +70,15 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -79,11 +86,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -119,6 +128,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.emoji2.emojipicker.EmojiPickerView
 import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.data.ChatContactField
@@ -130,6 +141,12 @@ import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatTransferState
+import dev.zophop.data.LiveLocationMode
+import dev.zophop.feature.chat.domain.ChatLiveLocationSession
+import dev.zophop.feature.location.map.MapLibreStyleConfig
+import dev.zophop.feature.location.map.MapLibreStyleResolver
+import dev.zophop.feature.location.ui.MapLibreLocationView
+import dev.zophop.feature.location.ui.formatLiveBadgeText
 import dev.zophop.ui.chats.detail.describeBlockedMediaMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -702,6 +719,13 @@ internal fun ChatRichBubbleContent(
     onSelectionInterceptClick: (() -> Unit)? = null,
     onBubbleLongClick: (() -> Unit)? = null,
     onCallBack: ((isVideo: Boolean) -> Unit)? = null,
+    liveSession: ChatLiveLocationSession? = null,
+    mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    markerTitle: String = if (isOutgoing) "You" else message.sender,
+    markerAvatarUri: String = "",
+    markerPeerId: String = "",
+    onOpenLiveMap: ((ChatRichPayload, ChatLiveLocationSession?) -> Unit)? = null,
+    onStopLiveSharing: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val isMediaReady = ChatTransferState.isMediaTransferComplete(message, payload)
@@ -855,8 +879,21 @@ internal fun ChatRichBubbleContent(
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
                 isDark = isDark,
+                liveSession = liveSession,
+                styleConfig = mapLibreStyleConfig,
+                markerTitle = markerTitle,
+                markerAvatarUri = if (isOutgoing) "" else markerAvatarUri,
+                markerPeerId = if (isOutgoing) "" else markerPeerId,
                 onLongClick = onBubbleLongClick,
-                onOpenMaps = { ChatAttachmentHelper.openLocationInMaps(context, payload) },
+                onStopLiveSharing = onStopLiveSharing,
+                onOpenMaps = {
+                    val isLive = payload.liveSessionId.isNotBlank() || liveSession != null
+                    if (isLive && onOpenLiveMap != null) {
+                        onOpenLiveMap(payload, liveSession)
+                    } else {
+                        ChatAttachmentHelper.openLocationInMaps(context, payload)
+                    }
+                },
             )
         ChatMessageType.CALL ->
             ChatCallBubbleContent(
@@ -2268,7 +2305,7 @@ private fun ChatContactBubbleContent(
     }
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 @Composable
 private fun ChatLocationBubbleContent(
     payload: ChatRichPayload,
@@ -2278,7 +2315,13 @@ private fun ChatLocationBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
+    liveSession: ChatLiveLocationSession? = null,
+    styleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    markerTitle: String = if (isOutgoing) "You" else "",
+    markerAvatarUri: String = "",
+    markerPeerId: String = "",
     onLongClick: (() -> Unit)? = null,
+    onStopLiveSharing: (() -> Unit)? = null,
     onOpenMaps: () -> Unit,
 ) {
     val cardBg =
@@ -2287,7 +2330,19 @@ private fun ChatLocationBubbleContent(
         } else {
             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
         }
-    val coords = ChatRichContentFormatter.formatCoordinates(payload.latitude, payload.longitude)
+    val effectiveLat = liveSession?.latitude?.takeIf { it != 0.0 } ?: payload.latitude
+    val effectiveLng = liveSession?.longitude?.takeIf { it != 0.0 } ?: payload.longitude
+    val effectiveAccuracy = liveSession?.accuracyMeters ?: payload.accuracyMeters
+    val isLiveMessage = payload.liveSessionId.isNotBlank() || liveSession != null
+    val effectiveMode = liveSession?.mode?.ifBlank { payload.liveMode } ?: payload.liveMode
+    val effectiveExpiresAtMs = liveSession?.expiresAtMs?.takeIf { it > 0L } ?: payload.liveExpiresAtMs
+    val isLiveActive =
+        liveSession?.isEffectivelyActive()
+            ?: (
+                payload.isLiveActive &&
+                    (effectiveMode != LiveLocationMode.TIMED || effectiveExpiresAtMs == 0L || System.currentTimeMillis() < effectiveExpiresAtMs)
+            )
+    val coords = ChatRichContentFormatter.formatCoordinates(effectiveLat, effectiveLng)
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Surface(
             shape = RoundedCornerShape(10.dp),
@@ -2300,40 +2355,110 @@ private fun ChatLocationBubbleContent(
         ) {
             Column(
                 modifier = Modifier.padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (effectiveLat != 0.0 || effectiveLng != 0.0) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .height(136.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                    ) {
+                        MapLibreLocationView(
+                            latitude = effectiveLat,
+                            longitude = effectiveLng,
+                            accuracyMeters = effectiveAccuracy,
+                            styleConfig = styleConfig,
+                            interactive = false,
+                            followTarget = true,
+                            isLiveActive = isLiveActive,
+                            markerTitle = markerTitle,
+                            markerAvatarUri = markerAvatarUri,
+                            markerPeerId = markerPeerId,
+                            onMapClick = onOpenMaps,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val iconBgColor =
+                        if (isLiveMessage && !isLiveActive) {
+                            metaColor.copy(alpha = 0.14f)
+                        } else {
+                            accentColor.copy(alpha = 0.16f)
+                        }
+                    val iconTintColor =
+                        if (isLiveMessage && !isLiveActive) metaColor else accentColor
                     Surface(
                         shape = CircleShape,
-                        color = accentColor.copy(alpha = 0.16f),
+                        color = iconBgColor,
                         modifier = Modifier.size(34.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Default.Place,
+                                imageVector = if (isLiveMessage) Icons.Default.LocationOn else Icons.Default.Place,
                                 contentDescription = null,
-                                tint = accentColor,
+                                tint = iconTintColor,
                                 modifier = Modifier.size(19.dp),
                             )
                         }
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = payload.label.ifBlank { "Shared Location" },
+                            text = payload.label.ifBlank { if (isLiveMessage) "Live Location" else "Shared Location" },
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = textColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        val subtitleText =
+                            payload.address.takeIf { it.isNotBlank() && it != payload.label }
+                                ?: if (isLiveMessage) {
+                                    when {
+                                        !isLiveActive -> "Location sharing ended"
+                                        payload.isApproximate || liveSession?.isApproximate == true -> "Approximate (~1 km)"
+                                        else -> "Live GPS"
+                                    }
+                                } else {
+                                    coords
+                                }
                         Text(
-                            text = coords,
+                            text = subtitleText,
                             style = MaterialTheme.typography.labelSmall,
                             color = metaColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    if (isLiveMessage) {
+                        val badge =
+                            formatLiveBadgeText(
+                                mode = effectiveMode,
+                                isLiveActive = isLiveActive,
+                                expiresAtMs = effectiveExpiresAtMs,
+                            )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color =
+                                if (isLiveActive) {
+                                    accentColor.copy(alpha = 0.18f)
+                                } else {
+                                    metaColor.copy(alpha = 0.14f)
+                                },
+                        ) {
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isLiveActive) accentColor else metaColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
                     }
                 }
                 if (payload.address.isNotBlank() && payload.address != payload.label) {
@@ -2345,22 +2470,62 @@ private fun ChatLocationBubbleContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (payload.accuracyMeters > 0f) {
+                if (effectiveAccuracy > 0f) {
                     Text(
-                        text = "Accuracy ±${payload.accuracyMeters.toInt()}m",
+                        text =
+                            if (payload.isApproximate || liveSession?.isApproximate == true) {
+                                "Approximate (~1 km)"
+                            } else {
+                                "Accuracy ±${effectiveAccuracy.toInt()}m"
+                            },
                         style = MaterialTheme.typography.labelSmall,
                         fontSize = 10.sp,
                         color = metaColor,
                     )
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = metaColor.copy(alpha = 0.25f))
-                Text(
-                    text = "Open in Maps",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = accentColor,
-                    modifier = Modifier.align(Alignment.End),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val showStopButton =
+                        isLiveMessage && isOutgoing && isLiveActive && onStopLiveSharing != null
+                    if (showStopButton) {
+                        TextButton(
+                            onClick = onStopLiveSharing,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.testTag("live_location_bubble_stop"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Stop,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Stop",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
+                    Text(
+                        text =
+                            when {
+                                isLiveMessage && isLiveActive -> "View live map"
+                                isLiveMessage -> "View on map"
+                                else -> "Open in Maps"
+                            },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isLiveMessage && !isLiveActive) metaColor else accentColor,
+                    )
+                }
             }
         }
         if (caption.isNotBlank()) {
@@ -2801,12 +2966,15 @@ internal fun ChatContactSendSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Suppress("LongParameterList", "CyclomaticComplexMethod", "LongMethod")
 @Composable
 internal fun ChatLocationSendSheet(
     initialPayload: ChatRichPayload,
+    styleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
     onRefreshCurrentLocation: () -> Unit,
     onSend: (ChatRichPayload, caption: String) -> Unit,
+    onStartLiveLocation: ((durationMs: Long, isAlways: Boolean, isApproximate: Boolean) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var label by remember(initialPayload) { mutableStateOf(initialPayload.label) }
@@ -2829,6 +2997,11 @@ internal fun ChatLocationSendSheet(
         )
     }
     var caption by remember { mutableStateOf("") }
+    // 0 = one-time, 1 = 15m, 2 = 1h, 3 = 8h, 4 = Always
+    var selectedDurationOption by remember { mutableStateOf(0) }
+    var isApproximate by remember { mutableStateOf(false) }
+    var showManualCoords by remember { mutableStateOf(false) }
+    var recenterTrigger by remember { mutableStateOf(0) }
 
     val parsedLat = latText.trim().toDoubleOrNull()
     val parsedLng = lngText.trim().toDoubleOrNull()
@@ -2836,97 +3009,378 @@ internal fun ChatLocationSendSheet(
         parsedLat != null &&
             parsedLng != null &&
             parsedLat in -90.0..90.0 &&
-            parsedLng in -180.0..180.0
+            parsedLng in -180.0..180.0 &&
+            (parsedLat != 0.0 || parsedLng != 0.0)
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties =
+            DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+    ) {
+        Scaffold(
             modifier =
                 Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Share Location",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                OutlinedButton(onClick = onRefreshCurrentLocation) {
-                    Text("Use current GPS")
-                }
-            }
-            if (initialPayload.address.isNotBlank()) {
-                Text(
-                    text = initialPayload.address,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            OutlinedTextField(
-                value = label,
-                onValueChange = { label = it },
-                label = { Text("Place label") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = latText,
-                    onValueChange = { latText = it },
-                    label = { Text("Latitude") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedTextField(
-                    value = lngText,
-                    onValueChange = { lngText = it },
-                    label = { Text("Longitude") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            OutlinedTextField(
-                value = caption,
-                onValueChange = { caption = it },
-                label = { Text("Note (optional)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-                Spacer(modifier = Modifier.width(8.dp))
-                Button(
-                    enabled = validCoords,
-                    onClick = {
-                        if (parsedLat != null && parsedLng != null) {
-                            onSend(
-                                initialPayload.copy(
-                                    latitude = parsedLat,
-                                    longitude = parsedLng,
-                                    label = label.trim().ifBlank { "Shared Location" },
-                                ),
-                                caption.trim(),
-                            )
+                    .fillMaxSize()
+                    .testTag("full_screen_location_picker"),
+            topBar = {
+                TopAppBar(
+                    modifier = Modifier.statusBarsPadding(),
+                    title = {
+                        Text(
+                            text = "Send Location",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Default.Close, contentDescription = "Close")
                         }
                     },
+                    actions = {
+                        IconButton(onClick = onRefreshCurrentLocation) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh GPS")
+                        }
+                    },
+                )
+            },
+            bottomBar = {
+                Surface(
+                    tonalElevation = 3.dp,
+                    shadowElevation = 10.dp,
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Send")
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .imePadding()
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (initialPayload.address.isNotBlank()) {
+                            Text(
+                                text = initialPayload.address,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        if (onStartLiveLocation != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val isOneTime = selectedDurationOption == 0
+                                Surface(
+                                    onClick = { selectedDurationOption = 0 },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color =
+                                        if (isOneTime) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                        },
+                                    border =
+                                        if (isOneTime) {
+                                            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                                        } else {
+                                            null
+                                        },
+                                    modifier =
+                                        Modifier
+                                            .weight(1f)
+                                            .testTag("location_mode_chip_0"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Place,
+                                            contentDescription = null,
+                                            tint =
+                                                if (isOneTime) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "Current",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = "One-time pin",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                val isLive = selectedDurationOption > 0
+                                Surface(
+                                    onClick = {
+                                        if (selectedDurationOption == 0) selectedDurationOption = 2
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color =
+                                        if (isLive) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                        },
+                                    border =
+                                        if (isLive) {
+                                            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                                        } else {
+                                            null
+                                        },
+                                    modifier =
+                                        Modifier
+                                            .weight(1f)
+                                            .testTag("location_mode_chip_live"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.LocationOn,
+                                            contentDescription = null,
+                                            tint =
+                                                if (isLive) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "Live",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = "Real-time updates",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (selectedDurationOption > 0) {
+                                Text(
+                                    text = "Duration",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    listOf(
+                                        1 to "15 min",
+                                        2 to "1 hour",
+                                        3 to "8 hours",
+                                    ).forEach { (idx, labelText) ->
+                                        FilterChip(
+                                            selected = selectedDurationOption == idx,
+                                            onClick = { selectedDurationOption = idx },
+                                            label = { Text(labelText) },
+                                            modifier = Modifier.testTag("location_mode_chip_$idx"),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Precision",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = !isApproximate,
+                                        onClick = { isApproximate = false },
+                                        label = { Text("Exact") },
+                                    )
+                                    FilterChip(
+                                        selected = isApproximate,
+                                        onClick = { isApproximate = true },
+                                        label = { Text("Approximate (~1 km)") },
+                                    )
+                                }
+                                Text(
+                                    text = "Tip: Enable Always-On sharing anytime from this contact's Profile.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        if (selectedDurationOption == 0) {
+                            OutlinedTextField(
+                                value = caption,
+                                onValueChange = { caption = it },
+                                label = { Text("Add a note (optional)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            TextButton(
+                                onClick = { showManualCoords = !showManualCoords },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            ) {
+                                Text(
+                                    if (showManualCoords) "Hide manual coordinates" else "Edit label or coordinates",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                            if (showManualCoords) {
+                                OutlinedTextField(
+                                    value = label,
+                                    onValueChange = { label = it },
+                                    label = { Text("Place label") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = latText,
+                                        onValueChange = { latText = it },
+                                        label = { Text("Latitude") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    OutlinedTextField(
+                                        value = lngText,
+                                        onValueChange = { lngText = it },
+                                        label = { Text("Longitude") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+
+                        val ctaText =
+                            when (selectedDurationOption) {
+                                1 -> "Share live location (15 min)"
+                                2 -> "Share live location (1 hour)"
+                                3 -> "Share live location (8 hours)"
+                                else -> "Send current location"
+                            }
+                        Button(
+                            enabled = selectedDurationOption > 0 || validCoords,
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .testTag("location_send_confirm_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            onClick = {
+                                when (selectedDurationOption) {
+                                    1 -> onStartLiveLocation?.invoke(15 * 60_000L, false, isApproximate)
+                                    2 -> onStartLiveLocation?.invoke(60 * 60_000L, false, isApproximate)
+                                    3 -> onStartLiveLocation?.invoke(8 * 60 * 60_000L, false, isApproximate)
+                                    else -> {
+                                        if (parsedLat != null && parsedLng != null) {
+                                            onSend(
+                                                initialPayload.copy(
+                                                    latitude = parsedLat,
+                                                    longitude = parsedLng,
+                                                    label = label.trim().ifBlank { "Shared Location" },
+                                                ),
+                                                caption.trim(),
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(ctaText)
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (validCoords && parsedLat != null && parsedLng != null) {
+                    MapLibreLocationView(
+                        latitude = parsedLat,
+                        longitude = parsedLng,
+                        accuracyMeters = initialPayload.accuracyMeters,
+                        styleConfig = styleConfig,
+                        interactive = true,
+                        followTarget = true,
+                        recenterTrigger = recenterTrigger,
+                        isLiveActive = selectedDurationOption > 0,
+                        markerTitle = "You",
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    FilledTonalIconButton(
+                        onClick = {
+                            recenterTrigger++
+                            onRefreshCurrentLocation()
+                        },
+                        modifier =
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(16.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MyLocation,
+                            contentDescription = "Center on current GPS",
+                        )
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(24.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LocationOn,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(44.dp),
+                        )
+                        Text(
+                            text = "Fetching your location...",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(onClick = onRefreshCurrentLocation) {
+                            Text("Use current GPS")
+                        }
+                    }
                 }
             }
-            Spacer(modifier = Modifier.height(10.dp))
         }
     }
 }

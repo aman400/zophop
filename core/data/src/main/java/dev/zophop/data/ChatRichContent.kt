@@ -89,6 +89,15 @@ data class ChatRichPayload(
     val callDurationSeconds: Long = 0L,
     val durationMs: Long = 0L,
     val waveformSamples: List<Int> = emptyList(),
+    val liveSessionId: String = "",
+    val liveMode: String = "",
+    val liveExpiresAtMs: Long = 0L,
+    val liveStoppedAtMs: Long = 0L,
+    val isLiveActive: Boolean = false,
+    val isApproximate: Boolean = false,
+    val bearingDegrees: Float = -1f,
+    val speedMps: Float = -1f,
+    val locationUpdatedAtMs: Long = 0L,
 )
 
 @Serializable
@@ -503,6 +512,15 @@ object ChatRichContentCodec {
                 accuracyMeters = rawPayload.accuracyMeters.takeIf { it.isFinite() && it >= 0f } ?: 0f,
                 label = rawPayload.label.trim().take(120),
                 address = rawPayload.address.trim().take(240),
+                liveSessionId = rawPayload.liveSessionId.trim().take(120),
+                liveMode = rawPayload.liveMode.trim().take(24),
+                liveExpiresAtMs = rawPayload.liveExpiresAtMs.coerceAtLeast(0L),
+                liveStoppedAtMs = rawPayload.liveStoppedAtMs.coerceAtLeast(0L),
+                isLiveActive = rawPayload.isLiveActive,
+                isApproximate = rawPayload.isApproximate,
+                bearingDegrees = rawPayload.bearingDegrees.takeIf { it.isFinite() } ?: -1f,
+                speedMps = rawPayload.speedMps.takeIf { it.isFinite() } ?: -1f,
+                locationUpdatedAtMs = rawPayload.locationUpdatedAtMs.coerceAtLeast(0L),
             )
         return DecodedChatWire.Message(
             messageType = ChatMessageType.LOCATION,

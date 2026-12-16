@@ -9,7 +9,9 @@ import dev.zophop.data.ChatMediaStore
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.feature.calls.domain.CallCoordinator
 import dev.zophop.feature.chat.transfer.FileTransferCoordinator
+import dev.zophop.feature.location.engine.LiveLocationCoordinator
 import dev.zophop.network.ConnectivityMonitor
+import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.worker.WorkflowQueueManager
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +39,12 @@ class ZopHopApplication :
     @Inject
     lateinit var fileTransferCoordinator: FileTransferCoordinator
 
+    @Inject
+    lateinit var p2pServiceManager: P2pServiceManager
+
+    @Inject
+    lateinit var liveLocationCoordinator: LiveLocationCoordinator
+
     private val appExceptionHandler =
         CoroutineExceptionHandler { _, throwable ->
             Log.e("ZopHopApplication", "Unhandled background initialization error: ${throwable.message}", throwable)
@@ -53,6 +61,9 @@ class ZopHopApplication :
     override fun onCreate() {
         super.onCreate()
         connectivityMonitor.register()
+        p2pServiceManager.setInboundLiveLocationListener { peerId, topic, body ->
+            liveLocationCoordinator.handleInboundLocationSignal(peerId, topic, body)
+        }
 
         // Warm bundled plugin registry and resume any pending workflow queue off the main thread.
         // Foreground service startup is handled when entering foreground (MainActivity / toggle).

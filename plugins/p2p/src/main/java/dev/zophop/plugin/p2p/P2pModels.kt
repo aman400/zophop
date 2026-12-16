@@ -42,6 +42,10 @@ object P2pConstants {
     const val TYPING_SIGNAL_TOPIC = "chat.typing"
     const val CHUNK_SIGNAL_TOPIC = "chat.chunk"
     const val CHUNK_RESUME_TOPIC = "chat.chunk_request"
+    const val LIVE_LOCATION_UPDATE_TOPIC = "chat.live_location"
+    const val LIVE_LOCATION_REQUEST_TOPIC = "chat.live_location.req"
+    const val LIVE_LOCATION_WATCH_TOPIC = "chat.live_location.watch"
+    const val LIVE_LOCATION_STOP_TOPIC = "chat.live_location.stop"
 }
 
 @Serializable
@@ -70,6 +74,31 @@ data class P2pRelayFrame(
     val status: String = "",
     val error: String = "",
     val timestamp: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class P2pLiveLocationUpdatePayload(
+    val sessionId: String,
+    val chatId: String = "",
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyMeters: Float = 0f,
+    val bearingDegrees: Float = -1f,
+    val speedMps: Float = -1f,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val expiresAtMs: Long = 0L,
+    val mode: String = "",
+    val isApproximate: Boolean = false,
+)
+
+@Serializable
+data class P2pLiveLocationControlPayload(
+    val sessionId: String = "",
+    val chatId: String = "",
+    val action: String,
+    val leaseDurationMs: Long = 60_000L,
+    val reason: String = "",
+    val timestampMs: Long = System.currentTimeMillis(),
 )
 
 @Serializable

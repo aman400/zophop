@@ -15,6 +15,7 @@ object CredentialType {
     const val RELAY_AUTH = "RELAY_AUTH"
     const val P2P_PEER = "P2P_PEER"
     const val P2P_IDENTITY = "P2P_IDENTITY"
+    const val MAPLIBRE_STYLE = "MAPLIBRE_STYLE"
 
     fun isCompatibleWith(
         credentialType: String,
@@ -29,6 +30,10 @@ object CredentialType {
                 credentialType == RELAY_AUTH ||
                     credentialType == BEARER_TOKEN ||
                     credentialType == BASIC_AUTH ||
+                    credentialType == HEADER_SET
+            MAPLIBRE_STYLE ->
+                credentialType == MAPLIBRE_STYLE ||
+                    credentialType == BEARER_TOKEN ||
                     credentialType == HEADER_SET
             P2P_PEER -> credentialType == P2P_PEER
             P2P_IDENTITY -> credentialType == P2P_IDENTITY

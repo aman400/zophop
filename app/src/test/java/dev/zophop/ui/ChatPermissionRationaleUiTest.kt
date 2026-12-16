@@ -291,7 +291,9 @@ class ChatPermissionRationaleUiTest {
         composeTestRule.onNodeWithText("Enter Manually").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("Share Location").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Send Location").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Edit label or coordinates").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Latitude").assertIsDisplayed()
     }
 

@@ -67,6 +67,7 @@ private val CREDENTIAL_TYPE_ORDER =
         CredentialType.NTFY_AUTH,
         CredentialType.GOTIFY_AUTH,
         CredentialType.P2P_PEER,
+        CredentialType.MAPLIBRE_STYLE,
     )
 
 fun filterAndSortCredentials(
@@ -135,6 +136,7 @@ fun formatCompactCredentialTypeLabel(type: String): String =
         CredentialType.NTFY_AUTH -> "Ntfy"
         CredentialType.GOTIFY_AUTH -> "Gotify"
         CredentialType.P2P_PEER -> "P2P Peers"
+        CredentialType.MAPLIBRE_STYLE -> "MapLibre"
         else ->
             type
                 .replace('_', ' ')

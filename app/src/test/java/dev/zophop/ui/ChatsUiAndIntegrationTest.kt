@@ -3891,4 +3891,72 @@ class ChatsUiAndIntegrationTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("chats_full_screen_call_permission_banner").assertDoesNotExist()
     }
+
+    @Test
+    fun chatDetailScreen_typingIndicator_scrollsIntoViewAndShowsTopBarStatus() {
+        val peerTyping = mutableStateOf(false)
+        val device =
+            ConnectedChatDevice(
+                peer =
+                    P2pPeerConfig(
+                        peerId = "peer-typing-1",
+                        deviceName = "Pixel 8",
+                        primaryEndpoint = "https://192.168.1.25:8443",
+                        sharedSecret = "secret",
+                    ),
+                displayName = "Pixel 8",
+                chatId = "pixel 8",
+                isMdnsNearby = false,
+                isOnline = true,
+                endpointLabel = "192.168.1.25:8443",
+                lastSeenAt = 1000L,
+            )
+        val messages =
+            (1..25).map { idx ->
+                ChatMessageEntity(
+                    id = "m-$idx",
+                    chatId = "pixel 8",
+                    chatTitle = "Pixel 8",
+                    sender = if (idx % 2 == 0) "You" else "Pixel 8",
+                    body = "Message #$idx with enough text to test scrolling and inline footer layout",
+                    direction = if (idx % 2 == 0) ChatDirection.OUTGOING else ChatDirection.INCOMING,
+                    isRead = true,
+                    timestamp = idx * 1000L,
+                )
+            }
+
+        composeTestRule.setContent {
+            ChatDetailScreen(
+                chatId = "pixel 8",
+                chatTitle = "Pixel 8",
+                messages = messages,
+                connectedDevice = device,
+                isPeerTypingProvider = { peerTyping.value },
+                onBack = {},
+                onMarkAsRead = {},
+                onDeleteMessage = {},
+                onDeleteChat = {},
+            )
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_typing_indicator_bubble").assertDoesNotExist()
+        composeTestRule.onNodeWithText("typing...").assertDoesNotExist()
+
+        composeTestRule.runOnIdle {
+            peerTyping.value = true
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("typing...").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chat_typing_indicator_bubble").assertIsDisplayed()
+
+        composeTestRule.runOnIdle {
+            peerTyping.value = false
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_typing_indicator_bubble").assertDoesNotExist()
+        composeTestRule.onNodeWithText("typing...").assertDoesNotExist()
+    }
 }
