@@ -65,6 +65,9 @@ class P2pTlsServer(
         { _, _, _ -> emptyList() },
     private val onPullAckFromPeer: suspend (peerId: String, messageIds: List<String>) -> Int = { _, _ -> 0 },
     private val onPeerAuthenticatedRequest: (peerId: String) -> Unit = {},
+    private val onPairProfileImageSave: suspend (peerId: String, avatarBase64: String, coverBase64: String) -> Pair<String, String> =
+        { _, _, _ -> "" to "" },
+    private val onBuildLocalPairProfile: suspend (P2pIdentity) -> P2pProfileSyncPayload? = { null },
 ) {
     private val nonceCache = NonceReplayCache()
     private val messageIdCache = NonceReplayCache(ttlMs = MESSAGE_DEDUP_TTL_MS, maxEntries = MAX_DEDUP_MESSAGE_IDS)
@@ -365,7 +368,7 @@ class P2pTlsServer(
 
     private suspend fun handlePairRoute(call: io.ktor.server.routing.RoutingCall) {
         val identity = currentIdentity ?: P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-        val rawBody = receiveBoundedText(call, MAX_CONTROL_BODY_BYTES)
+        val rawBody = receiveBoundedText(call, MAX_PAIR_BODY_BYTES)
         if (rawBody == null) {
             call.respondJsonError(HttpStatusCode.PayloadTooLarge, "Request body exceeds maximum allowed size")
             return
@@ -403,12 +406,29 @@ class P2pTlsServer(
                 incomingVpn = validVpn,
                 incomingLan = validLan,
             )
+        val incomingUsername =
+            req.senderUsername
+                .takeIf { it.isNotBlank() && P2pIdentityStore.isValidUsername(it) }
+                ?.let(P2pIdentityStore::normalizeUsername)
+                ?: existingPeer?.username.orEmpty()
+        val (savedAvatarUri, savedCoverUri) =
+            if (req.senderAvatarBase64.isNotBlank() || req.senderCoverBase64.isNotBlank()) {
+                runCatching {
+                    onPairProfileImageSave(req.senderPeerId, req.senderAvatarBase64, req.senderCoverBase64)
+                }.getOrDefault("" to "")
+            } else {
+                "" to ""
+            }
+        val resolvedAvatarUri = savedAvatarUri.ifBlank { existingPeer?.avatarUri.orEmpty() }
+        val resolvedCoverUri = savedCoverUri.ifBlank { existingPeer?.coverUri.orEmpty() }
+        val localPairProfile = runCatching { onBuildLocalPairProfile(identity) }.getOrNull()
         val peerConfig =
             P2pPeerConfig(
                 credentialId = existingPeer?.credentialId.orEmpty(),
                 name = existingPeer?.name?.ifBlank { req.senderDeviceName } ?: req.senderDeviceName.ifBlank { "Peer ${req.senderPeerId.take(6)}" },
                 peerId = req.senderPeerId,
                 deviceName = req.senderDeviceName,
+                username = incomingUsername,
                 primaryEndpoint = primaryEndpoint,
                 fallbackEndpoint = fallbackEndpoint,
                 pinSha256 = P2pCrypto.normalizePin(req.senderPinSha256),
@@ -421,6 +441,14 @@ class P2pTlsServer(
                 requireHealthCheckOverride = existingPeer?.requireHealthCheckOverride,
                 preconditionIds = existingPeer?.preconditionIds.orEmpty(),
                 maxAutoRetriesOverride = existingPeer?.maxAutoRetriesOverride,
+                avatarUri = resolvedAvatarUri,
+                coverUri = resolvedCoverUri,
+                remoteProfileUpdatedAt = maxOf(existingPeer?.remoteProfileUpdatedAt ?: 0L, req.senderProfileUpdatedAt),
+                syncedLocalProfileUpdatedAt =
+                    maxOf(
+                        existingPeer?.syncedLocalProfileUpdatedAt ?: 0L,
+                        localPairProfile?.profileUpdatedAt ?: 0L,
+                    ),
             )
         val saved = P2pIdentityStore.upsertPeer(credentialRepository, peerConfig, existingPeer?.credentialId)
         onPeerPaired(P2pIdentityStore.credentialToPeer(saved))
@@ -435,6 +463,10 @@ class P2pTlsServer(
                 lanEndpoint = localEndpoints.lanEndpoint,
                 keyVersion = identity.keyVersion,
                 sharedSecretRotated = rotatedSecret,
+                username = identity.username,
+                profileUpdatedAt = localPairProfile?.profileUpdatedAt ?: identity.profileUpdatedAt,
+                avatarBase64 = localPairProfile?.avatarBase64.orEmpty(),
+                coverBase64 = localPairProfile?.coverBase64.orEmpty(),
             )
         call.respondText(AppJson.encodeToString(response), ContentType.Application.Json, HttpStatusCode.OK)
     }
@@ -518,6 +550,19 @@ class P2pTlsServer(
                         deviceName = req.senderDeviceName,
                     )
                 }
+                val normalizedSenderUsername =
+                    req.senderUsername
+                        .takeIf { it.isNotBlank() && P2pIdentityStore.isValidUsername(it) }
+                        ?.let(P2pIdentityStore::normalizeUsername)
+                        .orEmpty()
+                if (normalizedSenderUsername.isNotBlank() && normalizedSenderUsername != peer.username) {
+                    val currentPeer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peer.peerId) ?: peer
+                    P2pIdentityStore.upsertPeer(
+                        credentialRepository = credentialRepository,
+                        peer = currentPeer.copy(username = normalizedSenderUsername),
+                        targetCredentialId = currentPeer.credentialId,
+                    )
+                }
                 onPeerAuthenticatedRequest(peer.peerId)
                 val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
                 val isVpn = isCallOverVpn(call)
@@ -530,6 +575,8 @@ class P2pTlsServer(
                         receiverLanEndpoint = localEndpoints.lanEndpoint,
                         keyVersion = identity.keyVersion,
                         pendingMessageCount = pendingCount,
+                        receiverProfileUpdatedAt = identity.profileUpdatedAt,
+                        receiverUsername = identity.username,
                     )
                 call.respondText(AppJson.encodeToString(resp), ContentType.Application.Json, HttpStatusCode.OK)
             }
@@ -1012,6 +1059,7 @@ class P2pTlsServer(
         private const val MAX_DEDUP_MESSAGE_IDS = 8192
         private const val MAX_PULL_PAGE_SIZE = 100
         private const val MAX_CONTROL_BODY_BYTES = 256 * 1024
+        private const val MAX_PAIR_BODY_BYTES = 1024 * 1024
         private const val MAX_MESSAGE_BODY_BYTES = 4 * 1024 * 1024
         private const val MAX_PULL_PAGE_BYTES = 3 * 1024 * 1024
         private const val PULL_ENVELOPE_OVERHEAD_BYTES = 512

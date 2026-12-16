@@ -21,6 +21,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.TransferableContent
 import androidx.compose.foundation.content.consume
@@ -32,10 +33,12 @@ import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
@@ -43,6 +46,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -83,6 +88,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -93,6 +99,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.SoftwareKeyboardController
@@ -105,17 +113,23 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.ui.chats.ChatAudioPlayerController
 import dev.zophop.ui.chats.ChatAudioRecorder
 import dev.zophop.ui.chats.ChatComposerReplyBanner
 import dev.zophop.ui.chats.ChatEmojiPickerReuseHolder
 import dev.zophop.ui.chats.ChatEmojiPickerView
+import dev.zophop.ui.chats.ChatMentionCandidate
 import dev.zophop.ui.chats.ChatVoiceLockedComposerBarHost
 import dev.zophop.ui.chats.ChatVoiceRecordingHoldBarHost
 import dev.zophop.ui.chats.ChatWindowPalette
 import dev.zophop.ui.chats.VoiceRecordUiMode
+import dev.zophop.ui.chats.applyMentionSelection
 import dev.zophop.ui.chats.deleteGraphemeFromState
+import dev.zophop.ui.chats.extractActiveMentionToken
+import dev.zophop.ui.chats.filterMentionCandidates
 import dev.zophop.ui.chats.insertTextIntoState
+import java.util.Locale
 
 @OptIn(ExperimentalFoundationApi::class)
 @Suppress("LongParameterList")
@@ -150,11 +164,27 @@ internal fun ChatDetailComposerHost(
     onToggleDraftPreview: () -> Unit,
     onSeekDraftPreview: (Float) -> Unit,
     onSendLockedRecording: () -> Unit,
+    mentionCandidates: List<ChatMentionCandidate> = emptyList(),
 ) {
     val draftTextState =
         rememberSaveable(chatId, saver = TextFieldState.Saver) {
             TextFieldState()
         }
+    val activeMentionToken by remember(draftTextState, mentionCandidates) {
+        derivedStateOf {
+            if (mentionCandidates.isEmpty()) {
+                null
+            } else {
+                extractActiveMentionToken(draftTextState.text, draftTextState.selection.start)
+            }
+        }
+    }
+    val filteredMentions by remember(activeMentionToken, mentionCandidates) {
+        derivedStateOf {
+            val token = activeMentionToken ?: return@derivedStateOf emptyList()
+            filterMentionCandidates(mentionCandidates, token.query)
+        }
+    }
     val composerFocusRequester = remember { FocusRequester() }
     val holdCancelFraction = remember(chatId) { mutableFloatStateOf(0f) }
     val holdLockFraction = remember(chatId) { mutableFloatStateOf(0f) }
@@ -281,88 +311,104 @@ internal fun ChatDetailComposerHost(
                 onSendRecording = onSendLockedRecording,
             )
         } else {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                WhatsAppReplyComposerBar(
-                    palette = palette,
-                    draftState = draftTextState,
-                    receiveContentListener = receiveContentListener,
-                    isEmojiKeyboardOpen = isEmojiKeyboardOpen,
-                    onToggleEmojiKeyboard = {
-                        if (isEmojiKeyboardOpen) {
-                            onEmojiKeyboardOpenChange(false)
-                            composerFocusRequester.requestFocus()
-                            keyboardController?.show()
-                        } else {
-                            keyboardController?.hide()
-                            onEmojiKeyboardOpenChange(true)
-                        }
-                    },
-                    onTextFieldTapped = {
-                        if (isEmojiKeyboardOpen) {
-                            onEmojiKeyboardOpenChange(false)
-                            keyboardController?.show()
-                        }
-                    },
-                    focusRequester = composerFocusRequester,
-                    onAttachClick =
-                        if (canSendRichMessage) {
-                            {
-                                onEmojiKeyboardOpenChange(false)
-                                onOpenAttachmentPicker()
-                            }
-                        } else {
-                            null
-                        },
-                    onCameraClick =
-                        if (canSendRichMessage) {
-                            {
-                                onEmojiKeyboardOpenChange(false)
-                                onOpenQuickCamera()
-                            }
-                        } else {
-                            null
-                        },
-                    onSendClick = {
-                        val textToSend = draftTextState.text.toString().trim()
-                        if (textToSend.isBlank()) return@WhatsAppReplyComposerBar
-                        val replyMsg = replyTargetMessage
-                        draftTextState.clearText()
-                        onDismissReply()
-                        onSendTextMessage(textToSend, replyMsg)
-                    },
-                    enterToSend = enterToSend,
-                    canRecordVoice = canSendRichMessage,
-                    isHoldRecording = voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING,
-                    onStartVoiceRecording = onStartVoiceRecording,
-                    onHoldDragProgress = { cancelFrac, lockFrac ->
-                        holdCancelFraction.floatValue = cancelFrac
-                        holdLockFraction.floatValue = lockFrac
-                    },
-                    onCancelVoiceRecording = {
-                        holdCancelFraction.floatValue = 0f
-                        holdLockFraction.floatValue = 0f
-                        onCancelVoiceRecording()
-                    },
-                    onLockVoiceRecording = {
-                        holdCancelFraction.floatValue = 0f
-                        holdLockFraction.floatValue = 0f
-                        onLockVoiceRecording()
-                    },
-                    onReleaseVoiceRecording = {
-                        holdCancelFraction.floatValue = 0f
-                        holdLockFraction.floatValue = 0f
-                        onReleaseVoiceRecording()
-                    },
-                    onClickLockVoiceRecording = onClickLockVoiceRecording,
-                )
-                if (voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING) {
-                    ChatVoiceRecordingHoldBarHost(
+            Column(modifier = Modifier.fillMaxWidth()) {
+                AnimatedVisibility(
+                    visible = activeMentionToken != null && filteredMentions.isNotEmpty(),
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    MentionSuggestionBar(
+                        candidates = filteredMentions,
                         palette = palette,
-                        snapshotFlow = audioRecorder.snapshot,
-                        cancelFractionState = holdCancelFraction,
-                        lockFractionState = holdLockFraction,
-                        modifier = Modifier.align(Alignment.BottomCenter),
+                        onSelect = { candidate ->
+                            val token = activeMentionToken ?: return@MentionSuggestionBar
+                            applyMentionSelection(draftTextState, token, candidate.username)
+                        },
                     )
+                }
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    WhatsAppReplyComposerBar(
+                        palette = palette,
+                        draftState = draftTextState,
+                        receiveContentListener = receiveContentListener,
+                        isEmojiKeyboardOpen = isEmojiKeyboardOpen,
+                        onToggleEmojiKeyboard = {
+                            if (isEmojiKeyboardOpen) {
+                                onEmojiKeyboardOpenChange(false)
+                                composerFocusRequester.requestFocus()
+                                keyboardController?.show()
+                            } else {
+                                keyboardController?.hide()
+                                onEmojiKeyboardOpenChange(true)
+                            }
+                        },
+                        onTextFieldTapped = {
+                            if (isEmojiKeyboardOpen) {
+                                onEmojiKeyboardOpenChange(false)
+                                keyboardController?.show()
+                            }
+                        },
+                        focusRequester = composerFocusRequester,
+                        onAttachClick =
+                            if (canSendRichMessage) {
+                                {
+                                    onEmojiKeyboardOpenChange(false)
+                                    onOpenAttachmentPicker()
+                                }
+                            } else {
+                                null
+                            },
+                        onCameraClick =
+                            if (canSendRichMessage) {
+                                {
+                                    onEmojiKeyboardOpenChange(false)
+                                    onOpenQuickCamera()
+                                }
+                            } else {
+                                null
+                            },
+                        onSendClick = {
+                            val textToSend = draftTextState.text.toString().trim()
+                            if (textToSend.isBlank()) return@WhatsAppReplyComposerBar
+                            val replyMsg = replyTargetMessage
+                            draftTextState.clearText()
+                            onDismissReply()
+                            onSendTextMessage(textToSend, replyMsg)
+                        },
+                        enterToSend = enterToSend,
+                        canRecordVoice = canSendRichMessage,
+                        isHoldRecording = voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING,
+                        onStartVoiceRecording = onStartVoiceRecording,
+                        onHoldDragProgress = { cancelFrac, lockFrac ->
+                            holdCancelFraction.floatValue = cancelFrac
+                            holdLockFraction.floatValue = lockFrac
+                        },
+                        onCancelVoiceRecording = {
+                            holdCancelFraction.floatValue = 0f
+                            holdLockFraction.floatValue = 0f
+                            onCancelVoiceRecording()
+                        },
+                        onLockVoiceRecording = {
+                            holdCancelFraction.floatValue = 0f
+                            holdLockFraction.floatValue = 0f
+                            onLockVoiceRecording()
+                        },
+                        onReleaseVoiceRecording = {
+                            holdCancelFraction.floatValue = 0f
+                            holdLockFraction.floatValue = 0f
+                            onReleaseVoiceRecording()
+                        },
+                        onClickLockVoiceRecording = onClickLockVoiceRecording,
+                    )
+                    if (voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING) {
+                        ChatVoiceRecordingHoldBarHost(
+                            palette = palette,
+                            snapshotFlow = audioRecorder.snapshot,
+                            cancelFractionState = holdCancelFraction,
+                            lockFractionState = holdLockFraction,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
                 }
             }
         }
@@ -830,6 +876,102 @@ private fun WhatsAppEmojiKeyboardPanel(
                         .fillMaxWidth()
                         .height(260.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun MentionSuggestionBar(
+    candidates: List<ChatMentionCandidate>,
+    palette: ChatWindowPalette,
+    onSelect: (ChatMentionCandidate) -> Unit,
+) {
+    val context = LocalContext.current
+    Surface(
+        color = palette.composerFieldBg,
+        border = BorderStroke(0.5.dp, palette.incomingBorder),
+        tonalElevation = 2.dp,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("mention_suggestion_bar"),
+    ) {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(
+                items = candidates,
+                key = { "${it.peerId}:${it.username}" },
+            ) { candidate ->
+                val avatarBitmap =
+                    remember(candidate.avatarUri, candidate.peerId, candidate.displayName) {
+                        val path =
+                            PeerProfileImageStore.resolvePeerImagePath(
+                                context = context,
+                                pathOrUri = candidate.avatarUri,
+                                peerId = candidate.peerId,
+                                name = candidate.displayName,
+                            )
+                        if (path.isNotBlank()) {
+                            PeerProfileImageStore.loadBitmap(context, path, maxDimPx = 96)?.asImageBitmap()
+                        } else {
+                            null
+                        }
+                    }
+                Surface(
+                    onClick = { onSelect(candidate) },
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.25f)),
+                    modifier = Modifier.testTag("mention_chip_${candidate.username}"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(22.dp),
+                        ) {
+                            if (avatarBitmap != null) {
+                                Image(
+                                    bitmap = avatarBitmap,
+                                    contentDescription = candidate.displayName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = candidate.displayName.take(1).uppercase(Locale.ROOT).ifBlank { "@" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = candidate.displayName,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.incomingText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "@${candidate.username}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
         }
     }
 }

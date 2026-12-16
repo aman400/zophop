@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -121,6 +122,7 @@ import dev.zophop.ui.chats.ChatSortDropdownMenu
 import dev.zophop.ui.chats.ChatSortOption
 import dev.zophop.ui.chats.ChatThreadFilter
 import dev.zophop.ui.chats.ConnectedChatDevice
+import dev.zophop.ui.chats.MyProfileSheet
 import dev.zophop.ui.chats.findConnectedDeviceForChat
 import dev.zophop.ui.credentials.CredentialSortDropdownMenu
 import dev.zophop.ui.credentials.CredentialSortOption
@@ -464,6 +466,7 @@ fun MainAppScreen(
     var showActiveExecutionSheet by remember { mutableStateOf(false) }
     var showExportBackupDialog by remember { mutableStateOf(false) }
     var showImportBackupDialog by remember { mutableStateOf(false) }
+    var showMyProfileSheet by remember { mutableStateOf(false) }
 
     androidx.compose.runtime.LaunchedEffect(uiState.selectedWorkflowForLogs) {
         if (uiState.selectedWorkflowForLogs != null) {
@@ -806,6 +809,7 @@ fun MainAppScreen(
                                         onExportBackup = { showExportBackupDialog = true },
                                         onImportBackup = { showImportBackupDialog = true },
                                         onOpenChatSettings = { showChatSettingsScreen = true },
+                                        onOpenMyProfile = { showMyProfileSheet = true },
                                     )
                                 },
                                 bottomBar = {
@@ -995,6 +999,13 @@ fun MainAppScreen(
                 )
             }
 
+            if (showMyProfileSheet) {
+                MyProfileSheet(
+                    chatsViewModel = resolvedChatsViewModel,
+                    onDismiss = { showMyProfileSheet = false },
+                )
+            }
+
             if (showClearAllChatsDialog) {
                 AlertDialog(
                     onDismissRequest = { showClearAllChatsDialog = false },
@@ -1128,6 +1139,7 @@ private fun MainTopAppBar(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
+    onOpenMyProfile: () -> Unit = {},
 ) {
     when {
         selectedTab == AppTab.WORKFLOWS && workflowControls.isSearchActive -> {
@@ -1219,6 +1231,7 @@ private fun MainTopAppBar(
                 onExportBackup = onExportBackup,
                 onImportBackup = onImportBackup,
                 onOpenChatSettings = onOpenChatSettings,
+                onOpenMyProfile = onOpenMyProfile,
             )
         }
     }
@@ -1459,6 +1472,7 @@ private fun MainDefaultTopAppBar(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
+    onOpenMyProfile: () -> Unit = {},
 ) {
     val visibleCredentialCount =
         remember(credentials) {
@@ -1545,6 +1559,7 @@ private fun MainDefaultTopAppBar(
                 onExportBackup = onExportBackup,
                 onImportBackup = onImportBackup,
                 onOpenChatSettings = onOpenChatSettings,
+                onOpenMyProfile = onOpenMyProfile,
             )
         },
         colors =
@@ -1627,6 +1642,7 @@ private fun MainTopBarOverflowMenu(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenChatSettings: () -> Unit = {},
+    onOpenMyProfile: () -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
 
@@ -1642,6 +1658,21 @@ private fun MainTopBarOverflowMenu(
             onDismissRequest = { showMenu = false },
         ) {
             if (selectedTab == AppTab.CHATS) {
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("My Profile")
+                        }
+                    },
+                    onClick = {
+                        showMenu = false
+                        onOpenMyProfile()
+                    },
+                )
                 DropdownMenuItem(
                     text = {
                         Row(

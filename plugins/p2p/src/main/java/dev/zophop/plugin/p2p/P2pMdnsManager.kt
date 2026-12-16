@@ -67,6 +67,7 @@ class P2pMdnsManager(
                 keyVersion = identity.keyVersion,
                 vpnEndpoint = vpnEndpoint,
                 lanEndpoint = lanEndpoint,
+                username = identity.username,
             )
         if (registrationListener != null && lastRegisteredSpec == spec) {
             return
@@ -86,6 +87,7 @@ class P2pMdnsManager(
                 setAttribute("kv", identity.keyVersion.toString())
                 if (vpnEndpoint.isNotBlank()) setAttribute("vpn", vpnEndpoint)
                 if (lanEndpoint.isNotBlank()) setAttribute("lan", lanEndpoint)
+                if (spec.username.isNotBlank()) setAttribute("un", spec.username)
             }
 
         val listener =
@@ -465,6 +467,7 @@ class P2pMdnsManager(
                 vpnEndpoint = attr("vpn"),
                 lanEndpoint = attr("lan").ifBlank { fallbackEndpoint },
                 keyVersion = attr("kv").toIntOrNull() ?: 1,
+                username = attr("un").let { if (it.isBlank()) "" else P2pIdentityStore.normalizeUsername(it) },
             )
         }
     }
@@ -479,4 +482,5 @@ private data class RegisteredServiceSpec(
     val keyVersion: Int,
     val vpnEndpoint: String,
     val lanEndpoint: String,
+    val username: String,
 )

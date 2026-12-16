@@ -17,11 +17,14 @@ import dev.zophop.data.ChatThreadSummary
 import dev.zophop.data.ChatTransferState
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.PeerLocationSharePolicy
+import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.data.SettingsRepository
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
+import dev.zophop.plugin.p2p.P2pConstants
+import dev.zophop.plugin.p2p.P2pIdentity
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.chats.ConnectedChatDevice
@@ -44,6 +47,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -107,6 +111,19 @@ class ChatsViewModel @Inject constructor(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000),
                 initialValue = emptyList(),
+            )
+
+    val localIdentity: StateFlow<P2pIdentity?> =
+        credentials
+            .map { creds ->
+                creds.firstOrNull {
+                    it.id == P2pConstants.LOCAL_IDENTITY_CREDENTIAL_ID ||
+                        it.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true)
+                }?.let(P2pIdentityStore::credentialToIdentity)
+            }.stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = null,
             )
 
     val discoveredMdnsPeers: StateFlow<List<DiscoveredMdnsPeer>> =
@@ -575,7 +592,69 @@ class ChatsViewModel @Inject constructor(
     fun updateP2pPeerConfig(peer: P2pPeerConfig) {
         persistentMutationScope.launch {
             withContext(NonCancellable) {
-                credentialRepository.saveCredential(dev.zophop.plugin.p2p.P2pIdentityStore.peerToCredential(peer))
+                credentialRepository.saveCredential(P2pIdentityStore.peerToCredential(peer))
+            }
+        }
+    }
+
+    fun ensureLocalIdentity() {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                runCatching { chatTransportBridge.ensureLocalIdentity() }
+            }
+        }
+    }
+
+    fun validateUsernameAvailable(rawUsername: String): String? {
+        val normalized = P2pIdentityStore.normalizeUsername(rawUsername)
+        val conflictingPeer =
+            if (P2pIdentityStore.isValidUsername(normalized)) {
+                connectedChatDevices.value.firstOrNull {
+                    it.peer.username.isNotBlank() &&
+                        P2pIdentityStore.normalizeUsername(it.peer.username) == normalized
+                }
+            } else {
+                null
+            }
+        return when {
+            !P2pIdentityStore.isValidUsername(normalized) ->
+                "3–24 chars: lowercase letters, digits, underscores; must start with a letter"
+            conflictingPeer != null ->
+                "@$normalized is already used by ${conflictingPeer.displayName}"
+            else -> null
+        }
+    }
+
+    fun updateMyProfile(
+        deviceName: String? = null,
+        username: String? = null,
+        avatarUri: String? = null,
+        coverUri: String? = null,
+    ) {
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                if (avatarUri != null && avatarUri.isBlank()) {
+                    PeerProfileImageStore.clearPeerImages(
+                        getApplication(),
+                        PeerProfileImageStore.SELF_PROFILE_ID,
+                        isCover = false,
+                    )
+                }
+                if (coverUri != null && coverUri.isBlank()) {
+                    PeerProfileImageStore.clearPeerImages(
+                        getApplication(),
+                        PeerProfileImageStore.SELF_PROFILE_ID,
+                        isCover = true,
+                    )
+                }
+                runCatching {
+                    chatTransportBridge.updateLocalProfile(
+                        deviceName = deviceName,
+                        username = username,
+                        avatarUri = avatarUri,
+                        coverUri = coverUri,
+                    )
+                }
             }
         }
     }

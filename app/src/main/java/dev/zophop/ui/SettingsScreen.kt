@@ -276,7 +276,7 @@ fun SettingsScreen(
                     .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item { Spacer(modifier = Modifier.height(12.dp)) }
+            item(key = "settings_top_spacer") { Spacer(modifier = Modifier.height(12.dp)) }
 
             if (!hasAnySettingsMatch && trimmedQuery.isNotEmpty()) {
                 item(key = "settings_search_empty") {
@@ -952,16 +952,21 @@ private fun ConcurrencyAndQueueCard(
                         steps = 8,
                         trackRange = 1f..10f,
                     )
-                LaunchedEffect(maxParallel) {
-                    if (maxParallelState.value != maxParallel.toFloat()) {
+                var isDraggingMaxParallel by remember { mutableStateOf(false) }
+                LaunchedEffect(maxParallel, isDraggingMaxParallel) {
+                    if (!isDraggingMaxParallel && maxParallelState.value != maxParallel.toFloat()) {
                         maxParallelState.value = maxParallel.toFloat()
                     }
                 }
                 Slider(
                     state = maxParallelState,
                     onValueChange = {
+                        isDraggingMaxParallel = true
                         maxParallelState.value = it
-                        onMaxParallelChange(it.roundToInt())
+                    },
+                    onValueChangeFinished = {
+                        isDraggingMaxParallel = false
+                        onMaxParallelChange(maxParallelState.value.roundToInt())
                     },
                 )
             }
@@ -992,16 +997,21 @@ private fun ConcurrencyAndQueueCard(
                         steps = 18,
                         trackRange = 5f..100f,
                     )
-                LaunchedEffect(maxQueue) {
-                    if (maxQueueState.value != maxQueue.toFloat()) {
+                var isDraggingMaxQueue by remember { mutableStateOf(false) }
+                LaunchedEffect(maxQueue, isDraggingMaxQueue) {
+                    if (!isDraggingMaxQueue && maxQueueState.value != maxQueue.toFloat()) {
                         maxQueueState.value = maxQueue.toFloat()
                     }
                 }
                 Slider(
                     state = maxQueueState,
                     onValueChange = {
+                        isDraggingMaxQueue = true
                         maxQueueState.value = it
-                        onMaxQueueChange(it.roundToInt())
+                    },
+                    onValueChangeFinished = {
+                        isDraggingMaxQueue = false
+                        onMaxQueueChange(maxQueueState.value.roundToInt())
                     },
                 )
             }
@@ -1032,16 +1042,21 @@ private fun ConcurrencyAndQueueCard(
                         steps = 58,
                         trackRange = 1f..60f,
                     )
-                LaunchedEffect(queueTimeoutMinutes) {
-                    if (queueTimeoutState.value != queueTimeoutMinutes.toFloat()) {
+                var isDraggingQueueTimeout by remember { mutableStateOf(false) }
+                LaunchedEffect(queueTimeoutMinutes, isDraggingQueueTimeout) {
+                    if (!isDraggingQueueTimeout && queueTimeoutState.value != queueTimeoutMinutes.toFloat()) {
                         queueTimeoutState.value = queueTimeoutMinutes.toFloat()
                     }
                 }
                 Slider(
                     state = queueTimeoutState,
                     onValueChange = {
+                        isDraggingQueueTimeout = true
                         queueTimeoutState.value = it
-                        onQueueTimeoutMinutesChange(it.roundToInt())
+                    },
+                    onValueChangeFinished = {
+                        isDraggingQueueTimeout = false
+                        onQueueTimeoutMinutesChange(queueTimeoutState.value.roundToInt())
                     },
                 )
             }

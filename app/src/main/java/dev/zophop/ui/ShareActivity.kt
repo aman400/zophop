@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -47,12 +47,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +65,7 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.core.ui.ZopHopTheme
 import dev.zophop.data.ChatMessageType
+import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.feature.chat.domain.ChatsViewModel
 import dev.zophop.plugin.p2p.P2pPeerConfig
@@ -70,6 +75,7 @@ import dev.zophop.ui.chats.PreparedMediaAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @AndroidEntryPoint
 class ShareActivity : ComponentActivity() {
@@ -195,11 +201,12 @@ internal fun ShareTargetPickerScreen(
                 if (cleanChatId.isBlank() || device.peer.peerId.isBlank()) {
                     null
                 } else {
+                    val usernamePrefix = device.peer.username.takeIf { it.isNotBlank() }?.let { "@$it • " }.orEmpty()
                     ShareRecipientTarget(
                         peer = device.peer,
                         chatId = cleanChatId,
                         displayName = device.displayName,
-                        subtitle = "Paired P2P Device • ${if (device.isOnline) "Online" else "Offline"}",
+                        subtitle = "${usernamePrefix}Paired P2P Device • ${if (device.isOnline) "Online" else "Offline"}",
                         isOnline = device.isOnline,
                     )
                 }
@@ -495,19 +502,52 @@ private fun ShareRecipientRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            val context = LocalContext.current
+            val avatarBitmap by produceState<ImageBitmap?>(
+                initialValue = null,
+                target.peer.avatarUri,
+                target.peer.peerId,
+                target.displayName,
+            ) {
+                value =
+                    withContext(Dispatchers.IO) {
+                        val path =
+                            PeerProfileImageStore.resolvePeerImagePath(
+                                context = context,
+                                pathOrUri = target.peer.avatarUri,
+                                peerId = target.peer.peerId,
+                                name = target.displayName,
+                            )
+                        if (path.isNotBlank()) {
+                            PeerProfileImageStore.loadBitmap(context, path, maxDimPx = 128)?.asImageBitmap()
+                        } else {
+                            null
+                        }
+                    }
+            }
             Box(modifier = Modifier.size(48.dp)) {
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Devices,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(24.dp),
+                    val currentAvatar = avatarBitmap
+                    if (currentAvatar != null) {
+                        Image(
+                            bitmap = currentAvatar,
+                            contentDescription = target.displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
                         )
+                    } else {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = target.displayName.take(2).uppercase(Locale.ROOT).ifBlank { "ZP" },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
                     }
                 }
                 if (isSelected) {

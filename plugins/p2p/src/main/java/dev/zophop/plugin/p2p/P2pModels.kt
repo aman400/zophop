@@ -46,7 +46,18 @@ object P2pConstants {
     const val LIVE_LOCATION_REQUEST_TOPIC = "chat.live_location.req"
     const val LIVE_LOCATION_WATCH_TOPIC = "chat.live_location.watch"
     const val LIVE_LOCATION_STOP_TOPIC = "chat.live_location.stop"
+    const val PROFILE_SYNC_TOPIC = "chat.profile"
+    const val PROFILE_EVENT_ID_PREFIX = "prof_"
 }
+
+@Serializable
+data class P2pProfileSyncPayload(
+    val profileUpdatedAt: Long = 0L,
+    val deviceName: String = "",
+    val username: String = "",
+    val avatarBase64: String = "",
+    val coverBase64: String = "",
+)
 
 @Serializable
 data class P2pEnvelope(
@@ -137,6 +148,10 @@ data class P2pPairRequest(
     val nonce: String,
     val keyVersion: Int = 1,
     val signature: String = "",
+    val senderUsername: String = "",
+    val senderProfileUpdatedAt: Long = 0L,
+    val senderAvatarBase64: String = "",
+    val senderCoverBase64: String = "",
 )
 
 @Serializable
@@ -150,6 +165,10 @@ data class P2pPairResponse(
     val blobServerUrl: String = "",
     val keyVersion: Int = 1,
     val sharedSecretRotated: Boolean = false,
+    val username: String = "",
+    val profileUpdatedAt: Long = 0L,
+    val avatarBase64: String = "",
+    val coverBase64: String = "",
 )
 
 @Serializable
@@ -163,6 +182,8 @@ data class P2pHelloRequest(
     val timestamp: Long,
     val nonce: String,
     val keyVersion: Int = 1,
+    val senderProfileUpdatedAt: Long = 0L,
+    val senderUsername: String = "",
 )
 
 @Serializable
@@ -174,6 +195,8 @@ data class P2pHelloResponse(
     val receiverLanEndpoint: String = "",
     val keyVersion: Int = 1,
     val pendingMessageCount: Int = 0,
+    val receiverProfileUpdatedAt: Long = 0L,
+    val receiverUsername: String = "",
 )
 
 @Serializable
@@ -291,6 +314,7 @@ data class P2pPairingPayload(
     val pairingToken: String = "",
     val keyVersion: Int = 1,
     val generatedAtMs: Long = System.currentTimeMillis(),
+    val username: String = "",
 ) {
     fun toQrUri(): String {
         val includePort =
@@ -301,6 +325,7 @@ data class P2pPairingPayload(
                 ("v" to version.toString()).takeIf { version != P2pConstants.PROTOCOL_VERSION },
                 "peerId" to peerId,
                 "name" to deviceName,
+                "u" to username,
                 "pin" to pinSha256,
                 "vpn" to vpnEndpoint,
                 "lan" to lanEndpoint,
@@ -348,6 +373,7 @@ data class P2pPairingPayload(
                     pairingToken = query["token"].orEmpty().trim(),
                     keyVersion = query["kv"]?.toIntOrNull() ?: 1,
                     generatedAtMs = query["ts"]?.toLongOrNull() ?: 0L,
+                    username = query["u"].orEmpty().trim(),
                 )
             } else {
                 null
@@ -386,6 +412,7 @@ data class DiscoveredMdnsPeer(
     val vpnEndpoint: String,
     val lanEndpoint: String,
     val keyVersion: Int = 1,
+    val username: String = "",
 )
 
 data class P2pIdentity(
@@ -401,6 +428,10 @@ data class P2pIdentity(
     val previousPrivateKey: String = "",
     val previousPinSha256: String = "",
     val keyVersion: Int = 1,
+    val username: String = "",
+    val avatarUri: String = "",
+    val coverUri: String = "",
+    val profileUpdatedAt: Long = 0L,
 )
 
 data class P2pPeerConfig(
@@ -408,6 +439,7 @@ data class P2pPeerConfig(
     val name: String = "",
     val peerId: String = "",
     val deviceName: String = "",
+    val username: String = "",
     val primaryEndpoint: String = "",
     val fallbackEndpoint: String = "",
     val blobServerUrl: String = "",
@@ -423,4 +455,6 @@ data class P2pPeerConfig(
     val maxAutoRetriesOverride: Int? = null,
     val avatarUri: String = "",
     val coverUri: String = "",
+    val remoteProfileUpdatedAt: Long = 0L,
+    val syncedLocalProfileUpdatedAt: Long = 0L,
 )
