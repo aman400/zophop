@@ -77,8 +77,8 @@ ZopHop is an open-source, on-device Android automation, encrypted P2P messaging,
 | `:feature:preconditions` | Reusable Vault Preconditions list, Chained Pipeline editor, inline testing & cancellation. |
 | `:feature:backup` | Portable JSON backup export/import, dependency resolution, and PBKDF2/AES password encryption. |
 | `:plugins:*` | Built-in SPI plugin modules (`sms`, `notification`, `ntfy`, `gotify`, `call`, `gps`, `p2p`). |
-| `:external:telegram` | Standalone external plugin APK (`ZopHop-Telegram-Plugin-v3.13.0.apk`) communicating over AIDL IPC. |
-| `:external:smtp` | Standalone external plugin APK (`ZopHop-SMTP-Plugin-v3.13.0.apk`) for STARTTLS/SMTPS/Plain email delivery over AIDL IPC. |
+| `:external:telegram` | Standalone external plugin APK (`ZopHop-Telegram-Plugin-v3.14.0.apk`) communicating over AIDL IPC. |
+| `:external:smtp` | Standalone external plugin APK (`ZopHop-SMTP-Plugin-v3.14.0.apk`) for STARTTLS/SMTPS/Plain email delivery over AIDL IPC. |
 
 ---
 
@@ -171,8 +171,8 @@ Each workflow card displays:
 | **Send SMS Action** | `dev.zophop.plugin.sms.SEND_SMS_ACTION` | Sends an outbound SMS via device SIM using recipient & body templates. | Requires `SEND_SMS` |
 | **Get Current Location** | `dev.zophop.plugin.gps.GET_LOCATION_ACTION` | Fetches GPS/Network/Passive coordinates and Google Maps URL. | `latitude`, `longitude`, `accuracy`, `maps_url` |
 | **Disconnect / Answer Call** | `dev.zophop.plugin.call.DISCONNECT_CALL_ACTION` / `ANSWER_CALL_ACTION` | Rejects or answers incoming calls paired with `CALL_TRIGGER` (Android 9.0+). | `call_status` |
-| **Telegram Notification** *(External APK)* | `dev.zophop.plugin.telegram.TELEGRAM_ACTION` | Sends formatted messages to Telegram chats/channels via `@BotFather` token (`TELEGRAM_AUTH`). | Install `ZopHop-Telegram-Plugin-v3.13.0.apk` |
-| **Send Email (SMTP)** *(External APK)* | `dev.zophop.plugin.smtp.SMTP_ACTION` | Sends plain-text or HTML emails via STARTTLS, SMTPS, or Plain SMTP (`SMTP_AUTH`). | Install `ZopHop-SMTP-Plugin-v3.13.0.apk` |
+| **Telegram Notification** *(External APK)* | `dev.zophop.plugin.telegram.TELEGRAM_ACTION` | Sends formatted messages to Telegram chats/channels via `@BotFather` token (`TELEGRAM_AUTH`). | Install `ZopHop-Telegram-Plugin-v3.14.0.apk` |
+| **Send Email (SMTP)** *(External APK)* | `dev.zophop.plugin.smtp.SMTP_ACTION` | Sends plain-text or HTML emails via STARTTLS, SMTPS, or Plain SMTP (`SMTP_AUTH`). | Install `ZopHop-SMTP-Plugin-v3.14.0.apk` |
 
 ---
 
@@ -199,7 +199,7 @@ ZopHop includes a peer-to-peer encrypted mesh transport (`:plugins:p2p`) and a W
 
 ### Pairing & Mesh Management (`P2P Mesh Devices`)
 - Open the **Vault (Credentials)** tab and expand the collapsible **P2P Mesh Devices** card (collapsed by default) to view your local Peer ID, SPKI TLS pin, active mDNS LAN announcements, and paired peer count.
-- **Pair Devices**: Share your device QR payload (`QrCodeCodec`) or scan a peer's QR code / select a nearby mDNS peer. ZopHop pins the peer's ECDSA P-256 SPKI SHA-256 fingerprint (`P2P_PEER` credential) and derives a shared secret for HMAC authentication and optional AES-256-GCM body encryption. Re-pairing an existing peer reconciles its chat thread cleanly by Peer ID without creating duplicate threads.
+- **Pair Devices**: Share your device QR payload (`QrCodeCodec`) or scan a peer's QR code / select a nearby mDNS peer (displaying peer avatars, display names, and `@username` handles before and after pairing). ZopHop pins the peer's ECDSA P-256 SPKI SHA-256 fingerprint (`P2P_PEER` credential) and derives a shared secret for HMAC authentication and optional AES-256-GCM body encryption. Re-pairing an existing peer reconciles its chat thread cleanly by Peer ID without creating duplicate threads.
 - **Endpoints, Health Probe & Optional History Cleanup**: Configure primary VPN (Tailscale `100.64.0.0/10` / `*.ts.net` or WireGuard) and fallback LAN endpoints, rotate local TLS keys (`Rotate`), and run live **Ping / Health Probes** against paired peers. Deleting a `P2P_PEER` credential offers an optional **"Also delete chat history for this peer"** checkbox to remove stored messages alongside unpairing.
 
 ### Chat Listing, Zero-Config P2P Delivery & Notification Banner
@@ -207,7 +207,8 @@ ZopHop includes a peer-to-peer encrypted mesh transport (`:plugins:p2p`) and a W
 - **Iconified Global Search**: Tap the top-bar Search icon in **Chats** to filter both threads and individual stored messages (`RoomChatRepository.searchMessages`), displaying highlighted snippets, `#executionId` tags on workflow messages, and tapping any match auto-scrolls directly to that message in the thread.
 - **Enable App Notifications & Full-Screen Call Banners**: When system notifications are disabled or `POST_NOTIFICATIONS` is not granted, `ChatsScreen` surfaces an inline **Enable App Notifications** banner that triggers either the native Android runtime permission prompt or `NotificationPermissionRationaleDialog` (*Notification Permission Required* → *Open Settings*). When notifications are enabled and paired devices are configured, if Android 14+ denies `USE_FULL_SCREEN_INTENT` by default (common on sideloaded builds), `ChatsScreen` also surfaces an **Enable Full-Screen Calls** banner linking directly to system full-screen call alert settings.
 - **Clear All & Thread Deletion**: Overflow **Clear all chats** and long-press thread delete both prompt confirmation dialogs.
-- **New Chat FAB**: Tap the **New chat** button to open `NewChatDevicesScreen`, showing paired devices with live `Online` / `Paired` + VPN/LAN endpoint badges.
+- **New Chat FAB**: Tap the **New chat** button to open `NewChatDevicesScreen`, showing paired devices with their profile avatars, `@username` handles, and live `Online` / `Paired` + VPN/LAN endpoint badges.
+- **P2P Profiles, Photo/Cover Sync & `@username` Mentions**: Customize your **Profile Photo**, **Cover Photo**, **Display Name**, and unique **`@username`** (`^[a-z][a-z0-9_]{2,23}$`) in `MyProfileSheet` (with automatic migration for existing identities and peers). Updates sync over encrypted P2P (`chat.profile`, `PATH_PAIR`, and `PATH_HELLO`) to `PeerProfileSheet` (read-only with tap-to-copy `@username`), `ChatsScreen`, `ShareActivity`, and `CredentialsScreen`. Typing `@` in the composer opens an autocomplete bar matching by display name or `@username`, inserting canonical `@username` tokens that render as clickable `@DisplayName` mentions in chat bubbles and Conversation Bubbles (`ChatBubbleActivity`).
 
 ### Chat Window, Conversation Bubbles, Smart Actions & External Reply Bridging
 - **Nested Workflow Inner Bubbles, Sticky Headers & Deleted Messages**: Workflow-generated messages inside a conversation render an inner card showing the source icon, workflow title, `#executionId` badge in the top-right corner, and body text. Smooth WhatsApp-style scrolling surfaces auto-dismissing relative **sticky date headers** (`Today`, `Yesterday`, date labels), **deleted message placeholders**, and a compact topbar overflow menu for Settings, Queue Rules, and Clear/Delete actions.
@@ -376,7 +377,7 @@ Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated
 ## 10. First-Time Setup & Self-Hosted Server Guides
 
 ### Step 1: Install Signed APKs & Starter Workflow
-1. Download `ZopHop-v3.13.0.apk` (and optionally `ZopHop-Telegram-Plugin-v3.13.0.apk` / `ZopHop-SMTP-Plugin-v3.13.0.apk`) from [GitHub Releases](https://github.com/aman400/zophop/releases).
+1. Download `ZopHop-v3.14.0.apk` (and optionally `ZopHop-Telegram-Plugin-v3.14.0.apk` / `ZopHop-SMTP-Plugin-v3.14.0.apk`) from [GitHub Releases](https://github.com/aman400/zophop/releases).
 2. Install on Android 8.0 (API 26) or higher.
    - If Google Play Protect prompts on sideloaded builds, tap **More details** → **Install anyway**.
 3. On first launch, `DefaultWorkflowInitializer` seeds a one-time **Initial Starter Workflow** (`Manual Action Trigger` → `Message Payload Formatter` → `Send System Notification`) and persists initialization in `zophop_workflow_init_prefs` so deleting it keeps it deleted permanently.
@@ -501,6 +502,6 @@ To prevent aggressive OEM task killers from delaying background receivers:
 
 ## 15. Building Custom Plugins (Plugin SDK)
 
-ZopHop distributes `com.github.aman400.zophop:plugin-api:v3.13.0` and `com.github.aman400.zophop:core-model:v3.13.0` publicly via JitPack (and as standalone `.aar` files on GitHub Releases) so anyone can create custom Trigger, Parser, Logic, or Action nodes as standalone Android APKs.
+ZopHop distributes `com.github.aman400.zophop:plugin-api:v3.14.0` and `com.github.aman400.zophop:core-model:v3.14.0` publicly via JitPack (and as standalone `.aar` files on GitHub Releases) so anyone can create custom Trigger, Parser, Logic, or Action nodes as standalone Android APKs.
 
 For full interactive documentation of all bridges (`INodePluginService.aidl`, `NodePluginModule`, `NodeExecutor`, `HttpCredentialAdapter`, `ExecutionContext`, `ExecutionLogFormatter`), models (`NodePluginManifest`, `ConfigFieldSpec`, `CredentialSpec`), caller verification, and a **complete step-by-step Slack Notification Plugin example**, open **[docs/plugins.html](docs/plugins.html)** ([Online HTML Docs](https://aman400.github.io/zophop/plugins.html)).
