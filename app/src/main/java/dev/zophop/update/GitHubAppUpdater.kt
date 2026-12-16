@@ -102,21 +102,11 @@ object GitHubAppUpdater {
         val releaseNotes = obj["body"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
         val htmlUrl = obj["html_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { RELEASES_PAGE_URL }
 
-        var apkUrl: String? = null
-        var apkName: String? = null
-        var apkSize = 0L
         val assets = obj["assets"]?.jsonArray.orEmpty()
-        for (element in assets) {
-            val asset = element.jsonObject
-            val name = asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-            val downloadUrl = asset["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-            if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotBlank()) {
-                apkUrl = downloadUrl
-                apkName = name
-                apkSize = asset["size"]?.jsonPrimitive?.longOrNull ?: 0L
-                break
-            }
-        }
+        val selectedAsset = selectAppApkAsset(assets)
+        val apkUrl = selectedAsset?.downloadUrl
+        val apkName = selectedAsset?.name
+        val apkSize = selectedAsset?.sizeBytes ?: 0L
 
         return AppReleaseInfo(
             tagName = tagName,
@@ -128,6 +118,46 @@ object GitHubAppUpdater {
             apkFileName = apkName,
             apkSizeBytes = apkSize,
         )
+    }
+
+    private data class ApkAssetCandidate(
+        val name: String,
+        val downloadUrl: String,
+        val sizeBytes: Long,
+        val priority: Int,
+    )
+
+    private fun selectAppApkAsset(assets: List<kotlinx.serialization.json.JsonElement>): ApkAssetCandidate? {
+        val candidates =
+            assets.mapNotNull { element ->
+                val asset = element.jsonObject
+                val name = asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val downloadUrl = asset["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                if (!name.endsWith(".apk", ignoreCase = true) || downloadUrl.isBlank()) {
+                    return@mapNotNull null
+                }
+                val lower = name.lowercase()
+                val isPluginApk =
+                    lower.contains("plugin") ||
+                        lower.contains("smtp") ||
+                        lower.contains("telegram")
+                if (isPluginApk) {
+                    return@mapNotNull null
+                }
+                val priority =
+                    when {
+                        lower.startsWith("zophop-v") -> 0
+                        lower.startsWith("zophop") -> 1
+                        else -> 2
+                    }
+                ApkAssetCandidate(
+                    name = name,
+                    downloadUrl = downloadUrl,
+                    sizeBytes = asset["size"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    priority = priority,
+                )
+            }
+        return candidates.minByOrNull { it.priority }
     }
 
     internal fun normalizeVersion(raw: String): String =
@@ -210,8 +240,8 @@ object GitHubAppUpdater {
                 if (!outFile.exists() || outFile.length() == 0L) {
                     throw IOException("Downloaded APK is empty")
                 }
-                if (!verifyApkMatchesInstalledSignature(context, outFile)) {
-                    throw SecurityException("Downloaded APK signing certificate does not match installed ZopHop app")
+                if (!verifyApkMatchesInstalledApp(context, outFile)) {
+                    throw SecurityException("Downloaded APK does not match installed ZopHop app package or signature")
                 }
                 Result.success(outFile)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -227,7 +257,7 @@ object GitHubAppUpdater {
         }
 
     @Suppress("DEPRECATION")
-    private fun verifyApkMatchesInstalledSignature(
+    private fun verifyApkMatchesInstalledApp(
         context: Context,
         apkFile: File,
     ): Boolean {
@@ -240,17 +270,23 @@ object GitHubAppUpdater {
                 val pkgInfo = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
                 pkgInfo.signatures?.map(::sha256Hex).orEmpty().toSet()
             }
-        if (installedDigests.isEmpty()) return false
-
-        val archiveDigests =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
-                archiveInfo?.signingInfo?.apkContentsSigners?.map(::sha256Hex).orEmpty().toSet()
+        val archiveInfo =
+            if (installedDigests.isEmpty()) {
+                null
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
             } else {
-                val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
-                archiveInfo?.signatures?.map(::sha256Hex).orEmpty().toSet()
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
             }
-        return archiveDigests.isNotEmpty() && archiveDigests.any { it in installedDigests }
+        val archiveDigests =
+            if (archiveInfo == null || archiveInfo.packageName != context.packageName) {
+                emptySet()
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archiveInfo.signingInfo?.apkContentsSigners?.map(::sha256Hex).orEmpty().toSet()
+            } else {
+                archiveInfo.signatures?.map(::sha256Hex).orEmpty().toSet()
+            }
+        return archiveDigests.any { it in installedDigests }
     }
 
     private fun sha256Hex(signature: android.content.pm.Signature): String {

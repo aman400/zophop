@@ -245,6 +245,20 @@ class CallCoordinator(
                     }
                 }
 
+                override fun onRemoteSpeakingChanged(isSpeaking: Boolean) {
+                    scope.launch {
+                        stateMutex.withLock {
+                            val current = _sessionState.value
+                            if (!current.isCallInProgress) return@withLock
+                            val effectiveSpeaking =
+                                isSpeaking && !current.isRemoteMuted && current.phase == CallPhase.ACTIVE
+                            if (current.isRemoteSpeaking != effectiveSpeaking) {
+                                _sessionState.value = current.copy(isRemoteSpeaking = effectiveSpeaking)
+                            }
+                        }
+                    }
+                }
+
                 override fun onLocalCameraFacingChanged(isFront: Boolean) {
                     scope.launch {
                         stateMutex.withLock {
@@ -617,16 +631,34 @@ class CallCoordinator(
 
     fun toggleMute() {
         scope.launch {
-            stateMutex.withLock {
-                val current = _sessionState.value
-                if (!current.isCallInProgress) return@withLock
-                val nextMuted = !current.isMuted
-                mediaEngine.setMuted(nextMuted)
-                val updated = current.copy(isMuted = nextMuted)
-                _sessionState.value = updated
-                if (updated.phase != CallPhase.INCOMING_RINGING) {
-                    uiNotifier.onOutgoingOrActiveCallUpdated(updated)
+            val packetToSend =
+                stateMutex.withLock {
+                    val current = _sessionState.value
+                    if (!current.isCallInProgress) return@withLock null
+                    val nextMuted = !current.isMuted
+                    mediaEngine.setMuted(nextMuted)
+                    val updated = current.copy(isMuted = nextMuted)
+                    _sessionState.value = updated
+                    if (updated.phase != CallPhase.INCOMING_RINGING) {
+                        uiNotifier.onOutgoingOrActiveCallUpdated(updated)
+                    }
+                    if (canSendLocalIce) {
+                        P2pCallSignalPacket(
+                            callId = updated.callId,
+                            type = P2pCallSignalType.AUDIO_STATE,
+                            mediaType = updated.mediaType,
+                            audioMuted = nextMuted,
+                            sentAt = clock(),
+                        ) to updated.peerId
+                    } else {
+                        null
+                    }
                 }
+            if (packetToSend != null) {
+                sendMidCallSignalWithRetry(
+                    peerId = packetToSend.second,
+                    packet = packetToSend.first,
+                )
             }
         }
     }
@@ -790,6 +822,8 @@ class CallCoordinator(
                     handleInboundRejectLocked(senderPeerId, packet, CallEndReason.BUSY, "Busy on another call")
                 P2pCallSignalType.VIDEO_STATE ->
                     handleInboundVideoStateLocked(senderPeerId, packet)
+                P2pCallSignalType.AUDIO_STATE ->
+                    handleInboundAudioStateLocked(senderPeerId, packet)
             }
         }
     }
@@ -1104,6 +1138,22 @@ class CallCoordinator(
         }
     }
 
+    private fun handleInboundAudioStateLocked(
+        senderPeerId: String,
+        packet: P2pCallSignalPacket,
+    ) {
+        val current = _sessionState.value
+        if (!matchesActiveCall(current, senderPeerId, packet.callId)) return
+        val nextSpeaking = if (packet.audioMuted) false else current.isRemoteSpeaking
+        if (current.isRemoteMuted != packet.audioMuted || current.isRemoteSpeaking != nextSpeaking) {
+            _sessionState.value =
+                current.copy(
+                    isRemoteMuted = packet.audioMuted,
+                    isRemoteSpeaking = nextSpeaking,
+                )
+        }
+    }
+
     private suspend fun finishCallLocked(
         current: CallSessionState,
         reason: CallEndReason,
@@ -1135,6 +1185,7 @@ class CallCoordinator(
                 phase = CallPhase.ENDED,
                 endReason = reason,
                 statusDetail = detail,
+                isRemoteSpeaking = false,
             )
         _sessionState.value = ended
         uiNotifier.onCallEnded(ended)
