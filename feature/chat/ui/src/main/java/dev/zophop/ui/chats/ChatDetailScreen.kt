@@ -254,7 +254,7 @@ fun ChatDetailScreen(
         }
     val incomingActiveSession = activeSessionsForChat.firstOrNull { !it.isOutgoing }
     val isLiveLocationActive =
-        activeSessionsForChat.isNotEmpty() || (peerLocationPolicy?.isActiveNow() == true)
+        activeSessionsForChat.any { it.isOutgoing } || (peerLocationPolicy?.isActiveNow() == true)
     val isLiveLocationWarning =
         (peerLocationPolicy != null && peerLocationPolicy.isActiveNow() && peerLocationPolicy.status != LiveLocationPolicyStatus.ACTIVE) ||
             activeSessionsForChat.any { it.isOutgoing && it.status != LiveLocationPolicyStatus.ACTIVE }
@@ -1027,6 +1027,25 @@ fun ChatDetailScreen(
                         isLiveLocationActive = isLiveLocationActive,
                         isAlwaysOnLocationActive = peerLocationPolicy?.mode == LiveLocationMode.ALWAYS,
                         isLiveLocationWarning = isLiveLocationWarning,
+                        hasIncomingLiveLocation = incomingActiveSession != null,
+                        incomingLiveLocationUpdatedAtMs = incomingActiveSession?.updatedAtMs ?: 0L,
+                        onOpenIncomingLiveLocation =
+                            incomingActiveSession?.let { session ->
+                                {
+                                    liveMapViewerTarget =
+                                        ChatRichPayload(
+                                            latitude = session.latitude,
+                                            longitude = session.longitude,
+                                            accuracyMeters = session.accuracyMeters,
+                                            liveSessionId = session.sessionId,
+                                            liveMode = session.mode,
+                                            liveExpiresAtMs = session.expiresAtMs,
+                                            isLiveActive = session.isActive,
+                                            isApproximate = session.isApproximate,
+                                            locationUpdatedAtMs = session.updatedAtMs,
+                                        ) to session
+                                }
+                            },
                         onTogglePin = handleTogglePin,
                         onToggleStar = handleToggleStar,
                         onBack = onBack,
@@ -1797,8 +1816,22 @@ fun ChatDetailScreen(
 
         liveMapViewerTarget?.let { (initialPayload, initialSession) ->
             val sessionId = initialSession?.sessionId ?: initialPayload.liveSessionId
+            val candidateById = sessionId.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] }
             val liveSession =
-                sessionId.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] } ?: initialSession
+                if (candidateById != null && candidateById.isEffectivelyActive()) {
+                    candidateById
+                } else {
+                    val targetOutgoing = initialSession?.isOutgoing == true
+                    peerIdForLive
+                        .takeIf { it.isNotBlank() }
+                        ?.let { pid ->
+                            liveLocationSessions.values
+                                .filter { it.isOutgoing == targetOutgoing && it.peerId == pid && it.isEffectivelyActive() }
+                                .maxByOrNull { it.updatedAtMs }
+                        }
+                        ?: candidateById
+                        ?: initialSession
+                }
             val lat = liveSession?.latitude?.takeIf { it != 0.0 } ?: initialPayload.latitude
             val lng = liveSession?.longitude?.takeIf { it != 0.0 } ?: initialPayload.longitude
             val acc = liveSession?.accuracyMeters ?: initialPayload.accuracyMeters

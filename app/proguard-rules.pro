@@ -108,7 +108,7 @@
 # ------------------------------------------------------------------------------
 # P2P Plugin (Ktor CIO / WebSockets, BouncyCastle, ZXing, CameraX)
 # ------------------------------------------------------------------------------
--keep class dev.zophop.plugin.p2p.** { *; }
+# P2pPluginModule and @Serializable models are already kept by the general rules above.
 -dontwarn io.ktor.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.slf4j.**

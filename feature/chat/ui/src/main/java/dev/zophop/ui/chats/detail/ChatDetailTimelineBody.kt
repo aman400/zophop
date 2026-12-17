@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -504,36 +505,22 @@ private fun ChatScrollStickyDateOverlay(
 
     LaunchedEffect(listState, chatId) {
         var armed = false
-        var lastIdx = listState.firstVisibleItemIndex
-        var lastOffset = listState.firstVisibleItemScrollOffset
         snapshotFlow {
-            Triple(
-                listState.isScrollInProgress,
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-            )
-        }.collectLatest { (scrolling, idx, offset) ->
-            if (!armed) {
-                delay(STICKY_DATE_ARM_DELAY_MS.milliseconds)
-                lastIdx = listState.firstVisibleItemIndex
-                lastOffset = listState.firstVisibleItemScrollOffset
-                armed = true
-                return@collectLatest
-            }
-            val positionChanged = idx != lastIdx || offset != lastOffset
-            lastIdx = idx
-            lastOffset = offset
-            if (scrolling || positionChanged) {
-                stickyDateVisible = true
-                if (!scrolling) {
+            listState.isScrollInProgress to listState.firstVisibleItemIndex
+        }.distinctUntilChanged()
+            .collectLatest { (scrolling, _) ->
+                if (!armed) {
+                    delay(STICKY_DATE_ARM_DELAY_MS.milliseconds)
+                    armed = true
+                    return@collectLatest
+                }
+                if (scrolling) {
+                    stickyDateVisible = true
+                } else if (stickyDateVisible) {
                     delay(STICKY_DATE_AUTO_DISMISS_MS.milliseconds)
                     stickyDateVisible = false
                 }
-            } else if (stickyDateVisible) {
-                delay(STICKY_DATE_AUTO_DISMISS_MS.milliseconds)
-                stickyDateVisible = false
             }
-        }
     }
 
     val isToday =
@@ -1384,7 +1371,8 @@ internal fun PeerProfileSheet(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .height(160.dp)
+                            .aspectRatio(PeerProfileImageStore.COVER_ASPECT_RATIO)
+                            .heightIn(max = 220.dp)
                             .background(MaterialTheme.colorScheme.primaryContainer),
                 ) {
                     val currentCover = coverBitmap
@@ -1393,6 +1381,7 @@ internal fun PeerProfileSheet(
                             bitmap = currentCover,
                             contentDescription = "Cover Image",
                             contentScale = ContentScale.Crop,
+                            alignment = Alignment.Center,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }

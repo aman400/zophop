@@ -6,10 +6,12 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
@@ -20,6 +22,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -45,12 +49,12 @@ import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -85,6 +89,7 @@ import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatTransferState
 import dev.zophop.data.PeerProfileImageStore
+import dev.zophop.feature.location.ui.LiveLocationFreshnessIcon
 import dev.zophop.ui.chats.ChatAttachmentHelper
 import dev.zophop.ui.chats.ChatDetailSearchTopBar
 import dev.zophop.ui.chats.ConnectedChatDevice
@@ -121,6 +126,9 @@ internal fun ChatDetailScaffoldTopBar(
     isLiveLocationActive: Boolean = false,
     isAlwaysOnLocationActive: Boolean = false,
     isLiveLocationWarning: Boolean = false,
+    hasIncomingLiveLocation: Boolean = false,
+    incomingLiveLocationUpdatedAtMs: Long = 0L,
+    onOpenIncomingLiveLocation: (() -> Unit)? = null,
     onTogglePin: (String) -> Unit = {},
     onToggleStar: (String) -> Unit = {},
     onBack: () -> Unit,
@@ -223,6 +231,9 @@ internal fun ChatDetailScaffoldTopBar(
                     isLiveLocationActive = isLiveLocationActive,
                     isAlwaysOnLocationActive = isAlwaysOnLocationActive,
                     isLiveLocationWarning = isLiveLocationWarning,
+                    hasIncomingLiveLocation = hasIncomingLiveLocation,
+                    incomingLiveLocationUpdatedAtMs = incomingLiveLocationUpdatedAtMs,
+                    onOpenIncomingLiveLocation = onOpenIncomingLiveLocation,
                     onOpenSearch = onOpenSearch,
                     onBack = onBack,
                     onDeleteClick = onDeleteChatClick,
@@ -699,6 +710,9 @@ internal fun ChatDetailTopBar(
     isLiveLocationActive: Boolean = false,
     isAlwaysOnLocationActive: Boolean = false,
     isLiveLocationWarning: Boolean = false,
+    hasIncomingLiveLocation: Boolean = false,
+    incomingLiveLocationUpdatedAtMs: Long = 0L,
+    onOpenIncomingLiveLocation: (() -> Unit)? = null,
     onOpenSearch: () -> Unit,
     onBack: () -> Unit,
     onDeleteClick: () -> Unit,
@@ -749,324 +763,364 @@ internal fun ChatDetailTopBar(
         }
 
     var showOverflowMenu by remember { mutableStateOf(false) }
+    val effectiveIsRefreshing =
+        connectedDevice != null && (isRefreshingDeviceProvider?.invoke() ?: isRefreshingDevice)
 
-    TopAppBar(
-        title = {
-            Row(
-                modifier = Modifier.clickable { onOpenPeerProfile() },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(modifier = Modifier.size(36.dp)) {
-                    if (workflowVisual != null) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(workflowVisual.accentColor.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = workflowVisual.icon,
-                                contentDescription = "${workflowVisual.label} workflow",
-                                tint = workflowVisual.accentColor,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    } else {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            val currentAvatar = avatarBitmap
-                            if (currentAvatar != null) {
-                                Image(
-                                    bitmap = currentAvatar,
-                                    contentDescription = chatTitle,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            } else {
-                                Text(
-                                    text = initials,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+    Column(modifier = Modifier.fillMaxWidth()) {
+        TopAppBar(
+            title = {
+                Row(
+                    modifier =
+                        Modifier
+                            .clip(MaterialTheme.shapes.large)
+                            .clickable { onOpenPeerProfile() }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(modifier = Modifier.size(36.dp)) {
+                        if (workflowVisual != null) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(workflowVisual.accentColor.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = workflowVisual.icon,
+                                    contentDescription = "${workflowVisual.label} workflow",
+                                    tint = workflowVisual.accentColor,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
-                        }
-                    }
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = connectedDevice?.isOnline == true,
-                        enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(),
-                        exit = scaleOut() + fadeOut(),
-                        modifier = Modifier.align(Alignment.BottomEnd),
-                    ) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                                    .padding(1.5.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
-                        )
-                    }
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = isLiveLocationActive || isLiveLocationWarning,
-                        enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(),
-                        exit = scaleOut() + fadeOut(),
-                        modifier =
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .testTag("chat_detail_avatar_location_badge"),
-                    ) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .size(14.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                                    .padding(1.5.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            isLiveLocationWarning -> MaterialTheme.colorScheme.error
-                                            isAlwaysOnLocationActive -> MaterialTheme.colorScheme.secondary
-                                            else -> MaterialTheme.colorScheme.primary
-                                        },
-                                    ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.LocationOn,
-                                contentDescription =
-                                    when {
-                                        isLiveLocationWarning -> "Location sharing paused"
-                                        isAlwaysOnLocationActive -> "Always-On location active"
-                                        else -> "Live location active"
-                                    },
-                                tint =
-                                    when {
-                                        isLiveLocationWarning -> MaterialTheme.colorScheme.onError
-                                        isAlwaysOnLocationActive -> MaterialTheme.colorScheme.onSecondary
-                                        else -> MaterialTheme.colorScheme.onPrimary
-                                    },
-                                modifier = Modifier.size(8.dp),
-                            )
-                        }
-                    }
-                }
-                Column(modifier = Modifier.weight(1f, fill = false)) {
-                    Text(
-                        text = chatTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val subtitle =
-                        when {
-                            isPeerTyping && connectedDevice != null -> "typing..."
-                            connectedDevice != null ->
-                                buildString {
-                                    append(if (connectedDevice.isOnline) "online" else "paired")
-                                    if (connectedDevice.endpointLabel.isNotBlank()) {
-                                        append(" • ")
-                                        append(connectedDevice.endpointLabel)
-                                    }
-                                    when {
-                                        isLiveLocationWarning -> append(" • Location paused")
-                                        isAlwaysOnLocationActive -> append(" • Always-On")
-                                        isLiveLocationActive -> append(" • Live")
-                                    }
+                        } else {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val currentAvatar = avatarBitmap
+                                if (currentAvatar != null) {
+                                    Image(
+                                        bitmap = currentAvatar,
+                                        contentDescription = chatTitle,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Text(
+                                        text = initials,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
                                 }
-                            workflowVisual != null -> {
-                                val detail =
-                                    latestWorkflowMessage?.workflowName?.takeIf { it.isNotBlank() }
-                                        ?: "$messageCount ${if (messageCount == 1) "message" else "messages"}"
-                                "${workflowVisual.label} • $detail"
                             }
-                            else -> "$messageCount ${if (messageCount == 1) "message" else "messages"}"
                         }
-                    val subtitleColor by
-                        animateColorAsState(
-                            targetValue =
-                                when {
-                                    isPeerTyping || connectedDevice?.isOnline == true -> MaterialTheme.colorScheme.primary
-                                    workflowVisual != null -> workflowVisual.accentColor
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            animationSpec = tween(220),
-                            label = "TopBarSubtitleColor",
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = connectedDevice?.isOnline == true,
+                            enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(),
+                            exit = scaleOut() + fadeOut(),
+                            modifier = Modifier.align(Alignment.BottomEnd),
+                        ) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                                        .padding(1.5.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary),
+                            )
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = isLiveLocationActive || isLiveLocationWarning,
+                            enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(),
+                            exit = scaleOut() + fadeOut(),
+                            modifier =
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .testTag("chat_detail_avatar_location_badge"),
+                        ) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                                        .padding(1.5.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                isLiveLocationWarning -> MaterialTheme.colorScheme.error
+                                                isAlwaysOnLocationActive -> MaterialTheme.colorScheme.secondary
+                                                else -> MaterialTheme.colorScheme.primary
+                                            },
+                                        ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.LocationOn,
+                                    contentDescription =
+                                        when {
+                                            isLiveLocationWarning -> "Location sharing paused"
+                                            isAlwaysOnLocationActive -> "Always-On location active"
+                                            else -> "Live location active"
+                                        },
+                                    tint =
+                                        when {
+                                            isLiveLocationWarning -> MaterialTheme.colorScheme.onError
+                                            isAlwaysOnLocationActive -> MaterialTheme.colorScheme.onSecondary
+                                            else -> MaterialTheme.colorScheme.onPrimary
+                                        },
+                                    modifier = Modifier.size(8.dp),
+                                )
+                            }
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f, fill = false)) {
+                        Text(
+                            text = chatTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = subtitleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        },
-        navigationIcon = {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back to Chats",
-                )
-            }
-        },
-        actions = {
-            if (connectedDevice != null && onStartVideoCall != null) {
-                IconButton(onClick = onStartVideoCall) {
-                    Icon(
-                        imageVector = Icons.Default.Videocam,
-                        contentDescription = "Video call",
-                    )
-                }
-            }
-            if (connectedDevice != null && onStartVoiceCall != null) {
-                IconButton(onClick = onStartVoiceCall) {
-                    Icon(
-                        imageVector = Icons.Default.Call,
-                        contentDescription = "Voice call",
-                    )
-                }
-            }
-            if (connectedDevice != null && onRefreshDeviceStatus != null) {
-                val effectiveIsRefreshing = isRefreshingDeviceProvider?.invoke() ?: isRefreshingDevice
-                IconButton(
-                    onClick = onRefreshDeviceStatus,
-                    enabled = !effectiveIsRefreshing,
-                ) {
-                    if (effectiveIsRefreshing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
+                        val subtitle =
+                            when {
+                                isPeerTyping && connectedDevice != null -> "typing..."
+                                connectedDevice != null ->
+                                    buildString {
+                                        append(if (connectedDevice.isOnline) "online" else "paired")
+                                        if (connectedDevice.endpointLabel.isNotBlank()) {
+                                            append(" • ")
+                                            append(connectedDevice.endpointLabel)
+                                        }
+                                        when {
+                                            isLiveLocationWarning -> append(" • Location paused")
+                                            isAlwaysOnLocationActive -> append(" • Always-On")
+                                            isLiveLocationActive -> append(" • Live")
+                                        }
+                                    }
+                                workflowVisual != null -> {
+                                    val detail =
+                                        latestWorkflowMessage?.workflowName?.takeIf { it.isNotBlank() }
+                                            ?: "$messageCount ${if (messageCount == 1) "message" else "messages"}"
+                                    "${workflowVisual.label} • $detail"
+                                }
+                                else -> "$messageCount ${if (messageCount == 1) "message" else "messages"}"
+                            }
+                        val subtitleColor by
+                            animateColorAsState(
+                                targetValue =
+                                    when {
+                                        isPeerTyping || connectedDevice?.isOnline == true -> MaterialTheme.colorScheme.primary
+                                        workflowVisual != null -> workflowVisual.accentColor
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                animationSpec = tween(220),
+                                label = "TopBarSubtitleColor",
+                            )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = subtitleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    } else {
+                    }
+                }
+            },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back to Chats",
+                    )
+                }
+            },
+            actions = {
+                if (hasIncomingLiveLocation && onOpenIncomingLiveLocation != null) {
+                    IconButton(
+                        onClick = onOpenIncomingLiveLocation,
+                        modifier = Modifier.testTag("chat_detail_live_location_button"),
+                    ) {
+                        LiveLocationFreshnessIcon(
+                            updatedAtMs = incomingLiveLocationUpdatedAtMs,
+                            containerHeight = 26.dp,
+                            iconSize = 22.dp,
+                        )
+                    }
+                }
+                if (connectedDevice != null && onStartVideoCall != null) {
+                    IconButton(onClick = onStartVideoCall) {
                         Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Check device connection",
+                            imageVector = Icons.Default.Videocam,
+                            contentDescription = "Video call",
                         )
                     }
                 }
-            }
-            Box {
-                IconButton(onClick = { showOverflowMenu = true }) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = "Chat options",
-                    )
+                if (connectedDevice != null && onStartVoiceCall != null) {
+                    IconButton(onClick = onStartVoiceCall) {
+                        Icon(
+                            imageVector = Icons.Default.Call,
+                            contentDescription = "Voice call",
+                        )
+                    }
                 }
-                DropdownMenu(
-                    expanded = showOverflowMenu,
-                    onDismissRequest = { showOverflowMenu = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Search in chat") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
+                Box {
+                    IconButton(onClick = { showOverflowMenu = true }) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Chat options",
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showOverflowMenu,
+                        onDismissRequest = { showOverflowMenu = false },
+                    ) {
+                        if (connectedDevice != null && onRefreshDeviceStatus != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (effectiveIsRefreshing) {
+                                            "Refreshing…"
+                                        } else {
+                                            "Refresh"
+                                        },
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                    )
+                                },
+                                enabled = !effectiveIsRefreshing,
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onRefreshDeviceStatus()
+                                },
                             )
-                        },
-                        onClick = {
-                            showOverflowMenu = false
-                            onOpenSearch()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Starred messages") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Star,
-                                contentDescription = null,
-                                tint = Color(0xFFEAB308),
-                            )
-                        },
-                        onClick = {
-                            showOverflowMenu = false
-                            onOpenStarredSheet()
-                        },
-                    )
-                    if (connectedDevice != null && onOpenDeliveryPolicy != null) {
+                        }
                         DropdownMenuItem(
-                            text = { Text("Queue & precondition rules") },
+                            text = { Text("Search in chat") },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Default.Tune,
+                                    imageVector = Icons.Default.Search,
                                     contentDescription = null,
                                 )
                             },
                             onClick = {
                                 showOverflowMenu = false
-                                onOpenDeliveryPolicy()
+                                onOpenSearch()
                             },
                         )
-                    }
-                    if (onOpenPairingSettings != null) {
                         DropdownMenuItem(
-                            text = { Text("Pairing settings") },
+                            text = { Text("Starred messages") },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Default.Settings,
+                                    imageVector = Icons.Default.Star,
                                     contentDescription = null,
+                                    tint = Color(0xFFEAB308),
                                 )
                             },
                             onClick = {
                                 showOverflowMenu = false
-                                onOpenPairingSettings()
+                                onOpenStarredSheet()
                             },
                         )
-                    } else if (onOpenChatSettings != null) {
+                        if (connectedDevice != null && onOpenDeliveryPolicy != null) {
+                            DropdownMenuItem(
+                                text = { Text("Queue & precondition rules") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Tune,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenDeliveryPolicy()
+                                },
+                            )
+                        }
+                        if (onOpenPairingSettings != null) {
+                            DropdownMenuItem(
+                                text = { Text("Pairing settings") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenPairingSettings()
+                                },
+                            )
+                        } else if (onOpenChatSettings != null) {
+                            DropdownMenuItem(
+                                text = { Text("Chat settings") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenChatSettings()
+                                },
+                            )
+                        }
                         DropdownMenuItem(
-                            text = { Text("Chat settings") },
+                            text = {
+                                Text(
+                                    text = "Delete conversation",
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Default.Settings,
+                                    imageVector = Icons.Default.DeleteOutline,
                                     contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
                                 )
                             },
                             onClick = {
                                 showOverflowMenu = false
-                                onOpenChatSettings()
+                                onDeleteClick()
                             },
                         )
                     }
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = "Delete conversation",
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                            )
-                        },
-                        onClick = {
-                            showOverflowMenu = false
-                            onDeleteClick()
-                        },
-                    )
                 }
-            }
-        },
-        colors =
-            TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            ),
-    )
+            },
+            colors =
+                TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ),
+        )
+        androidx.compose.animation.AnimatedVisibility(
+            visible = effectiveIsRefreshing,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            LinearProgressIndicator(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .testTag("chat_detail_refresh_loader"),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            )
+        }
+    }
 }

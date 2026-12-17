@@ -77,18 +77,85 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // 1. Sync version placeholders and artifact links across all pages (before code-box extraction)
   const releaseBase = `https://github.com/aman400/zophop/releases/download/v${version}`;
+  const universalApkName = `ZopHop-v${version}.apk`;
+  const abiApkName = abi => `ZopHop-${abi}-v${version}.apk`;
+
   document.querySelectorAll(".app-version").forEach(el => (el.textContent = version));
   document.querySelectorAll(".app-version-v").forEach(el => (el.textContent = `v${version}`));
-  document.querySelectorAll(".app-apk-name").forEach(el => (el.textContent = `ZopHop-v${version}.apk`));
+  document.querySelectorAll(".app-apk-name").forEach(el => (el.textContent = universalApkName));
+  document.querySelectorAll(".app-apk-arm64-name").forEach(el => (el.textContent = abiApkName("arm64-v8a")));
+  document.querySelectorAll(".app-apk-armv7-name").forEach(el => (el.textContent = abiApkName("armeabi-v7a")));
+  document.querySelectorAll(".app-apk-x86_64-name").forEach(el => (el.textContent = abiApkName("x86_64")));
+  document.querySelectorAll(".app-apk-x86-name").forEach(el => (el.textContent = abiApkName("x86")));
   document.querySelectorAll(".app-telegram-apk-name").forEach(el => (el.textContent = `ZopHop-Telegram-Plugin-v${version}.apk`));
   document.querySelectorAll(".app-smtp-apk-name").forEach(el => (el.textContent = `ZopHop-SMTP-Plugin-v${version}.apk`));
   document.querySelectorAll(".app-plugin-api-aar").forEach(el => (el.textContent = `zophop-plugin-api-v${version}.aar`));
   document.querySelectorAll(".app-core-model-aar").forEach(el => (el.textContent = `zophop-core-model-v${version}.aar`));
-  document.querySelectorAll("a.app-apk-link").forEach(el => (el.href = `${releaseBase}/ZopHop-v${version}.apk`));
+
+  document.querySelectorAll("a.app-apk-link").forEach(el => (el.href = `${releaseBase}/${universalApkName}`));
+  document.querySelectorAll("a.app-apk-arm64-link").forEach(el => (el.href = `${releaseBase}/${abiApkName("arm64-v8a")}`));
+  document.querySelectorAll("a.app-apk-armv7-link").forEach(el => (el.href = `${releaseBase}/${abiApkName("armeabi-v7a")}`));
+  document.querySelectorAll("a.app-apk-x86_64-link").forEach(el => (el.href = `${releaseBase}/${abiApkName("x86_64")}`));
+  document.querySelectorAll("a.app-apk-x86-link").forEach(el => (el.href = `${releaseBase}/${abiApkName("x86")}`));
   document.querySelectorAll("a.app-telegram-apk-link").forEach(el => (el.href = `${releaseBase}/ZopHop-Telegram-Plugin-v${version}.apk`));
   document.querySelectorAll("a.app-smtp-apk-link").forEach(el => (el.href = `${releaseBase}/ZopHop-SMTP-Plugin-v${version}.apk`));
   document.querySelectorAll("a.app-plugin-api-link").forEach(el => (el.href = `${releaseBase}/zophop-plugin-api-v${version}.aar`));
   document.querySelectorAll("a.app-core-model-link").forEach(el => (el.href = `${releaseBase}/zophop-core-model-v${version}.aar`));
+
+  // 1a. Detect Android device ABI for smart APK download (falls back to universal APK)
+  async function detectAndroidAbi() {
+    const ua = navigator.userAgent || "";
+    const isAndroid = /Android/i.test(ua);
+    try {
+      if (navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === "function") {
+        const hints = await navigator.userAgentData.getHighEntropyValues(["architecture", "bitness", "platform"]);
+        const platform = (hints.platform || navigator.userAgentData.platform || "").toLowerCase();
+        if (platform === "android" || isAndroid) {
+          const arch = (hints.architecture || "").toLowerCase();
+          const bits = String(hints.bitness || "");
+          if (arch === "arm") {
+            return bits === "32" ? "armeabi-v7a" : "arm64-v8a";
+          }
+          if (arch === "x86") {
+            return bits === "64" ? "x86_64" : "x86";
+          }
+        }
+      }
+    } catch (_) {
+      // Ignore Client Hints errors and fall back to UA string inspection
+    }
+    if (!isAndroid) return null;
+    if (/aarch64|arm64/i.test(ua)) return "arm64-v8a";
+    if (/armeabi-v7a|armv7l/i.test(ua)) return "armeabi-v7a";
+    if (/x86_64|amd64|x64/i.test(ua)) return "x86_64";
+    if (/\bi686\b|\bi386\b|\bx86\b/i.test(ua)) return "x86";
+    return null;
+  }
+
+  function applySmartApkSelection(detectedAbi) {
+    const targetName = detectedAbi ? abiApkName(detectedAbi) : universalApkName;
+    const targetUrl = `${releaseBase}/${targetName}`;
+    const badgeText = detectedAbi
+      ? `Recommended for your device (${detectedAbi})`
+      : "Universal APK (all ABIs)";
+
+    document.querySelectorAll("a.app-smart-apk-link").forEach(el => (el.href = targetUrl));
+    document.querySelectorAll(".app-smart-apk-name").forEach(el => (el.textContent = targetName));
+    document.querySelectorAll(".app-smart-apk-badge").forEach(el => (el.textContent = badgeText));
+
+    const highlightKey = detectedAbi || "universal";
+    document.querySelectorAll("tr[data-abi]").forEach(row => {
+      const isMatch = row.getAttribute("data-abi") === highlightKey;
+      row.style.background = isMatch ? "rgba(16, 185, 129, 0.12)" : "";
+      const pill = row.querySelector(".abi-recommended-pill");
+      if (pill) {
+        pill.style.display = isMatch ? "inline-flex" : "none";
+      }
+    });
+  }
+
+  applySmartApkSelection(null);
+  detectAndroidAbi().then(applySmartApkSelection);
 
   // 1b. Inject mobile horizontal page strip inside .site-header so all 4 doc pages stay reachable on phones
   const siteHeader = document.querySelector(".site-header");

@@ -84,6 +84,15 @@ android {
         unitTests.isIncludeAndroidResources = true
     }
 
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+            isUniversalApk = true
+        }
+    }
+
     packaging {
         resources {
             merges += "META-INF/services/dev.zophop.plugin.api.NodePluginModule"
@@ -103,11 +112,26 @@ androidComponents {
     beforeVariants(selector().withBuildType("release")) { variant ->
         (variant as? com.android.build.api.variant.HasUnitTestBuilder)?.enableUnitTest = true
     }
+    val abiVersionOffsets =
+        mapOf(
+            "armeabi-v7a" to 1,
+            "arm64-v8a" to 2,
+            "x86" to 3,
+            "x86_64" to 4,
+        )
+    val baseVersionCode = android.defaultConfig.versionCode ?: 1
+    val verName = android.defaultConfig.versionName ?: "1.0.0"
     onVariants { variant ->
         val suffix = if (variant.buildType == "debug") "-Debug" else ""
-        val verName = android.defaultConfig.versionName ?: "1.0.0"
         variant.outputs.forEach { output ->
-            output.outputFileName.set("ZopHop$suffix-v$verName.apk")
+            val abi =
+                output.filters
+                    .find { it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI }
+                    ?.identifier
+            val abiSegment = if (abi.isNullOrBlank()) "" else "-$abi"
+            output.outputFileName.set("ZopHop$suffix$abiSegment-v$verName.apk")
+            val offset = abiVersionOffsets[abi] ?: 0
+            output.versionCode.set(baseVersionCode * 10 + offset)
         }
     }
 }

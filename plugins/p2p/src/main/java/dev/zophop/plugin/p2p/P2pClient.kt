@@ -567,6 +567,7 @@ class P2pClient(
         limit: Int = 50,
         extraEndpoints: List<String> = emptyList(),
         requireVpn: Boolean = false,
+        includeProfile: Boolean = false,
     ): Result<P2pPullResponse> =
         postSignedJson(
             peer = peer,
@@ -583,6 +584,7 @@ class P2pClient(
                         timestamp = timestamp,
                         nonce = nonce,
                         keyVersion = peer.keyVersion,
+                        includeProfile = includeProfile,
                     )
                 AppJson.encodeToString(pullReq).toByteArray(StandardCharsets.UTF_8)
             },

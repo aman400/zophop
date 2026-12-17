@@ -217,6 +217,11 @@ interface ChatDao {
     )
     suspend fun getLocationMessagesForChat(chatId: String): List<ChatMessageEntity>
 
+    @Query(
+        "SELECT * FROM chat_messages WHERE messageType = 'LOCATION' AND isDeleted = 0 ORDER BY timestamp DESC LIMIT 100",
+    )
+    suspend fun getRecentLocationMessages(): List<ChatMessageEntity>
+
     @Query("UPDATE chat_messages SET queueDeadlineMs = :queueDeadlineMs, preconditionIdsJson = :preconditionIdsJson WHERE id = :messageId")
     suspend fun updateQueueMetadata(
         messageId: String,
