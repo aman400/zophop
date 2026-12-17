@@ -33,7 +33,11 @@ KEY_PASSWORD=your_password \
 The signed release binaries and AAR libraries are generated at:
 
 ```text
-app/build/outputs/apk/release/ZopHop-v3.15.0.apk
+app/build/outputs/apk/release/ZopHop-arm64-v8a-v3.15.0.apk
+app/build/outputs/apk/release/ZopHop-armeabi-v7a-v3.15.0.apk
+app/build/outputs/apk/release/ZopHop-x86_64-v3.15.0.apk
+app/build/outputs/apk/release/ZopHop-x86-v3.15.0.apk
+app/build/outputs/apk/release/ZopHop-v3.15.0.apk (Universal - all ABIs)
 external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.15.0.apk
 external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v3.15.0.apk
 core/plugin-api/build/outputs/aar/zophop-plugin-api-v3.15.0.aar
@@ -75,7 +79,7 @@ git push origin "v$VERSION"
 GitHub Actions will automatically:
 1. Validate required signing secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`).
 2. Run static checks and the full unit/integration test suite (`./gradlew ktlintCheck detekt test --stacktrace`).
-3. Build and sign the main app (`ZopHop-v3.15.0.apk`) and external plugin APKs (`ZopHop-Telegram-Plugin-v3.15.0.apk`, `ZopHop-SMTP-Plugin-v3.15.0.apk`).
+3. Build and sign the main app ABI split APKs (`ZopHop-<abi>-v3.15.0.apk`), universal APK (`ZopHop-v3.15.0.apk`), and external plugin APKs (`ZopHop-Telegram-Plugin-v3.15.0.apk`, `ZopHop-SMTP-Plugin-v3.15.0.apk`).
 4. Build release AAR libraries (`zophop-plugin-api-v3.15.0.aar` and `zophop-core-model-v3.15.0.aar`).
 5. Create a GitHub Release and attach all `.apk` and `.aar` assets.
 6. Run [`.github/workflows/wss-relay-release.yml`](.github/workflows/wss-relay-release.yml) and [`.github/workflows/blob-server-release.yml`](.github/workflows/blob-server-release.yml) to test and publish the multi-arch `ghcr.io/aman400/wss-relay` and `ghcr.io/aman400/blob-server` container images (`:latest` and version tags) to GitHub Packages (GHCR).

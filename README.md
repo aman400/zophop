@@ -84,15 +84,22 @@ Pair your own Android devices over Tailscale/WireGuard VPN or local Wi-Fi withou
 ```
 
 Generated outputs:
-- **Main app**: `app/build/outputs/apk/release/ZopHop-v3.15.0.apk`
+- **Main app (ABI splits — smaller downloads)**:
+  - `app/build/outputs/apk/release/ZopHop-arm64-v8a-v3.15.0.apk` (modern 64-bit ARM phones)
+  - `app/build/outputs/apk/release/ZopHop-armeabi-v7a-v3.15.0.apk` (older 32-bit ARM devices)
+  - `app/build/outputs/apk/release/ZopHop-x86_64-v3.15.0.apk` (64-bit x86 emulators/Chromebooks)
+  - `app/build/outputs/apk/release/ZopHop-x86-v3.15.0.apk` (32-bit x86 devices/emulators)
+- **Main app (Universal — all ABIs)**: `app/build/outputs/apk/release/ZopHop-v3.15.0.apk`
 - **Telegram plugin**: `external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.15.0.apk`
 - **SMTP plugin**: `external/smtp/build/outputs/apk/release/ZopHop-SMTP-Plugin-v3.15.0.apk`
 - **SDK AARs**: `core/plugin-api/build/outputs/aar/zophop-plugin-api-v3.15.0.aar`, `core/model/build/outputs/aar/zophop-core-model-v3.15.0.aar`
 
 ### 2. Install via ADB
 ```bash
-# Install main app and grant runtime permissions
-adb install -r -g app/build/outputs/apk/release/ZopHop-v3.15.0.apk
+# Install ABI-matched APK (recommended, e.g. arm64-v8a) or universal APK
+adb install -r -g app/build/outputs/apk/release/ZopHop-arm64-v8a-v3.15.0.apk
+# Or universal fallback:
+# adb install -r -g app/build/outputs/apk/release/ZopHop-v3.15.0.apk
 
 # Optional: install official external plugins
 adb install -r external/telegram/build/outputs/apk/release/ZopHop-Telegram-Plugin-v3.15.0.apk

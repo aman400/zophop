@@ -377,7 +377,7 @@ Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated
 ## 10. First-Time Setup & Self-Hosted Server Guides
 
 ### Step 1: Install Signed APKs & Starter Workflow
-1. Download `ZopHop-v3.15.0.apk` (and optionally `ZopHop-Telegram-Plugin-v3.15.0.apk` / `ZopHop-SMTP-Plugin-v3.15.0.apk`) from [GitHub Releases](https://github.com/aman400/zophop/releases).
+1. Download the APK matching your device architecture (recommended for smaller download size, e.g., `ZopHop-arm64-v8a-v3.15.0.apk` for modern Android phones, `ZopHop-armeabi-v7a-v3.15.0.apk` for 32-bit ARM, or `ZopHop-x86_64-v3.15.0.apk` / `ZopHop-x86-v3.15.0.apk`), or the universal all-ABI `ZopHop-v3.15.0.apk` (and optionally `ZopHop-Telegram-Plugin-v3.15.0.apk` / `ZopHop-SMTP-Plugin-v3.15.0.apk`) from [GitHub Releases](https://github.com/aman400/zophop/releases). The docs webpage and in-app updater automatically pick the matching ABI APK and fall back to the universal APK if needed.
 2. Install on Android 8.0 (API 26) or higher.
    - If Google Play Protect prompts on sideloaded builds, tap **More details** → **Install anyway**.
 3. On first launch, `DefaultWorkflowInitializer` seeds a one-time **Initial Starter Workflow** (`Manual Action Trigger` → `Message Payload Formatter` → `Send System Notification`) and persists initialization in `zophop_workflow_init_prefs` so deleting it keeps it deleted permanently.

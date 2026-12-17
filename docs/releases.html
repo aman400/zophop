@@ -60,17 +60,23 @@
             Every release tag triggers <code>.github/workflows/release.yml</code>, <code>wss-relay-release.yml</code>, and <code>blob-server-release.yml</code> to test, sign APKs/AARs, attach them to GitHub Releases, and publish multi-arch container images to GitHub Packages (GHCR). Public Maven artifacts are served automatically via JitPack.
           </p>
 
-          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom: 20px;">
-            <a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-v1.0.0.apk" target="_blank" class="btn btn-primary btn-sm app-apk-link">Download <span class="app-apk-name">ZopHop-v1.0.0.apk</span></a>
+          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom: 10px;">
+            <a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-v1.0.0.apk" target="_blank" class="btn btn-primary btn-sm app-smart-apk-link">Download <span class="app-smart-apk-name">ZopHop-v1.0.0.apk</span></a>
+            <a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-v1.0.0.apk" target="_blank" class="btn btn-secondary btn-sm app-apk-link">Universal APK (<span class="app-apk-name">ZopHop-v1.0.0.apk</span>)</a>
             <a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-Telegram-Plugin-v1.0.0.apk" target="_blank" class="btn btn-secondary btn-sm app-telegram-apk-link">Telegram Plugin APK</a>
             <a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-SMTP-Plugin-v1.0.0.apk" target="_blank" class="btn btn-secondary btn-sm app-smtp-apk-link">SMTP Plugin APK</a>
           </div>
+          <div class="app-smart-apk-badge" style="margin-bottom: 16px; font-size: 0.85rem; opacity: 0.82;">Universal APK (all ABIs)</div>
 
           <div class="table-container" style="margin-bottom:0;">
             <table>
               <thead><tr><th>Artifact</th><th>Output File / Image / Coordinate</th><th>Purpose</th></tr></thead>
               <tbody>
-                <tr><td><strong>Main App APK</strong></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-v1.0.0.apk" target="_blank" class="app-apk-link"><code class="app-apk-name">ZopHop-v1.0.0.apk</code></a></td><td>Primary Android automation host app (<code>dev.zophop</code>)</td></tr>
+                <tr data-abi="arm64-v8a"><td><strong>Main App APK (arm64-v8a)</strong> <span class="pill green abi-recommended-pill" style="display:none;">Recommended</span></td><td><a href="#" target="_blank" class="app-apk-arm64-link"><code class="app-apk-arm64-name">ZopHop-arm64-v8a-v1.0.0.apk</code></a></td><td>Slim 64-bit ARM APK for modern Android phones &amp; tablets</td></tr>
+                <tr data-abi="armeabi-v7a"><td><strong>Main App APK (armeabi-v7a)</strong> <span class="pill green abi-recommended-pill" style="display:none;">Recommended</span></td><td><a href="#" target="_blank" class="app-apk-armv7-link"><code class="app-apk-armv7-name">ZopHop-armeabi-v7a-v1.0.0.apk</code></a></td><td>Slim 32-bit ARM APK for older Android devices</td></tr>
+                <tr data-abi="x86_64"><td><strong>Main App APK (x86_64)</strong> <span class="pill green abi-recommended-pill" style="display:none;">Recommended</span></td><td><a href="#" target="_blank" class="app-apk-x86_64-link"><code class="app-apk-x86_64-name">ZopHop-x86_64-v1.0.0.apk</code></a></td><td>Slim 64-bit x86 APK for emulators &amp; Chromebooks</td></tr>
+                <tr data-abi="x86"><td><strong>Main App APK (x86)</strong> <span class="pill green abi-recommended-pill" style="display:none;">Recommended</span></td><td><a href="#" target="_blank" class="app-apk-x86-link"><code class="app-apk-x86-name">ZopHop-x86-v1.0.0.apk</code></a></td><td>Slim 32-bit x86 APK for legacy x86 devices/emulators</td></tr>
+                <tr data-abi="universal"><td><strong>Main App APK (Universal)</strong> <span class="pill green abi-recommended-pill" style="display:none;">Recommended</span></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-v1.0.0.apk" target="_blank" class="app-apk-link"><code class="app-apk-name">ZopHop-v1.0.0.apk</code></a></td><td>All-ABI universal APK (works on any Android architecture)</td></tr>
                 <tr><td><strong>Telegram Plugin APK</strong></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-Telegram-Plugin-v1.0.0.apk" target="_blank" class="app-telegram-apk-link"><code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</code></a></td><td>Official external AIDL plugin for Telegram Bot notifications</td></tr>
                 <tr><td><strong>SMTP Email Plugin APK</strong></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-SMTP-Plugin-v1.0.0.apk" target="_blank" class="app-smtp-apk-link"><code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</code></a></td><td>Official external AIDL plugin for STARTTLS/SMTPS/Plain email delivery</td></tr>
                 <tr><td><strong>Plugin API AAR</strong></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/zophop-plugin-api-v1.0.0.aar" target="_blank" class="app-plugin-api-link"><code class="app-plugin-api-aar">zophop-plugin-api-v1.0.0.aar</code></a></td><td>AIDL contracts, manifests, adapters, SSRF/ReDoS guards &amp; log formatters</td></tr>
@@ -100,7 +106,11 @@ KEY_PASSWORD=your_password \
 ./gradlew assembleRelease :core:plugin-api:assembleRelease :core:model:assembleRelease</div>
 
           <p>Generated outputs:</p>
-          <div class="code-box"><span class="code-label">Build Outputs</span>app/build/outputs/apk/release/<span class="app-apk-name">ZopHop-v1.0.0.apk</span>
+          <div class="code-box"><span class="code-label">Build Outputs</span>app/build/outputs/apk/release/<span class="app-apk-arm64-name">ZopHop-arm64-v8a-v1.0.0.apk</span>
+app/build/outputs/apk/release/<span class="app-apk-armv7-name">ZopHop-armeabi-v7a-v1.0.0.apk</span>
+app/build/outputs/apk/release/<span class="app-apk-x86_64-name">ZopHop-x86_64-v1.0.0.apk</span>
+app/build/outputs/apk/release/<span class="app-apk-x86-name">ZopHop-x86-v1.0.0.apk</span>
+app/build/outputs/apk/release/<span class="app-apk-name">ZopHop-v1.0.0.apk</span> (Universal)
 external/telegram/build/outputs/apk/release/<span class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</span>
 external/smtp/build/outputs/apk/release/<span class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</span>
 core/plugin-api/build/outputs/aar/<span class="app-plugin-api-aar">zophop-plugin-api-v1.0.0.aar</span>
