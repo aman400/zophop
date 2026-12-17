@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -75,6 +76,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.zophop.data.PeerProfileImageStore
+import dev.zophop.feature.chat.domain.ChatLiveLocationSession
+import dev.zophop.feature.location.map.MapLibreStyleConfig
+import dev.zophop.feature.location.map.MapLibreStyleResolver
+import dev.zophop.feature.location.ui.FullScreenLiveMapViewer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -85,10 +90,16 @@ fun NewChatDevicesScreen(
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     onSelectDevice: (ConnectedChatDevice) -> Unit,
+    liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
+    mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    onRequestPeerLiveLocation: ((peerId: String, chatId: String, sessionId: String) -> Unit)? = null,
+    onSendWatchHeartbeat: ((peerId: String, chatId: String, sessionId: String, isStart: Boolean) -> Unit)? = null,
+    onSendWatchStop: ((peerId: String, chatId: String, sessionId: String) -> Unit)? = null,
     onOpenPairing: () -> Unit = {},
     onOpenChatSettings: () -> Unit = {},
     onBack: () -> Unit,
 ) {
+    var liveMapViewerTarget by remember { mutableStateOf<Pair<ChatLiveLocationSession, ConnectedChatDevice>?>(null) }
     var isSearchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val searchFocusRequester = remember { FocusRequester() }
@@ -403,10 +414,20 @@ fun NewChatDevicesScreen(
                     items = filteredDevices,
                     key = { it.peer.peerId },
                 ) { device ->
+                    val incomingLiveSession =
+                        liveLocationSessions.values.firstOrNull {
+                            !it.isOutgoing &&
+                                (it.peerId == device.peer.peerId || it.chatId == device.chatId) &&
+                                it.isEffectivelyActive()
+                        }
                     NewChatDeviceRow(
                         device = device,
                         query = searchQuery,
                         onClick = { onSelectDevice(device) },
+                        onViewIncomingLocation =
+                            incomingLiveSession?.let { session ->
+                                { liveMapViewerTarget = session to device }
+                            },
                     )
                     HorizontalDivider(
                         modifier = Modifier.padding(start = 78.dp, end = 16.dp),
@@ -417,6 +438,75 @@ fun NewChatDevicesScreen(
             }
         }
     }
+
+    liveMapViewerTarget?.let { (initialSession, linkedDevice) ->
+        DeviceLiveMapViewerDialog(
+            initialSession = initialSession,
+            linkedDevice = linkedDevice,
+            liveLocationSessions = liveLocationSessions,
+            mapLibreStyleConfig = mapLibreStyleConfig,
+            onDismiss = { liveMapViewerTarget = null },
+            onRequestPeerLiveLocation = onRequestPeerLiveLocation,
+            onSendWatchHeartbeat = onSendWatchHeartbeat,
+            onSendWatchStop = onSendWatchStop,
+        )
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun DeviceLiveMapViewerDialog(
+    initialSession: ChatLiveLocationSession,
+    linkedDevice: ConnectedChatDevice,
+    liveLocationSessions: Map<String, ChatLiveLocationSession>,
+    mapLibreStyleConfig: MapLibreStyleConfig,
+    onDismiss: () -> Unit,
+    onRequestPeerLiveLocation: ((peerId: String, chatId: String, sessionId: String) -> Unit)?,
+    onSendWatchHeartbeat: ((peerId: String, chatId: String, sessionId: String, isStart: Boolean) -> Unit)?,
+    onSendWatchStop: ((peerId: String, chatId: String, sessionId: String) -> Unit)?,
+) {
+    val liveSession =
+        initialSession.sessionId.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] } ?: initialSession
+    val active = liveSession.isEffectivelyActive()
+    FullScreenLiveMapViewer(
+        title = linkedDevice.displayName,
+        latitude = liveSession.latitude,
+        longitude = liveSession.longitude,
+        accuracyMeters = liveSession.accuracyMeters,
+        updatedAtMs = liveSession.updatedAtMs,
+        mode = liveSession.mode,
+        isLiveActive = active,
+        isOutgoing = false,
+        isApproximate = liveSession.isApproximate,
+        expiresAtMs = liveSession.expiresAtMs,
+        styleConfig = mapLibreStyleConfig,
+        markerTitle = linkedDevice.displayName,
+        markerAvatarUri = linkedDevice.peer.avatarUri,
+        markerPeerId = linkedDevice.peer.peerId,
+        onDismiss = onDismiss,
+        onRefreshNow =
+            if (active && liveSession.sessionId.isNotBlank()) {
+                { onRequestPeerLiveLocation?.invoke(liveSession.peerId, liveSession.chatId, liveSession.sessionId) }
+            } else {
+                null
+            },
+        onSendWatchHeartbeat =
+            if (active && liveSession.sessionId.isNotBlank()) {
+                { isStart ->
+                    onSendWatchHeartbeat?.invoke(liveSession.peerId, liveSession.chatId, liveSession.sessionId, isStart)
+                }
+            } else {
+                null
+            },
+        onSendWatchStop =
+            if (active && liveSession.sessionId.isNotBlank()) {
+                {
+                    onSendWatchStop?.invoke(liveSession.peerId, liveSession.chatId, liveSession.sessionId)
+                }
+            } else {
+                null
+            },
+    )
 }
 
 @Composable
@@ -424,6 +514,7 @@ private fun NewChatDeviceRow(
     device: ConnectedChatDevice,
     query: String,
     onClick: () -> Unit,
+    onViewIncomingLocation: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val initials = remember(device.displayName) { computeChatInitials(device.displayName) }
@@ -564,6 +655,34 @@ private fun NewChatDeviceRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+
+        if (onViewIncomingLocation != null) {
+            Surface(
+                onClick = onViewIncomingLocation,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.testTag("device_live_location_chip"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LocationOn,
+                        contentDescription = "View live location on map",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = "View map",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
         }
 
         if (device.unreadCount > 0) {

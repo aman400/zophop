@@ -131,6 +131,9 @@ data class P2pHealthResponse(
     val networkMode: String,
     val timestamp: Long = System.currentTimeMillis(),
     val pendingMessageCount: Int = 0,
+    val profileUpdatedAt: Long = 0L,
+    val username: String = "",
+    val hasActiveLiveLocation: Boolean = false,
 )
 
 @Serializable
@@ -239,6 +242,7 @@ data class P2pPullRequest(
     val timestamp: Long,
     val nonce: String,
     val keyVersion: Int = 1,
+    val includeProfile: Boolean = false,
 )
 
 @Serializable

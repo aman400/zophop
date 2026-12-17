@@ -458,8 +458,8 @@ class ChatsViewModel @Inject constructor(
 
             targetChatIds.forEach { targetKey ->
                 val targetPeerConfig = resolvePeerForTargetKey(allPeers, targetKey) ?: return@forEach
-                val targetChatTitle = targetPeerConfig.name.ifBlank { targetPeerConfig.deviceName }.ifBlank { targetPeerConfig.peerId }
-                val canonicalChatId = ChatNotificationHelper.normalizeChatKey(targetChatTitle)
+                val targetChatTitle = targetPeerConfig.deviceName.ifBlank { targetPeerConfig.name }.ifBlank { targetPeerConfig.peerId }
+                val canonicalChatId = dev.zophop.ui.chats.peerChatId(targetPeerConfig.peerId)
 
                 for (msg in messages) {
                     val messageType = msg.messageType
@@ -510,10 +510,14 @@ class ChatsViewModel @Inject constructor(
         val cleanKey = targetKey.trim()
         if (cleanKey.isBlank()) return null
         val normalizedKey = ChatNotificationHelper.normalizeChatKey(cleanKey)
-        return peers.firstOrNull { it.peerId.equals(cleanKey, ignoreCase = true) }
+        return peers.firstOrNull {
+            it.peerId.equals(cleanKey, ignoreCase = true) ||
+                dev.zophop.ui.chats.peerChatId(it.peerId).equals(cleanKey, ignoreCase = true)
+        }
             ?: peers.firstOrNull { peer ->
-                val title = peer.name.ifBlank { peer.deviceName }
-                ChatNotificationHelper.normalizeChatKey(title) == normalizedKey
+                val title = peer.deviceName.ifBlank { peer.name }
+                ChatNotificationHelper.normalizeChatKey(title) == normalizedKey ||
+                    ChatNotificationHelper.normalizeChatKey(peer.name) == normalizedKey
             }
     }
 

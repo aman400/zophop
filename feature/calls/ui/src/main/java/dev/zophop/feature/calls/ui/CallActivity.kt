@@ -1,15 +1,17 @@
 package dev.zophop.feature.calls.ui
 
+import android.Manifest
 import android.app.KeyguardManager
-import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
-import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -22,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import dagger.hilt.android.AndroidEntryPoint
@@ -49,11 +52,37 @@ class CallActivity : ComponentActivity() {
     private var pendingAnswerAction by mutableStateOf(false)
     private var isInPictureInPictureModeState by mutableStateOf(false)
     private var proximityWakeLock: PowerManager.WakeLock? = null
+    private var isPipReceiverRegistered = false
+
+    private val pipActionReceiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(
+                context: Context?,
+                intent: Intent?,
+            ) {
+                when (intent?.action) {
+                    CallPipActions.ACTION_PIP_TOGGLE_MUTE -> callCoordinator.toggleMute()
+                    CallPipActions.ACTION_PIP_TOGGLE_VIDEO -> {
+                        val current = callCoordinator.sessionState.value
+                        val hasCamPermission =
+                            ContextCompat.checkSelfPermission(
+                                this@CallActivity,
+                                Manifest.permission.CAMERA,
+                            ) == PackageManager.PERMISSION_GRANTED
+                        if (current.isLocalVideoEnabled || hasCamPermission) {
+                            callCoordinator.toggleVideo()
+                        }
+                    }
+                    CallPipActions.ACTION_PIP_END_CALL -> callCoordinator.endCall()
+                }
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         configureLockscreenFlags()
+        registerPipActionReceiver()
         if (intent?.action == CallNotificationHelper.ACTION_CALL_ANSWER) {
             pendingAnswerAction = true
         }
@@ -105,6 +134,16 @@ class CallActivity : ComponentActivity() {
                 } else {
                     releaseProximityLock()
                 }
+            }
+
+            LaunchedEffect(
+                sessionState.phase,
+                sessionState.isVideoCall,
+                sessionState.isMuted,
+                sessionState.isLocalVideoEnabled,
+                isInPictureInPictureModeState,
+            ) {
+                updatePictureInPictureParams(sessionState)
             }
 
             ZopHopTheme(
@@ -365,19 +404,64 @@ class CallActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        unregisterPipActionReceiver()
         releaseProximityLock()
+    }
+
+    private fun registerPipActionReceiver() {
+        if (isPipReceiverRegistered) return
+        val filter =
+            IntentFilter().apply {
+                addAction(CallPipActions.ACTION_PIP_TOGGLE_MUTE)
+                addAction(CallPipActions.ACTION_PIP_TOGGLE_VIDEO)
+                addAction(CallPipActions.ACTION_PIP_END_CALL)
+            }
+        ContextCompat.registerReceiver(
+            this,
+            pipActionReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        isPipReceiverRegistered = true
+    }
+
+    private fun unregisterPipActionReceiver() {
+        if (!isPipReceiverRegistered) return
+        runCatching { unregisterReceiver(pipActionReceiver) }
+        isPipReceiverRegistered = false
+    }
+
+    private fun updatePictureInPictureParams(state: CallSessionState) {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            return
+        }
+        val canPip = canMinimizeToPip(state)
+        if (!canPip && !isInPictureInPictureModeState) {
+            return
+        }
+        runCatching {
+            val params =
+                CallPipActions.buildPictureInPictureParams(
+                    context = this,
+                    state = state,
+                    autoEnterEnabled = canPip,
+                )
+            setPictureInPictureParams(params)
+        }
     }
 
     private fun tryEnterVideoPip(): Boolean {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             return false
         }
+        val current = callCoordinator.sessionState.value
         return runCatching {
             val params =
-                PictureInPictureParams
-                    .Builder()
-                    .setAspectRatio(Rational(9, 16))
-                    .build()
+                CallPipActions.buildPictureInPictureParams(
+                    context = this,
+                    state = current,
+                    autoEnterEnabled = canMinimizeToPip(current),
+                )
             enterPictureInPictureMode(params)
         }.getOrDefault(false)
     }

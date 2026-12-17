@@ -411,7 +411,10 @@ class ChatBubbleActivity : FragmentActivity() {
         val notifId = intent?.getIntExtra(ChatNotificationHelper.EXTRA_CHAT_NOTIFICATION_ID, -1) ?: -1
 
         if (chatId.isNotBlank() || chatTitle.isNotBlank()) {
-            requestedChatId = chatId.ifBlank { ChatNotificationHelper.normalizeChatKey(chatTitle) }
+            requestedChatId =
+                chatId.ifBlank {
+                    if (peerId.isNotBlank()) peerChatId(peerId) else ChatNotificationHelper.normalizeChatKey(chatTitle)
+                }
             requestedChatTitle = chatTitle.ifBlank { chatId }
             requestedPeerId = peerId
             requestedExternalReplyKey = extReplyKey
@@ -440,12 +443,12 @@ class ChatBubbleActivity : FragmentActivity() {
                 .map(P2pIdentityStore::credentialToPeer)
                 .firstOrNull { it.peerId.equals(peerId, ignoreCase = true) }
                 ?: return null
-        val displayName = peer.name.ifBlank { peer.deviceName }.ifBlank { "Peer ${peer.peerId.take(6)}" }
+        val displayName = peer.deviceName.ifBlank { peer.name }.ifBlank { "Peer ${peer.peerId.take(6)}" }
         val isMdnsNearby = discoveredMdnsPeers.any { it.peerId.equals(peer.peerId, ignoreCase = true) }
         return ConnectedChatDevice(
             peer = peer,
             displayName = displayName,
-            chatId = ChatNotificationHelper.normalizeChatKey(displayName),
+            chatId = peerChatId(peer.peerId),
             isMdnsNearby = isMdnsNearby,
             isOnline = isMdnsNearby || peerReachability[peer.peerId] == true,
             endpointLabel = peer.primaryEndpoint.ifBlank { peer.fallbackEndpoint },

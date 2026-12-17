@@ -118,6 +118,10 @@ import dev.zophop.data.LiveLocationPolicyStatus
 import dev.zophop.data.PeerLocationSharePolicy
 import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.feature.chat.domain.ChatLiveLocationSession
+import dev.zophop.feature.location.map.MapLibreStyleConfig
+import dev.zophop.feature.location.map.MapLibreStyleResolver
+import dev.zophop.feature.location.ui.FullScreenLiveMapViewer
+import dev.zophop.feature.location.ui.LiveLocationFreshnessIcon
 import dev.zophop.ui.chats.detail.PeerProfileSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -267,7 +271,11 @@ fun ChatsScreen(
     remoteTypingState: Map<String, Boolean> = emptyMap(),
     liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
     peerLocationPolicies: Map<String, PeerLocationSharePolicy> = emptyMap(),
+    mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
     onSetAlwaysLiveLocation: ((peerId: String, chatId: String, enabled: Boolean, isApproximate: Boolean) -> Unit)? = null,
+    onRequestPeerLiveLocation: ((peerId: String, chatId: String, sessionId: String) -> Unit)? = null,
+    onSendWatchHeartbeat: ((peerId: String, chatId: String, sessionId: String, isStart: Boolean) -> Unit)? = null,
+    onSendWatchStop: ((peerId: String, chatId: String, sessionId: String) -> Unit)? = null,
     onOpenPairingSettings: ((ConnectedChatDevice) -> Unit)? = null,
     onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
     searchQuery: String = "",
@@ -321,6 +329,7 @@ fun ChatsScreen(
     var dismissedFullScreenBanner by rememberSaveable { mutableStateOf(false) }
     var showNotificationPermissionRationaleDialog by remember { mutableStateOf(false) }
     var profileTargetDevice by remember { mutableStateOf<ConnectedChatDevice?>(null) }
+    var liveMapViewerTarget by remember { mutableStateOf<Pair<ChatLiveLocationSession, ConnectedChatDevice?>?>(null) }
 
     var localThreadFilter by rememberSaveable { mutableStateOf(ChatThreadFilter.ALL) }
     var localSortOption by rememberSaveable { mutableStateOf(ChatSortOption.RECENT_DESC) }
@@ -520,6 +529,9 @@ fun ChatsScreen(
                         onOpenChat = onOpenChat,
                         onLongClickThread = { pendingDeleteThread = it },
                         onOpenPeerProfile = { device -> profileTargetDevice = device },
+                        onViewIncomingLiveLocation = { session, device ->
+                            liveMapViewerTarget = session to device
+                        },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -544,8 +556,61 @@ fun ChatsScreen(
                 onSetAlwaysLiveLocation?.let { fn ->
                     { enabled, approx -> fn(peerId, freshDevice.chatId, enabled, approx) }
                 },
+            onViewIncomingLocationOnMap =
+                incomingSession?.let { session ->
+                    {
+                        profileTargetDevice = null
+                        liveMapViewerTarget = session to freshDevice
+                    }
+                },
             onOpenPairingSettings = onOpenPairingSettings?.let { fn -> { fn(freshDevice) } },
             onOpenDeliveryPolicy = onOpenDeliveryPolicy?.let { fn -> { fn(freshDevice) } },
+        )
+    }
+
+    liveMapViewerTarget?.let { (initialSession, linkedDevice) ->
+        val liveSession =
+            initialSession.sessionId.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] } ?: initialSession
+        val displayTitle = linkedDevice?.displayName?.ifBlank { liveSession.chatId } ?: liveSession.chatId
+        val active = liveSession.isEffectivelyActive()
+        FullScreenLiveMapViewer(
+            title = displayTitle,
+            latitude = liveSession.latitude,
+            longitude = liveSession.longitude,
+            accuracyMeters = liveSession.accuracyMeters,
+            updatedAtMs = liveSession.updatedAtMs,
+            mode = liveSession.mode,
+            isLiveActive = active,
+            isOutgoing = false,
+            isApproximate = liveSession.isApproximate,
+            expiresAtMs = liveSession.expiresAtMs,
+            styleConfig = mapLibreStyleConfig,
+            markerTitle = displayTitle,
+            markerAvatarUri = linkedDevice?.peer?.avatarUri.orEmpty(),
+            markerPeerId = liveSession.peerId,
+            onDismiss = { liveMapViewerTarget = null },
+            onRefreshNow =
+                if (active && liveSession.sessionId.isNotBlank()) {
+                    { onRequestPeerLiveLocation?.invoke(liveSession.peerId, liveSession.chatId, liveSession.sessionId) }
+                } else {
+                    null
+                },
+            onSendWatchHeartbeat =
+                if (active && liveSession.sessionId.isNotBlank()) {
+                    { isStart ->
+                        onSendWatchHeartbeat?.invoke(liveSession.peerId, liveSession.chatId, liveSession.sessionId, isStart)
+                    }
+                } else {
+                    null
+                },
+            onSendWatchStop =
+                if (active && liveSession.sessionId.isNotBlank()) {
+                    {
+                        onSendWatchStop?.invoke(liveSession.peerId, liveSession.chatId, liveSession.sessionId)
+                    }
+                } else {
+                    null
+                },
         )
     }
 
@@ -695,8 +760,9 @@ private fun ChatsThreadListContent(
     onDismissFullScreenCallBanner: () -> Unit,
     onOpenChat: (ChatThreadSummary) -> Unit,
     onLongClickThread: (ChatThreadSummary) -> Unit,
-    onOpenPeerProfile: ((ConnectedChatDevice) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onOpenPeerProfile: ((ConnectedChatDevice) -> Unit)? = null,
+    onViewIncomingLiveLocation: ((ChatLiveLocationSession, ConnectedChatDevice?) -> Unit)? = null,
     remoteTypingState: Map<String, Boolean> = emptyMap(),
     liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
     peerLocationPolicies: Map<String, PeerLocationSharePolicy> = emptyMap(),
@@ -748,12 +814,19 @@ private fun ChatsThreadListContent(
             val peerId = linkedDevice?.peer?.peerId.orEmpty()
             val isPeerTyping = peerId.isNotBlank() && remoteTypingState[peerId] == true
             val peerPolicy = if (peerId.isNotBlank()) peerLocationPolicies[peerId] else null
-            val hasActiveSession =
-                liveLocationSessions.values.any {
-                    (it.chatId == thread.chatId || (peerId.isNotBlank() && it.peerId == peerId)) &&
+            val incomingLiveSession =
+                liveLocationSessions.values.firstOrNull {
+                    !it.isOutgoing &&
+                        (it.chatId == thread.chatId || (peerId.isNotBlank() && it.peerId == peerId)) &&
                         it.isEffectivelyActive()
                 }
-            val isLiveLocationActive = hasActiveSession || (peerPolicy?.isActiveNow() == true)
+            val hasActiveOutgoingSession =
+                liveLocationSessions.values.any {
+                    it.isOutgoing &&
+                        (it.chatId == thread.chatId || (peerId.isNotBlank() && it.peerId == peerId)) &&
+                        it.isEffectivelyActive()
+                }
+            val isLiveLocationActive = hasActiveOutgoingSession || (peerPolicy?.isActiveNow() == true)
             val isLiveLocationWarning =
                 peerPolicy != null &&
                     peerPolicy.isActiveNow() &&
@@ -773,6 +846,13 @@ private fun ChatsThreadListContent(
                     } else {
                         null
                     },
+                onViewIncomingLocation =
+                    if (incomingLiveSession != null && onViewIncomingLiveLocation != null) {
+                        { onViewIncomingLiveLocation(incomingLiveSession, linkedDevice) }
+                    } else {
+                        null
+                    },
+                incomingLiveLocationUpdatedAtMs = incomingLiveSession?.updatedAtMs ?: 0L,
                 modifier = Modifier.animateItem(),
             )
         }
@@ -790,6 +870,8 @@ private fun WhatsAppThreadListItem(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onAvatarClick: (() -> Unit)? = null,
+    onViewIncomingLocation: (() -> Unit)? = null,
+    incomingLiveLocationUpdatedAtMs: Long = 0L,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier) {
@@ -811,6 +893,8 @@ private fun WhatsAppThreadListItem(
                 onClick = onClick,
                 onLongClick = onLongClick,
                 onAvatarClick = onAvatarClick,
+                onViewIncomingLocation = onViewIncomingLocation,
+                incomingLiveLocationUpdatedAtMs = incomingLiveLocationUpdatedAtMs,
             )
             HorizontalDivider(
                 modifier = Modifier.padding(start = 78.dp, end = 16.dp),
@@ -1263,6 +1347,8 @@ private fun WhatsAppThreadRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onAvatarClick: (() -> Unit)? = null,
+    onViewIncomingLocation: (() -> Unit)? = null,
+    incomingLiveLocationUpdatedAtMs: Long = 0L,
 ) {
     val context = LocalContext.current
     val use24Hour = rememberUse24HourTime()
@@ -1286,6 +1372,10 @@ private fun WhatsAppThreadRow(
         peerId,
         displayTitle,
     ) {
+        if (initialAvatarBitmap != null) {
+            value = initialAvatarBitmap
+            return@produceState
+        }
         value =
             withContext(Dispatchers.IO) {
                 val path =
@@ -1544,6 +1634,18 @@ private fun WhatsAppThreadRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (onViewIncomingLocation != null) {
+                        LiveLocationFreshnessIcon(
+                            updatedAtMs = incomingLiveLocationUpdatedAtMs,
+                            containerHeight = 22.dp,
+                            iconSize = 18.dp,
+                            modifier =
+                                Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(onClick = onViewIncomingLocation)
+                                    .testTag("thread_live_location_chip"),
+                        )
+                    }
                 }
             }
             AnimatedVisibility(

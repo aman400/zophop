@@ -58,6 +58,7 @@ class LiveLocationCoordinator
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         private val requestCooldownMap = ConcurrentHashMap<String, Long>()
+        private val outboundMissingRequestMap = ConcurrentHashMap<String, Long>()
         private val watchLeaseMap = ConcurrentHashMap<String, Long>() // peerId -> leaseExpiresAtMs
         private var watchJob: Job? = null
         private var timedExpiryJob: Job? = null
@@ -82,6 +83,37 @@ class LiveLocationCoordinator
 
         val liveSessions: StateFlow<Map<String, LiveLocationState>>
             get() = stateStore.sessions
+
+        init {
+            hydrateOutgoingPoliciesToStateStore()
+            scope.launch {
+                stateStore.hydrateFromAnchorMessages()
+            }
+        }
+
+        private fun hydrateOutgoingPoliciesToStateStore() {
+            val nowMs = System.currentTimeMillis()
+            policyRepository.getAllPolicies().values
+                .filter { it.isActiveNow(nowMs) && it.sessionId.isNotBlank() }
+                .forEach { policy ->
+                    stateStore.seedIfMissing(
+                        LiveLocationState(
+                            sessionId = policy.sessionId,
+                            chatId = policy.chatId,
+                            peerId = policy.peerId,
+                            isOutgoing = true,
+                            mode = policy.mode,
+                            isActive = true,
+                            isApproximate = policy.isApproximate,
+                            latitude = policy.lastSentLat,
+                            longitude = policy.lastSentLng,
+                            updatedAtMs = policy.lastSentAtMs.takeIf { it > 0L } ?: nowMs,
+                            expiresAtMs = policy.expiresAtMs,
+                            status = policy.status,
+                        ),
+                    )
+                }
+        }
 
         suspend fun startTimedSharing(
             peerId: String,
@@ -308,6 +340,31 @@ class LiveLocationCoordinator
             syncBackgroundEngines()
         }
 
+        fun hasActiveOutgoingShareForPeer(peerId: String): Boolean {
+            if (peerId.isBlank()) return false
+            return policyRepository.getPolicy(peerId)?.isActiveNow() == true
+        }
+
+        fun requestPeerLocationIfMissing(peerId: String) {
+            if (peerId.isBlank()) return
+            val hasIncoming =
+                stateStore.sessions.value.values.any {
+                    !it.isOutgoing && it.peerId.equals(peerId, ignoreCase = true) && it.isEffectivelyActive()
+                }
+            if (hasIncoming) return
+            val nowMs = System.currentTimeMillis()
+            val lastReq = outboundMissingRequestMap[peerId] ?: 0L
+            if (nowMs - lastReq < MISSING_REQUEST_COOLDOWN_MS) return
+            outboundMissingRequestMap[peerId] = nowMs
+            scope.launch {
+                requestPeerLocation(
+                    peerId = peerId,
+                    chatId = "p2p:$peerId",
+                    sessionId = "",
+                )
+            }
+        }
+
         suspend fun requestPeerLocation(
             peerId: String,
             chatId: String,
@@ -423,6 +480,24 @@ class LiveLocationCoordinator
             }
         }
 
+        private suspend fun fetchFreshFixOrCachedFallback(
+            policy: PeerLocationSharePolicy,
+            requireBackground: Boolean,
+        ): LocationFix? =
+            LocationProviderHelper.fetchFreshFix(context, requireBackground = requireBackground)
+                ?: if (policy.lastSentAtMs > 0L && (policy.lastSentLat != 0.0 || policy.lastSentLng != 0.0)) {
+                    LocationFix(
+                        latitude = policy.lastSentLat,
+                        longitude = policy.lastSentLng,
+                        accuracyMeters = 0f,
+                        bearingDegrees = -1f,
+                        speedMps = -1f,
+                        timestampMs = policy.lastSentAtMs,
+                    )
+                } else {
+                    null
+                }
+
         private suspend fun handleInboundLocationRequest(peerId: String) {
             val policy = policyRepository.getPolicy(peerId)
             val nowMs = System.currentTimeMillis()
@@ -435,7 +510,7 @@ class LiveLocationCoordinator
                 ) {
                     evaluatePermissionsAndUpdateState(notifyIfRevoked = true)
                 } else {
-                    val fix = LocationProviderHelper.fetchFreshFix(context, requireBackground = requireBg)
+                    val fix = fetchFreshFixOrCachedFallback(policy, requireBg)
                     if (fix != null) {
                         policyRepository.upsertPolicy(policy.copy(lastAccessedAtMs = nowMs))
                         sendLocationFixToPeer(policy, fix)
@@ -482,6 +557,12 @@ class LiveLocationCoordinator
                             val fix = LocationProviderHelper.fetchFreshFix(context, requireBackground = requireBg)
                             if (fix != null) {
                                 activePolicies.forEach { sendLocationFixToPeer(it, fix) }
+                            } else {
+                                activePolicies.forEach { policy ->
+                                    fetchFreshFixOrCachedFallback(policy, requireBg)?.let { fallback ->
+                                        sendLocationFixToPeer(policy, fallback)
+                                    }
+                                }
                             }
                         }
                         delay(WATCH_POLL_INTERVAL_MS)
@@ -531,7 +612,7 @@ class LiveLocationCoordinator
                     mode = policy.mode,
                     isApproximate = policy.isApproximate,
                 )
-            withTimeoutOrNull(4_000L) {
+            withTimeoutOrNull(8_000L) {
                 transport.sendLiveLocationUpdate(policy.peerId, payload)
             }
             policyRepository.upsertPolicy(
@@ -769,6 +850,8 @@ class LiveLocationCoordinator
 
         fun restoreOnBoot() {
             scope.launch {
+                hydrateOutgoingPoliciesToStateStore()
+                stateStore.hydrateFromAnchorMessages()
                 val now = System.currentTimeMillis()
                 val all = policyRepository.getAllPolicies().values
                 all.filter { it.mode == LiveLocationMode.TIMED }.forEach { policy ->
@@ -857,7 +940,8 @@ class LiveLocationCoordinator
         }
 
         companion object {
-            private const val REQUEST_COOLDOWN_MS = 30_000L
+            private const val REQUEST_COOLDOWN_MS = 3_000L
+            private const val MISSING_REQUEST_COOLDOWN_MS = 30_000L
             private const val WATCH_LEASE_DURATION_MS = 60_000L
             private const val WATCH_POLL_INTERVAL_MS = 7_500L
         }

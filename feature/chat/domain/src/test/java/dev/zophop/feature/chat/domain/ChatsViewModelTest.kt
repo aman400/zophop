@@ -121,7 +121,7 @@ class ChatsViewModelTest {
             }
             val devices = deferred.await()
             assertEquals(1, devices.size)
-            assertEquals("Work Phone", devices.single().displayName)
+            assertEquals("Pixel 9", devices.single().displayName)
             assertEquals(3, devices.single().unreadCount)
             assertTrue(devices.single().isOnline)
             assertEquals("Nearby", devices.single().endpointLabel)
@@ -160,8 +160,8 @@ class ChatsViewModelTest {
             reconcilePeerChatThreads(chatRepo, listOf(peer))
 
             assertEquals(1, chatRepo.renameCalls.size)
-            assertEquals("work phone", chatRepo.renameCalls.single().first)
-            assertEquals("Work Phone", chatRepo.renameCalls.single().second)
+            assertEquals("p2p:peer-1", chatRepo.renameCalls.single().first)
+            assertEquals("Pixel 9", chatRepo.renameCalls.single().second)
         }
 
     @Test

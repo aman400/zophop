@@ -1,7 +1,13 @@
 package dev.zophop.feature.location.state
 
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.core.content.edit
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.DatabaseEncryption
 import dev.zophop.data.LiveLocationMode
 import dev.zophop.data.LiveLocationPolicyStatus
 import dev.zophop.domain.model.AppJson
@@ -10,10 +16,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
+@Serializable
 data class LiveLocationState(
     val sessionId: String,
     val chatId: String,
@@ -44,24 +52,102 @@ class LiveLocationStateStore
     @Inject
     constructor(
         private val chatRepository: ChatRepository,
+        @ApplicationContext private val context: Context? = null,
     ) {
-        private val _sessions = MutableStateFlow<Map<String, LiveLocationState>>(emptyMap())
+        private val prefs: SharedPreferences? =
+            context?.applicationContext?.getSharedPreferences(PREFS_FILE_NAME, Context.MODE_PRIVATE)
+        private val prefsLock = Any()
+
+        private val _sessions = MutableStateFlow(loadPersistedSessions())
         val sessions: StateFlow<Map<String, LiveLocationState>> = _sessions.asStateFlow()
 
         private val roomMutex = Mutex()
         private val lastRoomPersistAtMs = ConcurrentHashMap<String, Long>()
+        private val lastPrefsPersistAtMs = ConcurrentHashMap<String, Long>()
 
         suspend fun upsertAndPersist(
             state: LiveLocationState,
             forcePersist: Boolean = false,
         ) {
-            _sessions.value = _sessions.value + (state.sessionId to state)
+            val previous = _sessions.value[state.sessionId]
+            val nextMap = _sessions.value + (state.sessionId to state)
+            _sessions.value = nextMap
+
             val nowMs = System.currentTimeMillis()
+            val metadataChanged =
+                previous == null ||
+                    previous.isActive != state.isActive ||
+                    previous.status != state.status ||
+                    previous.mode != state.mode ||
+                    previous.expiresAtMs != state.expiresAtMs
+            val lastPrefsPersist = lastPrefsPersistAtMs[state.sessionId] ?: 0L
+            if (forcePersist || metadataChanged || nowMs - lastPrefsPersist >= PREFS_PERSIST_INTERVAL_MS) {
+                savePersistedSessions(nextMap, nowMs)
+                lastPrefsPersistAtMs[state.sessionId] = nowMs
+            }
+
             val lastPersist = lastRoomPersistAtMs[state.sessionId] ?: 0L
-            if (!forcePersist && nowMs - lastPersist < ROOM_PERSIST_INTERVAL_MS) {
+            if (!forcePersist && !metadataChanged && nowMs - lastPersist < ROOM_PERSIST_INTERVAL_MS) {
                 return
             }
             persistStateToAnchorMessage(state, nowMs)
+        }
+
+        fun seedIfMissing(state: LiveLocationState) {
+            val current = _sessions.value
+            val alreadyHasActive =
+                current.values.any {
+                    (it.sessionId == state.sessionId ||
+                        (it.isOutgoing == state.isOutgoing && it.peerId == state.peerId)) &&
+                        it.isEffectivelyActive()
+                }
+            if (alreadyHasActive) return
+            val nextMap = current + (state.sessionId to state)
+            _sessions.value = nextMap
+            savePersistedSessions(nextMap, System.currentTimeMillis())
+        }
+
+        suspend fun hydrateFromAnchorMessages() {
+            val nowMs = System.currentTimeMillis()
+            val messages = runCatching { chatRepository.getRecentLocationMessages() }.getOrDefault(emptyList())
+            messages.mapNotNull { parseActiveAnchorState(it, nowMs) }.forEach(::seedIfMissing)
+        }
+
+        private fun parseActiveAnchorState(
+            msg: dev.zophop.data.ChatMessageEntity,
+            nowMs: Long,
+        ): LiveLocationState? {
+            val payload = runCatching { AppJson.decodeFromString<ChatRichPayload>(msg.payloadJson) }.getOrNull()
+            val sessionId = payload?.liveSessionId?.trim().orEmpty()
+            val mode = payload?.liveMode?.ifBlank { LiveLocationMode.TIMED } ?: LiveLocationMode.TIMED
+            val isExpired =
+                payload != null &&
+                    mode == LiveLocationMode.TIMED &&
+                    payload.liveExpiresAtMs > 0L &&
+                    nowMs >= payload.liveExpiresAtMs
+            val peerId = if (msg.chatId.startsWith("p2p:")) msg.chatId.removePrefix("p2p:") else ""
+            val isValidAnchor =
+                payload != null && sessionId.isNotBlank() && payload.isLiveActive && !isExpired
+            return if (isValidAnchor && peerId.isNotBlank()) {
+                LiveLocationState(
+                    sessionId = sessionId,
+                    chatId = msg.chatId,
+                    peerId = peerId,
+                    isOutgoing = msg.direction == ChatDirection.OUTGOING,
+                    mode = mode,
+                    isActive = true,
+                    isApproximate = payload.isApproximate,
+                    latitude = payload.latitude,
+                    longitude = payload.longitude,
+                    accuracyMeters = payload.accuracyMeters,
+                    bearingDegrees = payload.bearingDegrees,
+                    speedMps = payload.speedMps,
+                    updatedAtMs = payload.locationUpdatedAtMs.takeIf { it > 0L } ?: msg.timestamp,
+                    expiresAtMs = payload.liveExpiresAtMs,
+                )
+            } else {
+                null
+            }
         }
 
         suspend fun markStopped(
@@ -89,7 +175,9 @@ class LiveLocationStateStore
                         status = status,
                         updatedAtMs = stoppedAtMs,
                     )
-            _sessions.value = _sessions.value + (sessionId to updated)
+            val nextMap = _sessions.value + (sessionId to updated)
+            _sessions.value = nextMap
+            savePersistedSessions(nextMap, stoppedAtMs)
             if (updated.chatId.isNotBlank()) {
                 persistStateToAnchorMessage(updated, stoppedAtMs)
             }
@@ -108,7 +196,10 @@ class LiveLocationStateStore
                         state
                     }
                 }
-            _sessions.value = updated
+            if (updated != current) {
+                _sessions.value = updated
+                savePersistedSessions(updated, System.currentTimeMillis())
+            }
         }
 
         fun getActiveForChat(
@@ -161,8 +252,52 @@ class LiveLocationStateStore
             }
         }
 
+        private fun loadPersistedSessions(): Map<String, LiveLocationState> {
+            val store = prefs ?: return emptyMap()
+            return synchronized(prefsLock) {
+                val stored = store.getString(KEY_SESSIONS, "").orEmpty()
+                val decrypted =
+                    when {
+                        stored.isBlank() -> ""
+                        DatabaseEncryption.isEncrypted(stored) -> runCatching { DatabaseEncryption.decrypt(stored) }.getOrDefault("")
+                        else -> stored
+                    }
+                if (decrypted.isBlank()) {
+                    emptyMap()
+                } else {
+                    val nowMs = System.currentTimeMillis()
+                    runCatching {
+                        AppJson
+                            .decodeFromString<List<LiveLocationState>>(decrypted)
+                            .filter { it.sessionId.isNotBlank() && it.isEffectivelyActive(nowMs) }
+                            .associateBy { it.sessionId }
+                    }.getOrDefault(emptyMap())
+                }
+            }
+        }
+
+        private fun savePersistedSessions(
+            map: Map<String, LiveLocationState>,
+            nowMs: Long,
+        ) {
+            val store = prefs ?: return
+            synchronized(prefsLock) {
+                val active = map.values.filter { it.sessionId.isNotBlank() && it.isEffectivelyActive(nowMs) }
+                val serialized =
+                    if (active.isEmpty()) {
+                        ""
+                    } else {
+                        DatabaseEncryption.encrypt(AppJson.encodeToString(active))
+                    }
+                store.edit { putString(KEY_SESSIONS, serialized) }
+            }
+        }
+
         companion object {
             const val ROOM_PERSIST_INTERVAL_MS = 20_000L
+            const val PREFS_PERSIST_INTERVAL_MS = 5_000L
             const val STATUS_STOPPED = "STOPPED"
+            private const val PREFS_FILE_NAME = "zophop_live_location_sessions"
+            private const val KEY_SESSIONS = "sessions_json"
         }
     }

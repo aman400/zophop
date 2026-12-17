@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -90,6 +91,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun MyProfileSettingsCard(
     localIdentity: P2pIdentity?,
+    isSharingLiveLocation: Boolean = false,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -132,29 +134,53 @@ fun MyProfileSettingsCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier =
-                    Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                val bmp = avatarBitmap
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = "My Profile Photo",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Text(
-                        text = computeDetailInitials(displayName),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
+            Box(modifier = Modifier.size(44.dp)) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val bmp = avatarBitmap
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = "My Profile Photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Text(
+                            text = computeDetailInitials(displayName),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                }
+                if (isSharingLiveLocation) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(16.dp)
+                                .align(Alignment.TopEnd)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surface)
+                                .padding(1.5.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .testTag("my_profile_card_location_badge"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LocationOn,
+                            contentDescription = "Sharing live location",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(10.dp),
+                        )
+                    }
                 }
             }
             Column(
@@ -201,6 +227,13 @@ fun MyProfileSheet(
         chatsViewModel.ensureLocalIdentity()
     }
     val localIdentity by chatsViewModel.localIdentity.collectAsState()
+    val liveLocationSessions by chatsViewModel.liveLocationSessions.collectAsState()
+    val peerLocationPolicies by chatsViewModel.peerLocationPolicies.collectAsState()
+    val isSharingLiveLocation =
+        remember(liveLocationSessions, peerLocationPolicies) {
+            liveLocationSessions.values.any { it.isOutgoing && it.isEffectivelyActive() } ||
+                peerLocationPolicies.values.any { it.isActiveNow() }
+        }
     val context = LocalContext.current
     val sheetScope = rememberCoroutineScope()
 
@@ -242,6 +275,7 @@ fun MyProfileSheet(
 
     MyProfileSheetContent(
         localIdentity = localIdentity,
+        isSharingLiveLocation = isSharingLiveLocation,
         onDismiss = onDismiss,
         onPickAvatar = {
             avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -265,6 +299,7 @@ fun MyProfileSheet(
 @Composable
 internal fun MyProfileSheetContent(
     localIdentity: P2pIdentity?,
+    isSharingLiveLocation: Boolean = false,
     onDismiss: () -> Unit,
     onPickAvatar: () -> Unit,
     onPickCover: () -> Unit,
@@ -470,6 +505,28 @@ internal fun MyProfileSheetContent(
                                 tint = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.size(16.dp),
                             )
+                        }
+                        if (isSharingLiveLocation) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .padding(2.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                        .testTag("my_profile_avatar_location_badge"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.LocationOn,
+                                    contentDescription = "Sharing live location",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
                         }
                     }
 

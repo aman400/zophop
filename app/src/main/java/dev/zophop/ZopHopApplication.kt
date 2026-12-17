@@ -64,6 +64,14 @@ class ZopHopApplication :
         p2pServiceManager.setInboundLiveLocationListener { peerId, topic, body ->
             liveLocationCoordinator.handleInboundLocationSignal(peerId, topic, body)
         }
+        p2pServiceManager.setLiveLocationSyncHooks(
+            hasActiveForPeer = { peerId ->
+                liveLocationCoordinator.hasActiveOutgoingShareForPeer(peerId)
+            },
+            onPeerHasActiveLiveLocation = { peerId ->
+                liveLocationCoordinator.requestPeerLocationIfMissing(peerId)
+            },
+        )
 
         // Warm bundled plugin registry and resume any pending workflow queue off the main thread.
         // Foreground service startup is handled when entering foreground (MainActivity / toggle).

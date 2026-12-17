@@ -10,8 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -78,8 +79,20 @@ fun FullScreenLiveMapViewer(
     val context = LocalContext.current
     var followTarget by remember { mutableStateOf(true) }
     var recenterTrigger by remember { mutableStateOf(0) }
+    var isRefreshingNow by remember { mutableStateOf(false) }
     val latestWatchHeartbeat by rememberUpdatedState(onSendWatchHeartbeat)
     val latestWatchStop by rememberUpdatedState(onSendWatchStop)
+
+    LaunchedEffect(updatedAtMs) {
+        isRefreshingNow = false
+    }
+
+    LaunchedEffect(isRefreshingNow) {
+        if (isRefreshingNow) {
+            delay(6_000L)
+            isRefreshingNow = false
+        }
+    }
 
     LaunchedEffect(isLiveActive, isOutgoing) {
         if (isLiveActive && !isOutgoing && latestWatchHeartbeat != null) {
@@ -145,16 +158,6 @@ fun FullScreenLiveMapViewer(
                             Icon(Icons.Default.Close, contentDescription = "Close map")
                         }
                     },
-                    actions = {
-                        if (onRefreshNow != null && !isOutgoing && isLiveActive) {
-                            IconButton(
-                                onClick = onRefreshNow,
-                                modifier = Modifier.testTag("live_map_refresh_button"),
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh now")
-                            }
-                        }
-                    },
                 )
             },
             bottomBar = {
@@ -218,7 +221,7 @@ fun FullScreenLiveMapViewer(
                                     }
                                 },
                                 modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = MaterialTheme.shapes.large,
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
@@ -240,7 +243,7 @@ fun FullScreenLiveMapViewer(
                                         Modifier
                                             .weight(1f)
                                             .testTag("live_map_stop_button"),
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = MaterialTheme.shapes.large,
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Stop,
@@ -251,16 +254,34 @@ fun FullScreenLiveMapViewer(
                                 }
                             } else if (onRefreshNow != null && !isOutgoing && isLiveActive) {
                                 Button(
-                                    onClick = onRefreshNow,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(10.dp),
+                                    onClick = {
+                                        isRefreshingNow = true
+                                        onRefreshNow()
+                                    },
+                                    enabled = !isRefreshingNow,
+                                    modifier =
+                                        Modifier
+                                            .weight(1f)
+                                            .testTag("live_map_refresh_button"),
+                                    shape = MaterialTheme.shapes.large,
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.padding(end = 6.dp),
-                                    )
-                                    Text("Refresh now")
+                                    if (isRefreshingNow) {
+                                        CircularProgressIndicator(
+                                            modifier =
+                                                Modifier
+                                                    .padding(end = 6.dp)
+                                                    .size(16.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                        Text("Refreshing…")
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.padding(end = 6.dp),
+                                        )
+                                        Text("Refresh now")
+                                    }
                                 }
                             }
                         }

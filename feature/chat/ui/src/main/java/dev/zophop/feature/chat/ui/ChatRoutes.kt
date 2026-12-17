@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatThreadSummary
 import dev.zophop.feature.chat.domain.ChatsViewModel
+import dev.zophop.feature.location.map.MapLibreStyleConfig
 import dev.zophop.feature.location.map.MapLibreStyleResolver
 import dev.zophop.ui.chats.ChatDetailScreen
 import dev.zophop.ui.chats.ChatSortOption
@@ -53,6 +54,7 @@ fun ChatsRoute(
     val connectedDevices by chatsViewModel.connectedChatDevices.collectAsState()
     val liveLocationSessions by chatsViewModel.liveLocationSessions.collectAsState()
     val peerLocationPolicies by chatsViewModel.peerLocationPolicies.collectAsState()
+    val mapLibreStyleConfig = rememberMapLibreStyleConfig(chatsViewModel)
     val matchingMessages by
         produceState<List<ChatMessageEntity>>(initialValue = emptyList(), key1 = searchQuery) {
             value = emptyList()
@@ -67,6 +69,7 @@ fun ChatsRoute(
         connectedDevices = connectedDevices,
         liveLocationSessions = liveLocationSessions,
         peerLocationPolicies = peerLocationPolicies,
+        mapLibreStyleConfig = mapLibreStyleConfig,
         onSetAlwaysLiveLocation = { peerId, chatId, enabled, approx ->
             chatsViewModel.setAlwaysLiveLocation(
                 peerId = peerId,
@@ -75,6 +78,15 @@ fun ChatsRoute(
                 isApproximate = approx,
                 sendAnchorMessage = false,
             )
+        },
+        onRequestPeerLiveLocation = { peerId, chatId, sessionId ->
+            chatsViewModel.requestPeerLiveLocation(peerId, chatId, sessionId)
+        },
+        onSendWatchHeartbeat = { peerId, chatId, sessionId, isStart ->
+            chatsViewModel.sendLiveLocationWatchHeartbeat(peerId, chatId, sessionId, isStart)
+        },
+        onSendWatchStop = { peerId, chatId, sessionId ->
+            chatsViewModel.sendLiveLocationWatchStop(peerId, chatId, sessionId)
         },
         searchQuery = searchQuery,
         matchingMessages = matchingMessages,
@@ -105,6 +117,8 @@ fun NewChatDevicesRoute(
 ) {
     val connectedDevices by chatsViewModel.connectedChatDevices.collectAsState()
     val isRefreshing by chatsViewModel.isRefreshingConnectedDevices.collectAsState()
+    val liveLocationSessions by chatsViewModel.liveLocationSessions.collectAsState()
+    val mapLibreStyleConfig = rememberMapLibreStyleConfig(chatsViewModel)
 
     NewChatDevicesScreen(
         devices = connectedDevices,
@@ -114,10 +128,39 @@ fun NewChatDevicesRoute(
             chatsViewModel.markChatAsRead(device.chatId)
             onSelectDevice(device)
         },
+        liveLocationSessions = liveLocationSessions,
+        mapLibreStyleConfig = mapLibreStyleConfig,
+        onRequestPeerLiveLocation = { peerId, chatId, sessionId ->
+            chatsViewModel.requestPeerLiveLocation(peerId, chatId, sessionId)
+        },
+        onSendWatchHeartbeat = { peerId, chatId, sessionId, isStart ->
+            chatsViewModel.sendLiveLocationWatchHeartbeat(peerId, chatId, sessionId, isStart)
+        },
+        onSendWatchStop = { peerId, chatId, sessionId ->
+            chatsViewModel.sendLiveLocationWatchStop(peerId, chatId, sessionId)
+        },
         onOpenPairing = onOpenPairing,
         onOpenChatSettings = onOpenChatSettings,
         onBack = onBack,
     )
+}
+
+@Composable
+private fun rememberMapLibreStyleConfig(chatsViewModel: ChatsViewModel): MapLibreStyleConfig {
+    val chatSettings by chatsViewModel.settings.collectAsState()
+    LaunchedEffect(Unit) {
+        chatsViewModel.refreshSettings()
+    }
+    val allCredentials by
+        remember { chatsViewModel.credentialRepository.getAllCredentialsFlow() }
+            .collectAsState(initial = emptyList())
+    return remember(chatSettings, allCredentials) {
+        val cred =
+            chatSettings.mapLibreStyleCredentialId.takeIf { it.isNotBlank() }?.let { id ->
+                allCredentials.firstOrNull { it.id == id }
+            }
+        MapLibreStyleResolver.resolve(chatSettings, cred)
+    }
 }
 
 @Suppress("LongParameterList", "CyclomaticComplexMethod")

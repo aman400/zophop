@@ -504,36 +504,22 @@ private fun ChatScrollStickyDateOverlay(
 
     LaunchedEffect(listState, chatId) {
         var armed = false
-        var lastIdx = listState.firstVisibleItemIndex
-        var lastOffset = listState.firstVisibleItemScrollOffset
         snapshotFlow {
-            Triple(
-                listState.isScrollInProgress,
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-            )
-        }.collectLatest { (scrolling, idx, offset) ->
-            if (!armed) {
-                delay(STICKY_DATE_ARM_DELAY_MS.milliseconds)
-                lastIdx = listState.firstVisibleItemIndex
-                lastOffset = listState.firstVisibleItemScrollOffset
-                armed = true
-                return@collectLatest
-            }
-            val positionChanged = idx != lastIdx || offset != lastOffset
-            lastIdx = idx
-            lastOffset = offset
-            if (scrolling || positionChanged) {
-                stickyDateVisible = true
-                if (!scrolling) {
+            listState.isScrollInProgress to listState.firstVisibleItemIndex
+        }.distinctUntilChanged()
+            .collectLatest { (scrolling, _) ->
+                if (!armed) {
+                    delay(STICKY_DATE_ARM_DELAY_MS.milliseconds)
+                    armed = true
+                    return@collectLatest
+                }
+                if (scrolling) {
+                    stickyDateVisible = true
+                } else if (stickyDateVisible) {
                     delay(STICKY_DATE_AUTO_DISMISS_MS.milliseconds)
                     stickyDateVisible = false
                 }
-            } else if (stickyDateVisible) {
-                delay(STICKY_DATE_AUTO_DISMISS_MS.milliseconds)
-                stickyDateVisible = false
             }
-        }
     }
 
     val isToday =

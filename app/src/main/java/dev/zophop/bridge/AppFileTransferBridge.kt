@@ -197,7 +197,7 @@ class AppFileTransferBridge
             val displayName = p2pServiceManager.resolvePeerDisplayName(senderPeerId, senderName)
             val resolvedChatId =
                 chatRepository.getChatIdForPeer(senderPeerId)?.takeIf { it.isNotBlank() }
-                    ?: ChatNotificationHelper.normalizeChatKey(displayName)
+                    ?: "p2p:${senderPeerId.trim()}"
             val msgType = packet.messageType.ifBlank { inferMessageType(packet.mimeType) }
             val payload =
                 ChatRichPayload(
