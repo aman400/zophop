@@ -222,12 +222,26 @@ class P2pServiceManager
         @Volatile
         private var inboundLiveLocationListener: ((peerId: String, topic: String, body: String) -> Unit)? = null
 
+        @Volatile
+        private var hasActiveLiveLocationPeerCheck: ((peerId: String) -> Boolean)? = null
+
+        @Volatile
+        private var peerHasActiveLiveLocationListener: ((peerId: String) -> Unit)? = null
+
         fun setInboundCallSignalListener(listener: (suspend (P2pInboundMessage) -> Unit)?) {
             inboundCallSignalListener = listener
         }
 
         fun setInboundLiveLocationListener(listener: ((peerId: String, topic: String, body: String) -> Unit)?) {
             inboundLiveLocationListener = listener
+        }
+
+        fun setLiveLocationSyncHooks(
+            hasActiveForPeer: (peerId: String) -> Boolean,
+            onPeerHasActiveLiveLocation: (peerId: String) -> Unit,
+        ) {
+            hasActiveLiveLocationPeerCheck = hasActiveForPeer
+            peerHasActiveLiveLocationListener = onPeerHasActiveLiveLocation
         }
 
         interface P2pFileTransferHandler {
@@ -277,43 +291,28 @@ class P2pServiceManager
             inboundFileTransferSignalListener = listener
         }
 
-        private val remoteTypingMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
-        private val typingExpiryJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
-        private val _remoteTypingState = MutableStateFlow<Map<String, Boolean>>(emptyMap())
-        val remoteTypingState: StateFlow<Map<String, Boolean>> = _remoteTypingState.asStateFlow()
+        private val typingTracker =
+            P2pTypingTracker(
+                scope = serviceScope,
+                ttlMs = TYPING_STATE_TTL_MS,
+            )
 
-        fun isPeerTyping(peerId: String): Boolean {
-            val expireMs = remoteTypingMap[peerId] ?: return false
-            return System.currentTimeMillis() < expireMs
-        }
+        private val profileSyncHelper =
+            P2pProfileSyncHelper(
+                appContext = appContext,
+                credentialRepository = credentialRepository,
+                chatRepository = chatRepository,
+            )
 
-        private fun updateTypingState(peerId: String, isTyping: Boolean) {
-            val now = System.currentTimeMillis()
-            typingExpiryJobs.remove(peerId)?.cancel()
-            if (isTyping) {
-                remoteTypingMap[peerId] = now + TYPING_STATE_TTL_MS
-                typingExpiryJobs[peerId] =
-                    serviceScope.launch {
-                        kotlinx.coroutines.delay(TYPING_STATE_TTL_MS)
-                        val expireAt = remoteTypingMap[peerId]
-                        if (expireAt != null && System.currentTimeMillis() >= expireAt) {
-                            remoteTypingMap.remove(peerId)
-                            publishActiveTypingMap(System.currentTimeMillis())
-                        }
-                        typingExpiryJobs.remove(peerId)
-                    }
-            } else {
-                remoteTypingMap.remove(peerId)
-            }
-            publishActiveTypingMap(now)
-        }
+        val remoteTypingState: StateFlow<Map<String, Boolean>> = typingTracker.remoteTypingState
 
-        private fun publishActiveTypingMap(now: Long) {
-            val activeMap =
-                remoteTypingMap.entries
-                    .filter { it.value > now }
-                    .associate { it.key to true }
-            _remoteTypingState.value = activeMap
+        fun isPeerTyping(peerId: String): Boolean = typingTracker.isPeerTyping(peerId)
+
+        private fun updateTypingState(
+            peerId: String,
+            isTyping: Boolean,
+        ) {
+            typingTracker.updateTypingState(peerId, isTyping)
         }
 
         @androidx.annotation.VisibleForTesting
@@ -406,7 +405,7 @@ class P2pServiceManager
                 onPairProfileImageSave = { peerId, avatarB64, coverB64 ->
                     val avatarPath =
                         if (avatarB64.isNotBlank()) {
-                            resolveInboundProfileImagePath(
+                            profileSyncHelper.resolveInboundProfileImagePath(
                                 peerId = peerId,
                                 existingPath = "",
                                 encodedBase64 = avatarB64,
@@ -418,7 +417,7 @@ class P2pServiceManager
                         }
                     val coverPath =
                         if (coverB64.isNotBlank()) {
-                            resolveInboundProfileImagePath(
+                            profileSyncHelper.resolveInboundProfileImagePath(
                                 peerId = peerId,
                                 existingPath = "",
                                 encodedBase64 = coverB64,
@@ -432,6 +431,12 @@ class P2pServiceManager
                 },
                 onBuildLocalPairProfile = { identity ->
                     buildProfileSyncPayload(identity)
+                },
+                onPullProfileForPeer = { peerId, isVpnTransport ->
+                    buildForcedProfileEnvelopeForPeer(peerId, isVpnTransport)
+                },
+                onHasActiveLiveLocationForPeer = { peerId ->
+                    hasActiveLiveLocationPeerCheck?.invoke(peerId) ?: false
                 },
             )
 
@@ -1045,7 +1050,7 @@ class P2pServiceManager
             val avatarB64 = handshakeResponse?.avatarBase64.orEmpty()
             val resolvedAvatarUri =
                 if (avatarB64.isNotBlank()) {
-                    resolveInboundProfileImagePath(
+                    profileSyncHelper.resolveInboundProfileImagePath(
                         peerId = peerId,
                         existingPath = existing?.avatarUri.orEmpty(),
                         encodedBase64 = avatarB64,
@@ -1058,7 +1063,7 @@ class P2pServiceManager
             val coverB64 = handshakeResponse?.coverBase64.orEmpty()
             val resolvedCoverUri =
                 if (coverB64.isNotBlank()) {
-                    resolveInboundProfileImagePath(
+                    profileSyncHelper.resolveInboundProfileImagePath(
                         peerId = peerId,
                         existingPath = existing?.coverUri.orEmpty(),
                         encodedBase64 = coverB64,
@@ -1276,13 +1281,29 @@ class P2pServiceManager
                         requireVpn = resolveEffectiveRequireVpn(peer),
                     )
                 val health = result.getOrNull()?.first
-                if (pullPending && health != null && health.pendingMessageCount > 0) {
-                    pullAndProcessPendingMessages(peer)
+                if (health != null) {
+                    val missingCachedImage =
+                        (peer.avatarUri.isNotBlank() && !peer.avatarUri.startsWith("content://") && !java.io.File(peer.avatarUri).exists()) ||
+                            (peer.coverUri.isNotBlank() && !peer.coverUri.startsWith("content://") && !java.io.File(peer.coverUri).exists())
+                    val needsProfileRefresh =
+                        (health.profileUpdatedAt > peer.remoteProfileUpdatedAt) ||
+                            (health.deviceName.isNotBlank() && health.deviceName != peer.deviceName) ||
+                            (health.username.isNotBlank() && health.username != peer.username) ||
+                            missingCachedImage
+                    if (pullPending && (health.pendingMessageCount > 0 || needsProfileRefresh)) {
+                        pullAndProcessPendingMessages(peer, forceProfileSync = needsProfileRefresh)
+                    }
+                    if (health.hasActiveLiveLocation) {
+                        peerHasActiveLiveLocationListener?.invoke(peer.peerId)
+                    }
                 }
                 result
             }
 
-        suspend fun pullAndProcessPendingMessages(peer: P2pPeerConfig): Int =
+        suspend fun pullAndProcessPendingMessages(
+            peer: P2pPeerConfig,
+            forceProfileSync: Boolean = false,
+        ): Int =
             withContext(Dispatchers.IO) {
                 if (peer.peerId.isBlank() || !inFlightPullPeers.add(peer.peerId)) return@withContext 0
                 try {
@@ -1301,6 +1322,7 @@ class P2pServiceManager
                                 limit = DEFAULT_PULL_LIMIT,
                                 extraEndpoints = extras,
                                 requireVpn = requireVpn,
+                                includeProfile = forceProfileSync && page == 1,
                             )
                         val body = pullRes.getOrNull()
                         if (body == null || body.envelopes.isEmpty()) {
@@ -1376,7 +1398,7 @@ class P2pServiceManager
                 P2pInboundMessage(
                     messageId = envelope.messageId,
                     peerId = peer.peerId,
-                    peerName = envelope.senderDeviceName.ifBlank { peer.name.ifBlank { peer.deviceName } },
+                    peerName = envelope.senderDeviceName.ifBlank { peer.deviceName.ifBlank { peer.name } },
                     peerIp = peerIp,
                     vpnInterface = vpnIface,
                     topic = envelope.topic.ifBlank { P2pConstants.DIRECT_CHAT_TOPIC },
@@ -1572,6 +1594,32 @@ class P2pServiceManager
             return msgEnvelopes + reactionEnvelopes + deleteEnvelopes + profileEnvelopes
         }
 
+        private suspend fun buildForcedProfileEnvelopeForPeer(
+            peerId: String,
+            isVpnTransport: Boolean,
+        ): P2pEnvelope? {
+            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return null
+            if (peer.sharedSecret.isBlank()) return null
+            if (!canDeliverReactionForPeer(peer, isVpnTransport)) return null
+            val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+            val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
+            val ts = localIdentity.profileUpdatedAt.takeIf { it > 0L } ?: currentTimeMsProvider()
+            val payload =
+                buildProfileSyncPayload(localIdentity).let {
+                    if (it.profileUpdatedAt > 0L) it else it.copy(profileUpdatedAt = ts)
+                }
+            return P2pClient.createSignedEncryptedEnvelope(
+                peer = peer,
+                localIdentity = localIdentity,
+                messageId = "${P2pConstants.PROFILE_EVENT_ID_PREFIX}$ts",
+                topic = P2pConstants.PROFILE_SYNC_TOPIC,
+                body = AppJson.encodeToString(payload),
+                messageTimestampMs = ts,
+                localVpnEndpoint = localEndpoints.vpnEndpoint,
+                localLanEndpoint = localEndpoints.lanEndpoint,
+            )
+        }
+
         private suspend fun filterDeliverableQueuedMessagesForPeer(
             peer: P2pPeerConfig,
             isVpnTransport: Boolean,
@@ -1743,7 +1791,7 @@ class P2pServiceManager
         ): String =
             withContext(Dispatchers.IO) {
                 val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
-                peer?.name?.ifBlank { peer.deviceName }
+                peer?.deviceName?.ifBlank { peer.name }
                     ?: fallbackName.ifBlank { "Peer ${peerId.take(6)}" }
             }
 
@@ -3674,26 +3722,8 @@ class P2pServiceManager
                 }
         }
 
-        private fun buildProfileSyncPayload(localIdentity: P2pIdentity): P2pProfileSyncPayload {
-            val avatarBytes =
-                PeerProfileImageStore.readProfileImageBytes(
-                    path = localIdentity.avatarUri,
-                    maxBytes = PeerProfileImageStore.MAX_AVATAR_BYTES,
-                )
-            val coverBytes =
-                PeerProfileImageStore.readProfileImageBytes(
-                    path = localIdentity.coverUri,
-                    maxBytes = PeerProfileImageStore.MAX_COVER_BYTES,
-                )
-            val encoder = java.util.Base64.getEncoder()
-            return P2pProfileSyncPayload(
-                profileUpdatedAt = localIdentity.profileUpdatedAt,
-                deviceName = localIdentity.deviceName,
-                username = localIdentity.username,
-                avatarBase64 = avatarBytes?.let { encoder.encodeToString(it) }.orEmpty(),
-                coverBase64 = coverBytes?.let { encoder.encodeToString(it) }.orEmpty(),
-            )
-        }
+        private fun buildProfileSyncPayload(localIdentity: P2pIdentity): P2pProfileSyncPayload =
+            profileSyncHelper.buildProfileSyncPayload(localIdentity)
 
         suspend fun syncLocalProfileToAllPeers() {
             withContext(Dispatchers.IO) {
@@ -3747,73 +3777,7 @@ class P2pServiceManager
         }
 
         private suspend fun handleInboundProfileSync(inbound: P2pInboundMessage) {
-            val payload =
-                runCatching { AppJson.decodeFromString<P2pProfileSyncPayload>(inbound.body) }.getOrNull()
-                    ?: return
-            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, inbound.peerId) ?: return
-            val incomingTs = payload.profileUpdatedAt
-            if (incomingTs <= 0L || incomingTs < peer.remoteProfileUpdatedAt) return
-
-            val nextAvatarPath =
-                resolveInboundProfileImagePath(
-                    peerId = peer.peerId,
-                    existingPath = peer.avatarUri,
-                    encodedBase64 = payload.avatarBase64,
-                    maxBytes = PeerProfileImageStore.MAX_REMOTE_AVATAR_BYTES,
-                    isCover = false,
-                )
-            val nextCoverPath =
-                resolveInboundProfileImagePath(
-                    peerId = peer.peerId,
-                    existingPath = peer.coverUri,
-                    encodedBase64 = payload.coverBase64,
-                    maxBytes = PeerProfileImageStore.MAX_REMOTE_COVER_BYTES,
-                    isCover = true,
-                )
-
-            P2pIdentityStore.updatePeerRemoteProfile(
-                credentialRepository = credentialRepository,
-                peerId = peer.peerId,
-                avatarUri = nextAvatarPath,
-                coverUri = nextCoverPath,
-                remoteProfileUpdatedAt = incomingTs,
-                deviceName = payload.deviceName,
-                username = payload.username,
-            )
-        }
-
-        private fun resolveInboundProfileImagePath(
-            peerId: String,
-            existingPath: String,
-            encodedBase64: String,
-            maxBytes: Int,
-            isCover: Boolean,
-        ): String {
-            val trimmed = encodedBase64.trim()
-            return if (trimmed.isEmpty()) {
-                PeerProfileImageStore.clearPeerImages(appContext, peerId, isCover = isCover)
-                ""
-            } else {
-                val estimatedBytes = (trimmed.length * 3L) / 4L
-                val decoded =
-                    if (estimatedBytes <= maxBytes) {
-                        runCatching { java.util.Base64.getDecoder().decode(trimmed) }.getOrNull()
-                    } else {
-                        null
-                    }
-                val savedPath =
-                    if (decoded != null && decoded.isNotEmpty() && decoded.size <= maxBytes) {
-                        PeerProfileImageStore.savePeerImageBytes(
-                            context = appContext,
-                            peerId = peerId,
-                            imageBytes = decoded,
-                            isCover = isCover,
-                        )
-                    } else {
-                        ""
-                    }
-                savedPath.ifBlank { existingPath }
-            }
+            profileSyncHelper.handleInboundProfileSync(inbound)
         }
 
         private fun encodeWirePayloadForMessage(message: ChatMessageEntity): String? {
@@ -3924,9 +3888,9 @@ class P2pServiceManager
             val activePeerIds = allPeers.map { it.peerId }
             val activePeerSet = activePeerIds.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
             val displayName =
-                peer?.name?.ifBlank { peer.deviceName }
+                peer?.deviceName?.ifBlank { peer.name }
                     ?: inbound.peerName.ifBlank { "Peer ${inbound.peerId.take(6)}" }
-            val chatId = ChatNotificationHelper.normalizeChatKey(displayName)
+            val chatId = "p2p:${inbound.peerId.trim()}"
             val candidateAliasKeys =
                 listOfNotNull(
                     peer?.name,
@@ -4086,7 +4050,7 @@ class P2pServiceManager
             val showNotif = settings.showWorkflowNotifications
             val maxParallel = settings.maxParallelExecutions.coerceIn(1, 10)
             val maxQueueSize = settings.maxExecutionQueueSize.coerceIn(5, 100)
-            val resolvedPeerChatId = ChatNotificationHelper.normalizeChatKey(resolvedPeerName)
+            val resolvedPeerChatId = "p2p:${inbound.peerId.trim()}"
             val baseContext =
                 buildInboundBaseContext(
                     inbound = inbound,

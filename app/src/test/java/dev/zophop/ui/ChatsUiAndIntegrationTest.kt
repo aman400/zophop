@@ -721,11 +721,50 @@ class ChatsUiAndIntegrationTest {
         val pixel = devices.first { it.peer.peerId == "peer-p9" }
         assertTrue(pixel.isOnline)
         assertEquals("VPN", pixel.endpointLabel)
-        assertEquals("pixel 9", pixel.chatId)
+        assertEquals("Pixel 9 Pro", pixel.displayName)
+        assertEquals("p2p:peer-p9", pixel.chatId)
         assertEquals(2, pixel.unreadCount)
 
         val matched = findConnectedDeviceForChat("pixel 9", "Pixel 9", devices)
         assertEquals("peer-p9", matched?.peer?.peerId)
+
+        // Updating credential name does not change displayName or canonical chatId
+        val renamedCred =
+            creds.map { cred ->
+                if (cred.id == "cred_p1") cred.copy(name = "Work Phone Alias") else cred
+            }
+        val afterCredRename =
+            buildConnectedChatDevices(
+                credentials = renamedCred,
+                discoveredMdnsPeers = mdns,
+                peerReachability = emptyMap(),
+                chatThreads = threads,
+                nowMs = now,
+            )
+        val pixelAfterCredRename = afterCredRename.first { it.peer.peerId == "peer-p9" }
+        assertEquals("Pixel 9 Pro", pixelAfterCredRename.displayName)
+        assertEquals("p2p:peer-p9", pixelAfterCredRename.chatId)
+
+        // Updating remote deviceName updates displayName while keeping canonical chatId unchanged
+        val renamedRemoteDevice =
+            renamedCred.map { cred ->
+                if (cred.id == "cred_p1") {
+                    cred.copy(dataMap = cred.dataMap + ("deviceName" to "Pixel 9 Fold"))
+                } else {
+                    cred
+                }
+            }
+        val afterRemoteRename =
+            buildConnectedChatDevices(
+                credentials = renamedRemoteDevice,
+                discoveredMdnsPeers = mdns,
+                peerReachability = emptyMap(),
+                chatThreads = threads,
+                nowMs = now,
+            )
+        val pixelAfterRemoteRename = afterRemoteRename.first { it.peer.peerId == "peer-p9" }
+        assertEquals("Pixel 9 Fold", pixelAfterRemoteRename.displayName)
+        assertEquals("p2p:peer-p9", pixelAfterRemoteRename.chatId)
     }
 
     @Test
@@ -1446,10 +1485,10 @@ class ChatsUiAndIntegrationTest {
             val threads =
                 withTimeout(5.seconds) {
                     db.chatDao().getChatThreadsFlow().first { list ->
-                        list.any { it.chatId == "work phone" }
+                        list.any { it.chatId == "p2p:peer-rename-1" }
                     }
                 }
-            assertEquals("Work Phone", threads.first { it.chatId == "work phone" }.chatTitle)
+            assertEquals("Pixel 9 Pro", threads.first { it.chatId == "p2p:peer-rename-1" }.chatTitle)
             assertTrue(threads.none { it.chatId == "pixel 9" })
 
             viewModel.cancelViewModelScopeForTest()
@@ -1933,10 +1972,10 @@ class ChatsUiAndIntegrationTest {
 
             composeTestRule.onNodeWithText("New chat").assertIsDisplayed()
             composeTestRule.onNodeWithText("Connected devices").assertIsDisplayed()
-            composeTestRule.onNodeWithText("Work Pixel").performClick()
+            composeTestRule.onNodeWithText("Pixel 9").performClick()
             composeTestRule.waitForIdle()
 
-            composeTestRule.onNodeWithText("Work Pixel").assertIsDisplayed()
+            composeTestRule.onNodeWithText("Pixel 9").assertIsDisplayed()
             composeTestRule.onNodeWithText("Message").assertIsDisplayed()
 
             viewModel.cancelViewModelScopeForTest()
@@ -2286,12 +2325,12 @@ class ChatsUiAndIntegrationTest {
             val threads =
                 withTimeout(5.seconds) {
                     db.chatDao().getChatThreadsFlow().first { list ->
-                        list.size == 1 && list.single().chatId == "work phone" && list.single().messageCount == 2
+                        list.size == 1 && list.single().chatId == "p2p:peer-merge-1" && list.single().messageCount == 2
                     }
                 }
-            assertEquals("Work Phone", threads.single().chatTitle)
+            assertEquals("Pixel 9 Pro", threads.single().chatTitle)
 
-            val mergedMessages = db.chatDao().getMessagesForChatFlow("work phone").first()
+            val mergedMessages = db.chatDao().getMessagesForChatFlow("p2p:peer-merge-1").first()
             assertEquals(listOf("merge_direct_1", "merge_wf_1"), mergedMessages.map { it.id })
             assertEquals("", mergedMessages[0].executionId)
             assertEquals("exec_wf_1", mergedMessages[1].executionId)
@@ -3150,13 +3189,13 @@ class ChatsUiAndIntegrationTest {
             val threads =
                 withTimeout(5.seconds) {
                     db.chatDao().getChatThreadsFlow().first { list ->
-                        list.size == 1 && list.single().chatId == "pixel 9 home" && list.single().messageCount == 1
+                        list.size == 1 && list.single().chatId == "p2p:peer-new-uri" && list.single().messageCount == 1
                     }
                 }
-            assertEquals("Pixel 9 Home", threads.single().chatTitle)
-            val mergedMessages = db.chatDao().getMessagesForChatFlow("pixel 9 home").first()
+            assertEquals("Pixel 9", threads.single().chatTitle)
+            val mergedMessages = db.chatDao().getMessagesForChatFlow("p2p:peer-new-uri").first()
             assertEquals("peer-new-uri", mergedMessages.single().targetPeerId)
-            assertEquals("Pixel 9 Home", mergedMessages.single().sender)
+            assertEquals("Pixel 9", mergedMessages.single().sender)
 
             viewModel.cancelViewModelScopeForTest()
             db.chatDao().clearAllChats()
@@ -3255,13 +3294,13 @@ class ChatsUiAndIntegrationTest {
                 ),
             )
 
-            val messages = chatRepo.getMessagesForChatFlow("sender phone").first()
+            val messages = chatRepo.getMessagesForChatFlow("p2p:peer-sender-1").first()
             assertEquals(1, messages.size)
             assertEquals("p2p_exec_1_node_1", messages.single().id)
             assertEquals("Your verification code is 918273", messages.single().body)
             assertEquals("message", messages.single().topic)
             assertEquals("peer-sender-1", messages.single().targetPeerId)
-            assertEquals("Sender Phone", messages.single().sender)
+            assertEquals("Pixel 9", messages.single().sender)
         }
 
     @Test
@@ -3336,7 +3375,7 @@ class ChatsUiAndIntegrationTest {
 
             val stored =
                 withTimeout(5.seconds) {
-                    chatRepo.getMessagesForChatFlow("office phone").first { it.isNotEmpty() }
+                    chatRepo.getMessagesForChatFlow("p2p:peer-sender-2").first { it.isNotEmpty() }
                 }
             assertEquals(1, stored.size)
             assertEquals("p2p_exec_2_node_2", stored.single().id)
@@ -3398,7 +3437,7 @@ class ChatsUiAndIntegrationTest {
             )
 
             // Remote P2P message still lands in chat, and starter workflow stays deleted
-            val chatMessages = chatRepo.getMessagesForChatFlow("peer phone").first()
+            val chatMessages = chatRepo.getMessagesForChatFlow("p2p:peer-starter-1").first()
             assertEquals(1, chatMessages.size)
             assertEquals(0, workflowRepo.getWorkflowCount())
 

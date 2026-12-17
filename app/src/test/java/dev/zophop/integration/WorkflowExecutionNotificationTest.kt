@@ -54,6 +54,7 @@ class WorkflowExecutionNotificationTest {
             android.Manifest.permission.RECEIVE_SMS,
             android.Manifest.permission.POST_NOTIFICATIONS,
         )
+        ExecutionJobRegistry.cancelAllJobs()
         notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.cancelAll()
     }
@@ -269,7 +270,7 @@ class WorkflowExecutionNotificationTest {
                     val stillRunning =
                         ExecutionJobRegistry.isJobRunning("wf_sms_filtered_out") ||
                             logs.any { it.status == "RUNNING" }
-                    if (!stillRunning && shadowNm.allNotifications.isEmpty()) break
+                    if (!stillRunning && logs.isEmpty() && shadowNm.allNotifications.isEmpty()) break
                     delay(50.milliseconds)
                     logs = db.workflowDao().getLogsForWorkflowFlow("wf_sms_filtered_out").first()
                 }

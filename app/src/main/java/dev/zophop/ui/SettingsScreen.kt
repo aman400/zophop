@@ -1394,6 +1394,20 @@ private fun GitHubAppUpdateSection() {
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
+                    if (!release.apkFileName.isNullOrBlank()) {
+                        val sizeMb =
+                            if (release.apkSizeBytes > 0L) {
+                                String.format(java.util.Locale.US, " • %.1f MB", release.apkSizeBytes / (1024.0 * 1024.0))
+                            } else {
+                                ""
+                            }
+                        val abiSuffix = release.selectedAbi?.let { " ($it)" } ?: " (universal)"
+                        Text(
+                            text = "${release.apkFileName}$abiSuffix$sizeMb",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                        )
+                    }
                     if (release.releaseNotes.isNotBlank()) {
                         Text(
                             text = release.releaseNotes.take(280),

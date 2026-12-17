@@ -81,8 +81,7 @@ class AppCallTransportBridge
         ): String {
             val existing = chatRepository.getChatIdForPeer(peerId)
             if (!existing.isNullOrBlank()) return existing
-            val displayName = resolvePeerDisplayName(peerId, fallbackName)
-            return ChatNotificationHelper.normalizeChatKey(displayName)
+            return "p2p:${peerId.trim()}"
         }
 
         override suspend fun resolvePeerProfileImages(peerId: String): Pair<String, String> {

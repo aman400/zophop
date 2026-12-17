@@ -12,6 +12,7 @@ import dev.zophop.feature.location.permission.LocationPermissionHelper
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
+import kotlin.time.Duration.Companion.milliseconds
 
 data class LocationFix(
     val latitude: Double,
@@ -73,73 +74,105 @@ object LocationProviderHelper {
         requireBackground: Boolean = false,
         timeoutMs: Long = 10_000L,
     ): LocationFix? {
-        if (!LocationPermissionHelper.hasForegroundLocationPermission(context)) return null
-        if (requireBackground && !LocationPermissionHelper.hasBackgroundLocationPermission(context)) return null
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
-
-        val provider =
-            when {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    runCatching { lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false) ->
-                    LocationManager.FUSED_PROVIDER
-                LocationPermissionHelper.hasFineLocationPermission(context) &&
-                    runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false) ->
-                    LocationManager.GPS_PROVIDER
-                runCatching { lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false) ->
-                    LocationManager.NETWORK_PROVIDER
-                else -> return getBestLastKnownLocation(context, requireBackground)
+        val hasRequiredPerms =
+            LocationPermissionHelper.hasForegroundLocationPermission(context) &&
+                (!requireBackground || LocationPermissionHelper.hasBackgroundLocationPermission(context))
+        val lm = if (hasRequiredPerms) context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager else null
+        val primaryProvider =
+            if (lm != null) {
+                when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        runCatching { lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false) ->
+                        LocationManager.FUSED_PROVIDER
+                    LocationPermissionHelper.hasFineLocationPermission(context) &&
+                        runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false) ->
+                        LocationManager.GPS_PROVIDER
+                    runCatching { lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false) ->
+                        LocationManager.NETWORK_PROVIDER
+                    else -> null
+                }
+            } else {
+                null
             }
 
-        val fresh =
-            withTimeoutOrNull(timeoutMs) {
-                suspendCancellableCoroutine<LocationFix?> { cont ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        val signal = CancellationSignal()
-                        cont.invokeOnCancellation { signal.cancel() }
-                        try {
-                            lm.getCurrentLocation(
-                                provider,
-                                signal,
-                                context.mainExecutor,
-                            ) { location ->
-                                if (cont.isActive) {
-                                    cont.resume(location?.toLocationFix())
-                                }
-                            }
-                        } catch (_: SecurityException) {
-                            if (cont.isActive) cont.resume(null)
-                        } catch (_: Exception) {
-                            if (cont.isActive) cont.resume(null)
-                        }
-                    } else {
-                        val listener =
-                            object : LocationListener {
-                                override fun onLocationChanged(location: Location) {
-                                    runCatching { lm.removeUpdates(this) }
-                                    if (cont.isActive) cont.resume(location.toLocationFix())
-                                }
+        val primaryFix =
+            if (lm != null && primaryProvider != null) {
+                requestSingleLocationFix(context, lm, primaryProvider, timeoutMs)
+            } else {
+                null
+            }
+        val canFallbackToNetwork =
+            primaryProvider != null &&
+                primaryProvider != LocationManager.NETWORK_PROVIDER &&
+                runCatching { lm?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) == true }.getOrDefault(false)
+        val networkFallbackFix =
+            if (primaryFix == null && lm != null && canFallbackToNetwork) {
+                requestSingleLocationFix(context, lm, LocationManager.NETWORK_PROVIDER, timeoutMs = 4_000L)
+            } else {
+                null
+            }
+        return when {
+            !hasRequiredPerms || lm == null -> null
+            primaryFix != null -> primaryFix
+            networkFallbackFix != null -> networkFallbackFix
+            else -> getBestLastKnownLocation(context, requireBackground)
+        }
+    }
 
-                                @Deprecated("Deprecated in Java")
-                                override fun onStatusChanged(
-                                    provider: String?,
-                                    status: Int,
-                                    extras: android.os.Bundle?,
-                                ) {}
+    @SuppressLint("MissingPermission")
+    private suspend fun requestSingleLocationFix(
+        context: Context,
+        lm: LocationManager,
+        provider: String,
+        timeoutMs: Long,
+    ): LocationFix? =
+        withTimeoutOrNull(timeoutMs.milliseconds) {
+            suspendCancellableCoroutine<LocationFix?> { cont ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val signal = CancellationSignal()
+                    cont.invokeOnCancellation { signal.cancel() }
+                    try {
+                        lm.getCurrentLocation(
+                            provider,
+                            signal,
+                            context.mainExecutor,
+                        ) { location ->
+                            if (cont.isActive) {
+                                cont.resume(location?.toLocationFix())
                             }
-                        cont.invokeOnCancellation {
-                            runCatching { lm.removeUpdates(listener) }
                         }
-                        try {
-                            @Suppress("DEPRECATION")
-                            lm.requestSingleUpdate(provider, listener, Looper.getMainLooper())
-                        } catch (_: SecurityException) {
-                            if (cont.isActive) cont.resume(null)
-                        } catch (_: Exception) {
-                            if (cont.isActive) cont.resume(null)
+                    } catch (_: SecurityException) {
+                        if (cont.isActive) cont.resume(null)
+                    } catch (_: Exception) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                } else {
+                    val listener =
+                        object : LocationListener {
+                            override fun onLocationChanged(location: Location) {
+                                runCatching { lm.removeUpdates(this) }
+                                if (cont.isActive) cont.resume(location.toLocationFix())
+                            }
+
+                            @Deprecated("Deprecated in Java")
+                            override fun onStatusChanged(
+                                provider: String?,
+                                status: Int,
+                                extras: android.os.Bundle?,
+                            ) {}
                         }
+                    cont.invokeOnCancellation {
+                        runCatching { lm.removeUpdates(listener) }
+                    }
+                    try {
+                        @Suppress("DEPRECATION")
+                        lm.requestSingleUpdate(provider, listener, Looper.getMainLooper())
+                    } catch (_: SecurityException) {
+                        if (cont.isActive) cont.resume(null)
+                    } catch (_: Exception) {
+                        if (cont.isActive) cont.resume(null)
                     }
                 }
             }
-        return fresh ?: getBestLastKnownLocation(context, requireBackground)
-    }
+        }
 }

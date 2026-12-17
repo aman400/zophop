@@ -256,10 +256,15 @@ class MainViewModel @Inject constructor(
                             .map(P2pIdentityStore::credentialToPeer)
                             .filter { it.peerId.isNotBlank() }
                             .toList()
-                    peers to threads.map { it.chatId }.toSet()
+                    peers to threads.associate { it.chatId to it.chatTitle }
                 }.distinctUntilChanged()
-                .collect { (peers, _) ->
-                    reconcilePeerChatThreads(chatRepository, peers)
+                .collect { (peers, existingTitles) ->
+                    reconcilePeerChatThreads(
+                        chatRepository = chatRepository,
+                        peers = peers,
+                        context = getApplication(),
+                        existingThreadTitles = existingTitles,
+                    )
                 }
         }
     }
@@ -1223,14 +1228,14 @@ class MainViewModel @Inject constructor(
         val updatedPeer = P2pIdentityStore.credentialToPeer(updated)
         if (updatedPeer.peerId.isBlank()) return
         val newDisplayName =
-            updatedPeer.name
-                .ifBlank { updatedPeer.deviceName }
+            updatedPeer.deviceName
+                .ifBlank { updatedPeer.name }
                 .ifBlank { "Peer ${updatedPeer.peerId.take(6)}" }
-        val newChatId = ChatNotificationHelper.normalizeChatKey(newDisplayName)
+        val newChatId = "p2p:${updatedPeer.peerId.trim()}"
         val previousChatId =
             previous?.let { prevCred ->
                 val prevPeer = P2pIdentityStore.credentialToPeer(prevCred)
-                val prevDisplayName = prevPeer.name.ifBlank { prevPeer.deviceName }
+                val prevDisplayName = prevPeer.deviceName.ifBlank { prevPeer.name }
                 prevDisplayName.takeIf { it.isNotBlank() }?.let(ChatNotificationHelper::normalizeChatKey)
             }
         val peerAliasIds =
@@ -1244,13 +1249,16 @@ class MainViewModel @Inject constructor(
                 .distinct()
 
         val activePeerIds = P2pIdentityStore.getAllPeers(credentialRepository).map { it.peerId }
-        chatRepository.renamePeerChatThread(
-            peerId = updatedPeer.peerId,
-            oldChatIds = oldChatIds,
-            newChatId = newChatId,
-            newChatTitle = newDisplayName,
-            activePeerIds = activePeerIds,
-        )
+        val prevDeviceName = previous?.let { P2pIdentityStore.credentialToPeer(it).deviceName }.orEmpty()
+        if (oldChatIds.isNotEmpty() || updatedPeer.deviceName != prevDeviceName) {
+            chatRepository.renamePeerChatThread(
+                peerId = updatedPeer.peerId,
+                oldChatIds = oldChatIds,
+                newChatId = newChatId,
+                newChatTitle = newDisplayName,
+                activePeerIds = activePeerIds,
+            )
+        }
 
         if (oldChatIds.isNotEmpty()) {
             ChatNotificationHelper.cancelChatNotifications(
@@ -2268,7 +2276,7 @@ class MainViewModel @Inject constructor(
                                 context = application,
                                 settingsRepository = settingsRepo,
                                 policyRepository = dev.zophop.data.EncryptedPeerLocationPolicyRepository(application),
-                                stateStore = dev.zophop.feature.location.state.LiveLocationStateStore(chatRepository),
+                                stateStore = dev.zophop.feature.location.state.LiveLocationStateStore(chatRepository, application),
                                 transport =
                                     dev.zophop.bridge.AppLiveLocationTransport(
                                         credentialRepository = credentialRepository,

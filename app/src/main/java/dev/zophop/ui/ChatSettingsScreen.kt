@@ -73,7 +73,14 @@ fun ChatSettingsScreen(
     val emptyWarning = remember { kotlinx.coroutines.flow.MutableStateFlow(false) }
     val emptyIdentity = remember { kotlinx.coroutines.flow.MutableStateFlow<dev.zophop.plugin.p2p.P2pIdentity?>(null) }
 
+    val emptySessions = remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, dev.zophop.feature.chat.domain.ChatLiveLocationSession>()) }
     val peerPolicies by (chatsViewModel?.peerLocationPolicies ?: emptyPeerPolicies).collectAsState()
+    val liveLocationSessions by (chatsViewModel?.liveLocationSessions ?: emptySessions).collectAsState()
+    val isSharingLiveLocation =
+        remember(peerPolicies, liveLocationSessions) {
+            liveLocationSessions.values.any { it.isOutgoing && it.isEffectivelyActive() } ||
+                peerPolicies.values.any { it.isActiveNow() }
+        }
     val connectedDevices by (chatsViewModel?.connectedChatDevices ?: emptyConnectedDevices).collectAsState()
     val hasLiveLocWarning by (chatsViewModel?.liveLocationPermissionWarning ?: emptyWarning).collectAsState()
     val credentialsState by viewModel.credentials.collectAsState()
@@ -121,6 +128,7 @@ fun ChatSettingsScreen(
                 item(key = "chat_settings_my_profile") {
                     MyProfileSettingsCard(
                         localIdentity = localIdentity,
+                        isSharingLiveLocation = isSharingLiveLocation,
                         onClick = { showMyProfileSheet = true },
                     )
                 }

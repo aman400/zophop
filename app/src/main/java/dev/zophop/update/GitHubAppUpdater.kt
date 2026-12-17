@@ -31,6 +31,7 @@ data class AppReleaseInfo(
     val apkDownloadUrl: String?,
     val apkFileName: String?,
     val apkSizeBytes: Long,
+    val selectedAbi: String? = null,
 )
 
 sealed interface AppUpdateCheckResult {
@@ -65,6 +66,7 @@ object GitHubAppUpdater {
         currentVersion: String,
         client: OkHttpClient = httpClient,
         apiUrl: String = LATEST_RELEASE_API_URL,
+        supportedAbis: List<String> = defaultSupportedAbis(),
     ): Result<AppUpdateCheckResult> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -84,7 +86,7 @@ object GitHubAppUpdater {
                         throw IOException("GitHub API returned HTTP ${response.code}")
                     }
                     val body = response.body.string()
-                    val release = parseLatestRelease(body)
+                    val release = parseLatestRelease(body, supportedAbis = supportedAbis)
                     if (isNewerVersion(release.versionName, currentVersion)) {
                         AppUpdateCheckResult.UpdateAvailable(currentVersion, release)
                     } else {
@@ -94,7 +96,10 @@ object GitHubAppUpdater {
             }
         }
 
-    internal fun parseLatestRelease(jsonBody: String): AppReleaseInfo {
+    internal fun parseLatestRelease(
+        jsonBody: String,
+        supportedAbis: List<String> = defaultSupportedAbis(),
+    ): AppReleaseInfo {
         val obj = Json.parseToJsonElement(jsonBody).jsonObject
         val tagName = obj["tag_name"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
         val versionName = normalizeVersion(tagName)
@@ -103,7 +108,7 @@ object GitHubAppUpdater {
         val htmlUrl = obj["html_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { RELEASES_PAGE_URL }
 
         val assets = obj["assets"]?.jsonArray.orEmpty()
-        val selectedAsset = selectAppApkAsset(assets)
+        val selectedAsset = selectAppApkAsset(assets, supportedAbis)
         val apkUrl = selectedAsset?.downloadUrl
         val apkName = selectedAsset?.name
         val apkSize = selectedAsset?.sizeBytes ?: 0L
@@ -117,6 +122,7 @@ object GitHubAppUpdater {
             apkDownloadUrl = apkUrl,
             apkFileName = apkName,
             apkSizeBytes = apkSize,
+            selectedAbi = selectedAsset?.abi,
         )
     }
 
@@ -124,10 +130,15 @@ object GitHubAppUpdater {
         val name: String,
         val downloadUrl: String,
         val sizeBytes: Long,
-        val priority: Int,
+        val abi: String?,
+        val abiPriority: Int,
+        val namePriority: Int,
     )
 
-    private fun selectAppApkAsset(assets: List<kotlinx.serialization.json.JsonElement>): ApkAssetCandidate? {
+    private fun selectAppApkAsset(
+        assets: List<kotlinx.serialization.json.JsonElement>,
+        supportedAbis: List<String>,
+    ): ApkAssetCandidate? {
         val candidates =
             assets.mapNotNull { element ->
                 val asset = element.jsonObject
@@ -137,16 +148,26 @@ object GitHubAppUpdater {
                     return@mapNotNull null
                 }
                 val lower = name.lowercase()
-                val isPluginApk =
+                val isExcludedApk =
                     lower.contains("plugin") ||
                         lower.contains("smtp") ||
-                        lower.contains("telegram")
-                if (isPluginApk) {
+                        lower.contains("telegram") ||
+                        lower.contains("-debug")
+                if (isExcludedApk) {
                     return@mapNotNull null
                 }
-                val priority =
+                val assetAbi = detectAbiFromFileName(lower)
+                val abiPriority =
+                    if (assetAbi != null) {
+                        val rank = supportedAbis.indexOfFirst { it.equals(assetAbi, ignoreCase = true) }
+                        if (rank < 0) return@mapNotNull null
+                        rank
+                    } else {
+                        UNIVERSAL_ABI_PRIORITY
+                    }
+                val namePriority =
                     when {
-                        lower.startsWith("zophop-v") -> 0
+                        lower.startsWith("zophop-") -> 0
                         lower.startsWith("zophop") -> 1
                         else -> 2
                     }
@@ -154,11 +175,24 @@ object GitHubAppUpdater {
                     name = name,
                     downloadUrl = downloadUrl,
                     sizeBytes = asset["size"]?.jsonPrimitive?.longOrNull ?: 0L,
-                    priority = priority,
+                    abi = assetAbi,
+                    abiPriority = abiPriority,
+                    namePriority = namePriority,
                 )
             }
-        return candidates.minByOrNull { it.priority }
+        return candidates.minWithOrNull(compareBy<ApkAssetCandidate> { it.abiPriority }.thenBy { it.namePriority })
     }
+
+    internal fun detectAbiFromFileName(lowerFileName: String): String? =
+        KNOWN_ABIS.firstOrNull { abi ->
+            lowerFileName.contains("-$abi") || lowerFileName.contains("_$abi")
+        }
+
+    private fun defaultSupportedAbis(): List<String> =
+        Build.SUPPORTED_ABIS?.toList().orEmpty()
+
+    private const val UNIVERSAL_ABI_PRIORITY = 100
+    private val KNOWN_ABIS = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 
     internal fun normalizeVersion(raw: String): String =
         raw.trim().removePrefix("v").removePrefix("V").trim()

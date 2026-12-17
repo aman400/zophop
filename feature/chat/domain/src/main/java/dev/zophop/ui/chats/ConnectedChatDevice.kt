@@ -25,6 +25,8 @@ data class ConnectedChatDevice(
 fun normalizeChatThreadKey(raw: String): String =
     raw.trim().lowercase().replace(CHAT_WHITESPACE_REGEX, " ")
 
+fun peerChatId(peerId: String): String = "p2p:${peerId.trim()}"
+
 fun buildConnectedChatDevices(
     credentials: List<Credential>,
     discoveredMdnsPeers: List<DiscoveredMdnsPeer>,
@@ -40,19 +42,18 @@ fun buildConnectedChatDevices(
         .filter { it.peerId.isNotBlank() }
         .map { peer ->
             val displayName =
-                peer.name
-                    .ifBlank { peer.deviceName }
+                peer.deviceName
+                    .ifBlank { peer.name }
                     .ifBlank { "Peer ${peer.peerId.take(6)}" }
-            val preferredKey = normalizeChatThreadKey(displayName)
+            val canonicalChatId = peerChatId(peer.peerId)
             val candidateKeys =
-                listOf(displayName, peer.name, peer.deviceName, peer.peerId)
+                listOf(canonicalChatId, peer.peerId, displayName, peer.deviceName, peer.name)
                     .filter { it.isNotBlank() }
                     .map(::normalizeChatThreadKey)
                     .distinct()
             val matchingThread =
-                chatThreads.firstOrNull { it.chatId == preferredKey }
-                    ?: chatThreads.firstOrNull { it.chatId in candidateKeys }
-            val chatId = matchingThread?.chatId ?: preferredKey
+                chatThreads.firstOrNull { it.chatId.equals(canonicalChatId, ignoreCase = true) }
+                    ?: chatThreads.firstOrNull { normalizeChatThreadKey(it.chatId) in candidateKeys }
             val isMdnsNearby =
                 discoveredMdnsPeers.any { it.peerId.equals(peer.peerId, ignoreCase = true) }
             val explicitStatus = peerReachability[peer.peerId]
@@ -69,7 +70,7 @@ fun buildConnectedChatDevices(
             ConnectedChatDevice(
                 peer = peer,
                 displayName = displayName,
-                chatId = chatId,
+                chatId = canonicalChatId,
                 isMdnsNearby = isMdnsNearby,
                 isOnline = isOnline,
                 endpointLabel = endpointLabel,
@@ -92,14 +93,17 @@ fun findConnectedDeviceForChat(
 ): ConnectedChatDevice? {
     val normalizedId = normalizeChatThreadKey(chatId)
     val normalizedTitle = normalizeChatThreadKey(chatTitle)
-    return devices.firstOrNull { device -> device.chatId == normalizedId }
-        ?: devices.firstOrNull { device ->
-            (claimedChatIds.isEmpty() || device.chatId !in claimedChatIds) &&
-                (
-                    normalizeChatThreadKey(device.displayName) == normalizedId ||
-                        normalizeChatThreadKey(device.peer.deviceName) == normalizedId ||
-                        normalizeChatThreadKey(device.peer.peerId) == normalizedId ||
-                        (normalizedTitle.isNotBlank() && normalizeChatThreadKey(device.displayName) == normalizedTitle)
-                )
-        }
+    return devices.firstOrNull { device ->
+        device.chatId.equals(chatId.trim(), ignoreCase = true) ||
+            normalizeChatThreadKey(device.chatId) == normalizedId ||
+            normalizeChatThreadKey(device.peer.peerId) == normalizedId
+    } ?: devices.firstOrNull { device ->
+        (claimedChatIds.isEmpty() || device.chatId !in claimedChatIds) &&
+            (
+                normalizeChatThreadKey(device.displayName) == normalizedId ||
+                    normalizeChatThreadKey(device.peer.deviceName) == normalizedId ||
+                    normalizeChatThreadKey(device.peer.name) == normalizedId ||
+                    (normalizedTitle.isNotBlank() && normalizeChatThreadKey(device.displayName) == normalizedTitle)
+            )
+    }
 }

@@ -68,6 +68,8 @@ class P2pTlsServer(
     private val onPairProfileImageSave: suspend (peerId: String, avatarBase64: String, coverBase64: String) -> Pair<String, String> =
         { _, _, _ -> "" to "" },
     private val onBuildLocalPairProfile: suspend (P2pIdentity) -> P2pProfileSyncPayload? = { null },
+    private val onPullProfileForPeer: suspend (peerId: String, isVpnTransport: Boolean) -> P2pEnvelope? = { _, _ -> null },
+    private val onHasActiveLiveLocationForPeer: suspend (peerId: String) -> Boolean = { false },
 ) {
     private val nonceCache = NonceReplayCache()
     private val messageIdCache = NonceReplayCache(ttlMs = MESSAGE_DEDUP_TTL_MS, maxEntries = MAX_DEDUP_MESSAGE_IDS)
@@ -319,6 +321,7 @@ class P2pTlsServer(
         onPeerAuthenticatedRequest(peer.peerId)
         val isVpn = isCallOverVpn(call)
         val pendingCount = runCatching { onCountPendingForPeer(peer.peerId, isVpn) }.getOrDefault(0).coerceAtLeast(0)
+        val hasActiveLiveLocation = runCatching { onHasActiveLiveLocationForPeer(peer.peerId) }.getOrDefault(false)
         val resp =
             P2pHealthResponse(
                 peerId = identity.peerId,
@@ -326,6 +329,9 @@ class P2pTlsServer(
                 keyVersion = identity.keyVersion,
                 networkMode = identity.networkMode,
                 pendingMessageCount = pendingCount,
+                profileUpdatedAt = identity.profileUpdatedAt,
+                username = identity.username,
+                hasActiveLiveLocation = hasActiveLiveLocation,
             )
         call.respondText(AppJson.encodeToString(resp), ContentType.Application.Json, HttpStatusCode.OK)
     }
@@ -665,7 +671,16 @@ class P2pTlsServer(
                 onPeerAuthenticatedRequest(peer.peerId)
                 val safeLimit = req.limit.coerceIn(1, MAX_PULL_PAGE_SIZE)
                 val isVpn = isCallOverVpn(call)
-                val fetched = runCatching { onPullPendingForPeer(peer.peerId, safeLimit + 1, isVpn) }.getOrDefault(emptyList())
+                val baseFetched = runCatching { onPullPendingForPeer(peer.peerId, safeLimit + 1, isVpn) }.getOrDefault(emptyList())
+                val fetched =
+                    if (req.includeProfile &&
+                        baseFetched.none { it.topic.equals(P2pConstants.PROFILE_SYNC_TOPIC, ignoreCase = true) }
+                    ) {
+                        val profileEnv = runCatching { onPullProfileForPeer(peer.peerId, isVpn) }.getOrNull()
+                        if (profileEnv != null) baseFetched + profileEnv else baseFetched
+                    } else {
+                        baseFetched
+                    }
                 val page = mutableListOf<P2pEnvelope>()
                 var pageBytes = 0
                 for (env in fetched) {
@@ -845,7 +860,7 @@ class P2pTlsServer(
                     P2pInboundMessage(
                         messageId = envelope.messageId,
                         peerId = peer.peerId,
-                        peerName = envelope.senderDeviceName.ifBlank { peer.name.ifBlank { peer.deviceName } },
+                        peerName = envelope.senderDeviceName.ifBlank { peer.deviceName.ifBlank { peer.name } },
                         peerIp = peerIp,
                         vpnInterface = vpnIface,
                         topic = envelope.topic.ifBlank { "message" },

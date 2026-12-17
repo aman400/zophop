@@ -240,11 +240,13 @@ class P2pRichChatAndReactionsIntegrationTest {
             val (managerA, bOnA) = pairA
             val (managerB, aOnB) = pairB
 
+            val chatIdOnA = "p2p:${bOnA.peerId}"
+
             // 1. Peer A sends an initial text message to Peer B
             val firstMsg =
                 ChatMessageEntity(
                     id = "msg_text_1",
-                    chatId = "phone b",
+                    chatId = chatIdOnA,
                     chatTitle = "Phone B",
                     sender = "You",
                     body = "Original message",
@@ -380,12 +382,12 @@ class P2pRichChatAndReactionsIntegrationTest {
             managerB.toggleMessageReaction(chatRepoB.getMessageById("msg_text_1")!!, "❤️", aOnB.peerId)
             val addDeadline = System.currentTimeMillis() + 5_000L
             while (
-                chatRepoA.getReactionsForChatFlow("phone b").first().isEmpty() &&
+                chatRepoA.getReactionsForChatFlow(chatIdOnA).first().isEmpty() &&
                 System.currentTimeMillis() < addDeadline
             ) {
                 kotlinx.coroutines.delay(kotlin.time.Duration.parse("25ms"))
             }
-            val reactionsOnAAfterAdd = chatRepoA.getReactionsForChatFlow("phone b").first()
+            val reactionsOnAAfterAdd = chatRepoA.getReactionsForChatFlow(chatIdOnA).first()
             assertEquals(1, reactionsOnAAfterAdd.size)
             assertEquals("❤️", reactionsOnAAfterAdd.single().emoji)
             assertFalse(reactionsOnAAfterAdd.single().isRemoved)
@@ -394,12 +396,12 @@ class P2pRichChatAndReactionsIntegrationTest {
             managerB.toggleMessageReaction(chatRepoB.getMessageById("msg_text_1")!!, "❤️", aOnB.peerId)
             val removeDeadline = System.currentTimeMillis() + 5_000L
             while (
-                chatRepoA.getReactionsForChatFlow("phone b").first().isNotEmpty() &&
+                chatRepoA.getReactionsForChatFlow(chatIdOnA).first().isNotEmpty() &&
                 System.currentTimeMillis() < removeDeadline
             ) {
                 kotlinx.coroutines.delay(kotlin.time.Duration.parse("25ms"))
             }
-            assertTrue(chatRepoA.getReactionsForChatFlow("phone b").first().isEmpty())
+            assertTrue(chatRepoA.getReactionsForChatFlow(chatIdOnA).first().isEmpty())
             val tombstoneOnA = dbA.chatDao().getReaction("msg_text_1", bOnA.peerId)!!
             assertTrue(tombstoneOnA.isRemoved)
 
@@ -408,7 +410,7 @@ class P2pRichChatAndReactionsIntegrationTest {
             dbA.chatDao().upsertReactionIfNewer(
                 ChatReactionEntity(
                     messageId = "msg_text_1",
-                    chatId = "phone b",
+                    chatId = chatIdOnA,
                     reactorPeerId = bOnA.peerId,
                     reactorName = "Phone B",
                     emoji = "👍",
@@ -479,7 +481,7 @@ class P2pRichChatAndReactionsIntegrationTest {
             val pingRes = managerB.pingPeer(aOnB, pullPending = true)
             assertTrue("Pull ping failed: ${pingRes.exceptionOrNull()}", pingRes.isSuccess)
 
-            val receivedOnB = chatRepoB.getMessagesForChatFlow("phone a").first()
+            val receivedOnB = chatRepoB.getMessagesForChatFlow("p2p:${aOnB.peerId}").first()
             assertEquals(2, receivedOnB.size)
             assertEquals(listOf("q_msg_1", "q_msg_2"), receivedOnB.map { it.id })
             assertNotNull(ChatMediaStore.readDecryptedMedia(application, "q_file_1"))
@@ -501,8 +503,9 @@ class P2pRichChatAndReactionsIntegrationTest {
         runBlocking {
             val chatRepoA = RoomChatRepository(dbA.chatDao())
             val chatRepoB = RoomChatRepository(dbB.chatDao())
-            val (pairA, _) = setupPairedManagers(chatRepoA, chatRepoB)
+            val (pairA, pairB) = setupPairedManagers(chatRepoA, chatRepoB)
             val (managerA, bOnA) = pairA
+            val (_, aOnB) = pairB
 
             val now = System.currentTimeMillis()
             val albumId = "trip_album_1"
@@ -576,7 +579,7 @@ class P2pRichChatAndReactionsIntegrationTest {
 
             managerA.syncPendingChatMessages(targetPeerId = bOnA.peerId, ignoreBackoff = true)
 
-            val receivedOnB = chatRepoB.getMessagesForChatFlow("phone a").first()
+            val receivedOnB = chatRepoB.getMessagesForChatFlow("p2p:${aOnB.peerId}").first()
             assertEquals(4, receivedOnB.size)
             val albumMsgs = receivedOnB.filter { it.messageType == ChatMessageType.PHOTO }
             assertEquals(3, albumMsgs.size)

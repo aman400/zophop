@@ -80,6 +80,8 @@ interface ChatRepository {
 
     suspend fun getLocationMessagesForChat(chatId: String): List<ChatMessageEntity> = emptyList()
 
+    suspend fun getRecentLocationMessages(): List<ChatMessageEntity> = emptyList()
+
     suspend fun updateMessageQueueMetadata(
         messageId: String,
         queueDeadlineMs: Long,
@@ -345,6 +347,9 @@ class RoomChatRepository(
         if (chatId.isBlank()) return emptyList()
         return chatDao.getLocationMessagesForChat(chatId).map { it.decryptedForDomain() }
     }
+
+    override suspend fun getRecentLocationMessages(): List<ChatMessageEntity> =
+        chatDao.getRecentLocationMessages().map { it.decryptedForDomain() }
 
     override suspend fun updateMessageQueueMetadata(
         messageId: String,

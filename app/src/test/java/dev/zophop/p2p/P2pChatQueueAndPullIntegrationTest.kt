@@ -427,7 +427,7 @@ class P2pChatQueueAndPullIntegrationTest {
             assertTrue("Ping failed: ${pingResult.exceptionOrNull()}", pingResult.isSuccess)
             assertEquals(1, pingResult.getOrNull()?.first?.pendingMessageCount)
 
-            val receivedOnB = chatRepoB.getMessagesForChatFlow("phone a").first()
+            val receivedOnB = chatRepoB.getMessagesForChatFlow("p2p:${idA.peerId}").first()
             assertEquals(1, receivedOnB.size)
             assertEquals("pull_ping_msg_1", receivedOnB.single().id)
             assertEquals("Queued 10m ago on A", receivedOnB.single().body)
@@ -442,7 +442,7 @@ class P2pChatQueueAndPullIntegrationTest {
             // Second ping reports 0 pending and never duplicates message on B
             val secondPing = managerB.pingPeer(aOnB, pullPending = true)
             assertEquals(0, secondPing.getOrNull()?.first?.pendingMessageCount)
-            assertEquals(1, chatRepoB.getMessagesForChatFlow("phone a").first().size)
+            assertEquals(1, chatRepoB.getMessagesForChatFlow("p2p:${idA.peerId}").first().size)
         }
 
     @Test
@@ -641,7 +641,7 @@ class P2pChatQueueAndPullIntegrationTest {
 
             // Accept valid signed encrypted envelope and clamp its far-future timestamp to <= fixedNowMs + 300_000L
             assertTrue(managerB.processPulledEnvelope(validEnvelope, aOnB, idB))
-            val stored = chatRepoB.getMessagesForChatFlow("phone a").first()
+            val stored = chatRepoB.getMessagesForChatFlow("p2p:${idA.peerId}").first()
             assertEquals(1, stored.size)
             assertEquals("valid-future-ts-msg", stored.single().id)
             assertEquals(fixedNowMs + 300_000L, stored.single().timestamp)

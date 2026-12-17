@@ -32,15 +32,14 @@ class AppLiveLocationTransport
             peerId: String,
             payload: P2pLiveLocationUpdatePayload,
         ): Boolean {
-            val peer = P2pIdentityStore.getAllPeers(credentialRepository).firstOrNull { it.peerId == peerId }
-                ?: return false
+            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return false
             val json = AppJson.encodeToString(payload)
             return p2pServiceManager.sendDirectChatMessage(
                 peer = peer,
                 body = json,
                 topic = P2pConstants.LIVE_LOCATION_UPDATE_TOPIC,
                 requireVpn = false,
-                timeoutSecondsOverride = 4L,
+                timeoutSecondsOverride = 8L,
             ).isSuccess
         }
 
@@ -49,15 +48,14 @@ class AppLiveLocationTransport
             topic: String,
             payload: P2pLiveLocationControlPayload,
         ): Boolean {
-            val peer = P2pIdentityStore.getAllPeers(credentialRepository).firstOrNull { it.peerId == peerId }
-                ?: return false
+            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return false
             val json = AppJson.encodeToString(payload)
             return p2pServiceManager.sendDirectChatMessage(
                 peer = peer,
                 body = json,
                 topic = topic,
                 requireVpn = false,
-                timeoutSecondsOverride = 5L,
+                timeoutSecondsOverride = 8L,
             ).isSuccess
         }
 
