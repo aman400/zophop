@@ -569,8 +569,17 @@ fun ChatsScreen(
     }
 
     liveMapViewerTarget?.let { (initialSession, linkedDevice) ->
+        val candidateById = initialSession.sessionId.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] }
         val liveSession =
-            initialSession.sessionId.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] } ?: initialSession
+            if (candidateById != null && candidateById.isEffectivelyActive()) {
+                candidateById
+            } else {
+                liveLocationSessions.values
+                    .filter { !it.isOutgoing && it.peerId == initialSession.peerId && it.isEffectivelyActive() }
+                    .maxByOrNull { it.updatedAtMs }
+                    ?: candidateById
+                    ?: initialSession
+            }
         val displayTitle = linkedDevice?.displayName?.ifBlank { liveSession.chatId } ?: liveSession.chatId
         val active = liveSession.isEffectivelyActive()
         FullScreenLiveMapViewer(

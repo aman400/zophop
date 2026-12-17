@@ -70,7 +70,23 @@ class LiveLocationStateStore
             forcePersist: Boolean = false,
         ) {
             val previous = _sessions.value[state.sessionId]
-            val nextMap = _sessions.value + (state.sessionId to state)
+            val superseded =
+                if (state.isActive && state.peerId.isNotBlank()) {
+                    _sessions.value.mapValues { (key, existing) ->
+                        val isSamePeerDirection =
+                            existing.peerId == state.peerId &&
+                                existing.isOutgoing == state.isOutgoing &&
+                                existing.isActive
+                        if (key != state.sessionId && isSamePeerDirection) {
+                            existing.copy(isActive = false, stoppedAtMs = state.updatedAtMs)
+                        } else {
+                            existing
+                        }
+                    }
+                } else {
+                    _sessions.value
+                }
+            val nextMap = superseded + (state.sessionId to state)
             _sessions.value = nextMap
 
             val nowMs = System.currentTimeMillis()

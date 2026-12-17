@@ -1,5 +1,6 @@
 package dev.zophop.ui.chats
 
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -14,9 +15,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -237,41 +240,64 @@ fun MyProfileSheet(
     val context = LocalContext.current
     val sheetScope = rememberCoroutineScope()
 
+    var pendingCropRequest by remember { mutableStateOf<Pair<Uri, Boolean>?>(null) }
+    var isSavingCrop by remember { mutableStateOf(false) }
+
     val avatarPicker =
         rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) {
-                sheetScope.launch {
-                    val path =
-                        withContext(Dispatchers.IO) {
-                            PeerProfileImageStore.saveSelfImage(context, uri, isCover = false)
-                        }
-                    if (path.isNotBlank()) {
-                        chatsViewModel.updateMyProfile(avatarUri = path)
-                        Toast.makeText(context, "Profile photo updated & syncing to peers", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(context, "Could not process selected image", Toast.LENGTH_SHORT).show()
-                    }
-                }
+                pendingCropRequest = uri to false
             }
         }
 
     val coverPicker =
         rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) {
+                pendingCropRequest = uri to true
+            }
+        }
+
+    val activeCrop = pendingCropRequest
+    if (activeCrop != null) {
+        val (sourceUri, isCover) = activeCrop
+        ProfileImageCropDialog(
+            sourceUri = sourceUri,
+            isCover = isCover,
+            isSaving = isSavingCrop,
+            onDismiss = {
+                if (!isSavingCrop) {
+                    pendingCropRequest = null
+                }
+            },
+            onConfirm = { normalizedCropRect ->
+                isSavingCrop = true
                 sheetScope.launch {
                     val path =
                         withContext(Dispatchers.IO) {
-                            PeerProfileImageStore.saveSelfImage(context, uri, isCover = true)
+                            PeerProfileImageStore.saveSelfImage(
+                                context = context,
+                                sourceUri = sourceUri,
+                                isCover = isCover,
+                                normalizedCropRect = normalizedCropRect,
+                            )
                         }
+                    isSavingCrop = false
+                    pendingCropRequest = null
                     if (path.isNotBlank()) {
-                        chatsViewModel.updateMyProfile(coverUri = path)
-                        Toast.makeText(context, "Cover image updated & syncing to peers", Toast.LENGTH_SHORT).show()
+                        if (isCover) {
+                            chatsViewModel.updateMyProfile(coverUri = path)
+                            Toast.makeText(context, "Cover image updated & syncing to peers", Toast.LENGTH_SHORT).show()
+                        } else {
+                            chatsViewModel.updateMyProfile(avatarUri = path)
+                            Toast.makeText(context, "Profile photo updated & syncing to peers", Toast.LENGTH_SHORT).show()
+                        }
                     } else {
                         Toast.makeText(context, "Could not process selected image", Toast.LENGTH_SHORT).show()
                     }
                 }
-            }
-        }
+            },
+        )
+    }
 
     MyProfileSheetContent(
         localIdentity = localIdentity,
@@ -410,7 +436,8 @@ internal fun MyProfileSheetContent(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .height(160.dp)
+                            .aspectRatio(PeerProfileImageStore.COVER_ASPECT_RATIO)
+                            .heightIn(max = 220.dp)
                             .background(MaterialTheme.colorScheme.primaryContainer),
                 ) {
                     val currentCover = coverBitmap
@@ -419,6 +446,7 @@ internal fun MyProfileSheetContent(
                             bitmap = currentCover,
                             contentDescription = "My Cover Image",
                             contentScale = ContentScale.Crop,
+                            alignment = Alignment.Center,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }

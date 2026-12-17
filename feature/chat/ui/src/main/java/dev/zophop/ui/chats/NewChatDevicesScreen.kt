@@ -465,8 +465,17 @@ private fun DeviceLiveMapViewerDialog(
     onSendWatchHeartbeat: ((peerId: String, chatId: String, sessionId: String, isStart: Boolean) -> Unit)?,
     onSendWatchStop: ((peerId: String, chatId: String, sessionId: String) -> Unit)?,
 ) {
+    val candidateById = initialSession.sessionId.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] }
     val liveSession =
-        initialSession.sessionId.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] } ?: initialSession
+        if (candidateById != null && candidateById.isEffectivelyActive()) {
+            candidateById
+        } else {
+            liveLocationSessions.values
+                .filter { !it.isOutgoing && it.peerId == initialSession.peerId && it.isEffectivelyActive() }
+                .maxByOrNull { it.updatedAtMs }
+                ?: candidateById
+                ?: initialSession
+        }
     val active = liveSession.isEffectivelyActive()
     FullScreenLiveMapViewer(
         title = linkedDevice.displayName,

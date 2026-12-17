@@ -505,16 +505,19 @@ class LiveLocationCoordinator
             if (policy != null && policy.isActiveNow() && nowMs - lastReq >= REQUEST_COOLDOWN_MS) {
                 requestCooldownMap[peerId] = nowMs
                 val requireBg = policy.mode == LiveLocationMode.ALWAYS
-                if (!LocationPermissionHelper.hasForegroundLocationPermission(context) ||
-                    (requireBg && !LocationPermissionHelper.hasBackgroundLocationPermission(context))
-                ) {
+                val hasFg = LocationPermissionHelper.hasForegroundLocationPermission(context)
+                val hasBg = LocationPermissionHelper.hasBackgroundLocationPermission(context)
+                if (!hasFg) {
                     evaluatePermissionsAndUpdateState(notifyIfRevoked = true)
-                } else {
-                    val fix = fetchFreshFixOrCachedFallback(policy, requireBg)
-                    if (fix != null) {
-                        policyRepository.upsertPolicy(policy.copy(lastAccessedAtMs = nowMs))
-                        sendLocationFixToPeer(policy, fix)
-                    }
+                    return
+                }
+                if (requireBg && !hasBg) {
+                    evaluatePermissionsAndUpdateState(notifyIfRevoked = true)
+                }
+                val fix = fetchFreshFixOrCachedFallback(policy, requireBackground = requireBg && hasBg)
+                if (fix != null) {
+                    policyRepository.upsertPolicy(policy.copy(lastAccessedAtMs = nowMs))
+                    sendLocationFixToPeer(policy, fix)
                 }
             }
         }
@@ -612,7 +615,7 @@ class LiveLocationCoordinator
                     mode = policy.mode,
                     isApproximate = policy.isApproximate,
                 )
-            withTimeoutOrNull(8_000L) {
+            withTimeoutOrNull(12_000L) {
                 transport.sendLiveLocationUpdate(policy.peerId, payload)
             }
             policyRepository.upsertPolicy(

@@ -89,7 +89,7 @@ fun FullScreenLiveMapViewer(
 
     LaunchedEffect(isRefreshingNow) {
         if (isRefreshingNow) {
-            delay(6_000L)
+            delay(15_000L)
             isRefreshingNow = false
         }
     }

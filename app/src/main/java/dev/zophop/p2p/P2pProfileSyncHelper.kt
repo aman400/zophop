@@ -1,9 +1,11 @@
 package dev.zophop.p2p
 
 import android.content.Context
+import androidx.core.content.pm.ShortcutManagerCompat
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.PeerProfileImageStore
+import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.domain.model.AppJson
 import dev.zophop.plugin.p2p.P2pIdentity
 import dev.zophop.plugin.p2p.P2pIdentityStore
@@ -87,6 +89,25 @@ internal class P2pProfileSyncHelper(
                 newChatId = canonicalChatId,
                 newChatTitle = updatedDeviceName,
                 activePeerIds = activePeerIds,
+            )
+        }
+        val canonicalChatId = "p2p:${peer.peerId.trim()}"
+        val resolvedTitle = payload.deviceName.trim().ifBlank { peer.deviceName }.ifBlank { canonicalChatId }
+        val hasExistingShortcut =
+            runCatching { ShortcutManagerCompat.getDynamicShortcuts(appContext) }
+                .getOrDefault(emptyList())
+                .any { existing ->
+                    val existingPeerId = existing.intent.getStringExtra("extra_open_peer_id").orEmpty()
+                    val existingChatId = existing.intent.getStringExtra("extra_open_chat_id").orEmpty()
+                    existingPeerId.equals(peer.peerId, ignoreCase = true) ||
+                        existingChatId.equals(canonicalChatId, ignoreCase = true)
+                }
+        if (hasExistingShortcut) {
+            ChatNotificationHelper.publishConversationShortcut(
+                context = appContext,
+                chatId = canonicalChatId,
+                displayTitle = resolvedTitle,
+                peerId = peer.peerId,
             )
         }
     }

@@ -1816,8 +1816,22 @@ fun ChatDetailScreen(
 
         liveMapViewerTarget?.let { (initialPayload, initialSession) ->
             val sessionId = initialSession?.sessionId ?: initialPayload.liveSessionId
+            val candidateById = sessionId.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] }
             val liveSession =
-                sessionId.takeIf { it.isNotBlank() }?.let { liveLocationSessions[it] } ?: initialSession
+                if (candidateById != null && candidateById.isEffectivelyActive()) {
+                    candidateById
+                } else {
+                    val targetOutgoing = initialSession?.isOutgoing == true
+                    peerIdForLive
+                        .takeIf { it.isNotBlank() }
+                        ?.let { pid ->
+                            liveLocationSessions.values
+                                .filter { it.isOutgoing == targetOutgoing && it.peerId == pid && it.isEffectivelyActive() }
+                                .maxByOrNull { it.updatedAtMs }
+                        }
+                        ?: candidateById
+                        ?: initialSession
+                }
             val lat = liveSession?.latitude?.takeIf { it != 0.0 } ?: initialPayload.latitude
             val lng = liveSession?.longitude?.takeIf { it != 0.0 } ?: initialPayload.longitude
             val acc = liveSession?.accuracyMeters ?: initialPayload.accuracyMeters

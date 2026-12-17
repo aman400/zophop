@@ -990,9 +990,9 @@ internal fun ChatDetailTopBar(
                                 text = {
                                     Text(
                                         if (effectiveIsRefreshing) {
-                                            "Checking connection…"
+                                            "Refreshing…"
                                         } else {
-                                            "Check device connection"
+                                            "Refresh"
                                         },
                                     )
                                 },

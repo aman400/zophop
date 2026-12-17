@@ -211,7 +211,7 @@ object ChatNotificationHelper {
         val customAvatar = if (avatarPath.isNotBlank()) PeerProfileImageStore.loadBitmap(context, avatarPath, maxDimPx = 192) else null
         val adaptiveIcon =
             customAvatar?.let {
-                IconCompat.createWithAdaptiveBitmap(createCenterCroppedSquareBitmap(it, ADAPTIVE_CUSTOM_AVATAR_SIZE_PX))
+                IconCompat.createWithAdaptiveBitmap(createAdaptiveSquareAvatarBitmap(it, ADAPTIVE_CUSTOM_AVATAR_SIZE_PX))
             } ?: IconCompat.createWithAdaptiveBitmap(createAdaptiveAvatarBitmap(safeTitle))
         val chatPartner = buildChatPartnerPerson(safeTitle, shortcutId, adaptiveIcon)
         val shortcutIntent =
@@ -656,7 +656,7 @@ object ChatNotificationHelper {
                 ?: createAvatarBitmap(displayTitle)
         val adaptiveAvatarIcon =
             customAvatar?.let {
-                IconCompat.createWithAdaptiveBitmap(createCenterCroppedSquareBitmap(it, ADAPTIVE_CUSTOM_AVATAR_SIZE_PX))
+                IconCompat.createWithAdaptiveBitmap(createAdaptiveSquareAvatarBitmap(it, ADAPTIVE_CUSTOM_AVATAR_SIZE_PX))
             } ?: IconCompat.createWithAdaptiveBitmap(createAdaptiveAvatarBitmap(displayTitle))
         val shortcut = publishConversationShortcut(context, chatId, displayTitle, resolvedPeerId)
         val chatPartner = buildChatPartnerPerson(displayTitle.ifBlank { chatId }, shortcut.id, adaptiveAvatarIcon)
@@ -1106,6 +1106,32 @@ object ChatNotificationHelper {
         val textY = radius - (textPaint.descent() + textPaint.ascent()) / 2f
         canvas.drawText(initials, radius, textY, textPaint)
         return bitmap
+    }
+
+    internal fun createAdaptiveSquareAvatarBitmap(
+        source: Bitmap,
+        sizePx: Int = ADAPTIVE_CUSTOM_AVATAR_SIZE_PX,
+    ): Bitmap {
+        val square = createCenterCroppedSquareBitmap(source, sizePx)
+        val output = createBitmap(sizePx, sizePx)
+        val canvas = Canvas(output)
+        // Adaptive icons only guarantee the inner 72/108 (~66.7%) safe zone is visible inside launcher masks.
+        // Place the avatar inside a 72% centered region over a darkened edge-sampled bleed background.
+        val edgeColor = square.getPixel(sizePx / 2, 0)
+        val bleedColor =
+            android.graphics.Color.rgb(
+                (android.graphics.Color.red(edgeColor) * 0.65f).toInt(),
+                (android.graphics.Color.green(edgeColor) * 0.65f).toInt(),
+                (android.graphics.Color.blue(edgeColor) * 0.65f).toInt(),
+            )
+        canvas.drawColor(bleedColor)
+        val safeSize = (sizePx * 0.72f).toInt().coerceAtLeast(1)
+        val inset = (sizePx - safeSize) / 2
+        val dstRect = Rect(inset, inset, inset + safeSize, inset + safeSize)
+        val srcRect = Rect(0, 0, square.width, square.height)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(square, srcRect, dstRect, paint)
+        return output
     }
 
     private fun createCenterCroppedSquareBitmap(

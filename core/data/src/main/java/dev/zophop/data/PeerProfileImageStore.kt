@@ -4,11 +4,14 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.RectF
 import android.net.Uri
 import android.util.LruCache
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.math.roundToInt
 
 object PeerProfileImageStore {
     const val SELF_PROFILE_ID = "__self__"
@@ -16,6 +19,10 @@ object PeerProfileImageStore {
     const val MAX_COVER_BYTES = 280_000
     const val MAX_REMOTE_AVATAR_BYTES = 512 * 1024
     const val MAX_REMOTE_COVER_BYTES = 768 * 1024
+    const val AVATAR_TARGET_SIZE_PX = 512
+    const val COVER_TARGET_WIDTH_PX = 1280
+    const val COVER_TARGET_HEIGHT_PX = 720
+    const val COVER_ASPECT_RATIO = 16f / 9f
     private const val CACHE_SIZE_KB = 8 * 1024
     private const val BYTES_PER_PIXEL = 4
 
@@ -33,10 +40,19 @@ object PeerProfileImageStore {
         context: Context,
         sourceUri: Uri,
         isCover: Boolean,
+        normalizedCropRect: RectF? = null,
     ): String {
-        val maxDimPx = if (isCover) 1280 else 512
+        val maxDimPx = if (isCover) COVER_TARGET_WIDTH_PX else AVATAR_TARGET_SIZE_PX
         val maxBytes = if (isCover) MAX_COVER_BYTES else MAX_AVATAR_BYTES
-        val compressed = compressUriToJpeg(context, sourceUri, maxDimPx, maxBytes) ?: return ""
+        val compressed =
+            compressUriToJpeg(
+                context = context,
+                sourceUri = sourceUri,
+                maxDimPx = maxDimPx,
+                maxBytes = maxBytes,
+                isCover = isCover,
+                normalizedCropRect = normalizedCropRect,
+            ) ?: return ""
         return savePeerImageBytes(context, SELF_PROFILE_ID, compressed, isCover)
     }
 
@@ -45,10 +61,19 @@ object PeerProfileImageStore {
         peerId: String,
         sourceUri: Uri,
         isCover: Boolean,
+        normalizedCropRect: RectF? = null,
     ): String {
-        val maxDimPx = if (isCover) 1280 else 512
+        val maxDimPx = if (isCover) COVER_TARGET_WIDTH_PX else AVATAR_TARGET_SIZE_PX
         val maxBytes = if (isCover) MAX_COVER_BYTES else MAX_AVATAR_BYTES
-        val compressed = compressUriToJpeg(context, sourceUri, maxDimPx, maxBytes) ?: return ""
+        val compressed =
+            compressUriToJpeg(
+                context = context,
+                sourceUri = sourceUri,
+                maxDimPx = maxDimPx,
+                maxBytes = maxBytes,
+                isCover = isCover,
+                normalizedCropRect = normalizedCropRect,
+            ) ?: return ""
         return savePeerImageBytes(context, peerId, compressed, isCover)
     }
 
@@ -156,12 +181,11 @@ object PeerProfileImageStore {
         }
     }
 
-    private fun compressUriToJpeg(
+    fun loadOrientedBitmapForCrop(
         context: Context,
         sourceUri: Uri,
-        maxDimPx: Int,
-        maxBytes: Int,
-    ): ByteArray? =
+        maxDimPx: Int = 1600,
+    ): Bitmap? =
         runCatching {
             val orientation =
                 context.contentResolver.openInputStream(sourceUri)?.use { stream ->
@@ -189,14 +213,119 @@ object PeerProfileImageStore {
 
             val oriented = applyExifOrientation(decoded, orientation)
             if (oriented !== decoded) decoded.recycle()
-            val scaled = scaleDownIfNeeded(oriented, maxDimPx)
-            if (scaled !== oriented) oriented.recycle()
+            oriented
+        }.getOrNull()
+
+    private fun compressUriToJpeg(
+        context: Context,
+        sourceUri: Uri,
+        maxDimPx: Int,
+        maxBytes: Int,
+        isCover: Boolean,
+        normalizedCropRect: RectF? = null,
+    ): ByteArray? =
+        runCatching {
+            // Decode at higher resolution before cropping so zoomed-in crops stay crisp.
+            val decodeMaxDim = maxOf(maxDimPx * 2, 1600)
+            val oriented = loadOrientedBitmapForCrop(context, sourceUri, maxDimPx = decodeMaxDim) ?: return@runCatching null
+            val cropped = cropAndScaleToCanonicalAspect(oriented, isCover = isCover, normalizedCropRect = normalizedCropRect)
+            if (cropped !== oriented) oriented.recycle()
             try {
-                compressBitmapToJpeg(scaled, maxBytes)
+                compressBitmapToJpeg(cropped, maxBytes)
             } finally {
-                scaled.recycle()
+                cropped.recycle()
             }
         }.getOrNull()
+
+    fun cropAndScaleToCanonicalAspect(
+        source: Bitmap,
+        isCover: Boolean,
+        normalizedCropRect: RectF? = null,
+    ): Bitmap {
+        val srcW = source.width.coerceAtLeast(1)
+        val srcH = source.height.coerceAtLeast(1)
+        val targetAspect = if (isCover) COVER_ASPECT_RATIO else 1f
+
+        val cropRect =
+            if (normalizedCropRect != null) {
+                val left = normalizedCropRect.left.coerceIn(0f, 1f)
+                val top = normalizedCropRect.top.coerceIn(0f, 1f)
+                val right = normalizedCropRect.right.coerceIn(left, 1f)
+                val bottom = normalizedCropRect.bottom.coerceIn(top, 1f)
+                val rawX = (left * srcW).roundToInt().coerceIn(0, (srcW - 1).coerceAtLeast(0))
+                val rawY = (top * srcH).roundToInt().coerceIn(0, (srcH - 1).coerceAtLeast(0))
+                val rawW = ((right - left) * srcW).roundToInt().coerceIn(1, srcW - rawX)
+                val rawH = ((bottom - top) * srcH).roundToInt().coerceIn(1, srcH - rawY)
+                enforceAspectBounds(rawX, rawY, rawW, rawH, targetAspect)
+            } else {
+                centerCropBounds(srcW, srcH, targetAspect)
+            }
+
+        val cropped =
+            if (cropRect == Rect(0, 0, srcW, srcH)) {
+                source
+            } else {
+                Bitmap.createBitmap(
+                    source,
+                    cropRect.left,
+                    cropRect.top,
+                    cropRect.width(),
+                    cropRect.height(),
+                )
+            }
+
+        val maxW = if (isCover) COVER_TARGET_WIDTH_PX else AVATAR_TARGET_SIZE_PX
+        val maxH = if (isCover) COVER_TARGET_HEIGHT_PX else AVATAR_TARGET_SIZE_PX
+        if (cropped.width <= maxW && cropped.height <= maxH) {
+            return cropped
+        }
+        val scale = minOf(maxW.toFloat() / cropped.width.toFloat(), maxH.toFloat() / cropped.height.toFloat())
+        val outW = (cropped.width * scale).roundToInt().coerceAtLeast(1)
+        val outH = (cropped.height * scale).roundToInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(cropped, outW, outH, true)
+        if (cropped !== source && scaled !== cropped) {
+            cropped.recycle()
+        }
+        return scaled
+    }
+
+    private fun centerCropBounds(
+        srcW: Int,
+        srcH: Int,
+        targetAspect: Float,
+    ): Rect {
+        val currentAspect = srcW.toFloat() / srcH.toFloat()
+        return if (currentAspect > targetAspect) {
+            val w = (srcH * targetAspect).roundToInt().coerceIn(1, srcW)
+            val x = ((srcW - w) / 2).coerceAtLeast(0)
+            Rect(x, 0, x + w, srcH)
+        } else {
+            val h = (srcW / targetAspect).roundToInt().coerceIn(1, srcH)
+            val y = ((srcH - h) / 2).coerceAtLeast(0)
+            Rect(0, y, srcW, y + h)
+        }
+    }
+
+    private fun enforceAspectBounds(
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        targetAspect: Float,
+    ): Rect {
+        val currentAspect = w.toFloat() / h.toFloat()
+        return if (kotlin.math.abs(currentAspect - targetAspect) <= 0.01f) {
+            Rect(x, y, x + w, y + h)
+        } else if (currentAspect > targetAspect) {
+            val adjustedW = (h * targetAspect).roundToInt().coerceIn(1, w)
+            val adjustedX = x + ((w - adjustedW) / 2).coerceAtLeast(0)
+            Rect(adjustedX, y, adjustedX + adjustedW, y + h)
+        } else {
+            val adjustedH = (w / targetAspect).roundToInt().coerceIn(1, h)
+            val adjustedY = y + ((h - adjustedH) / 2).coerceAtLeast(0)
+            Rect(x, adjustedY, x + w, adjustedY + adjustedH)
+        }
+    }
 
     private fun compressBitmapToJpeg(
         bitmap: Bitmap,
@@ -213,20 +342,6 @@ object PeerProfileImageStore {
             quality -= 13
         }
         return null
-    }
-
-    private fun scaleDownIfNeeded(
-        bitmap: Bitmap,
-        maxDimPx: Int,
-    ): Bitmap {
-        val w = bitmap.width
-        val h = bitmap.height
-        val longest = maxOf(w, h)
-        if (longest <= maxDimPx) return bitmap
-        val ratio = maxDimPx.toFloat() / longest.toFloat()
-        val targetW = (w * ratio).toInt().coerceAtLeast(1)
-        val targetH = (h * ratio).toInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
     }
 
     private fun applyExifOrientation(

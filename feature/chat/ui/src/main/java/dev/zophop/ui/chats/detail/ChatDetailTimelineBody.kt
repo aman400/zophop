@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -1370,7 +1371,8 @@ internal fun PeerProfileSheet(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .height(160.dp)
+                            .aspectRatio(PeerProfileImageStore.COVER_ASPECT_RATIO)
+                            .heightIn(max = 220.dp)
                             .background(MaterialTheme.colorScheme.primaryContainer),
                 ) {
                     val currentCover = coverBitmap
@@ -1379,6 +1381,7 @@ internal fun PeerProfileSheet(
                             bitmap = currentCover,
                             contentDescription = "Cover Image",
                             contentScale = ContentScale.Crop,
+                            alignment = Alignment.Center,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
