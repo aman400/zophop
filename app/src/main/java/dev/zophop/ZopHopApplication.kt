@@ -80,6 +80,7 @@ class ZopHopApplication :
             ChatMediaStore.cleanupStaleShareCache(this@ZopHopApplication)
             BuiltInPluginRegistry.discoverBundledModules()
             workflowQueueManager.processQueuedWorkflows()
+            liveLocationCoordinator.syncBackgroundEngines()
         }
     }
 

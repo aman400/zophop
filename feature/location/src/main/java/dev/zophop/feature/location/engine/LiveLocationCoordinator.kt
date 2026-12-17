@@ -9,6 +9,7 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -467,14 +468,37 @@ class LiveLocationCoordinator
                     }
 
                     topic.equals(P2pConstants.LIVE_LOCATION_REQUEST_TOPIC, ignoreCase = true) -> {
-                        handleInboundLocationRequest(peerId)
+                        withLocationWakeLock {
+                            handleInboundLocationRequest(peerId)
+                        }
                     }
 
                     topic.equals(P2pConstants.LIVE_LOCATION_WATCH_TOPIC, ignoreCase = true) -> {
                         val payload =
                             runCatching { AppJson.decodeFromString<P2pLiveLocationControlPayload>(body) }.getOrNull()
                                 ?: return@launch
-                        handleInboundWatchLease(peerId, payload)
+                        withLocationWakeLock {
+                            handleInboundWatchLease(peerId, payload)
+                        }
+                    }
+                }
+            }
+        }
+
+        @SuppressLint("WakelockTimeout")
+        private suspend fun withLocationWakeLock(block: suspend () -> Unit) {
+            val powerManager = context.getSystemService(PowerManager::class.java)
+            val wakeLock =
+                runCatching {
+                    powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ZopHop:LiveLocationWakeLock")
+                }.getOrNull()
+            runCatching { wakeLock?.acquire(25_000L) }
+            try {
+                block()
+            } finally {
+                runCatching {
+                    if (wakeLock?.isHeld == true) {
+                        wakeLock.release()
                     }
                 }
             }
@@ -557,13 +581,23 @@ class LiveLocationCoordinator
                                 .filter { it.isActiveNow(now) }
                         if (activePolicies.isNotEmpty()) {
                             val requireBg = activePolicies.any { it.mode == LiveLocationMode.ALWAYS }
-                            val fix = LocationProviderHelper.fetchFreshFix(context, requireBackground = requireBg)
-                            if (fix != null) {
-                                activePolicies.forEach { sendLocationFixToPeer(it, fix) }
+                            val hasFg = LocationPermissionHelper.hasForegroundLocationPermission(context)
+                            val hasBg = LocationPermissionHelper.hasBackgroundLocationPermission(context)
+                            if (!hasFg) {
+                                evaluatePermissionsAndUpdateState(notifyIfRevoked = true)
                             } else {
-                                activePolicies.forEach { policy ->
-                                    fetchFreshFixOrCachedFallback(policy, requireBg)?.let { fallback ->
-                                        sendLocationFixToPeer(policy, fallback)
+                                if (requireBg && !hasBg) {
+                                    evaluatePermissionsAndUpdateState(notifyIfRevoked = true)
+                                }
+                                val effectiveRequireBg = requireBg && hasBg
+                                val fix = LocationProviderHelper.fetchFreshFix(context, requireBackground = effectiveRequireBg)
+                                if (fix != null) {
+                                    activePolicies.forEach { sendLocationFixToPeer(it, fix) }
+                                } else {
+                                    activePolicies.forEach { policy ->
+                                        fetchFreshFixOrCachedFallback(policy, effectiveRequireBg)?.let { fallback ->
+                                            sendLocationFixToPeer(policy, fallback)
+                                        }
                                     }
                                 }
                             }
