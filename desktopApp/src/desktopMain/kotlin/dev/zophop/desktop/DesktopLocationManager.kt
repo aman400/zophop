@@ -490,11 +490,16 @@ class DesktopLocationManager(
         }
     }
 
-    fun shutdown() {
+    fun clearAllSessions() {
         outgoingJobs.values.forEach { it.cancel() }
         outgoingJobs.clear()
         watchJobs.values.forEach { it.cancel() }
         watchJobs.clear()
+        _liveSessions.value = emptyMap()
+    }
+
+    fun shutdown() {
+        clearAllSessions()
     }
 
     private companion object {

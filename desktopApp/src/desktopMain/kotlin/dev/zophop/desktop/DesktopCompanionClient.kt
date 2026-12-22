@@ -7,6 +7,8 @@ import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
+import dev.zophop.data.RoomCredentialRepository
+import dev.zophop.data.createJvmAppDatabase
 import dev.zophop.domain.model.AppJson
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
@@ -34,9 +36,11 @@ import dev.zophop.plugin.p2p.CompanionSyncRequest
 import dev.zophop.plugin.p2p.CompanionSyncScope
 import dev.zophop.plugin.p2p.FindMyDeviceStatePayload
 import dev.zophop.plugin.p2p.P2pConstants
+import dev.zophop.plugin.p2p.P2pIdentity
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pInboundMessage
 import dev.zophop.plugin.p2p.P2pMessageSendRequest
+import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.plugin.p2p.P2pProfileSyncPayload
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,6 +76,14 @@ data class DesktopCompanionState(
     val capabilities: Set<String> = emptySet(),
     val lastError: String = "",
     val findMyDeviceRinging: Boolean = false,
+)
+
+data class PendingCompanionTransition(
+    val primaryPeer: P2pPeerConfig,
+    val localIdentity: P2pIdentity,
+    val sasCode: String,
+    val avatarBase64: String = "",
+    val coverBase64: String = "",
 )
 
 class DesktopCompanionClient(
@@ -177,14 +189,16 @@ class DesktopCompanionClient(
     ) {
         val current = container.settingsRepository.getSettings()
         container.settingsRepository.saveSettings(
-            current.copy(
-                desktopOperatingMode = AppSettings.DESKTOP_MODE_COMPANION,
-                companionPrimaryPeerId = primaryPeerId,
-                companionPrimaryDeviceName = primaryDeviceName,
-                companionSnapshotDone = false,
-                companionLastSyncedSeq = 0L,
-            ),
+            companionPendingSettings(current, primaryPeerId, primaryDeviceName),
         )
+        restorePendingApprovalState(primaryPeerId, primaryDeviceName, sasCode)
+    }
+
+    fun restorePendingApprovalState(
+        primaryPeerId: String,
+        primaryDeviceName: String,
+        sasCode: String,
+    ) {
         _state.value =
             _state.value.copy(
                 operatingMode = AppSettings.DESKTOP_MODE_COMPANION,
@@ -192,6 +206,9 @@ class DesktopCompanionClient(
                 primaryPeerId = primaryPeerId,
                 primaryDeviceName = primaryDeviceName,
                 pendingSasCode = sasCode,
+                epochId = "",
+                lastSyncedSeq = 0L,
+                snapshotDone = false,
                 lastError = "",
             )
     }
@@ -524,28 +541,32 @@ class DesktopCompanionClient(
         return 0
     }
 
-    fun switchToIndependentMode(wipeCompanionData: Boolean) {
+    fun switchToIndependentMode(wipeCompanionData: Boolean = true) {
         val prevPrimaryId = _state.value.primaryPeerId
         val settings = container.settingsRepository.getSettings()
-        container.settingsRepository.saveSettings(
-            settings.copy(
-                desktopOperatingMode = AppSettings.DESKTOP_MODE_INDEPENDENT,
-                companionPrimaryPeerId = "",
-                companionPrimaryDeviceName = "",
-                companionEpochId = "",
-                companionLastSyncedSeq = 0L,
-                companionSnapshotDone = false,
-            ),
-        )
-        if (wipeCompanionData && prevPrimaryId.isNotBlank()) {
-            runCatching { companionDirFor(container.appDirRoot, prevPrimaryId).deleteRecursively() }
+        container.settingsRepository.saveSettings(clearCompanionSettings(settings))
+        clearInMemoryState()
+        val reloadCallback = container.onRequestStorageReload
+        if (reloadCallback != null) {
+            reloadCallback(wipeCompanionData, null)
+        } else if (wipeCompanionData) {
+            if (prevPrimaryId.isNotBlank()) {
+                runCatching { companionDirFor(container.appDirRoot, prevPrimaryId).deleteRecursively() }
+            }
+            wipeAllCompanionData(container.appDirRoot)
         }
+    }
+
+    private fun clearInMemoryState() {
         _syncedPeers.value = emptyList()
         _activeMirrorCall.value = null
         _hasMoreOlderByChat.value = emptyMap()
         _loadingOlderChatIds.value = emptySet()
         pendingOlderRequestChatIds.clear()
         pendingMediaChunks.clear()
+        profileSyncRequestedThisSession = false
+        container.locationManager.clearAllSessions()
+        container.notificationManager.updateUnreadBadge(0)
         _state.value = DesktopCompanionState(operatingMode = AppSettings.DESKTOP_MODE_INDEPENDENT)
     }
 
@@ -1047,5 +1068,92 @@ class DesktopCompanionClient(
             } else {
                 appDirRoot
             }
+
+        fun clearCompanionSettings(settings: AppSettings): AppSettings =
+            settings.copy(
+                desktopOperatingMode = AppSettings.DESKTOP_MODE_INDEPENDENT,
+                companionPrimaryPeerId = "",
+                companionPrimaryDeviceName = "",
+                companionEpochId = "",
+                companionLastSyncedSeq = 0L,
+                companionSnapshotDone = false,
+            )
+
+        fun companionPendingSettings(
+            settings: AppSettings,
+            primaryPeerId: String,
+            primaryDeviceName: String,
+        ): AppSettings =
+            settings.copy(
+                desktopOperatingMode = AppSettings.DESKTOP_MODE_COMPANION,
+                companionPrimaryPeerId = primaryPeerId,
+                companionPrimaryDeviceName = primaryDeviceName,
+                companionEpochId = "",
+                companionLastSyncedSeq = 0L,
+                companionSnapshotDone = false,
+            )
+
+        fun wipeAllCompanionData(appDirRoot: File) {
+            runCatching { File(appDirRoot, "companion").deleteRecursively() }
+            runCatching { File(appDirRoot, "blob_tmp").deleteRecursively() }
+        }
+
+        suspend fun seedCompanionStorage(
+            appDirRoot: File,
+            localIdentity: P2pIdentity,
+            primaryPeer: P2pPeerConfig,
+            avatarBase64: String = "",
+            coverBase64: String = "",
+        ): P2pPeerConfig {
+            wipeAllCompanionData(appDirRoot)
+            val compDir = companionDirFor(appDirRoot, primaryPeer.peerId).apply { mkdirs() }
+            val compProfileDir = File(compDir, "profiles").apply { mkdirs() }
+            File(compDir, "media").mkdirs()
+            val savedAvatar =
+                saveSeededImage(
+                    profileDir = compProfileDir,
+                    peerId = primaryPeer.peerId,
+                    encodedBase64 = avatarBase64,
+                    maxBytes = DesktopProfileImageStore.MAX_REMOTE_AVATAR_BYTES,
+                    isCover = false,
+                )
+            val savedCover =
+                saveSeededImage(
+                    profileDir = compProfileDir,
+                    peerId = primaryPeer.peerId,
+                    encodedBase64 = coverBase64,
+                    maxBytes = DesktopProfileImageStore.MAX_REMOTE_COVER_BYTES,
+                    isCover = true,
+                )
+            val seededPeer =
+                primaryPeer.copy(
+                    credentialId = "",
+                    avatarUri = savedAvatar,
+                    coverUri = savedCover,
+                )
+            val compDb = createJvmAppDatabase(File(compDir, "zophop_db.sqlite").absolutePath)
+            try {
+                val compCreds = RoomCredentialRepository(compDb.credentialDao())
+                compCreds.saveCredential(P2pIdentityStore.identityToCredential(localIdentity))
+                P2pIdentityStore.upsertPeer(compCreds, seededPeer)
+            } finally {
+                compDb.close()
+            }
+            return seededPeer
+        }
+
+        private fun saveSeededImage(
+            profileDir: File,
+            peerId: String,
+            encodedBase64: String,
+            maxBytes: Int,
+            isCover: Boolean,
+        ): String {
+            val trimmed = encodedBase64.trim()
+            if (trimmed.isEmpty() || (trimmed.length * 3L) / 4L > maxBytes) return ""
+            val decoded = runCatching { Base64.getDecoder().decode(trimmed) }.getOrNull() ?: return ""
+            if (decoded.isEmpty() || decoded.size > maxBytes) return ""
+            return DesktopProfileImageStore.savePeerImageBytes(profileDir, peerId, decoded, isCover = isCover)
+        }
     }
 }

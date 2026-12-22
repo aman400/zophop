@@ -291,14 +291,24 @@ fun DesktopCallsPane(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                 )
                             }
-                            itemsIndexed(filteredHistory, key = { _, msg -> "call_${msg.id}" }) { _, msg ->
-                                val payload = ChatRichContentCodec.parsePayload(msg.payloadJson)
+                            itemsIndexed(
+                                items = filteredHistory,
+                                key = { _, msg -> "call_${msg.id}" },
+                                contentType = { _, _ -> "call_history_row" },
+                            ) { _, msg ->
+                                val payload =
+                                    remember(msg.id, msg.payloadJson) {
+                                        ChatRichContentCodec.parsePayload(msg.payloadJson)
+                                    }
                                 val isVideo = payload?.callMediaType.equals("VIDEO", ignoreCase = true)
                                 val isOutgoing = msg.direction == ChatDirection.OUTGOING
                                 val isMissed = payload?.callOutcome.orEmpty().contains("MISSED", ignoreCase = true)
                                 val peerId =
                                     msg.targetPeerId.ifBlank { msg.chatId.removePrefix("p2p:") }
-                                val matchedPeer = peers.firstOrNull { it.peerId.equals(peerId, ignoreCase = true) }
+                                val matchedPeer =
+                                    remember(peerId, peers) {
+                                        peers.firstOrNull { it.peerId.equals(peerId, ignoreCase = true) }
+                                    }
                                 val displayName =
                                     matchedPeer?.let { it.name.ifBlank { it.deviceName } }
                                         ?: msg.chatTitle.ifBlank { msg.sender }.ifBlank { peerId.take(8) }
@@ -400,10 +410,14 @@ fun DesktopCallsPane(
                             }
                         }
                         if (!showMissedOnly) {
-                            itemsIndexed(filteredPeers, key = { _, peer -> peer.peerId }) { index, peer ->
+                            itemsIndexed(
+                                items = filteredPeers,
+                                key = { _, peer -> peer.peerId },
+                                contentType = { _, _ -> "call_peer_row" },
+                            ) { index, peer ->
                                 val peerName = peer.name.ifBlank { peer.deviceName }.ifBlank { peer.peerId }
                                 val chatId = peerChatId(peer.peerId)
-                                val isNearby = mdnsPeers.any { it.peerId == peer.peerId }
+                                val isNearby = remember(peer.peerId, mdnsPeers) { mdnsPeers.any { it.peerId == peer.peerId } }
                                 val isSelected = peer.peerId == selectedPeerId
                                 Row(
                                     modifier =

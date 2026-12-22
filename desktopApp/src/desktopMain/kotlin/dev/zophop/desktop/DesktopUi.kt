@@ -1,5 +1,17 @@
 package dev.zophop.desktop
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -36,6 +48,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -71,6 +84,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -96,9 +110,12 @@ import dev.zophop.data.AppSettings
 import dev.zophop.feature.calls.domain.CallPhase
 import dev.zophop.feature.calls.domain.CallSessionState
 import dev.zophop.plugin.p2p.CompanionCallEventType
+import dev.zophop.plugin.p2p.P2pPairingPayload
 import dev.zophop.plugin.p2p.QrCodeCodec
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.awt.image.BufferedImage
+import kotlin.time.Duration.Companion.seconds
 
 enum class DesktopTab {
     CHATS,
@@ -120,6 +137,8 @@ fun DesktopApp(
     var timeFormat by remember { mutableStateOf(AppTimeFormat.fromId(initialSettings.timeFormat)) }
     var selectedTab by remember { mutableStateOf(DesktopTab.CHATS) }
     var showPairDialog by remember { mutableStateOf(false) }
+    var pairDialogInitialTab by remember { mutableIntStateOf(0) }
+    var replaceCompanionName by remember { mutableStateOf<String?>(null) }
     var showProfileDialog by remember { mutableStateOf(false) }
     val localIdentity by container.localIdentity.collectAsState()
     val callState by container.callCoordinator.sessionState.collectAsState()
@@ -158,6 +177,19 @@ fun DesktopApp(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 titleBar()
+                val isRingingPrimary =
+                    companionState.operatingMode == AppSettings.DESKTOP_MODE_COMPANION &&
+                        companionState.findMyDeviceRinging
+                AnimatedVisibility(
+                    visible = isRingingPrimary,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    FindMyPhoneRingingBanner(
+                        deviceName = companionState.primaryDeviceName.ifBlank { "your phone" },
+                        onStopRinging = { container.companionClient.stopRingingPrimaryDevice() },
+                    )
+                }
                 if (callState.phase != CallPhase.IDLE) {
                     ActiveCallBanner(container = container, callState = callState)
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -246,7 +278,12 @@ fun DesktopApp(
                     VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     ZopHopSpriteBackdrop(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         when (selectedTab) {
-                            DesktopTab.CHATS -> DesktopChatsPane(container, onOpenPairDialog = { showPairDialog = true })
+                            DesktopTab.CHATS ->
+                                DesktopChatsPane(
+                                    container = container,
+                                    onOpenPairDialog = { showPairDialog = true },
+                                    onOpenSettings = { selectedTab = DesktopTab.SETTINGS },
+                                )
                             DesktopTab.CALLS -> DesktopCallsPane(container, onOpenChat = { selectedTab = DesktopTab.CHATS })
                             DesktopTab.CREDENTIALS -> DesktopCredentialsPane(container)
                             DesktopTab.SETTINGS ->
@@ -255,7 +292,16 @@ fun DesktopApp(
                                     themeMode = themeMode,
                                     themePalette = themePalette,
                                     timeFormat = timeFormat,
-                                    onOpenPairDialog = { showPairDialog = true },
+                                    onOpenPairDialog = {
+                                        pairDialogInitialTab = 0
+                                        replaceCompanionName = null
+                                        showPairDialog = true
+                                    },
+                                    onReplaceCompanion = { name ->
+                                        pairDialogInitialTab = 1
+                                        replaceCompanionName = name
+                                        showPairDialog = true
+                                    },
                                     onOpenProfileDialog = { showProfileDialog = true },
                                     onThemeModeChange = { next ->
                                         themeMode = next
@@ -280,7 +326,12 @@ fun DesktopApp(
             if (showPairDialog) {
                 PairDeviceDialog(
                     container = container,
-                    onDismiss = { showPairDialog = false },
+                    initialTab = pairDialogInitialTab,
+                    replaceCompanionName = replaceCompanionName,
+                    onDismiss = {
+                        showPairDialog = false
+                        replaceCompanionName = null
+                    },
                 )
             }
             if (showProfileDialog) {
@@ -579,6 +630,7 @@ private fun DesktopSettingsPane(
     themePalette: AppThemePalette,
     timeFormat: AppTimeFormat,
     onOpenPairDialog: () -> Unit,
+    onReplaceCompanion: (String) -> Unit,
     onOpenProfileDialog: () -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
     onThemePaletteChange: (AppThemePalette) -> Unit,
@@ -603,6 +655,7 @@ private fun DesktopSettingsPane(
         DesktopCompanionModeCard(
             container = container,
             onOpenPairDialog = onOpenPairDialog,
+            onReplaceCompanion = onReplaceCompanion,
         )
 
         DesktopNotificationsSettingsCard(container = container)
@@ -722,13 +775,52 @@ private fun DesktopSettingsPane(
                     )
                 }
                 Spacer(Modifier.height(6.dp))
-                Button(onClick = onOpenPairDialog) {
-                    Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Pair New Device (QR / URI)")
+                var showRotateConfirm by remember { mutableStateOf(false) }
+                var rotateStatus by remember { mutableStateOf<String?>(null) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onOpenPairDialog) {
+                        Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Pair New Device (QR / URI)")
+                    }
+                    OutlinedButton(onClick = { showRotateConfirm = true }) {
+                        Text("Rotate TLS Certificate")
+                    }
+                }
+                rotateStatus?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+                if (showRotateConfirm) {
+                    AlertDialog(
+                        onDismissRequest = { showRotateConfirm = false },
+                        title = { Text("Rotate Device TLS Certificate?") },
+                        text = {
+                            Text("Generates a new TLS certificate and increments key version. Already-paired devices will need to trust the rotated certificate.")
+                        },
+                        confirmButton = {
+                            Button(onClick = {
+                                showRotateConfirm = false
+                                scope.launch {
+                                    val rotated =
+                                        dev.zophop.plugin.p2p.P2pIdentityStore
+                                            .rotateLocalIdentityCert(container.credentialRepository)
+                                    container.p2pServer.stop()
+                                    if (serverEnabled) container.start()
+                                    rotateStatus = "Rotated TLS cert to v${rotated.keyVersion}."
+                                }
+                            }) {
+                                Text("Rotate")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showRotateConfirm = false }) { Text("Cancel") }
+                        },
+                    )
                 }
             }
         }
+
+        DesktopChatPreferencesCard(container)
 
         DesktopNetworkAndRelaySettingsCard(container)
 
@@ -938,6 +1030,9 @@ private fun DesktopNetworkAndRelaySettingsCard(container: DesktopAppContainer) {
     var iceEnabled by remember { mutableStateOf(initial.p2pCallIceEnabled) }
     var stunUrls by remember { mutableStateOf(initial.p2pCallStunUrls) }
     var turnUrl by remember { mutableStateOf(initial.p2pCallTurnUrl) }
+    var turnUsername by remember { mutableStateOf(initial.p2pCallTurnUsername) }
+    var turnPassword by remember { mutableStateOf(initial.p2pCallTurnPassword) }
+    var forceRelay by remember { mutableStateOf(initial.p2pCallForceRelay) }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -1023,6 +1118,34 @@ private fun DesktopNetworkAndRelaySettingsCard(container: DesktopAppContainer) {
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = turnUsername,
+                    onValueChange = { turnUsername = it },
+                    label = { Text("TURN Username") },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = turnPassword,
+                    onValueChange = { turnPassword = it },
+                    label = { Text("TURN Password") },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Force TURN Relay for Calls")
+                Switch(checked = forceRelay, onCheckedChange = { forceRelay = it })
+            }
             Button(onClick = {
                 val cur = container.settingsRepository.getSettings()
                 container.settingsRepository.saveSettings(
@@ -1033,6 +1156,9 @@ private fun DesktopNetworkAndRelaySettingsCard(container: DesktopAppContainer) {
                         p2pCallIceEnabled = iceEnabled,
                         p2pCallStunUrls = stunUrls.trim(),
                         p2pCallTurnUrl = turnUrl.trim(),
+                        p2pCallTurnUsername = turnUsername.trim(),
+                        p2pCallTurnPassword = turnPassword.trim(),
+                        p2pCallForceRelay = forceRelay,
                     ),
                 )
                 container.configureRelayFromSettings()
@@ -1044,11 +1170,72 @@ private fun DesktopNetworkAndRelaySettingsCard(container: DesktopAppContainer) {
 }
 
 @Composable
+private fun DesktopChatPreferencesCard(container: DesktopAppContainer) {
+    val initial = remember { container.settingsRepository.getSettings() }
+    var smartActionsEnabled by remember { mutableStateOf(initial.enableSmartChatActions) }
+    var enterToSend by remember { mutableStateOf(container.settingsStorage.getBoolean("desktop_enter_to_send", true)) }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Chat Preferences", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Smart Chat Actions", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Show Copy OTP, Open Maps, Save Contact, Calendar, and Link chips",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = smartActionsEnabled,
+                    onCheckedChange = { enabled ->
+                        smartActionsEnabled = enabled
+                        val cur = container.settingsRepository.getSettings()
+                        container.settingsRepository.saveSettings(cur.copy(enableSmartChatActions = enabled))
+                    },
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Enter Key Sends Message", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        "When off, Enter inserts a new line and Ctrl/⌘+Enter sends",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = enterToSend,
+                    onCheckedChange = { enabled ->
+                        enterToSend = enabled
+                        container.settingsStorage.putBoolean("desktop_enter_to_send", enabled)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun PairDeviceDialog(
     container: DesktopAppContainer,
+    initialTab: Int = 0,
+    replaceCompanionName: String? = null,
     onDismiss: () -> Unit,
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var session by remember { mutableStateOf<DesktopAppContainer.PairingSession?>(null) }
     var sessionError by remember { mutableStateOf<String?>(null) }
     var pasteUri by remember { mutableStateOf("") }
@@ -1068,12 +1255,19 @@ private fun PairDeviceDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Pair P2P Device", fontWeight = FontWeight.Bold) },
+        title = {
+            Text(
+                if (replaceCompanionName != null) "Replace Companion Device" else "Pair P2P Device",
+                fontWeight = FontWeight.Bold,
+            )
+        },
         text = {
             Column(modifier = Modifier.width(420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                TabRow(selectedTabIndex = selectedTab) {
-                    Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Show QR / URI") })
-                    Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Paste Peer URI") })
+                if (replaceCompanionName == null) {
+                    TabRow(selectedTabIndex = selectedTab) {
+                        Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Show QR / URI") })
+                        Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Paste Peer URI") })
+                    }
                 }
                 if (selectedTab == 0) {
                     val activeSession = session
@@ -1138,8 +1332,26 @@ private fun PairDeviceDialog(
                         }
                     }
                 } else {
+                    if (replaceCompanionName != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                "Pairing a new phone will wipe all local data synced from $replaceCompanionName (chats, media, profiles & synced peers) and switch immediately.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
                     Text(
-                        "Paste the `zophop://p2p/pair?...` URI from your Android or iOS device:",
+                        if (replaceCompanionName != null) {
+                            "Paste the Companion pairing URI from the new phone (Vault → Linked Desktops → Link Desktop):"
+                        } else {
+                            "Paste the `zophop://p2p/pair?...` URI from your Android or iOS device:"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                     )
                     OutlinedTextField(
@@ -1159,7 +1371,25 @@ private fun PairDeviceDialog(
                     }
                     Button(
                         enabled = !pairingInProgress && pasteUri.isNotBlank(),
+                        colors =
+                            if (replaceCompanionName != null) {
+                                ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError,
+                                )
+                            } else {
+                                ButtonDefaults.buttonColors()
+                            },
                         onClick = {
+                            if (replaceCompanionName != null) {
+                                val parsed = P2pPairingPayload.parse(pasteUri.trim())
+                                if (parsed == null || !parsed.isCompanionPairing) {
+                                    pairIsError = true
+                                    pairStatus =
+                                        "Please paste a Companion pairing URI from Vault → Linked Desktops → Link Desktop on Android."
+                                    return@Button
+                                }
+                            }
                             pairingInProgress = true
                             pairStatus = null
                             scope.launch {
@@ -1176,7 +1406,13 @@ private fun PairDeviceDialog(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (pairingInProgress) "Pairing..." else "Pair Device")
+                        Text(
+                            when {
+                                pairingInProgress -> "Pairing..."
+                                replaceCompanionName != null -> "Wipe & Replace Companion"
+                                else -> "Pair Device"
+                            },
+                        )
                     }
                 }
             }
@@ -1349,10 +1585,12 @@ private fun DesktopNotificationsSettingsCard(container: DesktopAppContainer) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DesktopCompanionModeCard(
     container: DesktopAppContainer,
     onOpenPairDialog: () -> Unit,
+    onReplaceCompanion: (String) -> Unit,
 ) {
     val compState by container.companionClient.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -1360,6 +1598,7 @@ private fun DesktopCompanionModeCard(
     var statusNotice by remember { mutableStateOf<String?>(null) }
 
     val isCompanion = compState.operatingMode == AppSettings.DESKTOP_MODE_COMPANION
+    val linkedName = compState.primaryDeviceName.ifBlank { compState.primaryPeerId.take(8) }
     val statusLabel =
         when (compState.status) {
             CompanionConnectionStatus.PAIRING_PENDING_APPROVAL -> "Waiting for approval on phone"
@@ -1385,7 +1624,7 @@ private fun DesktopCompanionModeCard(
                     Text("Operating Mode", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
                         if (isCompanion) {
-                            "Companion Mode • Linked to ${compState.primaryDeviceName.ifBlank { compState.primaryPeerId.take(8) }}"
+                            "Companion Mode • Linked to $linkedName"
                         } else {
                             "Independent Mode • Standalone device"
                         },
@@ -1446,7 +1685,10 @@ private fun DesktopCompanionModeCard(
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (isCompanion) {
                     Button(
                         onClick = {
@@ -1501,6 +1743,11 @@ private fun DesktopCompanionModeCard(
                             Text("Ring Phone")
                         }
                     }
+                    OutlinedButton(onClick = { onReplaceCompanion(linkedName) }) {
+                        Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Replace Companion")
+                    }
                     OutlinedButton(onClick = { showSwitchConfirm = true }) {
                         Text("Switch to Independent")
                     }
@@ -1514,7 +1761,7 @@ private fun DesktopCompanionModeCard(
             }
             if (!isCompanion) {
                 Text(
-                    "To enable Companion Mode: on Android open Vault → Linked Desktops → Link Desktop, copy the pairing URI, and paste it in \"Connect\" tab of the Pair dialog.",
+                    "To enable Companion Mode: on Android open Vault → Linked Desktops → Link Desktop, copy the pairing URI, and paste it in the \"Paste Peer URI\" tab of the Pair dialog.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1528,32 +1775,180 @@ private fun DesktopCompanionModeCard(
             title = { Text("Switch to Independent Mode?") },
             text = {
                 Text(
-                    "Your standalone database (~/.zophop/zophop_db.sqlite) is untouched. Restart ZopHop Desktop after switching to open your Independent database. You can keep or wipe the cached companion copy.",
+                    "Switching unlinks \"$linkedName\" and immediately wipes all cached companion data (messages, media, profile images, and synced peers). Your standalone Independent database is untouched.",
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        container.companionClient.switchToIndependentMode(wipeCompanionData = false)
                         showSwitchConfirm = false
-                        statusNotice = "Switched to Independent Mode. Restart the app to load your standalone DB."
-                    },
-                ) {
-                    Text("Keep Archive & Switch")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
                         container.companionClient.switchToIndependentMode(wipeCompanionData = true)
-                        showSwitchConfirm = false
-                        statusNotice = "Companion cache cleared and switched to Independent Mode. Restart app to apply."
                     },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    colors =
+                        ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
                 ) {
                     Text("Wipe & Switch")
                 }
             },
+            dismissButton = {
+                TextButton(onClick = { showSwitchConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
         )
+    }
+}
+
+@Composable
+private fun FindMyPhoneRingingBanner(
+    deviceName: String,
+    onStopRinging: suspend () -> Result<Unit>,
+) {
+    val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var elapsedSeconds by remember { mutableIntStateOf(0) }
+    var isStopping by remember { mutableStateOf(false) }
+    var stopError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        elapsedSeconds = 0
+        while (true) {
+            delay(1.seconds)
+            elapsedSeconds += 1
+        }
+    }
+
+    val pulseTransition = rememberInfiniteTransition(label = "findMyPhonePulse")
+    val pulseState =
+        pulseTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(durationMillis = 1200, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+            label = "ringPulse",
+        )
+    val pulseColor = cs.error
+    val mins = elapsedSeconds / 60
+    val secs = elapsedSeconds % 60
+    val elapsedLabel = "%d:%02d".format(mins, secs)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            color = cs.errorContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(40.dp)
+                            .drawBehind {
+                                val p = pulseState.value
+                                val radius = (size.minDimension / 2f) * (0.85f + 0.5f * p)
+                                drawCircle(
+                                    color = pulseColor.copy(alpha = (1f - p) * 0.35f),
+                                    radius = radius,
+                                )
+                            },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = cs.error,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsActive,
+                                contentDescription = null,
+                                tint = cs.onError,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Ringing $deviceName",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.onErrorContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = cs.error.copy(alpha = 0.16f),
+                            border = BorderStroke(0.5.dp, cs.error.copy(alpha = 0.35f)),
+                        ) {
+                            Text(
+                                text = elapsedLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = stopError ?: "Playing alarm at full volume on your phone",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (stopError != null) cs.error else cs.onErrorContainer.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Button(
+                    enabled = !isStopping,
+                    onClick = {
+                        isStopping = true
+                        stopError = null
+                        scope.launch {
+                            val res = onStopRinging()
+                            isStopping = false
+                            if (res.isFailure) {
+                                stopError = "Could not stop ringing: ${res.exceptionOrNull()?.message.orEmpty()}"
+                            }
+                        }
+                    },
+                    colors =
+                        ButtonDefaults.buttonColors(
+                            containerColor = cs.error,
+                            contentColor = cs.onError,
+                        ),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.NotificationsOff,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isStopping) "Stopping…" else "Stop Ringing",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = cs.error.copy(alpha = 0.25f))
     }
 }

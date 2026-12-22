@@ -9,6 +9,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -21,11 +22,17 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.awt.Desktop
 import java.awt.Dimension
 import java.awt.Frame
 import java.awt.desktop.AppReopenedListener
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.awt.Color as AwtColor
 
 private const val DEFAULT_WINDOW_WIDTH_DP = 1280
@@ -40,15 +47,71 @@ fun main() {
         System.setProperty("apple.awt.application.name", "ZopHop")
         System.setProperty("apple.awt.application.appearance", "system")
     }
-    lateinit var container: DesktopAppContainer
-    container =
-        DesktopAppContainer(
-            onNotify = { title, body -> container.notificationManager.notifySystem(title, body) },
-        )
-    container.notificationManager.ensureTrayIcon()
-    container.start()
+    val appDir = File(System.getProperty("user.home"), ".zophop")
+    val reloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val isReloading = AtomicBoolean(false)
+    val containerRef = AtomicReference<DesktopAppContainer?>(null)
+    val containerSwapper = AtomicReference<(DesktopAppContainer) -> Unit>({})
+
+    lateinit var buildContainer: () -> DesktopAppContainer
+    val reloadStorage: (Boolean, PendingCompanionTransition?) -> Unit = { wipeAllCompanion, pendingCompanion ->
+        if (isReloading.compareAndSet(false, true)) {
+            reloadScope.launch {
+                try {
+                    val old = containerRef.get()
+                    old?.shutdownAndAwait()
+                    if (pendingCompanion != null) {
+                        DesktopCompanionClient.seedCompanionStorage(
+                            appDirRoot = appDir,
+                            localIdentity = pendingCompanion.localIdentity,
+                            primaryPeer = pendingCompanion.primaryPeer,
+                            avatarBase64 = pendingCompanion.avatarBase64,
+                            coverBase64 = pendingCompanion.coverBase64,
+                        )
+                    } else if (wipeAllCompanion) {
+                        DesktopCompanionClient.wipeAllCompanionData(appDir)
+                    }
+                    val next = buildContainer()
+                    if (pendingCompanion != null) {
+                        next.companionClient.restorePendingApprovalState(
+                            primaryPeerId = pendingCompanion.primaryPeer.peerId,
+                            primaryDeviceName =
+                                pendingCompanion.primaryPeer.name.ifBlank { pendingCompanion.primaryPeer.deviceName },
+                            sasCode = pendingCompanion.sasCode,
+                        )
+                    }
+                    next.notificationManager.ensureTrayIcon()
+                    next.notificationManager.updateUnreadBadge(0)
+                    containerRef.set(next)
+                    next.start()
+                    java.awt.EventQueue.invokeLater {
+                        containerSwapper.get().invoke(next)
+                    }
+                } finally {
+                    isReloading.set(false)
+                }
+            }
+        }
+    }
+    buildContainer = {
+        lateinit var created: DesktopAppContainer
+        created =
+            DesktopAppContainer(
+                appDir = appDir,
+                onNotify = { title, body -> created.notificationManager.notifySystem(title, body) },
+                onRequestStorageReload = reloadStorage,
+            )
+        created
+    }
+
+    val initialContainer = buildContainer()
+    containerRef.set(initialContainer)
+    initialContainer.notificationManager.ensureTrayIcon()
+    initialContainer.start()
 
     application {
+        var container by remember { mutableStateOf(initialContainer) }
+        containerSwapper.set { next -> container = next }
         var isWindowVisible by remember { mutableStateOf(true) }
         val windowState =
             rememberWindowState(
@@ -57,7 +120,7 @@ fun main() {
                 position = WindowPosition.Aligned(Alignment.Center),
             )
         val performQuit: () -> Unit = {
-            container.shutdown()
+            containerRef.get()?.shutdown()
             exitApplication()
         }
         val showWindow: () -> Unit = {
@@ -68,15 +131,34 @@ fun main() {
         }
 
         LaunchedEffect(Unit) {
-            container.notificationManager.toggleSoundHandler = {
-                val cur = container.settingsRepository.getSettings()
-                container.settingsRepository.saveSettings(cur.copy(enableInChatSounds = !cur.enableInChatSounds))
+            // Re-open window when clicking the macOS Dock icon while hidden in background
+            runCatching {
+                if (Desktop.isDesktopSupported()) {
+                    val desktop = Desktop.getDesktop()
+                    if (desktop.isSupported(Desktop.Action.APP_EVENT_REOPENED)) {
+                        desktop.addAppEventListener(AppReopenedListener { showWindow() })
+                    }
+                    if (desktop.isSupported(Desktop.Action.APP_QUIT_HANDLER)) {
+                        desktop.setQuitHandler { _, response ->
+                            containerRef.get()?.shutdown()
+                            response.performQuit()
+                        }
+                    }
+                }
             }
-            container.notificationManager.ringPhoneHandler = {
-                if (container.companionClient.isCompanionMode()) {
-                    container.scope.launch {
-                        val res = container.companionClient.ringPrimaryDevice()
-                        container.notificationManager.notifySystem(
+        }
+
+        LaunchedEffect(container) {
+            val active = container
+            active.notificationManager.toggleSoundHandler = {
+                val cur = active.settingsRepository.getSettings()
+                active.settingsRepository.saveSettings(cur.copy(enableInChatSounds = !cur.enableInChatSounds))
+            }
+            active.notificationManager.ringPhoneHandler = {
+                if (active.companionClient.isCompanionMode()) {
+                    active.scope.launch {
+                        val res = active.companionClient.ringPrimaryDevice()
+                        active.notificationManager.notifySystem(
                             title = "Find My Phone",
                             body =
                                 if (res.isSuccess) {
@@ -87,29 +169,14 @@ fun main() {
                         )
                     }
                 } else {
-                    container.notificationManager.notifySystem(
+                    active.notificationManager.notifySystem(
                         title = "Find My Phone",
                         body = "Link this computer in Companion Mode to ring your phone.",
                     )
                 }
             }
-            container.notificationManager.quitAppHandler = {
+            active.notificationManager.quitAppHandler = {
                 java.awt.EventQueue.invokeLater { performQuit() }
-            }
-            // Re-open window when clicking the macOS Dock icon while hidden in background
-            runCatching {
-                if (Desktop.isDesktopSupported()) {
-                    val desktop = Desktop.getDesktop()
-                    if (desktop.isSupported(Desktop.Action.APP_EVENT_REOPENED)) {
-                        desktop.addAppEventListener(AppReopenedListener { showWindow() })
-                    }
-                    if (desktop.isSupported(Desktop.Action.APP_QUIT_HANDLER)) {
-                        desktop.setQuitHandler { _, response ->
-                            container.shutdown()
-                            response.performQuit()
-                        }
-                    }
-                }
             }
         }
 
@@ -123,10 +190,11 @@ fun main() {
             state = windowState,
             title = "ZopHop",
         ) {
-            LaunchedEffect(window) {
+            LaunchedEffect(window, container) {
+                val active = container
                 window.minimumSize = Dimension(MIN_WINDOW_WIDTH_PX, MIN_WINDOW_HEIGHT_PX)
-                container.notificationManager.windowFocusedProvider = { window.isVisible && window.isFocused }
-                container.notificationManager.activateWindowHandler = {
+                active.notificationManager.windowFocusedProvider = { window.isVisible && window.isFocused }
+                active.notificationManager.activateWindowHandler = {
                     isWindowVisible = true
                     java.awt.EventQueue.invokeLater {
                         if ((window.extendedState and Frame.ICONIFIED) != 0) {
@@ -143,42 +211,44 @@ fun main() {
                     window.rootPane.putClientProperty("apple.awt.windowTitleVisible", false)
                 }
             }
-            DesktopApp(
-                container = container,
-                onActivateWindow = { container.notificationManager.activateWindowHandler() },
-                onApplyWindowTheme = { isDark, bgColor ->
-                    val awtColor = AwtColor(bgColor.toArgb(), true)
-                    window.background = awtColor
-                    window.rootPane.background = awtColor
-                    if (isMacOs) {
-                        val appearance = if (isDark) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua"
-                        System.setProperty("apple.awt.application.appearance", appearance)
-                        window.rootPane.putClientProperty("apple.awt.windowAppearance", appearance)
-                    }
-                },
-                titleBar =
-                    if (isMacOs) {
-                        {
-                            WindowDraggableArea(modifier = Modifier.fillMaxWidth()) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    modifier = Modifier.fillMaxWidth().height(MAC_TITLE_BAR_HEIGHT),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = "ZopHop",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+            key(container) {
+                DesktopApp(
+                    container = container,
+                    onActivateWindow = { container.notificationManager.activateWindowHandler() },
+                    onApplyWindowTheme = { isDark, bgColor ->
+                        val awtColor = AwtColor(bgColor.toArgb(), true)
+                        window.background = awtColor
+                        window.rootPane.background = awtColor
+                        if (isMacOs) {
+                            val appearance = if (isDark) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua"
+                            System.setProperty("apple.awt.application.appearance", appearance)
+                            window.rootPane.putClientProperty("apple.awt.windowAppearance", appearance)
+                        }
+                    },
+                    titleBar =
+                        if (isMacOs) {
+                            {
+                                WindowDraggableArea(modifier = Modifier.fillMaxWidth()) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier.fillMaxWidth().height(MAC_TITLE_BAR_HEIGHT),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "ZopHop",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
-                    } else {
-                        {}
-                    },
-            )
+                        } else {
+                            {}
+                        },
+                )
+            }
         }
     }
 }

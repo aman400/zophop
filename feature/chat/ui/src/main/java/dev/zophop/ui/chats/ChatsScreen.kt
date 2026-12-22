@@ -2010,6 +2010,11 @@ internal fun computeChatInitials(title: String): String {
     }
 }
 
+private val monthDayFormatThreadLocal =
+    object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MMM d", Locale.getDefault())
+    }
+
 private fun formatChatThreadTime(
     epochMillis: Long,
     use24Hour: Boolean = false,
@@ -2023,6 +2028,6 @@ private fun formatChatThreadTime(
     return if (sameDay) {
         formatClockTime(epochMillis, use24Hour = use24Hour)
     } else {
-        SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(epochMillis))
+        monthDayFormatThreadLocal.get()?.format(Date(epochMillis)).orEmpty()
     }
 }

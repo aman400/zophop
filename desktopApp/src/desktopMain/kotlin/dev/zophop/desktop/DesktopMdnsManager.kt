@@ -40,6 +40,9 @@ class DesktopMdnsManager {
                 val port = info.port
                 val deviceName = info.getPropertyString("name")?.trim().orEmpty().ifBlank { event.name }
                 val pinSha256 = info.getPropertyString("pin")?.trim().orEmpty()
+                val username = info.getPropertyString("un")?.trim().orEmpty()
+                val vpnEndpoint = info.getPropertyString("vpn")?.trim().orEmpty()
+                val lanEndpoint = info.getPropertyString("lan")?.trim().orEmpty().ifBlank { "https://$host:$port" }
                 val entry =
                     DiscoveredMdnsPeer(
                         serviceName = event.name,
@@ -48,8 +51,9 @@ class DesktopMdnsManager {
                         host = host,
                         port = port,
                         pinSha256 = pinSha256,
-                        vpnEndpoint = "",
-                        lanEndpoint = "https://$host:$port",
+                        vpnEndpoint = vpnEndpoint,
+                        lanEndpoint = lanEndpoint,
+                        username = username,
                     )
                 _discoveredPeers.value =
                     (_discoveredPeers.value.filterNot { it.peerId == peerId } + entry)
@@ -60,6 +64,11 @@ class DesktopMdnsManager {
         peerId: String,
         deviceName: String,
         port: Int,
+        pinSha256: String = "",
+        username: String = "",
+        keyVersion: Int = 1,
+        vpnEndpoint: String = "",
+        lanEndpoint: String = "",
     ) {
         stop()
         localPeerId = peerId
@@ -69,7 +78,18 @@ class DesktopMdnsManager {
             val serviceType = "${P2pConstants.MDNS_SERVICE_TYPE}local."
             instance.addServiceListener(serviceType, listener)
             if (port > 0) {
-                val props = mapOf("peerId" to peerId, "name" to deviceName)
+                val props =
+                    buildMap {
+                        put("v", P2pConstants.PROTOCOL_VERSION.toString())
+                        put("peerId", peerId)
+                        put("name", deviceName.take(36))
+                        put("port", port.toString())
+                        put("kv", keyVersion.toString())
+                        if (pinSha256.isNotBlank()) put("pin", pinSha256)
+                        if (vpnEndpoint.isNotBlank()) put("vpn", vpnEndpoint)
+                        if (lanEndpoint.isNotBlank()) put("lan", lanEndpoint)
+                        if (username.isNotBlank()) put("un", username)
+                    }
                 val info = ServiceInfo.create(serviceType, "zophop-${peerId.take(8)}", port, 0, 0, props)
                 instance.registerService(info)
                 registeredService = info

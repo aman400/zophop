@@ -67,6 +67,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -77,6 +78,7 @@ import java.io.File
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val TYPING_STATE_TTL_MS = 4000L
@@ -98,8 +100,12 @@ private val TypingJson = Json { ignoreUnknownKeys = true }
 class DesktopAppContainer(
     private val appDir: File = File(System.getProperty("user.home"), ".zophop"),
     private val onNotify: (title: String, body: String) -> Unit = { _, _ -> },
+    val onRequestStorageReload: (
+        (wipeAllCompanion: Boolean, pendingCompanion: PendingCompanionTransition?) -> Unit
+    )? = null,
 ) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val isShutdownStarted = AtomicBoolean(false)
     val appDirRoot: File = appDir
     val activeStorageDir: File
 
@@ -384,8 +390,37 @@ class DesktopAppContainer(
                 pairingValidator = ::validatePairingToken,
                 onPeerPaired = { peer ->
                     P2pIdentityStore.upsertPeer(credentialRepository, peer)
-                    onNotify("Device Paired", "Paired with ${peer.deviceName.ifBlank { peer.peerId }}")
+                    onNotify("Device Paired", "Paired with ${peer.name.ifBlank { peer.deviceName }.ifBlank { peer.peerId }}")
                 },
+                onPairProfileImageSave = { peerId, avatarB64, coverB64 ->
+                    val existing = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
+                    val savedAvatar =
+                        if (avatarB64.isNotBlank()) {
+                            resolveInboundProfileImagePath(
+                                peerId = peerId,
+                                existingPath = existing?.avatarUri.orEmpty(),
+                                encodedBase64 = avatarB64,
+                                maxBytes = DesktopProfileImageStore.MAX_REMOTE_AVATAR_BYTES,
+                                isCover = false,
+                            )
+                        } else {
+                            ""
+                        }
+                    val savedCover =
+                        if (coverB64.isNotBlank()) {
+                            resolveInboundProfileImagePath(
+                                peerId = peerId,
+                                existingPath = existing?.coverUri.orEmpty(),
+                                encodedBase64 = coverB64,
+                                maxBytes = DesktopProfileImageStore.MAX_REMOTE_COVER_BYTES,
+                                isCover = true,
+                            )
+                        } else {
+                            ""
+                        }
+                    savedAvatar to savedCover
+                },
+                onBuildLocalPairProfile = { identity -> buildProfileSyncPayload(identity) },
             )
         mdnsManager = DesktopMdnsManager()
         locationManager = DesktopLocationManager(container = this, scope = scope)
@@ -432,12 +467,14 @@ class DesktopAppContainer(
             if (settings.p2pServerEnabled || hasPeers) {
                 val port = p2pServer.start(identity, settings.p2pListenPort)
                 _serverPort.value = port
-                mdnsManager.start(identity.peerId, identity.deviceName, port)
+                registerMdnsForIdentity(identity, port)
             } else {
-                mdnsManager.start(identity.peerId, identity.deviceName, 0)
+                registerMdnsForIdentity(identity, 0)
             }
             configureRelayFromSettings()
-            if (companionClient.isCompanionMode()) {
+            if (companionClient.isCompanionMode() &&
+                companionClient.state.value.status != CompanionConnectionStatus.PAIRING_PENDING_APPROVAL
+            ) {
                 companionClient.sendPresencePing()
                 companionClient.requestInitialOrCatchUpSync()
             }
@@ -1176,6 +1213,7 @@ class DesktopAppContainer(
                 payload.vpnEndpoint.ifBlank { payload.lanEndpoint }
                     .ifBlank { throw IllegalArgumentException("Pairing URI has no reachable endpoint") }
             val proposedSecret = payload.sharedSecret.ifBlank { P2pCrypto.generateSharedSecret() }
+            val localPairProfile = buildProfileSyncPayload(identity)
             val isCompanionPair = payload.isCompanionPairing
             val handshake =
                 p2pClient.sendPairHandshake(
@@ -1187,45 +1225,107 @@ class DesktopAppContainer(
                     localIdentity = identity,
                     localVpnEndpoint = localEndpoints.vpnEndpoint,
                     localLanEndpoint = localEndpoints.lanEndpoint,
+                    localAvatarBase64 = localPairProfile.avatarBase64,
+                    localCoverBase64 = localPairProfile.coverBase64,
                     role = if (isCompanionPair) P2pConstants.PAIRING_ROLE_COMPANION else P2pConstants.PAIRING_ROLE_PEER,
                     platform = if (isCompanionPair) DesktopCompanionClient.detectDesktopPlatform() else "",
                 ).getOrThrow()
+            val resolvedPeerId = handshake.peerId.ifBlank { payload.peerId }
+            val existing = P2pIdentityStore.findPeerByPeerId(credentialRepository, resolvedPeerId)
+            val latestDeviceName = handshake.deviceName.ifBlank { payload.deviceName }
+            val resolvedAvatarUri =
+                if (handshake.avatarBase64.isNotBlank()) {
+                    resolveInboundProfileImagePath(
+                        peerId = resolvedPeerId,
+                        existingPath = existing?.avatarUri.orEmpty(),
+                        encodedBase64 = handshake.avatarBase64,
+                        maxBytes = DesktopProfileImageStore.MAX_REMOTE_AVATAR_BYTES,
+                        isCover = false,
+                    )
+                } else {
+                    existing?.avatarUri.orEmpty()
+                }
+            val resolvedCoverUri =
+                if (handshake.coverBase64.isNotBlank()) {
+                    resolveInboundProfileImagePath(
+                        peerId = resolvedPeerId,
+                        existingPath = existing?.coverUri.orEmpty(),
+                        encodedBase64 = handshake.coverBase64,
+                        maxBytes = DesktopProfileImageStore.MAX_REMOTE_COVER_BYTES,
+                        isCover = true,
+                    )
+                } else {
+                    existing?.coverUri.orEmpty()
+                }
+            val (mergedPrimary, mergedFallback) =
+                P2pIdentityStore.mergeEndpoints(
+                    existingPrimary = existing?.primaryEndpoint.orEmpty(),
+                    existingFallback = existing?.fallbackEndpoint.orEmpty(),
+                    incomingVpn = handshake.vpnEndpoint.ifBlank { payload.vpnEndpoint }.ifBlank { targetEndpoint },
+                    incomingLan = handshake.lanEndpoint.ifBlank { payload.lanEndpoint },
+                )
             val peer =
                 P2pPeerConfig(
-                    name = handshake.deviceName.ifBlank { payload.deviceName },
-                    peerId = handshake.peerId.ifBlank { payload.peerId },
-                    deviceName = handshake.deviceName.ifBlank { payload.deviceName },
-                    username = handshake.username.ifBlank { payload.username },
-                    primaryEndpoint = handshake.vpnEndpoint.ifBlank { payload.vpnEndpoint }.ifBlank { targetEndpoint },
-                    fallbackEndpoint = handshake.lanEndpoint.ifBlank { payload.lanEndpoint },
+                    credentialId = existing?.credentialId.orEmpty(),
+                    name = P2pIdentityStore.resolveUpdatedPeerDisplayName(existing, latestDeviceName),
+                    peerId = resolvedPeerId,
+                    deviceName = latestDeviceName,
+                    username = handshake.username.ifBlank { payload.username }.ifBlank { existing?.username.orEmpty() },
+                    primaryEndpoint = mergedPrimary,
+                    fallbackEndpoint = mergedFallback,
                     pinSha256 = handshake.pinSha256.ifBlank { payload.pinSha256 },
+                    previousPinSha256 = existing?.pinSha256?.takeIf { it != handshake.pinSha256.ifBlank { payload.pinSha256 } }.orEmpty(),
                     sharedSecret = proposedSecret,
-                    keyVersion = handshake.keyVersion,
+                    previousSharedSecret = existing?.sharedSecret?.takeIf { it != proposedSecret }.orEmpty(),
+                    keyVersion = maxOf(existing?.keyVersion ?: 1, handshake.keyVersion),
                     lastSeenAt = System.currentTimeMillis(),
+                    requireVpnOverride = existing?.requireVpnOverride,
+                    requireHealthCheckOverride = existing?.requireHealthCheckOverride,
+                    preconditionIds = existing?.preconditionIds.orEmpty(),
+                    maxAutoRetriesOverride = existing?.maxAutoRetriesOverride,
+                    avatarUri = resolvedAvatarUri,
+                    coverUri = resolvedCoverUri,
+                    remoteProfileUpdatedAt = maxOf(existing?.remoteProfileUpdatedAt ?: 0L, handshake.profileUpdatedAt),
+                    syncedLocalProfileUpdatedAt = maxOf(existing?.syncedLocalProfileUpdatedAt ?: 0L, localPairProfile.profileUpdatedAt),
                 )
-            P2pIdentityStore.upsertPeer(credentialRepository, peer)
             if (isCompanionPair) {
-                companionClient.markPendingApproval(
-                    primaryPeerId = peer.peerId,
-                    primaryDeviceName = peer.name.ifBlank { peer.deviceName },
-                    sasCode = handshake.sasCode,
-                )
-                // Seed companion-scoped DB so cold restarts immediately preserve mTLS credentials
-                runCatching {
-                    val compDir = DesktopCompanionClient.companionDirFor(appDirRoot, peer.peerId).apply { mkdirs() }
-                    val compDbPath = File(compDir, "zophop_db.sqlite").absolutePath
-                    val currentDbPath = File(activeStorageDir, "zophop_db.sqlite").absolutePath
-                    if (compDbPath != currentDbPath) {
-                        val compDb = createJvmAppDatabase(compDbPath)
-                        try {
-                            val compCreds = RoomCredentialRepository(compDb.credentialDao())
-                            compCreds.saveCredential(P2pIdentityStore.identityToCredential(identity))
-                            P2pIdentityStore.upsertPeer(compCreds, peer)
-                        } finally {
-                            compDb.close()
-                        }
+                val transition =
+                    PendingCompanionTransition(
+                        primaryPeer = peer,
+                        localIdentity = identity,
+                        sasCode = handshake.sasCode,
+                        avatarBase64 = handshake.avatarBase64,
+                        coverBase64 = handshake.coverBase64,
+                    )
+                val reloadCallback = onRequestStorageReload
+                if (reloadCallback != null) {
+                    val currentSettings = settingsRepository.getSettings()
+                    settingsRepository.saveSettings(
+                        DesktopCompanionClient.companionPendingSettings(
+                            settings = currentSettings,
+                            primaryPeerId = peer.peerId,
+                            primaryDeviceName = peer.name.ifBlank { peer.deviceName },
+                        ),
+                    )
+                    reloadCallback(true, transition)
+                } else {
+                    companionClient.markPendingApproval(
+                        primaryPeerId = peer.peerId,
+                        primaryDeviceName = peer.name.ifBlank { peer.deviceName },
+                        sasCode = handshake.sasCode,
+                    )
+                    runCatching {
+                        DesktopCompanionClient.seedCompanionStorage(
+                            appDirRoot = appDirRoot,
+                            localIdentity = identity,
+                            primaryPeer = peer,
+                            avatarBase64 = handshake.avatarBase64,
+                            coverBase64 = handshake.coverBase64,
+                        )
                     }
                 }
+            } else {
+                P2pIdentityStore.upsertPeer(credentialRepository, peer, existing?.credentialId)
             }
             peer
         }
@@ -1247,6 +1347,7 @@ class DesktopAppContainer(
                 coverUri = coverUri,
             )
         _localIdentity.value = updated
+        registerMdnsForIdentity(updated, _serverPort.value)
         if (companionClient.isCompanionMode()) {
             scope.launch {
                 val basePayload = buildProfileSyncPayload(updated)
@@ -1427,15 +1528,44 @@ class DesktopAppContainer(
             .ifBlank { existingPath }
     }
 
-    fun shutdown() {
+    internal fun registerMdnsForIdentity(
+        identity: P2pIdentity,
+        port: Int,
+    ) {
+        val endpoints = if (port > 0) P2pNetworkUtils.detectLocalEndpoints(port) else null
+        mdnsManager.start(
+            peerId = identity.peerId,
+            deviceName = identity.deviceName,
+            port = port,
+            pinSha256 = identity.pinSha256,
+            username = identity.username,
+            keyVersion = identity.keyVersion,
+            vpnEndpoint = endpoints?.vpnEndpoint.orEmpty(),
+            lanEndpoint = endpoints?.lanEndpoint.orEmpty(),
+        )
+    }
+
+    private fun stopResources() {
         notificationManager.shutdown()
+        runCatching { locationManager.shutdown() }
+        runCatching { mdnsManager.stop() }
+        runCatching { relayClient.disconnect() }
+        runCatching { p2pServer.stop() }
+        runCatching { callMediaEngine.release() }
+        runCatching { database.close() }
+    }
+
+    fun shutdownAndAwait() {
+        if (!isShutdownStarted.compareAndSet(false, true)) return
+        stopResources()
+        scope.cancel()
+    }
+
+    fun shutdown() {
+        if (!isShutdownStarted.compareAndSet(false, true)) return
         scope.launch {
-            locationManager.shutdown()
-            mdnsManager.stop()
-            relayClient.disconnect()
-            p2pServer.stop()
-            callMediaEngine.release()
-            database.close()
+            stopResources()
+            scope.cancel()
         }
     }
 }

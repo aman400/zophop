@@ -289,9 +289,6 @@ fun CredentialsScreen(
                             onDismissClick = { viewModel.dismissBiometricBanner() },
                         )
                     }
-                    item {
-                        LinkedCompanionsCard()
-                    }
                 }
 
                 if (!hasActiveControls) {

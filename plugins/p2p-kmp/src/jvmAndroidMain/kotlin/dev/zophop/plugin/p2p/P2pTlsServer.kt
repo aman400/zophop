@@ -457,7 +457,10 @@ class P2pTlsServer(
         val peerConfig =
             P2pPeerConfig(
                 credentialId = existingPeer?.credentialId.orEmpty(),
-                name = existingPeer?.name?.ifBlank { req.senderDeviceName } ?: req.senderDeviceName.ifBlank { "Peer ${req.senderPeerId.take(6)}" },
+                name =
+                    P2pIdentityStore
+                        .resolveUpdatedPeerDisplayName(existingPeer, req.senderDeviceName)
+                        .ifBlank { "Peer ${req.senderPeerId.take(6)}" },
                 peerId = req.senderPeerId,
                 deviceName = req.senderDeviceName,
                 username = incomingUsername,

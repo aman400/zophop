@@ -68,15 +68,19 @@ import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Mood
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -84,6 +88,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -186,6 +191,14 @@ private enum class DesktopChatFilter {
     STARRED,
 }
 
+private enum class DesktopChatSortOption(
+    val label: String,
+) {
+    RECENT("Most Recent"),
+    UNREAD_FIRST("Unread First"),
+    NAME_ASC("Name (A–Z)"),
+}
+
 private sealed interface DesktopChatListItem {
     val chatId: String
     val title: String
@@ -218,6 +231,7 @@ private sealed interface DesktopChatListItem {
 fun DesktopChatsPane(
     container: DesktopAppContainer,
     onOpenPairDialog: () -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     val credentials by container.credentialRepository.getAllCredentialsFlow().collectAsState(emptyList())
     val threads by container.chatRepository.getChatThreadsFlow().collectAsState(emptyList())
@@ -337,6 +351,8 @@ fun DesktopChatsPane(
 
     var searchQuery by remember { mutableStateOf("") }
     var chatFilter by remember { mutableStateOf(DesktopChatFilter.ALL) }
+    var chatSort by remember { mutableStateOf(DesktopChatSortOption.RECENT) }
+    var showChatSortMenu by remember { mutableStateOf(false) }
     var selectedChatId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(allChatItems) {
@@ -361,6 +377,8 @@ fun DesktopChatsPane(
     var messageInfoTarget by remember { mutableStateOf<ChatMessageEntity?>(null) }
     var peerProfileToShow by remember { mutableStateOf<P2pPeerConfig?>(null) }
     var showHeaderMenu by remember { mutableStateOf(false) }
+    var showSharedMediaDialog by remember { mutableStateOf(false) }
+    var isRefreshingChat by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var copyNotice by remember { mutableStateOf<String?>(null) }
@@ -433,6 +451,7 @@ fun DesktopChatsPane(
 
     val scope = rememberCoroutineScope()
     val use24Hour = rememberUse24HourTime()
+    val enableSmartChatActions = remember(activeChatId) { container.settingsRepository.getSettings().enableSmartChatActions }
     val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val palette = rememberDesktopChatPalette(isDark)
 
@@ -529,34 +548,42 @@ fun DesktopChatsPane(
             }
     }
 
+    val unreadThreadCount = remember(allChatItems) { allChatItems.count { it.unreadCount > 0 } }
     val filteredChatItems =
-        remember(allChatItems, searchQuery, chatFilter) {
+        remember(allChatItems, searchQuery, chatFilter, chatSort) {
             val q = searchQuery.trim().lowercase()
-            allChatItems.filter { item ->
-                val matchesFilter =
-                    when (chatFilter) {
-                        DesktopChatFilter.ALL, DesktopChatFilter.STARRED -> true
-                        DesktopChatFilter.UNREAD -> item.unreadCount > 0
-                    }
-                val matchesSearch =
-                    when (item) {
-                        is DesktopChatListItem.PeerItem ->
-                            q.isBlank() ||
-                                item.title.lowercase().contains(q) ||
-                                item.peer.deviceName.lowercase().contains(q) ||
-                                item.peer.username.lowercase().contains(q) ||
-                                item.peer.peerId.lowercase().contains(q) ||
-                                item.thread?.lastBody.orEmpty().lowercase().contains(q) ||
-                                item.thread?.lastSender.orEmpty().lowercase().contains(q)
-                        is DesktopChatListItem.SinkItem ->
-                            q.isBlank() ||
-                                item.title.lowercase().contains(q) ||
-                                item.thread.lastWorkflowName.lowercase().contains(q) ||
-                                item.thread.lastSourceType.lowercase().contains(q) ||
-                                item.thread.lastTopic.lowercase().contains(q) ||
-                                item.thread.lastBody.lowercase().contains(q)
-                    }
-                matchesFilter && matchesSearch
+            val matched =
+                allChatItems.filter { item ->
+                    val matchesFilter =
+                        when (chatFilter) {
+                            DesktopChatFilter.ALL, DesktopChatFilter.STARRED -> true
+                            DesktopChatFilter.UNREAD -> item.unreadCount > 0
+                        }
+                    val matchesSearch =
+                        when (item) {
+                            is DesktopChatListItem.PeerItem ->
+                                q.isBlank() ||
+                                    item.title.lowercase().contains(q) ||
+                                    item.peer.deviceName.lowercase().contains(q) ||
+                                    item.peer.username.lowercase().contains(q) ||
+                                    item.peer.peerId.lowercase().contains(q) ||
+                                    item.thread?.lastBody.orEmpty().lowercase().contains(q) ||
+                                    item.thread?.lastSender.orEmpty().lowercase().contains(q)
+                            is DesktopChatListItem.SinkItem ->
+                                q.isBlank() ||
+                                    item.title.lowercase().contains(q) ||
+                                    item.thread.lastWorkflowName.lowercase().contains(q) ||
+                                    item.thread.lastSourceType.lowercase().contains(q) ||
+                                    item.thread.lastTopic.lowercase().contains(q) ||
+                                    item.thread.lastBody.lowercase().contains(q)
+                        }
+                    matchesFilter && matchesSearch
+                }
+            when (chatSort) {
+                DesktopChatSortOption.RECENT -> matched.sortedByDescending { it.timestamp }
+                DesktopChatSortOption.UNREAD_FIRST ->
+                    matched.sortedWith(compareByDescending<DesktopChatListItem> { it.unreadCount > 0 }.thenByDescending { it.timestamp })
+                DesktopChatSortOption.NAME_ASC -> matched.sortedBy { it.title.lowercase() }
             }
         }
     val filteredStarredGlobal =
@@ -738,8 +765,9 @@ fun DesktopChatsPane(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
                 )
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     FilterChip(
                         selected = chatFilter == DesktopChatFilter.ALL,
@@ -749,13 +777,56 @@ fun DesktopChatsPane(
                     FilterChip(
                         selected = chatFilter == DesktopChatFilter.UNREAD,
                         onClick = { chatFilter = DesktopChatFilter.UNREAD },
-                        label = { Text("Unread") },
+                        label = { Text(if (unreadThreadCount > 0) "Unread ($unreadThreadCount)" else "Unread") },
                     )
                     FilterChip(
                         selected = chatFilter == DesktopChatFilter.STARRED,
                         onClick = { chatFilter = DesktopChatFilter.STARRED },
                         label = { Text("Starred") },
                     )
+                    Spacer(Modifier.weight(1f))
+                    Box {
+                        IconButton(
+                            onClick = { showChatSortMenu = true },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.SwapVert,
+                                contentDescription = "Sort chats",
+                                tint =
+                                    if (chatSort != DesktopChatSortOption.RECENT) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showChatSortMenu,
+                            onDismissRequest = { showChatSortMenu = false },
+                        ) {
+                            DesktopChatSortOption.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = option.label,
+                                            color =
+                                                if (chatSort == option) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                        )
+                                    },
+                                    onClick = {
+                                        chatSort = option
+                                        showChatSortMenu = false
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
@@ -1251,56 +1322,139 @@ fun DesktopChatsPane(
                                         )
                                     }
                                 }
-                                if (peer != null) {
-                                    IconButton(onClick = {
-                                        container.callCoordinator.startOutgoingCall(
-                                            peerId = peer.peerId,
-                                            peerName = peerName,
-                                            chatId = chatId,
-                                            mediaType = P2pCallMediaType.VIDEO,
-                                        )
-                                    }) {
-                                        Icon(Icons.Default.Videocam, contentDescription = "Video Call")
+                                val sharedItemsCount =
+                                    remember(rawMessages) {
+                                        rawMessages.count { msg ->
+                                            !msg.isDeleted &&
+                                                (
+                                                    msg.messageType == ChatMessageType.PHOTO ||
+                                                        msg.messageType == ChatMessageType.VIDEO ||
+                                                        msg.messageType == ChatMessageType.FILE ||
+                                                        msg.messageType == ChatMessageType.AUDIO ||
+                                                        (
+                                                            msg.body.contains('.') &&
+                                                                DesktopContextualActionEngine.extractUrls(msg.body).isNotEmpty()
+                                                        )
+                                                )
+                                        }
                                     }
-                                    IconButton(onClick = {
-                                        container.callCoordinator.startOutgoingCall(
-                                            peerId = peer.peerId,
-                                            peerName = peerName,
-                                            chatId = chatId,
-                                            mediaType = P2pCallMediaType.AUDIO,
+                                val activeUnreadCount = activeItem?.unreadCount ?: 0
+                                if (peer != null) {
+                                    IconButton(
+                                        onClick = {
+                                            container.callCoordinator.startOutgoingCall(
+                                                peerId = peer.peerId,
+                                                peerName = peerName,
+                                                chatId = chatId,
+                                                mediaType = P2pCallMediaType.VIDEO,
+                                            )
+                                        },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Videocam,
+                                            contentDescription = "Video Call",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
                                         )
-                                    }) {
-                                        Icon(Icons.Default.Call, contentDescription = "Audio Call")
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            container.callCoordinator.startOutgoingCall(
+                                                peerId = peer.peerId,
+                                                peerName = peerName,
+                                                chatId = chatId,
+                                                mediaType = P2pCallMediaType.AUDIO,
+                                            )
+                                        },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Call,
+                                            contentDescription = "Audio Call",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
                                     }
                                 }
-                                IconButton(onClick = { showStarredPanel = !showStarredPanel }) {
+                                IconButton(
+                                    onClick = { showStarredPanel = !showStarredPanel },
+                                    modifier =
+                                        Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (showStarredPanel) {
+                                                    Color(0xFFEAB308).copy(alpha = 0.16f)
+                                                } else {
+                                                    Color.Transparent
+                                                },
+                                            ),
+                                ) {
                                     Icon(
-                                        Icons.Default.Star,
+                                        if (showStarredPanel || starredMessages.isNotEmpty()) Icons.Default.Star else Icons.Outlined.StarOutline,
                                         contentDescription = "Starred Messages",
                                         tint =
                                             if (showStarredPanel || starredMessages.isNotEmpty()) {
-                                                palette.accent
+                                                Color(0xFFEAB308)
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
                                             },
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
-                                IconButton(onClick = {
-                                    if (showMessageSearch) {
-                                        showMessageSearch = false
-                                        messageSearchQuery = ""
-                                        inChatMatchCursor = 0
-                                    } else {
-                                        showMessageSearch = true
-                                    }
-                                }) {
-                                    Icon(Icons.Default.Search, contentDescription = "Search Messages")
+                                IconButton(
+                                    onClick = {
+                                        if (showMessageSearch) {
+                                            showMessageSearch = false
+                                            messageSearchQuery = ""
+                                            inChatMatchCursor = 0
+                                        } else {
+                                            showMessageSearch = true
+                                        }
+                                    },
+                                    modifier =
+                                        Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (showMessageSearch) {
+                                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                                } else {
+                                                    Color.Transparent
+                                                },
+                                            ),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Search,
+                                        contentDescription = "Search Messages",
+                                        tint =
+                                            if (showMessageSearch) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        modifier = Modifier.size(20.dp),
+                                    )
                                 }
                                 Box {
                                     val isRingingPhone = companionState.findMyDeviceRinging
-                                    IconButton(onClick = { showHeaderMenu = true }) {
+                                    IconButton(
+                                        onClick = { showHeaderMenu = true },
+                                        modifier =
+                                            Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (showHeaderMenu) {
+                                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                                    } else {
+                                                        Color.Transparent
+                                                    },
+                                                ),
+                                    ) {
                                         Icon(
-                                            Icons.Default.MoreVert,
+                                            Icons.Outlined.MoreVert,
                                             contentDescription = "More options",
                                             tint =
                                                 if (isRingingPhone) {
@@ -1308,88 +1462,85 @@ fun DesktopChatsPane(
                                                 } else {
                                                     MaterialTheme.colorScheme.onSurfaceVariant
                                                 },
+                                            modifier = Modifier.size(20.dp),
                                         )
                                     }
-                                    DropdownMenu(
+                                    DesktopChatHeaderDropdownMenu(
                                         expanded = showHeaderMenu,
-                                        onDismissRequest = { showHeaderMenu = false },
-                                    ) {
-                                        if (isCompanionMode) {
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        text = if (isRingingPhone) "Stop Ringing Phone" else "Find My Phone (Ring)",
-                                                        color =
-                                                            if (isRingingPhone) {
-                                                                MaterialTheme.colorScheme.error
+                                        isRefreshing = isRefreshingChat,
+                                        starredCount = starredMessages.size,
+                                        sharedItemsCount = sharedItemsCount,
+                                        isCompanionMode = isCompanionMode,
+                                        isRingingPhone = isRingingPhone,
+                                        actions =
+                                            ChatHeaderMenuActions(
+                                                onOpenContactInfo = peer?.let { target -> { peerProfileToShow = target } },
+                                                onRefresh = {
+                                                    if (!isRefreshingChat) {
+                                                        isRefreshingChat = true
+                                                        scope.launch {
+                                                            if (isCompanionMode) {
+                                                                container.companionClient.requestInitialOrCatchUpSync()
+                                                                container.companionClient.requestPeerProfiles()
+                                                                statusMessage = "Synced with linked phone."
                                                             } else {
-                                                                MaterialTheme.colorScheme.onSurface
-                                                            },
-                                                    )
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        imageVector =
-                                                            if (isRingingPhone) {
-                                                                Icons.Default.NotificationsOff
-                                                            } else {
-                                                                Icons.Default.NotificationsActive
-                                                            },
-                                                        contentDescription = null,
-                                                        tint =
-                                                            if (isRingingPhone) {
-                                                                MaterialTheme.colorScheme.error
-                                                            } else {
-                                                                MaterialTheme.colorScheme.primary
-                                                            },
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                },
-                                                onClick = {
-                                                    showHeaderMenu = false
-                                                    scope.launch {
-                                                        val res =
-                                                            if (isRingingPhone) {
-                                                                container.companionClient.stopRingingPrimaryDevice()
-                                                            } else {
-                                                                container.companionClient.ringPrimaryDevice()
+                                                                val me = localIdentity
+                                                                if (me != null) {
+                                                                    container.registerMdnsForIdentity(me, container.serverPort.value)
+                                                                }
+                                                                statusMessage = "Refreshed nearby devices."
                                                             }
-                                                        statusMessage =
-                                                            res.fold(
-                                                                onSuccess = {
-                                                                    if (isRingingPhone) {
-                                                                        "Stopped ringing on phone."
-                                                                    } else {
-                                                                        "Ringing your Android phone…"
-                                                                    }
-                                                                },
-                                                                onFailure = { err ->
-                                                                    "Could not reach phone: ${err.message.orEmpty()}"
-                                                                },
-                                                            )
+                                                            isRefreshingChat = false
+                                                        }
                                                     }
                                                 },
-                                            )
-                                            HorizontalDivider()
-                                        }
-                                        DropdownMenuItem(
-                                            text = { Text("Clear Chat History", color = MaterialTheme.colorScheme.error) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Default.Delete,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            },
-                                            onClick = {
-                                                showHeaderMenu = false
-                                                pendingDeleteChatId = chatId to peerName
-                                            },
-                                        )
-                                    }
+                                                onToggleSearch = {
+                                                    if (showMessageSearch) {
+                                                        showMessageSearch = false
+                                                        messageSearchQuery = ""
+                                                        inChatMatchCursor = 0
+                                                    } else {
+                                                        showMessageSearch = true
+                                                    }
+                                                },
+                                                onToggleStarred = { showStarredPanel = !showStarredPanel },
+                                                onMarkAsRead =
+                                                    if (activeUnreadCount > 0) {
+                                                        { scope.launch { container.markChatAsReadWithSync(chatId) } }
+                                                    } else {
+                                                        null
+                                                    },
+                                                onOpenSharedMedia = { showSharedMediaDialog = true },
+                                                onOpenLiveLocation =
+                                                    activeIncomingLiveForChat?.let { live -> { openLiveSessionMap(live) } },
+                                                onToggleFindMyPhone =
+                                                    if (isCompanionMode) {
+                                                        {
+                                                            scope.launch {
+                                                                val res =
+                                                                    if (isRingingPhone) {
+                                                                        container.companionClient.stopRingingPrimaryDevice()
+                                                                    } else {
+                                                                        container.companionClient.ringPrimaryDevice()
+                                                                    }
+                                                                res.onFailure { err ->
+                                                                    statusMessage = "Could not reach phone: ${err.message.orEmpty()}"
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                onOpenSettings = onOpenSettings,
+                                                onClearHistory = { pendingDeleteChatId = chatId to peerName },
+                                            ),
+                                        onDismiss = { showHeaderMenu = false },
+                                    )
                                 }
                             }
+                        }
+                        if (isRefreshingChat) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
                         }
                         if (showStarredPanel) {
                             Surface(
@@ -1668,7 +1819,24 @@ fun DesktopChatsPane(
                                 )
                             }
                         }
-                        itemsIndexed(reversedTimelineItems, key = { _, item -> item.stableKey }) { idx, item ->
+                        itemsIndexed(
+                            items = reversedTimelineItems,
+                            key = { _, item -> item.stableKey },
+                            contentType = { _, item ->
+                                when (item) {
+                                    is DesktopTimelineItem.UnreadDivider -> "unread_divider"
+                                    is DesktopTimelineItem.PhotoAlbum -> "album_${item.items.size.coerceAtMost(4)}"
+                                    is DesktopTimelineItem.Single -> {
+                                        val msg = item.message
+                                        when {
+                                            msg.isDeleted -> "deleted"
+                                            isDesktopWorkflowMessage(msg) -> "workflow"
+                                            else -> "msg_${msg.messageType}_${msg.direction}"
+                                        }
+                                    }
+                                }
+                            },
+                        ) { idx, item ->
                             when (item) {
                                 is DesktopTimelineItem.UnreadDivider ->
                                     DesktopUnreadDividerBanner(palette = palette)
@@ -1788,6 +1956,7 @@ fun DesktopChatsPane(
                                             isHighlighted = msg.id == highlightedMessageId,
                                             highlightQuery = if (showMessageSearch) messageSearchQuery else "",
                                             use24Hour = use24Hour,
+                                            enableSmartChatActions = enableSmartChatActions,
                                             onOpenPhotoViewer = {
                                                 if (parsedPayload != null) {
                                                     viewerState = listOf(msg to parsedPayload) to 0
@@ -2073,12 +2242,15 @@ fun DesktopChatsPane(
                         }
                     }
                 } else {
+                    val desktopEnterToSend =
+                        remember { container.settingsStorage.getBoolean("desktop_enter_to_send", true) }
                     DesktopChatComposer(
                         chatId = activeChatId,
                         draft = draft,
                         onDraftChange = { draft = it },
                         palette = palette,
                         scope = scope,
+                        enterToSend = desktopEnterToSend,
                         onSendText = {
                             val text = draft.trim()
                             if (text.isNotEmpty()) {
@@ -2296,6 +2468,16 @@ fun DesktopChatsPane(
                 )
             }
         }
+    }
+
+    if (showSharedMediaDialog && activeItem != null) {
+        DesktopSharedMediaDialog(
+            chatTitle = activeItem.title,
+            messages = rawMessages,
+            resolveFile = { payload -> container.resolveMediaFile(payload.mediaId, payload.fileName) },
+            onJumpToMessage = { msgId -> scrollToMessage(msgId) },
+            onDismiss = { showSharedMediaDialog = false },
+        )
     }
 
     pendingDeleteChatId?.let { (targetChatId, title) ->
@@ -2686,6 +2868,7 @@ private fun DesktopMessageBubble(
     isHighlighted: Boolean,
     highlightQuery: String = "",
     use24Hour: Boolean,
+    enableSmartChatActions: Boolean = true,
     onOpenPhotoViewer: () -> Unit,
     onOpenLocationMap: () -> Unit,
     onStopLiveSharing: () -> Unit,
@@ -2855,9 +3038,8 @@ private fun DesktopMessageBubble(
                             @Suppress("DEPRECATION")
                             val actionClipboard = LocalClipboardManager.current
                             val contextualActions =
-                                remember(msg.id, msg.body, msg.messageType, msg.topic, msg.workflowName, msg.direction) {
-                                    val enabled = container.settingsRepository.getSettings().enableSmartChatActions
-                                    if (!enabled) {
+                                remember(msg.id, msg.body, msg.messageType, msg.topic, msg.workflowName, msg.direction, enableSmartChatActions) {
+                                    if (!enableSmartChatActions) {
                                         emptyList()
                                     } else {
                                         val parseBody =
@@ -3660,7 +3842,7 @@ private fun DesktopTypingDotsIndicator(
 ) {
     val density = LocalDensity.current.density
     val transition = rememberInfiniteTransition(label = "DesktopTypingDotsTransition")
-    val dot1Offset by
+    val dot1OffsetState =
         transition.animateFloat(
             initialValue = 0f,
             targetValue = -3f,
@@ -3671,7 +3853,7 @@ private fun DesktopTypingDotsIndicator(
                 ),
             label = "DesktopDot1Offset",
         )
-    val dot2Offset by
+    val dot2OffsetState =
         transition.animateFloat(
             initialValue = 0f,
             targetValue = -3f,
@@ -3682,7 +3864,7 @@ private fun DesktopTypingDotsIndicator(
                 ),
             label = "DesktopDot2Offset",
         )
-    val dot3Offset by
+    val dot3OffsetState =
         transition.animateFloat(
             initialValue = 0f,
             targetValue = -3f,
@@ -3693,17 +3875,18 @@ private fun DesktopTypingDotsIndicator(
                 ),
             label = "DesktopDot3Offset",
         )
+    val dotOffsetStates = remember(dot1OffsetState, dot2OffsetState, dot3OffsetState) { listOf(dot1OffsetState, dot2OffsetState, dot3OffsetState) }
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(2.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier,
     ) {
-        listOf(dot1Offset, dot2Offset, dot3Offset).forEach { offset ->
+        dotOffsetStates.forEach { offsetState ->
             Box(
                 modifier =
                     Modifier
-                        .graphicsLayer { translationY = offset * density }
+                        .graphicsLayer { translationY = offsetState.value * density }
                         .size(dotSize)
                         .background(dotColor, CircleShape),
             )

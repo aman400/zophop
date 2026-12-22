@@ -789,7 +789,7 @@ fun DesktopLiveLocationMapDialog(
     }
 
     val pulse = rememberInfiniteTransition(label = "LiveMapPulse")
-    val pulseProgress by
+    val pulseProgressState =
         pulse.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
@@ -928,6 +928,7 @@ fun DesktopLiveLocationMapDialog(
 
                         // Pulsing live halo when active
                         if (isLiveActive) {
+                            val pulseProgress = pulseProgressState.value
                             val haloRadius = 18.dp.toPx() + (38.dp.toPx() * pulseProgress)
                             drawCircle(
                                 color = markerAccent.copy(alpha = (1f - pulseProgress) * 0.34f),

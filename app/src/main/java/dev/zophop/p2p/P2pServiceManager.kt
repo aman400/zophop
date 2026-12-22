@@ -1101,14 +1101,12 @@ class P2pServiceManager
                     handshakeResponse = handshakeResponse,
                     existing = existing,
                 )
+            val latestDeviceName = handshakeResponse?.deviceName?.takeIf { it.isNotBlank() } ?: payload.deviceName
             return P2pPeerConfig(
                 credentialId = existing?.credentialId.orEmpty(),
-                name =
-                    customAlias.trim().ifBlank {
-                        existing?.name?.ifBlank { payload.deviceName } ?: payload.deviceName
-                    },
+                name = P2pIdentityStore.resolveUpdatedPeerDisplayName(existing, latestDeviceName, customAlias),
                 peerId = payload.peerId,
-                deviceName = handshakeResponse?.deviceName ?: payload.deviceName,
+                deviceName = latestDeviceName,
                 username = resolvedUsername,
                 primaryEndpoint = primaryEndpoint,
                 fallbackEndpoint = fallbackEndpoint,
@@ -1277,7 +1275,7 @@ class P2pServiceManager
                 val peerConfig =
                     P2pPeerConfig(
                         credentialId = existing?.credentialId.orEmpty(),
-                        name = customAlias.trim().ifBlank { existing?.name?.ifBlank { pairResp.deviceName } ?: pairResp.deviceName },
+                        name = P2pIdentityStore.resolveUpdatedPeerDisplayName(existing, pairResp.deviceName, customAlias),
                         peerId = discoveredPeer.peerId,
                         deviceName = pairResp.deviceName,
                         username = resolvedUsername,

@@ -1036,6 +1036,7 @@ class CompanionHubManager
                 coverUri = nextCoverPath,
             )
             scope.launch {
+                p2pServiceManager.refreshLocalEndpoints()
                 p2pServiceManager.syncLocalProfileToAllPeers()
             }
             return CompanionCommandAck(cmd.commandId, ok = true)

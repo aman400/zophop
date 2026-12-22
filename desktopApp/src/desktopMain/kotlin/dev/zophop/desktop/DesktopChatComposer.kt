@@ -72,6 +72,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -178,6 +180,7 @@ internal fun DesktopChatComposer(
     onSendDocumentFile: (File) -> Unit,
     onSendVoiceNote: (RecordedVoiceNote) -> Unit,
     onError: (String?) -> Unit,
+    enterToSend: Boolean = true,
 ) {
     val recorder = remember(chatId) { DesktopVoiceNoteRecorder(scope) }
     val recordingState by recorder.state.collectAsState()
@@ -301,12 +304,18 @@ internal fun DesktopChatComposer(
                                         .fillMaxWidth()
                                         .onPreviewKeyEvent { event ->
                                             if (event.key == Key.Enter && event.type == KeyEventType.KeyDown) {
-                                                if (event.isShiftPressed) {
-                                                    onDraftChange("$draft\n")
-                                                } else {
-                                                    onSendText()
+                                                val sendModifier = event.isCtrlPressed || event.isMetaPressed
+                                                when {
+                                                    enterToSend && event.isShiftPressed -> {
+                                                        onDraftChange("$draft\n")
+                                                        true
+                                                    }
+                                                    enterToSend || sendModifier -> {
+                                                        onSendText()
+                                                        true
+                                                    }
+                                                    else -> false
                                                 }
-                                                true
                                             } else {
                                                 false
                                             }
@@ -506,7 +515,7 @@ private fun DesktopVoiceRecordingBar(
     }
 
     val pulse = rememberInfiniteTransition(label = "DesktopVoiceRecPulse")
-    val dotAlpha by
+    val dotAlphaState =
         pulse.animateFloat(
             initialValue = 1f,
             targetValue = 0.3f,
@@ -557,7 +566,7 @@ private fun DesktopVoiceRecordingBar(
                 modifier =
                     Modifier
                         .size(10.dp)
-                        .graphicsLayer { alpha = dotAlpha }
+                        .graphicsLayer { alpha = dotAlphaState.value }
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.error),
             )

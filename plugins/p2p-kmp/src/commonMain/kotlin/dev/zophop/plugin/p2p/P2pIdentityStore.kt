@@ -333,6 +333,28 @@ object P2pIdentityStore {
         }
     }
 
+    fun resolveUpdatedPeerDisplayName(
+        existing: P2pPeerConfig?,
+        incomingDeviceName: String,
+        customAlias: String = "",
+    ): String {
+        val alias = customAlias.trim()
+        val incoming = incomingDeviceName.trim()
+        val existingName = existing?.name?.trim().orEmpty()
+        val existingDeviceName = existing?.deviceName?.trim().orEmpty()
+        val hasExplicitCustomAlias =
+            existingName.isNotBlank() &&
+                existingDeviceName.isNotBlank() &&
+                !existingName.equals(existingDeviceName, ignoreCase = true)
+        return when {
+            alias.isNotBlank() -> alias
+            hasExplicitCustomAlias -> existingName
+            incoming.isNotBlank() -> incoming
+            existingName.isNotBlank() -> existingName
+            else -> existing?.peerId?.take(6)?.let { "Peer $it" }.orEmpty()
+        }
+    }
+
     suspend fun mergePeerEndpoints(
         credentialRepository: CredentialRepository,
         peerId: String,
@@ -351,6 +373,7 @@ object P2pIdentityStore {
             )
         val updated =
             existing.copy(
+                name = resolveUpdatedPeerDisplayName(existing, deviceName),
                 deviceName = deviceName.ifBlank { existing.deviceName },
                 primaryEndpoint = nextPrimary,
                 fallbackEndpoint = nextFallback,
@@ -379,6 +402,7 @@ object P2pIdentityStore {
                 .orEmpty()
         val updated =
             existing.copy(
+                name = resolveUpdatedPeerDisplayName(existing, deviceName),
                 deviceName = deviceName.ifBlank { existing.deviceName },
                 primaryEndpoint = resolvedPrimary,
                 fallbackEndpoint = resolvedFallback,

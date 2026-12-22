@@ -495,6 +495,7 @@ class AppChatTransportBridge
                     coverUri = coverUri,
                 )
             backgroundScope.launch {
+                p2pServiceManager.refreshLocalEndpoints()
                 p2pServiceManager.syncLocalProfileToAllPeers()
             }
             return updated

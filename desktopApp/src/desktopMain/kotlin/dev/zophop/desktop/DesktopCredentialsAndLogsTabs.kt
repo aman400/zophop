@@ -38,11 +38,14 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NetworkPing
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -121,6 +124,15 @@ private enum class LogStatusFilter(
     CANCELLED("Cancelled", "CANCELLED"),
 }
 
+private enum class DesktopCredentialSortOption(
+    val label: String,
+) {
+    NAME_ASC("Name (A–Z)"),
+    NAME_DESC("Name (Z–A)"),
+    UPDATED_DESC("Recently Updated"),
+    TYPE("Type"),
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DesktopCredentialsPane(container: DesktopAppContainer) {
@@ -136,6 +148,8 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
         }
     var searchQuery by remember { mutableStateOf("") }
     var selectedTypeFilter by remember { mutableStateOf<String?>(null) }
+    var sortOption by remember { mutableStateOf(DesktopCredentialSortOption.NAME_ASC) }
+    var showSortMenu by remember { mutableStateOf(false) }
     var selectedCredentialId by remember { mutableStateOf<String?>(null) }
     var isCreatingNew by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<Credential?>(null) }
@@ -170,17 +184,25 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
 
     val availableTypes = remember(credentials) { credentials.map { it.type }.distinct().sorted() }
     val filteredCredentials =
-        remember(credentials, searchQuery, selectedTypeFilter) {
+        remember(credentials, searchQuery, selectedTypeFilter, sortOption) {
             val q = searchQuery.trim()
-            credentials.filter { cred ->
-                val matchesType = selectedTypeFilter == null || cred.type == selectedTypeFilter
-                val matchesQuery =
-                    q.isEmpty() ||
-                        cred.name.contains(q, ignoreCase = true) ||
-                        cred.type.contains(q, ignoreCase = true) ||
-                        cred.dataMap["username"].orEmpty().contains(q, ignoreCase = true) ||
-                        friendlyCredentialTypeLabel(cred.type).contains(q, ignoreCase = true)
-                matchesType && matchesQuery
+            val matched =
+                credentials.filter { cred ->
+                    val matchesType = selectedTypeFilter == null || cred.type == selectedTypeFilter
+                    val matchesQuery =
+                        q.isEmpty() ||
+                            cred.name.contains(q, ignoreCase = true) ||
+                            cred.type.contains(q, ignoreCase = true) ||
+                            cred.dataMap["username"].orEmpty().contains(q, ignoreCase = true) ||
+                            friendlyCredentialTypeLabel(cred.type).contains(q, ignoreCase = true)
+                    matchesType && matchesQuery
+                }
+            when (sortOption) {
+                DesktopCredentialSortOption.NAME_ASC -> matched.sortedBy { it.name.lowercase() }
+                DesktopCredentialSortOption.NAME_DESC -> matched.sortedByDescending { it.name.lowercase() }
+                DesktopCredentialSortOption.UPDATED_DESC -> matched.sortedByDescending { it.updatedAt }
+                DesktopCredentialSortOption.TYPE ->
+                    matched.sortedWith(compareBy({ friendlyCredentialTypeLabel(it.type) }, { it.name.lowercase() }))
             }
         }
 
@@ -313,6 +335,38 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
                                 onQueryChange = { searchQuery = it },
                                 modifier = Modifier.weight(1f),
                             )
+                            Box {
+                                FilledTonalIconButton(
+                                    onClick = { showSortMenu = true },
+                                    modifier = Modifier.size(44.dp),
+                                ) {
+                                    Icon(Icons.Default.SwapVert, contentDescription = "Sort credentials")
+                                }
+                                DropdownMenu(
+                                    expanded = showSortMenu,
+                                    onDismissRequest = { showSortMenu = false },
+                                ) {
+                                    DesktopCredentialSortOption.entries.forEach { option ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = option.label,
+                                                    color =
+                                                        if (sortOption == option) {
+                                                            MaterialTheme.colorScheme.primary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurface
+                                                        },
+                                                )
+                                            },
+                                            onClick = {
+                                                sortOption = option
+                                                showSortMenu = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                             FilledTonalIconButton(
                                 onClick = { isCreatingNew = true },
                                 modifier = Modifier.size(44.dp),

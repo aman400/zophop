@@ -1,12 +1,21 @@
 package dev.zophop.desktop
 
+import dev.zophop.data.AppSettings
 import dev.zophop.data.LiveLocationMode
+import dev.zophop.data.RoomCredentialRepository
+import dev.zophop.data.createJvmAppDatabase
+import dev.zophop.plugin.p2p.P2pIdentityStore
+import dev.zophop.plugin.p2p.P2pPeerConfig
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.nio.file.Files
+import java.util.Base64
 
 class DesktopCompanionSyncAndFeaturesTest {
     @Test
@@ -86,5 +95,137 @@ class DesktopCompanionSyncAndFeaturesTest {
 
         engine.setPreferredVideoDeviceName(null)
         assertNull(engine.getPreferredVideoDeviceName())
+    }
+
+    @Test
+    fun wipeAllCompanionData_removesCompanionAndBlobTmpOnly() {
+        val appDir = Files.createTempDirectory("zophop_wipe_test").toFile()
+        try {
+            val standaloneDb = File(appDir, "zophop_db.sqlite").apply { writeText("standalone") }
+            val settingsFile = File(appDir, "settings.properties").apply { writeText("mode=independent") }
+            val compA = File(appDir, "companion/peer-a").apply { mkdirs() }
+            val compB = File(appDir, "companion/peer-b").apply { mkdirs() }
+            File(compA, "companion_peers.json").writeText("[]")
+            File(compB, "zophop_db.sqlite").writeText("stale-b")
+            val blobTmp = File(appDir, "blob_tmp").apply { mkdirs() }
+            File(blobTmp, "part.bin").writeText("tmp")
+
+            DesktopCompanionClient.wipeAllCompanionData(appDir)
+
+            assertFalse(File(appDir, "companion").exists())
+            assertFalse(blobTmp.exists())
+            assertTrue(standaloneDb.exists())
+            assertTrue(settingsFile.exists())
+        } finally {
+            appDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun seedCompanionStorage_wipesOldCompanionAndSeedsNewPeerAndAvatar() =
+        runBlocking {
+            val appDir = Files.createTempDirectory("zophop_seed_test").toFile()
+            val seedContainer = DesktopAppContainer(appDir = appDir)
+            try {
+                val localIdentity = P2pIdentityStore.ensureLocalIdentity(seedContainer.credentialRepository)
+                seedContainer.shutdownAndAwait()
+
+                val oldCompanionFile =
+                    File(appDir, "companion/peer-old/stale.txt").apply {
+                        parentFile.mkdirs()
+                        writeText("old-data")
+                    }
+                val staleNewCompanionFile =
+                    File(appDir, "companion/peer-new/old_cache.txt").apply {
+                        parentFile.mkdirs()
+                        writeText("stale-new")
+                    }
+                val avatarBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 9, 8, 7)
+                val avatarB64 = Base64.getEncoder().encodeToString(avatarBytes)
+
+                val newPeer =
+                    P2pPeerConfig(
+                        credentialId = "old-cred-id",
+                        name = "New Phone",
+                        peerId = "peer-new",
+                        deviceName = "New Phone",
+                        primaryEndpoint = "10.0.0.2:9443",
+                        pinSha256 = "abc123",
+                        sharedSecret = "secret",
+                    )
+
+                val seededPeer =
+                    DesktopCompanionClient.seedCompanionStorage(
+                        appDirRoot = appDir,
+                        localIdentity = localIdentity,
+                        primaryPeer = newPeer,
+                        avatarBase64 = avatarB64,
+                    )
+
+                assertFalse(oldCompanionFile.exists())
+                assertFalse(staleNewCompanionFile.exists())
+                assertEquals("", seededPeer.credentialId)
+                assertTrue(seededPeer.avatarUri.isNotBlank())
+                assertTrue(File(seededPeer.avatarUri).exists())
+
+                val compDb = createJvmAppDatabase(File(appDir, "companion/peer-new/zophop_db.sqlite").absolutePath)
+                try {
+                    val creds = RoomCredentialRepository(compDb.credentialDao())
+                    val savedId = P2pIdentityStore.findLocalIdentityCredential(creds)?.let(P2pIdentityStore::credentialToIdentity)
+                    assertEquals(localIdentity.peerId, savedId?.peerId)
+                    assertNotNull(P2pIdentityStore.findPeerByPeerId(creds, "peer-new"))
+                } finally {
+                    compDb.close()
+                }
+            } finally {
+                appDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun switchToIndependentMode_clearsSettingsStateAndTriggersReload() {
+        val appDir = Files.createTempDirectory("zophop_switch_test").toFile()
+        var reloadCalled = false
+        var reloadWipeFlag = false
+        var reloadPending: PendingCompanionTransition? = null
+        val container =
+            DesktopAppContainer(
+                appDir = appDir,
+                onRequestStorageReload = { wipe, pending ->
+                    reloadCalled = true
+                    reloadWipeFlag = wipe
+                    reloadPending = pending
+                },
+            )
+        try {
+            container.settingsRepository.saveSettings(
+                container.settingsRepository.getSettings().copy(
+                    desktopOperatingMode = AppSettings.DESKTOP_MODE_COMPANION,
+                    companionPrimaryPeerId = "peer-a",
+                    companionPrimaryDeviceName = "Phone A",
+                    companionEpochId = "epoch-123",
+                    companionLastSyncedSeq = 42L,
+                    companionSnapshotDone = true,
+                ),
+            )
+            container.companionClient.restorePendingApprovalState("peer-a", "Phone A", "123456")
+
+            container.companionClient.switchToIndependentMode(wipeCompanionData = true)
+
+            val saved = container.settingsRepository.getSettings()
+            assertEquals(AppSettings.DESKTOP_MODE_INDEPENDENT, saved.desktopOperatingMode)
+            assertEquals("", saved.companionPrimaryPeerId)
+            assertEquals("", saved.companionPrimaryDeviceName)
+            assertEquals("", saved.companionEpochId)
+            assertEquals(0L, saved.companionLastSyncedSeq)
+            assertFalse(saved.companionSnapshotDone)
+            assertEquals(AppSettings.DESKTOP_MODE_INDEPENDENT, container.companionClient.state.value.operatingMode)
+            assertTrue(reloadCalled)
+            assertTrue(reloadWipeFlag)
+            assertNull(reloadPending)
+        } finally {
+            container.shutdownAndAwait()
+            appDir.deleteRecursively()
+        }
     }
 }

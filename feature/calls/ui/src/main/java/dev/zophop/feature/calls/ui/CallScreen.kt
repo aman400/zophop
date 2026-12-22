@@ -88,7 +88,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -1518,24 +1518,28 @@ private fun CallAvatarWithPulse(
     val initials = remember(peerName) { computePeerInitials(peerName) }
     val pulseTransition = rememberInfiniteTransition(label = "CallRingPulse")
     val animateRings = isPulsing || isSpeaking
-    val pulseScale1 by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (animateRings) 1.34f else 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(if (isSpeaking && !isPulsing) 650 else 1100),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "CallPulseScale1",
-    )
-    val pulseScale2 by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (animateRings) 1.18f else 1.05f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(if (isSpeaking && !isPulsing) 650 else 1100, delayMillis = 220),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "CallPulseScale2",
-    )
+    val pulseScale1State =
+        pulseTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = if (animateRings) 1.34f else 1f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(if (isSpeaking && !isPulsing) 650 else 1100),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+            label = "CallPulseScale1",
+        )
+    val pulseScale2State =
+        pulseTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = if (animateRings) 1.18f else 1.05f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(if (isSpeaking && !isPulsing) 650 else 1100, delayMillis = 220),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+            label = "CallPulseScale2",
+        )
     val ringColor =
         if (isSpeaking && !isPulsing) {
             WhatsAppAcceptGreen
@@ -1552,7 +1556,11 @@ private fun CallAvatarWithPulse(
                 modifier =
                     Modifier
                         .size(124.dp)
-                        .scale(pulseScale1)
+                        .graphicsLayer {
+                            val s = pulseScale1State.value
+                            scaleX = s
+                            scaleY = s
+                        }
                         .clip(CircleShape)
                         .background(ringColor.copy(alpha = if (isSpeaking && !isPulsing) 0.18f else 0.12f)),
             )
@@ -1560,7 +1568,11 @@ private fun CallAvatarWithPulse(
                 modifier =
                     Modifier
                         .size(124.dp)
-                        .scale(pulseScale2)
+                        .graphicsLayer {
+                            val s = pulseScale2State.value
+                            scaleX = s
+                            scaleY = s
+                        }
                         .clip(CircleShape)
                         .background(ringColor.copy(alpha = if (isSpeaking && !isPulsing) 0.32f else 0.22f)),
             )
@@ -1614,32 +1626,38 @@ private fun SwipeUpCallButton(
     var triggeredHaptic by remember { mutableStateOf(false) }
 
     val chevronTransition = rememberInfiniteTransition(label = "SwipeUpChevron")
-    val chevronOffsetY by chevronTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = -8f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(850),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "ChevronBob",
-    )
-    val chevronAlpha by chevronTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(850),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "ChevronAlpha",
-    )
+    val chevronOffsetYState =
+        chevronTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = -8f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(850),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+            label = "ChevronBob",
+        )
+    val chevronAlphaState =
+        chevronTransition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1.0f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(850),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+            label = "ChevronAlpha",
+        )
 
-    val isDragThresholdMet = dragY.value <= triggerThresholdPx
-    val dragProgress = (dragY.value / maxDragPx).coerceIn(0f, 1f)
-    val buttonScale by animateFloatAsState(
-        targetValue = if (isDragThresholdMet) 1.12f else 1.0f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "ButtonScale",
-    )
+    val isDragThresholdMet by remember(triggerThresholdPx) {
+        androidx.compose.runtime.derivedStateOf { dragY.value <= triggerThresholdPx }
+    }
+    val buttonScaleState =
+        animateFloatAsState(
+            targetValue = if (isDragThresholdMet) 1.12f else 1.0f,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            label = "ButtonScale",
+        )
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1652,15 +1670,19 @@ private fun SwipeUpCallButton(
                     .width(84.dp)
                     .height(148.dp)
                     .clip(RoundedCornerShape(42.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            colors =
-                                listOf(
-                                    containerColor.copy(alpha = 0.08f + 0.22f * dragProgress),
-                                    containerColor.copy(alpha = 0.16f + 0.12f * dragProgress),
+                    .drawBehind {
+                        val dragProgress = (dragY.value / maxDragPx).coerceIn(0f, 1f)
+                        drawRect(
+                            brush =
+                                Brush.verticalGradient(
+                                    colors =
+                                        listOf(
+                                            containerColor.copy(alpha = 0.08f + 0.22f * dragProgress),
+                                            containerColor.copy(alpha = 0.16f + 0.12f * dragProgress),
+                                        ),
                                 ),
-                        ),
-                    ).padding(bottom = 6.dp),
+                        )
+                    }.padding(bottom = 6.dp),
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1668,8 +1690,11 @@ private fun SwipeUpCallButton(
                     Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 12.dp)
-                        .offset(y = chevronOffsetY.dp)
-                        .graphicsLayer { alpha = (chevronAlpha * (1f - dragProgress * 0.5f)).coerceIn(0f, 1f) },
+                        .offset { IntOffset(0, (chevronOffsetYState.value * density.density).roundToInt()) }
+                        .graphicsLayer {
+                            val dragProgress = (dragY.value / maxDragPx).coerceIn(0f, 1f)
+                            alpha = (chevronAlphaState.value * (1f - dragProgress * 0.5f)).coerceIn(0f, 1f)
+                        },
             ) {
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowUp,
@@ -1724,7 +1749,11 @@ private fun SwipeUpCallButton(
                                 },
                             )
                         }.offset { IntOffset(0, dragY.value.roundToInt()) }
-                        .scale(buttonScale),
+                        .graphicsLayer {
+                            val s = buttonScaleState.value
+                            scaleX = s
+                            scaleY = s
+                        },
             ) {
                 FilledIconButton(
                     onClick = onClick,
