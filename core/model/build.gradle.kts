@@ -1,5 +1,8 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
-    id("com.android.library")
+    alias(libs.plugins.kotlin.multiplatform)
+    alias(libs.plugins.android.kotlin.multiplatform.library)
     alias(libs.plugins.kotlin.serialization)
     `maven-publish`
 }
@@ -35,71 +38,69 @@ val sdkGroup =
 group = sdkGroup
 version = sdkVersion
 
-android {
-    namespace = "dev.zophop.core.model"
-    compileSdk {
-        version =
-            release(37) {
-                minorApiLevel = 2
-            }
-    }
+kotlin {
+    applyDefaultHierarchyTemplate()
 
-    defaultConfig {
+    android {
+        namespace = "dev.zophop.core.model"
+        compileSdk {
+            version =
+                release(37) {
+                    minorApiLevel = 2
+                }
+        }
         minSdk = 26
+
+        withHostTest {}
+
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
     }
 
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+    jvm {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
     }
 
-    publishing {
-        singleVariant("release") {
-            withSourcesJar()
+    iosArm64()
+    iosSimulatorArm64()
+
+    sourceSets {
+        commonMain.dependencies {
+            api(libs.kotlinx.serialization.json)
+        }
+
+        commonTest.dependencies {
+            implementation(libs.kotlin.test)
+        }
+
+        val jvmAndroidMain = create("jvmAndroidMain") {
+            dependsOn(commonMain.get())
+        }
+
+        androidMain {
+            dependsOn(jvmAndroidMain)
+        }
+
+        jvmMain {
+            dependsOn(jvmAndroidMain)
         }
     }
 }
 
-kotlin {
-    compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    }
-}
-
-tasks.withType<Zip>().configureEach {
-    when (name) {
-        "bundleReleaseAar" -> archiveFileName.set("zophop-core-model-v$sdkVersion.aar")
-        "bundleDebugAar" -> archiveFileName.set("zophop-core-model-Debug-v$sdkVersion.aar")
-    }
-}
-
-dependencies {
-    implementation(libs.androidx.core.ktx)
-    api(libs.kotlinx.serialization.json)
-    testImplementation(libs.junit)
-}
-
 publishing {
-    publications {
-        register<MavenPublication>("release") {
-            groupId = sdkGroup
-            artifactId = "core-model"
-            version = sdkVersion
-
-            pom {
-                name.set("ZopHop Core Model")
-                description.set("Core workflow, trigger, action, and plugin domain models for ZopHop.")
-                url.set("https://github.com/aman400/zophop")
-                licenses {
-                    license {
-                        name.set("MIT License")
-                        url.set("https://opensource.org/licenses/MIT")
-                    }
+    publications.withType<MavenPublication>().configureEach {
+        pom {
+            name.set("ZopHop Core Model")
+            description.set("Core workflow, trigger, action, and plugin domain models for ZopHop.")
+            url.set("https://github.com/aman400/zophop")
+            licenses {
+                license {
+                    name.set("MIT License")
+                    url.set("https://opensource.org/licenses/MIT")
                 }
-            }
-
-            afterEvaluate {
-                from(components["release"])
             }
         }
     }
@@ -124,4 +125,24 @@ publishing {
             }
         }
     }
+}
+
+afterEvaluate {
+    val testProvider =
+        if ("test" in tasks.names) {
+            tasks.named("test")
+        } else {
+            tasks.register("test")
+        }
+    testProvider.configure {
+        dependsOn("jvmTest", "testAndroidHostTest")
+    }
+}
+
+tasks.register("assembleRelease") {
+    dependsOn("bundleAndroidMainAar")
+}
+
+tasks.register("publishReleasePublicationToMavenLocal") {
+    dependsOn("publishToMavenLocal")
 }

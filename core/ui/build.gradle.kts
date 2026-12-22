@@ -33,6 +33,7 @@ kotlin {
 }
 
 dependencies {
+    api(project(":core:ui-kmp"))
     implementation(project(":core:model"))
     api(project(":core:plugin-api"))
     api(project(":core:engine"))

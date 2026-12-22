@@ -85,6 +85,7 @@ tasks.withType<Zip>().configureEach {
 
 dependencies {
     api(project(":core:model"))
+    api(project(":core:plugin-api-kmp"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.okhttp)
 

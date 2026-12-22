@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import dagger.hilt.android.testing.HiltTestApplication
+import dev.zophop.data.getInstance
 import dev.zophop.domain.engine.ExecutionJobRegistry
 import dev.zophop.receiver.SmsReceiver
 import dev.zophop.receiver.WorkflowCancelReceiver

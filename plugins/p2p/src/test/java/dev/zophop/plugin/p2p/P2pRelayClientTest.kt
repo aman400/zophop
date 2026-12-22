@@ -102,13 +102,14 @@ class P2pRelayClientTest {
                                 for (frame in incoming) {
                                     if (frame is Frame.Text) {
                                         val parsed = AppJson.decodeFromString<P2pRelayFrame>(frame.readText())
-                                        if (parsed.type == "deliver" && parsed.envelope != null) {
-                                            val target = sessions[parsed.envelope.targetPeerId]
+                                        val env = parsed.envelope
+                                        if (parsed.type == "deliver" && env != null) {
+                                            val target = sessions[env.targetPeerId]
                                             val status =
                                                 if (target != null) {
                                                     val forward =
                                                         AppJson.encodeToString(
-                                                            P2pRelayFrame(type = "deliver", envelope = parsed.envelope),
+                                                            P2pRelayFrame(type = "deliver", envelope = env),
                                                         )
                                                     target.send(forward)
                                                     "delivered_live"
@@ -119,7 +120,7 @@ class P2pRelayClientTest {
                                                 AppJson.encodeToString(
                                                     P2pRelayFrame(
                                                         type = "ack",
-                                                        ackMessageId = parsed.envelope.messageId,
+                                                        ackMessageId = env.messageId,
                                                         status = status,
                                                     ),
                                                 ),

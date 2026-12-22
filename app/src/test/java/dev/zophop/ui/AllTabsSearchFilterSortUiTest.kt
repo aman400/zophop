@@ -30,6 +30,7 @@ import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.CredentialEntity
 import dev.zophop.data.PreconditionEntity
+import dev.zophop.data.getInstance
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.PreconditionType

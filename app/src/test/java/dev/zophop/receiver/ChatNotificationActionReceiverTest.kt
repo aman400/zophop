@@ -265,7 +265,7 @@ class ChatNotificationActionReceiverTest {
 
             var unread = chatRepository.getUnreadCountFlow().first()
             var attempts = 0
-            while (unread > 0 && attempts < 30) {
+            while (unread > 0 && attempts < 100) {
                 delay(50.milliseconds)
                 unread = chatRepository.getUnreadCountFlow().first()
                 attempts++

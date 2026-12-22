@@ -1,0 +1,1362 @@
+package dev.zophop.desktop
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NetworkPing
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.zophop.core.ui.formatShortDateTime
+import dev.zophop.core.ui.rememberUse24HourTime
+import dev.zophop.data.WorkflowExecutionLogEntity
+import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
+import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
+import dev.zophop.domain.model.Workflow
+import dev.zophop.plugin.api.ConfigFieldSpec
+import dev.zophop.plugin.p2p.P2pIdentityStore
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+private val CREATABLE_CREDENTIAL_TYPES =
+    listOf(
+        CredentialType.RELAY_AUTH,
+        CredentialType.BLOB_AUTH,
+        CredentialType.MAPLIBRE_STYLE,
+        CredentialType.BEARER_TOKEN,
+        CredentialType.BASIC_AUTH,
+        CredentialType.HEADER_SET,
+    )
+
+private val VISIBLE_CALL_CHAT_CREDENTIAL_TYPES =
+    setOf(
+        CredentialType.P2P_PEER,
+        CredentialType.RELAY_AUTH,
+        CredentialType.BLOB_AUTH,
+        CredentialType.MAPLIBRE_STYLE,
+        CredentialType.BEARER_TOKEN,
+        CredentialType.BASIC_AUTH,
+        CredentialType.HEADER_SET,
+    )
+
+private val SAFE_HINT_KEYS = listOf("serverUrl", "baseUrl", "url", "host", "smtpHost", "username", "fromEmail", "email")
+
+private enum class LogStatusFilter(
+    val label: String,
+    val rawStatus: String?,
+) {
+    ALL("All", null),
+    SUCCESS("Success", "SUCCESS"),
+    PRECONDITION_FAILED("Guard Blocked", "PRECONDITION_FAILED"),
+    FAILED("Failed", "FAILED"),
+    CANCELLED("Cancelled", "CANCELLED"),
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DesktopCredentialsPane(container: DesktopAppContainer) {
+    val allCredentials by container.credentialRepository.getAllCredentialsFlow().collectAsState(emptyList())
+    val workflows by container.workflowRepository.getAllWorkflowsFlow().collectAsState(emptyList())
+    val preconditions by container.preconditionRepository.getAllPreconditionsFlow().collectAsState(emptyList())
+    // Show only credentials used for calls, chat, relay, media storage, and maps (hide P2P_IDENTITY & workflow-only types).
+    val credentials =
+        remember(allCredentials) {
+            allCredentials.filter { cred ->
+                VISIBLE_CALL_CHAT_CREDENTIAL_TYPES.any { it.equals(cred.type, ignoreCase = true) }
+            }
+        }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedTypeFilter by remember { mutableStateOf<String?>(null) }
+    var selectedCredentialId by remember { mutableStateOf<String?>(null) }
+    var isCreatingNew by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<Credential?>(null) }
+    var pingStatus by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var isPinging by remember { mutableStateOf(false) }
+    var vaultHash by remember { mutableStateOf(container.settingsStorage.getString(VAULT_PASSCODE_HASH_KEY, "")) }
+    var isVaultUnlocked by remember(vaultHash) { mutableStateOf(vaultHash.isBlank()) }
+    var showSetPasscodeDialog by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    val linkedWorkflowCounts =
+        remember(workflows) {
+            workflows.associate { wf -> wf.id to wf }.let { _ ->
+                val map = mutableMapOf<String, Int>()
+                workflows.forEach { wf ->
+                    wf.nodes.forEach { node ->
+                        val cfg = node.configJson
+                        credentials.forEach { cred ->
+                            if (cred.id.isNotBlank() && cfg.contains(cred.id)) {
+                                map[cred.id] = (map[cred.id] ?: 0) + 1
+                            }
+                        }
+                    }
+                }
+                map
+            }
+        }
+    val linkedPreconditionCounts =
+        remember(preconditions) {
+            preconditions.filter { it.credentialId.isNotBlank() }.groupingBy { it.credentialId }.eachCount()
+        }
+
+    val availableTypes = remember(credentials) { credentials.map { it.type }.distinct().sorted() }
+    val filteredCredentials =
+        remember(credentials, searchQuery, selectedTypeFilter) {
+            val q = searchQuery.trim()
+            credentials.filter { cred ->
+                val matchesType = selectedTypeFilter == null || cred.type == selectedTypeFilter
+                val matchesQuery =
+                    q.isEmpty() ||
+                        cred.name.contains(q, ignoreCase = true) ||
+                        cred.type.contains(q, ignoreCase = true) ||
+                        cred.dataMap["username"].orEmpty().contains(q, ignoreCase = true) ||
+                        friendlyCredentialTypeLabel(cred.type).contains(q, ignoreCase = true)
+                matchesType && matchesQuery
+            }
+        }
+
+    LaunchedEffect(credentials, isCreatingNew) {
+        if (!isCreatingNew) {
+            if (selectedCredentialId == null || credentials.none { it.id == selectedCredentialId }) {
+                selectedCredentialId = credentials.firstOrNull()?.id
+            }
+        }
+    }
+
+    val selectedCredential = if (isCreatingNew) null else credentials.firstOrNull { it.id == selectedCredentialId }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Top header matching Workflows hub header
+        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AutomationIconTile(icon = Icons.Default.Lock, enabled = true, sizeDp = 34)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Credentials",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    val peerCount = credentials.count { it.type.equals(CredentialType.P2P_PEER, ignoreCase = true) }
+                    val customCount = credentials.size - peerCount
+                    Text(
+                        text = "$customCount secret${if (customCount == 1) "" else "s"} • " +
+                            "$peerCount paired peer${if (peerCount == 1) "" else "s"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (vaultHash.isBlank()) {
+                    OutlinedButton(onClick = { showSetPasscodeDialog = true }) {
+                        Text("Set Vault Lock")
+                    }
+                } else if (isVaultUnlocked) {
+                    TextButton(
+                        onClick = {
+                            container.settingsStorage.putString(VAULT_PASSCODE_HASH_KEY, "")
+                            vaultHash = ""
+                            isVaultUnlocked = true
+                        },
+                    ) {
+                        Text("Remove Lock")
+                    }
+                    OutlinedButton(onClick = { isVaultUnlocked = false }) {
+                        Text("Lock")
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        if (!isVaultUnlocked) {
+            var unlockInput by remember { mutableStateOf("") }
+            var unlockError by remember { mutableStateOf<String?>(null) }
+            Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                OutlinedCard(
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.width(380.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AutomationIconTile(icon = Icons.Default.Lock, enabled = true, sizeDp = 44)
+                        Text("Vault Locked", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Enter your passcode to view or edit stored credentials.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = unlockInput,
+                            onValueChange = {
+                                unlockInput = it
+                                unlockError = null
+                            },
+                            label = { Text("Passcode") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            isError = unlockError != null,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        unlockError?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        Button(
+                            onClick = {
+                                if (sha256Hex(unlockInput) == vaultHash) {
+                                    isVaultUnlocked = true
+                                    unlockInput = ""
+                                } else {
+                                    unlockError = "Incorrect passcode"
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Unlock Vault")
+                        }
+                    }
+                }
+            }
+            return@Column
+        }
+
+        DesktopSplitScreenLayout(
+            listPane = {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AutomationSearchBar(
+                                query = searchQuery,
+                                placeholder = "Search credentials…",
+                                onQueryChange = { searchQuery = it },
+                                modifier = Modifier.weight(1f),
+                            )
+                            FilledTonalIconButton(
+                                onClick = { isCreatingNew = true },
+                                modifier = Modifier.size(44.dp),
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "Add Credential")
+                            }
+                        }
+
+                        if (availableTypes.size > 1) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                FilterChip(
+                                    selected = selectedTypeFilter == null,
+                                    onClick = { selectedTypeFilter = null },
+                                    label = { Text("All (${credentials.size})") },
+                                )
+                                availableTypes.forEach { type ->
+                                    val count = credentials.count { it.type == type }
+                                    FilterChip(
+                                        selected = selectedTypeFilter == type,
+                                        onClick = { selectedTypeFilter = type },
+                                        label = { Text("${friendlyCredentialTypeLabel(type)} ($count)") },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                    when {
+                        credentials.isEmpty() -> {
+                            Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                                AutomationEmptyStateCard(
+                                    icon = Icons.Default.Key,
+                                    title = "No credentials stored",
+                                    subtitle = "Save encrypted API tokens and logins.",
+                                    actionLabel = "Add Credential",
+                                    onAction = { isCreatingNew = true },
+                                )
+                            }
+                        }
+                        filteredCredentials.isEmpty() -> {
+                            Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                                AutomationEmptyStateCard(
+                                    icon = Icons.Default.Key,
+                                    title = "No matches",
+                                    subtitle = "Try clearing your search or filters.",
+                                    actionLabel = "Reset",
+                                    onAction = {
+                                        searchQuery = ""
+                                        selectedTypeFilter = null
+                                    },
+                                )
+                            }
+                        }
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                contentPadding = PaddingValues(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(
+                                    filteredCredentials,
+                                    key = { it.id },
+                                    contentType = { "credential_row" },
+                                ) { cred ->
+                                    CredentialListRow(
+                                        credential = cred,
+                                        linkedWorkflowCount = linkedWorkflowCounts[cred.id] ?: 0,
+                                        linkedPreconditionCount = linkedPreconditionCounts[cred.id] ?: 0,
+                                        selected = !isCreatingNew && cred.id == selectedCredentialId,
+                                        onClick = {
+                                            isCreatingNew = false
+                                            pingStatus = null
+                                            selectedCredentialId = cred.id
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            detailPane = {
+                when {
+                    isCreatingNew -> {
+                        CredentialDetailEditorPane(
+                            initial = null,
+                            onSave = { created ->
+                                scope.launch {
+                                    container.credentialRepository.saveCredential(created)
+                                    isCreatingNew = false
+                                    selectedCredentialId = created.id
+                                }
+                            },
+                            onCancelNew = {
+                                isCreatingNew = false
+                                selectedCredentialId = credentials.firstOrNull()?.id
+                            },
+                            onDelete = {},
+                        )
+                    }
+                    selectedCredential != null -> {
+                        val isPeer = selectedCredential.type.equals(CredentialType.P2P_PEER, ignoreCase = true)
+                        CredentialDetailEditorPane(
+                            initial = selectedCredential,
+                            linkedWorkflowCount = linkedWorkflowCounts[selectedCredential.id] ?: 0,
+                            linkedPreconditionCount = linkedPreconditionCounts[selectedCredential.id] ?: 0,
+                            isPinging = isPinging,
+                            pingStatus = pingStatus?.takeIf { it.first == selectedCredential.id }?.second,
+                            onPingPeer =
+                                if (isPeer) {
+                                    {
+                                        isPinging = true
+                                        scope.launch {
+                                            try {
+                                                val peer = P2pIdentityStore.credentialToPeer(selectedCredential)
+                                                val res = container.pingPeer(peer)
+                                                pingStatus =
+                                                    selectedCredential.id to
+                                                    res.fold(
+                                                        onSuccess = { (label, ms) -> "Reachable: $label (${ms}ms)" },
+                                                        onFailure = { err -> "Ping failed: ${err.message.orEmpty()}" },
+                                                    )
+                                            } finally {
+                                                isPinging = false
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                            onSave = { updated ->
+                                scope.launch { container.credentialRepository.saveCredential(updated) }
+                            },
+                            onCancelNew = {},
+                            onDelete = { pendingDelete = selectedCredential },
+                        )
+                    }
+                    else -> {
+                        DesktopDetailPlaceholder(
+                            icon = Icons.Default.Lock,
+                            title = "Select a credential",
+                            subtitle = "Choose a stored secret from the left panel to view or update it, or add a new credential.",
+                            actionLabel = "Add Credential",
+                            onAction = { isCreatingNew = true },
+                        )
+                    }
+                }
+            },
+        )
+    }
+
+    pendingDelete?.let { cred ->
+        AutomationDeleteConfirmDialog(
+            title = "Delete Credential?",
+            message = "Are you sure you want to delete '${cred.name}'? Workflows using it will fail until updated.",
+            onConfirm = {
+                scope.launch {
+                    container.credentialRepository.deleteCredential(cred.id)
+                    if (selectedCredentialId == cred.id) selectedCredentialId = null
+                    pendingDelete = null
+                }
+            },
+            onDismiss = { pendingDelete = null },
+        )
+    }
+
+    if (showSetPasscodeDialog) {
+        var newPasscode by remember { mutableStateOf("") }
+        var confirmPasscode by remember { mutableStateOf("") }
+        var errorMsg by remember { mutableStateOf<String?>(null) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showSetPasscodeDialog = false },
+            title = { Text("Set Vault Passcode") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Only a SHA-256 hash is stored locally. Minimum 4 characters.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = newPasscode,
+                        onValueChange = {
+                            newPasscode = it
+                            errorMsg = null
+                        },
+                        label = { Text("Passcode") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = confirmPasscode,
+                        onValueChange = {
+                            confirmPasscode = it
+                            errorMsg = null
+                        },
+                        label = { Text("Confirm Passcode") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    errorMsg?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        when {
+                            newPasscode.length < 4 -> errorMsg = "Use at least 4 characters."
+                            newPasscode != confirmPasscode -> errorMsg = "Passcodes do not match."
+                            else -> {
+                                val hashed = sha256Hex(newPasscode)
+                                container.settingsStorage.putString(VAULT_PASSCODE_HASH_KEY, hashed)
+                                vaultHash = hashed
+                                isVaultUnlocked = true
+                                showSetPasscodeDialog = false
+                            }
+                        }
+                    },
+                ) {
+                    Text("Save Lock")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSetPasscodeDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+private const val VAULT_PASSCODE_HASH_KEY = "desktop_vault_passcode_hash"
+
+private fun sha256Hex(input: String): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CredentialListRow(
+    credential: Credential,
+    linkedWorkflowCount: Int,
+    linkedPreconditionCount: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val isPeer = credential.type.equals(CredentialType.P2P_PEER, ignoreCase = true)
+    val username = if (isPeer) credential.dataMap["username"].orEmpty().trim() else ""
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surface,
+        animationSpec = tween(160),
+        label = "CredentialRowBg",
+    )
+    val borderColor =
+        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant
+
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+        colors = CardDefaults.outlinedCardColors(containerColor = containerColor),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AutomationIconTile(icon = credentialIconForType(credential.type), enabled = true, sizeDp = 36)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = credential.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (username.isNotBlank()) {
+                    Text(
+                        text = "@$username",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    AutomationMetaBadge(
+                        text = friendlyCredentialTypeLabel(credential.type),
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    if (linkedWorkflowCount > 0) {
+                        AutomationMetaBadge(text = "$linkedWorkflowCount WF")
+                    }
+                    if (linkedPreconditionCount > 0) {
+                        AutomationMetaBadge(text = "$linkedPreconditionCount PC")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CredentialDetailEditorPane(
+    initial: Credential?,
+    onSave: (Credential) -> Unit,
+    onCancelNew: () -> Unit,
+    onDelete: () -> Unit,
+    linkedWorkflowCount: Int = 0,
+    linkedPreconditionCount: Int = 0,
+    isPinging: Boolean = false,
+    pingStatus: String? = null,
+    onPingPeer: (() -> Unit)? = null,
+) {
+    val isNew = initial == null
+    var isEditing by remember(initial?.id, isNew) { mutableStateOf(isNew) }
+    val specs = remember { BuiltInPluginRegistry.getBuiltInCredentialSpecs() }
+    var selectedType by remember(initial?.id, isNew) { mutableStateOf(initial?.type ?: CredentialType.RELAY_AUTH) }
+    var name by remember(initial?.id, isNew, isEditing) { mutableStateOf(initial?.name.orEmpty()) }
+    val fieldValues =
+        remember(selectedType, initial?.id, initial?.updatedAt, isEditing) {
+            mutableStateMapOf<String, String>().apply {
+                if (initial != null && initial.type == selectedType) {
+                    putAll(initial.dataMap)
+                }
+            }
+        }
+    val revealedFields = remember(initial?.id, selectedType) { mutableStateMapOf<String, Boolean>() }
+    val activeSpec = specs.firstOrNull { it.typeId.equals(selectedType, ignoreCase = true) }
+    val editableKeys =
+        remember(activeSpec) {
+            activeSpec?.fields?.map { it.key }?.takeIf { it.isNotEmpty() } ?: listOf("token")
+        }
+
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+
+    // Match Android CredentialBottomSheet: only edit fields declared in the spec while preserving hidden metadata keys.
+    val currentDataMap =
+        if (initial != null && initial.type.equals(selectedType, ignoreCase = true)) {
+            initial.dataMap.toMutableMap().apply {
+                editableKeys.forEach { key ->
+                    val next = fieldValues[key].orEmpty()
+                    if (next.isBlank()) remove(key) else put(key, next)
+                }
+            }
+        } else {
+            fieldValues.filterKeys { it in editableKeys }.filterValues { it.isNotBlank() }.toMap()
+        }
+    val isDirty =
+        isNew ||
+            name != initial?.name.orEmpty() ||
+            currentDataMap != initial?.dataMap.orEmpty()
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AutomationIconTile(icon = credentialIconForType(selectedType), enabled = true, sizeDp = 38)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = name.ifBlank { if (isNew) "New Credential" else "Credential" },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (isNew) {
+                            AutomationMetaBadge(text = "NEW")
+                        } else if (isDirty) {
+                            AutomationMetaBadge(
+                                text = "Unsaved",
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                        }
+                    }
+                    val usageSuffix =
+                        buildList {
+                            if (linkedWorkflowCount > 0) add("$linkedWorkflowCount workflow${if (linkedWorkflowCount == 1) "" else "s"}")
+                            if (linkedPreconditionCount > 0) {
+                                add("$linkedPreconditionCount precondition${if (linkedPreconditionCount == 1) "" else "s"}")
+                            }
+                        }.joinToString(" • ")
+                    Text(
+                        if (usageSuffix.isNotBlank()) "${friendlyCredentialTypeLabel(selectedType)} • $usageSuffix" else friendlyCredentialTypeLabel(selectedType),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (onPingPeer != null) {
+                    OutlinedButton(
+                        onClick = onPingPeer,
+                        enabled = !isPinging,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        if (isPinging) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.NetworkPing, contentDescription = null, modifier = Modifier.size(15.dp))
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isPinging) "Pinging…" else "Ping", fontSize = 12.sp)
+                    }
+                }
+                if (isEditing) {
+                    TextButton(
+                        onClick = {
+                            if (isNew) {
+                                onCancelNew()
+                            } else {
+                                isEditing = false
+                            }
+                        },
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        enabled = name.isNotBlank() && isDirty,
+                        shape = RoundedCornerShape(10.dp),
+                        onClick = {
+                            onSave(
+                                initial?.copy(name = name.trim(), dataMap = currentDataMap)
+                                    ?: Credential(
+                                        id = UUID.randomUUID().toString(),
+                                        name = name.trim(),
+                                        type = selectedType,
+                                        dataMap = currentDataMap,
+                                    ),
+                            )
+                            isEditing = false
+                        },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Save", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { isEditing = true },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Edit", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = "Delete",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        Column(
+            modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            pingStatus?.let { status ->
+                val isOk = status.startsWith("Reachable:")
+                Surface(
+                    color =
+                        if (isOk) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f)
+                        },
+                    contentColor =
+                        if (isOk) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                }
+            }
+
+            OutlinedCard(
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Details", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    if (isNew) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CREATABLE_CREDENTIAL_TYPES.forEach { type ->
+                                FilterChip(
+                                    selected = selectedType == type,
+                                    onClick = { selectedType = type },
+                                    leadingIcon = {
+                                        Icon(credentialIconForType(type), contentDescription = null, modifier = Modifier.size(14.dp))
+                                    },
+                                    label = { Text(friendlyCredentialTypeLabel(type)) },
+                                )
+                            }
+                        }
+                    }
+                    if (isEditing) {
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it },
+                            label = { Text("Credential Name") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                    } else {
+                        CredentialFieldReadOnlyRow(
+                            label = "Credential Name",
+                            value = initial?.name.orEmpty(),
+                            isSecret = false,
+                            isRevealed = true,
+                            onToggleReveal = {},
+                            onCopy = { clipboard.setText(AnnotatedString(initial?.name.orEmpty())) },
+                        )
+                        CredentialFieldReadOnlyRow(
+                            label = "Type",
+                            value = friendlyCredentialTypeLabel(selectedType),
+                            isSecret = false,
+                            isRevealed = true,
+                            onToggleReveal = {},
+                            onCopy = { clipboard.setText(AnnotatedString(friendlyCredentialTypeLabel(selectedType))) },
+                        )
+                    }
+                }
+            }
+
+            OutlinedCard(
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Encrypted Fields", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    if (activeSpec != null && activeSpec.fields.isNotEmpty()) {
+                        activeSpec.fields.forEach { field ->
+                            val textSpec = field as? ConfigFieldSpec.TextField
+                            val isSecret = textSpec?.isSecret == true
+                            val isRevealed = revealedFields[field.key] == true
+                            val rawVal = fieldValues[field.key].orEmpty()
+                            val isP2pIdentityType =
+                                selectedType.equals(CredentialType.P2P_PEER, ignoreCase = true) ||
+                                    selectedType.equals(CredentialType.P2P_IDENTITY, ignoreCase = true)
+                            val isLockedPeerId = !isNew && isP2pIdentityType && field.key == "peerId"
+                            if (isEditing && !isLockedPeerId) {
+                                CredentialFieldEditorRow(
+                                    label = field.label,
+                                    value = rawVal,
+                                    placeholder = textSpec?.placeholder,
+                                    tooltip = field.tooltip,
+                                    singleLine = textSpec?.singleLine ?: (field !is ConfigFieldSpec.CodeTemplateField),
+                                    minLines = (field as? ConfigFieldSpec.CodeTemplateField)?.minLines ?: 1,
+                                    isSecret = isSecret,
+                                    isRevealed = isRevealed,
+                                    onValueChange = { fieldValues[field.key] = it },
+                                    onToggleReveal = { revealedFields[field.key] = !isRevealed },
+                                    onCopy = { clipboard.setText(AnnotatedString(rawVal)) },
+                                )
+                            } else {
+                                CredentialFieldReadOnlyRow(
+                                    label = if (isLockedPeerId && isEditing) "${field.label} (read-only)" else field.label,
+                                    value = rawVal,
+                                    isSecret = isSecret,
+                                    isRevealed = isRevealed,
+                                    onToggleReveal = { revealedFields[field.key] = !isRevealed },
+                                    onCopy = { clipboard.setText(AnnotatedString(rawVal)) },
+                                )
+                            }
+                        }
+                    } else {
+                        val isRevealed = revealedFields["token"] == true
+                        val rawVal = fieldValues["token"].orEmpty()
+                        if (isEditing) {
+                            CredentialFieldEditorRow(
+                                label = "Secret / Token",
+                                value = rawVal,
+                                placeholder = null,
+                                tooltip = null,
+                                singleLine = true,
+                                minLines = 1,
+                                isSecret = true,
+                                isRevealed = isRevealed,
+                                onValueChange = { fieldValues["token"] = it },
+                                onToggleReveal = { revealedFields["token"] = !isRevealed },
+                                onCopy = { clipboard.setText(AnnotatedString(rawVal)) },
+                            )
+                        } else {
+                            CredentialFieldReadOnlyRow(
+                                label = "Secret / Token",
+                                value = rawVal,
+                                isSecret = true,
+                                isRevealed = isRevealed,
+                                onToggleReveal = { revealedFields["token"] = !isRevealed },
+                                onCopy = { clipboard.setText(AnnotatedString(rawVal)) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CredentialFieldReadOnlyRow(
+    label: String,
+    value: String,
+    isSecret: Boolean,
+    isRevealed: Boolean,
+    onToggleReveal: () -> Unit,
+    onCopy: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val displayText =
+                    when {
+                        value.isBlank() -> "Not set"
+                        isSecret && !isRevealed -> "•".repeat(value.length.coerceIn(8, 24))
+                        else -> value
+                    }
+                SelectionContainer {
+                    Text(
+                        text = displayText,
+                        style =
+                            if (isSecret && value.isNotBlank()) {
+                                MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                            } else {
+                                MaterialTheme.typography.bodyMedium
+                            },
+                        color =
+                            if (value.isBlank()) {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                    )
+                }
+            }
+            if (isSecret && value.isNotBlank()) {
+                IconButton(onClick = onToggleReveal, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = if (isRevealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = if (isRevealed) "Hide value" else "Show value",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (value.isNotBlank()) {
+                IconButton(onClick = onCopy, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = "Copy value",
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CredentialFieldEditorRow(
+    label: String,
+    value: String,
+    placeholder: String?,
+    tooltip: String?,
+    singleLine: Boolean,
+    minLines: Int,
+    isSecret: Boolean,
+    isRevealed: Boolean,
+    onValueChange: (String) -> Unit,
+    onToggleReveal: () -> Unit,
+    onCopy: () -> Unit,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        placeholder = placeholder?.takeIf { it.isNotBlank() }?.let { ph -> { Text(ph) } },
+        supportingText = tooltip?.takeIf { it.isNotBlank() }?.let { tip -> { Text(tip) } },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = singleLine,
+        minLines = if (singleLine) 1 else minLines.coerceAtLeast(2),
+        maxLines = if (singleLine) 1 else 6,
+        shape = RoundedCornerShape(10.dp),
+        textStyle =
+            if (isSecret) {
+                MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+            } else {
+                MaterialTheme.typography.bodyMedium
+            },
+        visualTransformation =
+            if (isSecret && !isRevealed) {
+                PasswordVisualTransformation()
+            } else {
+                VisualTransformation.None
+            },
+        trailingIcon = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isSecret) {
+                    IconButton(onClick = onToggleReveal, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = if (isRevealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (isRevealed) "Hide value" else "Show value",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (value.isNotBlank()) {
+                    IconButton(onClick = onCopy, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = "Copy value",
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ExecutionLogsSection(
+    container: DesktopAppContainer,
+    logs: List<WorkflowExecutionLogEntity>,
+    workflows: List<Workflow>,
+    initialWorkflowFilterId: String?,
+    onClearWorkflowFilter: () -> Unit,
+) {
+    var searchQuery by remember { mutableStateOf("") }
+    var statusFilter by remember { mutableStateOf(LogStatusFilter.ALL) }
+    var expandedLogIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmClearWorkflowLogs by remember { mutableStateOf(false) }
+    val use24Hour = rememberUse24HourTime()
+    val scope = rememberCoroutineScope()
+
+    val workflowNames = remember(workflows) { workflows.associate { it.id to it.name } }
+    val scopedLogs =
+        remember(logs, initialWorkflowFilterId) {
+            if (initialWorkflowFilterId == null) logs else logs.filter { it.workflowId == initialWorkflowFilterId }
+        }
+
+    val filteredLogs =
+        remember(scopedLogs, searchQuery, statusFilter, workflowNames) {
+            val q = searchQuery.trim()
+            scopedLogs.filter { log ->
+                val matchesStatus =
+                    statusFilter.rawStatus == null || log.status.equals(statusFilter.rawStatus, ignoreCase = true)
+                val wfName = workflowNames[log.workflowId].orEmpty()
+                val matchesQuery =
+                    q.isEmpty() ||
+                        wfName.contains(q, ignoreCase = true) ||
+                        log.workflowId.contains(q, ignoreCase = true) ||
+                        log.logs.contains(q, ignoreCase = true) ||
+                        log.errorReason.orEmpty().contains(q, ignoreCase = true)
+                matchesStatus && matchesQuery
+            }
+        }
+
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AutomationSearchBar(
+                query = searchQuery,
+                placeholder = "Search logs, workflows, or errors…",
+                onQueryChange = { searchQuery = it },
+                modifier = Modifier.weight(1f),
+            )
+            if (initialWorkflowFilterId != null && scopedLogs.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { confirmClearWorkflowLogs = true },
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Clear Logs")
+                }
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (initialWorkflowFilterId != null) {
+                val wfLabel = workflowNames[initialWorkflowFilterId] ?: "#$initialWorkflowFilterId"
+                FilterChip(
+                    selected = true,
+                    onClick = onClearWorkflowFilter,
+                    label = { Text("Workflow: $wfLabel") },
+                    trailingIcon = {
+                        Icon(Icons.Default.Close, contentDescription = "Clear workflow filter", modifier = Modifier.size(14.dp))
+                    },
+                )
+            }
+            LogStatusFilter.entries.forEach { filter ->
+                val count =
+                    if (filter.rawStatus == null) {
+                        scopedLogs.size
+                    } else {
+                        scopedLogs.count { it.status.equals(filter.rawStatus, ignoreCase = true) }
+                    }
+                if (filter == LogStatusFilter.ALL || count > 0 || statusFilter == filter) {
+                    FilterChip(
+                        selected = statusFilter == filter,
+                        onClick = { statusFilter = filter },
+                        label = { Text("${filter.label} ($count)") },
+                    )
+                }
+            }
+        }
+
+        when {
+            scopedLogs.isEmpty() -> {
+                AutomationEmptyStateCard(
+                    icon = Icons.Default.History,
+                    title = "No execution logs yet",
+                    subtitle = "Run any workflow to inspect step-by-step execution output and precondition checks here.",
+                )
+            }
+            filteredLogs.isEmpty() -> {
+                AutomationEmptyStateCard(
+                    icon = Icons.Default.History,
+                    title = "No matching logs",
+                    subtitle = "Try clearing your search or switching the status filter.",
+                    actionLabel = "Reset Filters",
+                    onAction = {
+                        searchQuery = ""
+                        statusFilter = LogStatusFilter.ALL
+                    },
+                )
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                ) {
+                    items(
+                        filteredLogs,
+                        key = { it.id },
+                        contentType = { "execution_log_row" },
+                    ) { log ->
+                        val (statusBg, statusFg) = executionStatusColors(log.status)
+                        val isExpanded = log.id in expandedLogIds
+                        val wfName = workflowNames[log.workflowId] ?: "Deleted Workflow"
+                        OutlinedCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp).animateContentSize(animationSpec = tween(180)),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        AutomationMetaBadge(
+                                            text = friendlyStatusLabel(log.status),
+                                            containerColor = statusBg,
+                                            contentColor = statusFg,
+                                            borderColor = statusFg.copy(alpha = 0.25f),
+                                        )
+                                        Text(
+                                            text = wfName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            shape = RoundedCornerShape(6.dp),
+                                        ) {
+                                            Text(
+                                                text = "#${log.workflowId}",
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = formatShortDateTime(log.timestamp, use24Hour = use24Hour),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        IconButton(
+                                            onClick = { scope.launch { container.workflowRepository.deleteExecutionLogById(log.id) } },
+                                            modifier = Modifier.size(28.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = "Delete log",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                log.errorReason?.takeIf { it.isNotBlank() }?.let { err ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Default.Error, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Text(err, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+
+                                if (log.logs.isNotBlank()) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                    Row(
+                                        modifier =
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    expandedLogIds =
+                                                        if (isExpanded) expandedLogIds - log.id else expandedLogIds + log.id
+                                                }.padding(vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = if (isExpanded) "Hide execution output" else "Show execution output",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        Icon(
+                                            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    if (isExpanded) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            SelectionContainer {
+                                                Text(
+                                                    text = log.logs,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 11.sp,
+                                                    modifier = Modifier.padding(10.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmClearWorkflowLogs && initialWorkflowFilterId != null) {
+        val wfLabel = workflowNames[initialWorkflowFilterId] ?: "#$initialWorkflowFilterId"
+        AutomationDeleteConfirmDialog(
+            title = "Clear Workflow Logs?",
+            message = "Delete all execution logs for '$wfLabel'?",
+            onConfirm = {
+                scope.launch {
+                    container.workflowRepository.clearLogsForWorkflow(initialWorkflowFilterId)
+                    confirmClearWorkflowLogs = false
+                }
+            },
+            onDismiss = { confirmClearWorkflowLogs = false },
+        )
+    }
+}

@@ -155,3 +155,34 @@ func TestChunkedUploadStatusCompleteAndDownload(t *testing.T) {
 		t.Fatalf("downloaded payload mismatch: got %d bytes, want %d", dlRR.Body.Len(), len(expected))
 	}
 }
+
+func TestUnlimitedAndConfiguredMaxTotalChunks(t *testing.T) {
+	unlimitedCfg := newTestConfig(t)
+	unlimitedCfg.MaxTotalChunks = 0
+	unlimitedHandler := newBlobMux(unlimitedCfg)
+	blobID := uuid.New().String()
+
+	highIdxReq := httptest.NewRequest(http.MethodPost, "/upload/chunk", bytes.NewReader([]byte("chunk")))
+	highIdxReq.Header.Set("Authorization", "Bearer "+unlimitedCfg.AuthToken)
+	highIdxReq.Header.Set("X-Blob-ID", blobID)
+	highIdxReq.Header.Set("X-Chunk-Index", "50000")
+	highIdxRR := httptest.NewRecorder()
+	unlimitedHandler.ServeHTTP(highIdxRR, highIdxReq)
+	if highIdxRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 for high chunk index when MaxTotalChunks=0, got %d: %s", highIdxRR.Code, highIdxRR.Body.String())
+	}
+
+	cappedCfg := newTestConfig(t)
+	cappedCfg.MaxTotalChunks = 2
+	cappedHandler := newBlobMux(cappedCfg)
+
+	capReq := httptest.NewRequest(http.MethodPost, "/upload/chunk", bytes.NewReader([]byte("chunk")))
+	capReq.Header.Set("Authorization", "Bearer "+cappedCfg.AuthToken)
+	capReq.Header.Set("X-Blob-ID", uuid.New().String())
+	capReq.Header.Set("X-Chunk-Index", "2")
+	capRR := httptest.NewRecorder()
+	cappedHandler.ServeHTTP(capRR, capReq)
+	if capRR.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when chunk index reaches MaxTotalChunks, got %d", capRR.Code)
+	}
+}

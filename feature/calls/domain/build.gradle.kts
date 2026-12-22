@@ -35,6 +35,7 @@ kotlin {
 }
 
 dependencies {
+    api(project(":feature:calls:domain-kmp"))
     implementation(project(":core:model"))
     implementation(project(":core:data"))
     implementation(project(":plugins:p2p"))

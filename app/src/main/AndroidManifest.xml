@@ -192,6 +192,14 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".receiver.FindMyDeviceStopReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="dev.zophop.ACTION_STOP_FIND_MY_DEVICE" />
+            </intent-filter>
+        </receiver>
+
         <!-- Android 14+ (API 34+) Foreground Service with remoteMessaging type for P2P messaging & listener -->
         <service
             android:name=".service.SmsForwarderService"

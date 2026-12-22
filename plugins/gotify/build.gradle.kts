@@ -34,6 +34,7 @@ kotlin {
 }
 
 dependencies {
+    api(project(":plugins:gotify-kmp"))
     implementation(project(":core:plugin-api"))
     implementation(project(":core:data"))
     implementation(libs.androidx.core.ktx)

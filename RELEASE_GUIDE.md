@@ -2,7 +2,7 @@
 
 <!-- APP_VERSION = "3.15.0" -->
 
-This guide details how to generate signed Release APKs and Plugin SDK AARs locally, and how automated GitHub Release + JitPack distribution works via [`.github/workflows/release.yml`](.github/workflows/release.yml) and [`jitpack.yml`](jitpack.yml).
+This guide details how to generate signed Release APKs and Plugin SDK AARs locally, and how automated GitHub Release + JitPack + Desktop installer distribution works via [`.github/workflows/release.yml`](.github/workflows/release.yml), [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml), and [`jitpack.yml`](jitpack.yml).
 
 ---
 
@@ -82,7 +82,8 @@ GitHub Actions will automatically:
 3. Build and sign the main app ABI split APKs (`ZopHop-<abi>-v3.15.0.apk`), universal APK (`ZopHop-v3.15.0.apk`), and external plugin APKs (`ZopHop-Telegram-Plugin-v3.15.0.apk`, `ZopHop-SMTP-Plugin-v3.15.0.apk`).
 4. Build release AAR libraries (`zophop-plugin-api-v3.15.0.aar` and `zophop-core-model-v3.15.0.aar`).
 5. Create a GitHub Release and attach all `.apk` and `.aar` assets.
-6. Run [`.github/workflows/wss-relay-release.yml`](.github/workflows/wss-relay-release.yml) and [`.github/workflows/blob-server-release.yml`](.github/workflows/blob-server-release.yml) to test and publish the multi-arch `ghcr.io/aman400/wss-relay` and `ghcr.io/aman400/blob-server` container images (`:latest` and version tags) to GitHub Packages (GHCR).
+6. Run [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) to build unsigned open-source desktop installers (`.dmg`, `.msi`, `.deb`) + `SHA256SUMS-desktop.txt` and attach them to the same GitHub Release (no desktop signing secrets required).
+7. Run [`.github/workflows/wss-relay-release.yml`](.github/workflows/wss-relay-release.yml) and [`.github/workflows/blob-server-release.yml`](.github/workflows/blob-server-release.yml) to test and publish the multi-arch `ghcr.io/aman400/wss-relay` and `ghcr.io/aman400/blob-server` container images (`:latest` and version tags) to GitHub Packages (GHCR).
 
 Once the release tag is pushed, **JitPack** (`jitpack.yml`) builds and serves `com.github.aman400.zophop:plugin-api` and `com.github.aman400.zophop:core-model` publicly without authentication.
 
@@ -125,4 +126,75 @@ Deploy or upgrade the full self-hosted VPS stack using [`deploy/turn-relay/docke
 cd deploy/turn-relay
 docker compose pull && docker compose up -d
 ```
+
+---
+
+## 5. Desktop Open-Source Installers (`.dmg`, `.msi`, `.deb`)
+
+ZopHop Desktop installers are distributed **free and open source via GitHub Releases**—no paid Apple Developer or Windows code-signing secrets are required.
+
+### Automated GitHub Releases
+[`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) runs automatically on every `v*` tag push (or manual `workflow_dispatch`) with **zero repository secrets needed**:
+
+| Asset | Runner / Arch | Notes |
+| :--- | :--- | :--- |
+| `ZopHop-<version>.dmg` | `macos-latest` (`arm64`) | Apple Silicon installer (unsigned / ad-hoc) |
+| `ZopHop-<version>.msi` | `windows-latest` (`x64`) | Windows installer built with WiX v3 (unsigned) |
+| `zophop_<version>_amd64.deb` | `ubuntu-latest` (`x64`) | Debian/Ubuntu package |
+| `SHA256SUMS-desktop.txt` | `ubuntu-latest` | SHA-256 checksums for all desktop installers |
+
+### Verifying Downloads (SHA-256)
+Users should verify installers downloaded from GitHub Releases against `SHA256SUMS-desktop.txt`:
+
+**macOS / Linux:**
+```bash
+shasum -a 256 ZopHop-*.dmg          # macOS
+sha256sum zophop_*.deb              # Linux
+```
+
+**Windows (PowerShell):**
+```powershell
+Get-FileHash ZopHop-*.msi -Algorithm SHA256
+```
+
+Compare the output hash with the matching line in `SHA256SUMS-desktop.txt`.
+
+### First-Launch Instructions (Unsigned Builds)
+Because these builds are not signed with paid commercial certificates, macOS and Windows show a one-time warning on first launch:
+
+- **macOS (`.dmg`)**:
+  1. Open the `.dmg` and drag **ZopHop** into **Applications**.
+  2. Clear the download quarantine flag once in Terminal:
+     ```bash
+     xattr -cr /Applications/ZopHop.app
+     ```
+     *(Alternatively: try opening ZopHop once, then go to **System Settings → Privacy & Security → Open Anyway**.)*
+  3. Allow Camera, Microphone, and Local Network permissions when prompted for calls and device pairing.
+- **Windows (`.msi`)**:
+  1. Run the `.msi` installer.
+  2. When SmartScreen displays **"Windows protected your PC"**, click **More info → Run anyway**.
+- **Linux (`.deb`)**:
+  ```bash
+  sudo apt install ./zophop_*.deb
+  ```
+  *(No signing warnings on Linux.)*
+
+### Building Desktop Installers Locally
+```bash
+# macOS
+./gradlew :desktopApp:packageDmg
+
+# Windows (requires WiX Toolset v3)
+.\gradlew.bat :desktopApp:packageMsi
+
+# Linux
+./gradlew :desktopApp:packageDeb
+```
+
+Outputs are generated under `desktopApp/build/compose/binaries/main/{dmg,msi,deb}/`.
+
+### Notes
+- **Desktop Notifications**: Local notifications, chimes, ringtones, Dock/taskbar badges, and close-to-tray background mode all work without any paid account or code signing.
+- **Intel Macs (`x86_64`)**: [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) currently targets Apple Silicon (`arm64`) on `macos-latest` because `webrtcNativeClassifier` matches the build host architecture.
+
 

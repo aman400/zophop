@@ -32,7 +32,8 @@ import dev.zophop.feature.calls.domain.CallPhase
 import dev.zophop.feature.calls.domain.CallSessionState
 
 object CallNotificationHelper {
-    const val CHANNEL_INCOMING_CALLS = "zophop_calls_incoming"
+    private const val LEGACY_CHANNEL_INCOMING_CALLS = "zophop_calls_incoming"
+    const val CHANNEL_INCOMING_CALLS = "zophop_calls_incoming_v2"
     const val CHANNEL_ONGOING_CALLS = "zophop_calls_ongoing"
     const val CHANNEL_MISSED_CALLS = "zophop_calls_missed"
 
@@ -61,6 +62,9 @@ object CallNotificationHelper {
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(LEGACY_CHANNEL_INCOMING_CALLS) != null) {
+            manager.deleteNotificationChannel(LEGACY_CHANNEL_INCOMING_CALLS)
+        }
         if (manager.getNotificationChannel(CHANNEL_INCOMING_CALLS) == null) {
             val incomingChannel =
                 NotificationChannel(
@@ -69,13 +73,10 @@ object CallNotificationHelper {
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
                     description = "Alerts for incoming encrypted P2P voice calls"
-                    val audioAttributes = AudioAttributes.Builder()
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                        .build()
-                    setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), audioAttributes)
-                    enableVibration(true)
-                    vibrationPattern = longArrayOf(0, 1000, 1000, 1000)
+                    // Audio and vibration are managed explicitly by startRinging() so they
+                    // loop cleanly, honor ringer mode, and stop immediately on answer/dismiss.
+                    setSound(null, null)
+                    enableVibration(false)
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
             manager.createNotificationChannel(incomingChannel)
@@ -194,6 +195,8 @@ object CallNotificationHelper {
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
+                .setSound(null)
+                .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .apply {

@@ -8,8 +8,12 @@ import javax.inject.Inject
 plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
+    alias(libs.plugins.android.kotlin.multiplatform.library) apply false
     alias(libs.plugins.kotlin.android) apply false
+    alias(libs.plugins.kotlin.multiplatform) apply false
+    alias(libs.plugins.kotlin.parcelize) apply false
     alias(libs.plugins.kotlin.compose) apply false
+    alias(libs.plugins.compose.multiplatform) apply false
     alias(libs.plugins.kotlin.serialization) apply false
     alias(libs.plugins.ksp) apply false
     alias(libs.plugins.hilt) apply false
@@ -33,6 +37,9 @@ abstract class SyncVersionTask @Inject constructor(
 
         fun replaceVersionTokens(content: String): String =
             content
+                .replace(Regex("""ZopHop-(arm64-v8a|armeabi-v7a|x86_64|x86|<abi>)-v$semverPattern\.apk""")) { match ->
+                    "ZopHop-${match.groupValues[1]}-v$versionName.apk"
+                }
                 .replace(Regex("""ZopHop-v$semverPattern\.apk"""), "ZopHop-v$versionName.apk")
                 .replace(Regex("""ZopHop-Telegram-Plugin-v$semverPattern\.apk"""), "ZopHop-Telegram-Plugin-v$versionName.apk")
                 .replace(Regex("""ZopHop-SMTP-Plugin-v$semverPattern\.apk"""), "ZopHop-SMTP-Plugin-v$versionName.apk")

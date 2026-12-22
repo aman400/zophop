@@ -51,6 +51,7 @@ import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
 import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.plugin.p2p.ActivePairingValidationResult
+import dev.zophop.plugin.p2p.CompanionTopicHelper
 import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
 import dev.zophop.plugin.p2p.LocalNetworkEndpoints
 import dev.zophop.plugin.p2p.P2pClient
@@ -67,6 +68,8 @@ import dev.zophop.plugin.p2p.P2pMdnsManager
 import dev.zophop.plugin.p2p.P2pMessageAck
 import dev.zophop.plugin.p2p.P2pMessageSendRequest
 import dev.zophop.plugin.p2p.P2pNetworkUtils
+import dev.zophop.plugin.p2p.P2pPairRequest
+import dev.zophop.plugin.p2p.P2pPairResponse
 import dev.zophop.plugin.p2p.P2pPairingPayload
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.plugin.p2p.P2pPingPacketResult
@@ -228,6 +231,82 @@ class P2pServiceManager
         @Volatile
         private var peerHasActiveLiveLocationListener: ((peerId: String) -> Unit)? = null
 
+        @Volatile
+        private var companionPairRequestHandler: (
+            suspend (
+                req: P2pPairRequest,
+                finalSharedSecret: String,
+                normalizedPin: String,
+                pairingToken: String,
+            ) -> P2pPairResponse?
+        )? = null
+
+        @Volatile
+        private var companionInboundListener: (suspend (P2pInboundMessage) -> Boolean)? = null
+
+        @Volatile
+        private var companionMessageStoredListener: (suspend (List<ChatMessageEntity>) -> Unit)? = null
+
+        @Volatile
+        private var companionCallSignalProxyListener: (suspend (P2pInboundMessage) -> Boolean)? = null
+
+        @Volatile
+        private var companionPeerProfileUpdatedListener: (suspend (String) -> Unit)? = null
+
+        @Volatile
+        private var companionLocalProfileUpdatedListener: (suspend () -> Unit)? = null
+
+        @Volatile
+        private var companionMediaUploadHandler: (
+            suspend (peerId: String, mediaId: String, fileName: String, input: java.io.InputStream) -> Boolean
+        )? = null
+
+        @Volatile
+        private var companionMediaDownloadHandler: (
+            suspend (peerId: String, mediaId: String, output: java.io.OutputStream) -> Boolean
+        )? = null
+        private var companionMediaDownloadCheckHandler: (
+            suspend (peerId: String, mediaId: String) -> Int
+        )? = null
+
+        fun setCompanionMediaStreamHooks(
+            onUpload: suspend (peerId: String, mediaId: String, fileName: String, input: java.io.InputStream) -> Boolean,
+            onDownload: suspend (peerId: String, mediaId: String, output: java.io.OutputStream) -> Boolean,
+            onDownloadCheck: (suspend (peerId: String, mediaId: String) -> Int)? = null,
+        ) {
+            companionMediaUploadHandler = onUpload
+            companionMediaDownloadHandler = onDownload
+            companionMediaDownloadCheckHandler = onDownloadCheck
+        }
+
+        fun setCompanionProfileSyncHooks(
+            onPeerProfileUpdated: suspend (peerId: String) -> Unit,
+            onLocalProfileUpdated: suspend () -> Unit,
+        ) {
+            companionPeerProfileUpdatedListener = onPeerProfileUpdated
+            companionLocalProfileUpdatedListener = onLocalProfileUpdated
+        }
+
+        fun setCompanionHooks(
+            onPairRequest: suspend (
+                req: P2pPairRequest,
+                finalSharedSecret: String,
+                normalizedPin: String,
+                pairingToken: String,
+            ) -> P2pPairResponse?,
+            onInboundCompanionMessage: suspend (P2pInboundMessage) -> Boolean,
+            onMessagesStored: suspend (List<ChatMessageEntity>) -> Unit,
+            onMaybeProxyInboundCallSignal: suspend (P2pInboundMessage) -> Boolean,
+        ) {
+            companionPairRequestHandler = onPairRequest
+            companionInboundListener = onInboundCompanionMessage
+            companionMessageStoredListener = onMessagesStored
+            companionCallSignalProxyListener = onMaybeProxyInboundCallSignal
+        }
+
+        suspend fun maybeProxyInboundCallSignalToCompanions(inbound: P2pInboundMessage): Boolean =
+            companionCallSignalProxyListener?.invoke(inbound) ?: false
+
         fun setInboundCallSignalListener(listener: (suspend (P2pInboundMessage) -> Unit)?) {
             inboundCallSignalListener = listener
         }
@@ -302,6 +381,9 @@ class P2pServiceManager
                 appContext = appContext,
                 credentialRepository = credentialRepository,
                 chatRepository = chatRepository,
+                onRemotePeerProfileUpdated = { peerId ->
+                    companionPeerProfileUpdatedListener?.invoke(peerId)
+                },
             )
 
         val remoteTypingState: StateFlow<Map<String, Boolean>> = typingTracker.remoteTypingState
@@ -437,6 +519,18 @@ class P2pServiceManager
                 },
                 onHasActiveLiveLocationForPeer = { peerId ->
                     hasActiveLiveLocationPeerCheck?.invoke(peerId) ?: false
+                },
+                onCompanionPairRequest = { req, finalSharedSecret, normalizedPin, _, _, pairingToken ->
+                    companionPairRequestHandler?.invoke(req, finalSharedSecret, normalizedPin, pairingToken)
+                },
+                onCompanionMediaUpload = { peerId, mediaId, fileName, input ->
+                    companionMediaUploadHandler?.invoke(peerId, mediaId, fileName, input) ?: false
+                },
+                onCompanionMediaDownload = { peerId, mediaId, output ->
+                    companionMediaDownloadHandler?.invoke(peerId, mediaId, output) ?: false
+                },
+                onCompanionMediaDownloadCheck = { peerId, mediaId ->
+                    companionMediaDownloadCheckHandler?.invoke(peerId, mediaId) ?: 200
                 },
             )
 
@@ -796,6 +890,7 @@ class P2pServiceManager
         suspend fun createPairingSession(
             customVpnEndpointOverride: String = "",
             ttlMs: Long = DEFAULT_PAIRING_TTL_MS,
+            role: String = P2pConstants.PAIRING_ROLE_PEER,
         ): ActivePairingSession {
             val settings = settingsRepository.getSettings()
             val identity =
@@ -826,6 +921,8 @@ class P2pServiceManager
                     keyVersion = identity.keyVersion,
                     generatedAtMs = nowMs,
                     username = identity.username,
+                    role = role,
+                    expiresAtMs = if (role.equals(P2pConstants.PAIRING_ROLE_COMPANION, ignoreCase = true)) nowMs + ttlMs else 0L,
                 )
             val session =
                 ActivePairingSession(
@@ -2831,6 +2928,15 @@ class P2pServiceManager
             val rawBlobUrl = resolveBlobServerUrl(peer)
             val validBlobUrl = BlobUrlSecurity.normalizeAndValidate(rawBlobUrl)
             return when {
+                validBlobUrl != null && payloadObj.sizeBytes > ChatRichLimits.MAX_ZMEDIA1_BLOB_BYTES -> {
+                    val failedPayload = payloadObj.copy(transferStatus = "FAILED")
+                    repo.updateMessagePayloadJson(latestBefore.id, ChatRichContentCodec.encodePayload(failedPayload))
+                    InternalSendResult(
+                        delivered = false,
+                        isTerminal = true,
+                        errorReason = "File exceeds 60 GiB Blob Server ZMEDIA1 limit; transfer directly over LAN or WebRTC P2P",
+                    )
+                }
                 validBlobUrl != null -> {
                     if (!isMediaInProgress || payloadObj.transferMode != "BLOB_SERVER") {
                         val transferKeyBase64 =
@@ -3335,6 +3441,10 @@ class P2pServiceManager
         @Suppress("CyclomaticComplexMethod", "ReturnCount")
         @androidx.annotation.VisibleForTesting
         internal suspend fun handleInboundMessage(inbound: P2pInboundMessage): Int {
+            if (CompanionTopicHelper.isCompanionTopic(inbound.topic)) {
+                companionInboundListener?.invoke(inbound)
+                return 0
+            }
             if (inbound.topic.equals(P2pConstants.CHUNK_SIGNAL_TOPIC, ignoreCase = true)) {
                 val chunkPayload = runCatching { AppJson.decodeFromString<dev.zophop.plugin.p2p.P2pChunkPayload>(inbound.body) }.getOrNull()
                 if (chunkPayload != null) {
@@ -3727,6 +3837,7 @@ class P2pServiceManager
 
         suspend fun syncLocalProfileToAllPeers() {
             withContext(Dispatchers.IO) {
+                runCatching { companionLocalProfileUpdatedListener?.invoke() }
                 syncPendingProfiles()
             }
         }
@@ -3940,6 +4051,9 @@ class P2pServiceManager
                     repo.saveMessagesIfAbsent(prepared.entities)
                 }
             val lastInsertedEntity = insertedEntities.lastOrNull() ?: return
+            companionMessageStoredListener?.let { listener ->
+                runCatching { listener(insertedEntities) }
+            }
 
             enqueueInboundBlobDownloads(insertedEntities, prepared.pendingDownloads, peer)
             val unread = runCatching { repo.getUnreadMessagesForChat(chatId, limit = 10) }.getOrNull().orEmpty()
