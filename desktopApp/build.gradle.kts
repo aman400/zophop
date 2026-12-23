@@ -72,7 +72,11 @@ compose.desktop {
                 )
         }
 
-        val appVersion = providers.gradleProperty("ZOPHOP_VERSION").orElse("1.0.0").get()
+        val appVersion =
+            providers.gradleProperty("ZOPHOP_VERSION")
+                .orElse("1.0.0")
+                .get()
+                .substringBefore('-')
 
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)

@@ -30,7 +30,8 @@ abstract class SyncVersionTask @Inject constructor(
 
     @TaskAction
     fun sync() {
-        val versionName = appVersion.get().trim().ifBlank { "1.0.0" }
+        val versionName = appVersion.get().trim().removePrefix("v").ifBlank { "1.0.0" }
+        val desktopVersion = versionName.substringBefore('-')
         val semverPattern = """[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[A-Za-z0-9.]+)?"""
 
         logger.lifecycle("Syncing ZOPHOP_VERSION '$versionName' across docs/version.js and markdown documentation...")
@@ -43,6 +44,9 @@ abstract class SyncVersionTask @Inject constructor(
                 .replace(Regex("""ZopHop-v$semverPattern\.apk"""), "ZopHop-v$versionName.apk")
                 .replace(Regex("""ZopHop-Telegram-Plugin-v$semverPattern\.apk"""), "ZopHop-Telegram-Plugin-v$versionName.apk")
                 .replace(Regex("""ZopHop-SMTP-Plugin-v$semverPattern\.apk"""), "ZopHop-SMTP-Plugin-v$versionName.apk")
+                .replace(Regex("""ZopHop-$semverPattern\.dmg"""), "ZopHop-$desktopVersion.dmg")
+                .replace(Regex("""ZopHop-$semverPattern\.msi"""), "ZopHop-$desktopVersion.msi")
+                .replace(Regex("""zophop_$semverPattern\_amd64\.deb"""), "zophop_${desktopVersion}_amd64.deb")
                 .replace(Regex("""zophop-plugin-api-v$semverPattern\.aar"""), "zophop-plugin-api-v$versionName.aar")
                 .replace(Regex("""zophop-core-model-v$semverPattern\.aar"""), "zophop-core-model-v$versionName.aar")
                 .replace(Regex("""com\.github\.aman400\.zophop:plugin-api:v$semverPattern"""), "com.github.aman400.zophop:plugin-api:v$versionName")

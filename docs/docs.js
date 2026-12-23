@@ -77,8 +77,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // 1. Sync version placeholders and artifact links across all pages (before code-box extraction)
   const releaseBase = `https://github.com/aman400/zophop/releases/download/v${version}`;
+  const desktopVersion = version.split("-")[0];
   const universalApkName = `ZopHop-v${version}.apk`;
   const abiApkName = abi => `ZopHop-${abi}-v${version}.apk`;
+  const desktopDmgName = `ZopHop-${desktopVersion}.dmg`;
+  const desktopMsiName = `ZopHop-${desktopVersion}.msi`;
+  const desktopDebName = `zophop_${desktopVersion}_amd64.deb`;
 
   document.querySelectorAll(".app-version").forEach(el => (el.textContent = version));
   document.querySelectorAll(".app-version-v").forEach(el => (el.textContent = `v${version}`));
@@ -91,6 +95,9 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll(".app-smtp-apk-name").forEach(el => (el.textContent = `ZopHop-SMTP-Plugin-v${version}.apk`));
   document.querySelectorAll(".app-plugin-api-aar").forEach(el => (el.textContent = `zophop-plugin-api-v${version}.aar`));
   document.querySelectorAll(".app-core-model-aar").forEach(el => (el.textContent = `zophop-core-model-v${version}.aar`));
+  document.querySelectorAll(".app-desktop-dmg-name").forEach(el => (el.textContent = desktopDmgName));
+  document.querySelectorAll(".app-desktop-msi-name").forEach(el => (el.textContent = desktopMsiName));
+  document.querySelectorAll(".app-desktop-deb-name").forEach(el => (el.textContent = desktopDebName));
 
   document.querySelectorAll("a.app-apk-link").forEach(el => (el.href = `${releaseBase}/${universalApkName}`));
   document.querySelectorAll("a.app-apk-arm64-link").forEach(el => (el.href = `${releaseBase}/${abiApkName("arm64-v8a")}`));
@@ -101,6 +108,10 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("a.app-smtp-apk-link").forEach(el => (el.href = `${releaseBase}/ZopHop-SMTP-Plugin-v${version}.apk`));
   document.querySelectorAll("a.app-plugin-api-link").forEach(el => (el.href = `${releaseBase}/zophop-plugin-api-v${version}.aar`));
   document.querySelectorAll("a.app-core-model-link").forEach(el => (el.href = `${releaseBase}/zophop-core-model-v${version}.aar`));
+  document.querySelectorAll("a.app-desktop-dmg-link").forEach(el => (el.href = `${releaseBase}/${desktopDmgName}`));
+  document.querySelectorAll("a.app-desktop-msi-link").forEach(el => (el.href = `${releaseBase}/${desktopMsiName}`));
+  document.querySelectorAll("a.app-desktop-deb-link").forEach(el => (el.href = `${releaseBase}/${desktopDebName}`));
+  document.querySelectorAll("a.app-desktop-sums-link").forEach(el => (el.href = `${releaseBase}/SHA256SUMS-desktop.txt`));
 
   // 1a. Detect Android device ABI for smart APK download (falls back to universal APK)
   async function detectAndroidAbi() {

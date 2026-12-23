@@ -31,6 +31,16 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Validate Tag Matches ZOPHOP_VERSION
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          APP_VERSION=$(grep -E '^ZOPHOP_VERSION=' gradle.properties | head -n 1 | cut -d'=' -f2- | tr -d '[:space:]')
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$TAG_VERSION" != "$APP_VERSION" ]; then
+            echo "::error::Tag version (${TAG_VERSION}) does not match ZOPHOP_VERSION (${APP_VERSION}) in gradle.properties. Bump ZOPHOP_VERSION and run ./gradlew syncVersion before tagging."
+            exit 1
+          fi
+
       - name: Decode & Validate Signing Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -41,7 +51,7 @@ jobs:
             echo "::error::Missing required signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS). Refusing to publish an unsigned release."
             exit 1
           fi
-          echo "$KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/release.keystore"
+          echo "$KEYSTORE_BASE64" | base64 -d > "${{ runner.temp }}/release.keystore"
 
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
@@ -52,7 +62,7 @@ jobs:
           INPUT_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           INPUT_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          export KEYSTORE_FILE="${{ github.workspace }}/release.keystore"
+          export KEYSTORE_FILE="${{ runner.temp }}/release.keystore"
           export KEYSTORE_PASSWORD="${INPUT_KEYSTORE_PASSWORD}"
           export KEY_ALIAS="${INPUT_KEY_ALIAS}"
           export KEY_PASSWORD="${INPUT_KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
@@ -63,6 +73,10 @@ jobs:
             :core:plugin-api:assembleRelease \
             :core:model:assembleRelease \
             --build-cache --parallel --stacktrace
+
+      - name: Clean Up Decoded Keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/release.keystore"
 
       - name: Stage Release Assets (App Universal + Split APKs, Plugin APKs, Plugin SDK AARs)
         run: |
@@ -92,13 +106,20 @@ jobs:
           path: release-assets/*
 
       - name: Attach APKs & Plugin AARs to GitHub Release
-        uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
-        with:
-          files: |
-            release-assets/*.apk
-            release-assets/*.aar
-          draft: false
-          prerelease: false
+        if: startsWith(github.ref, 'refs/tags/')
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          PRERELEASE_FLAG=""
+          LATEST_FLAG="--latest"
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+            LATEST_FLAG="--latest=false"
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes $PRERELEASE_FLAG $LATEST_FLAG || \
+              gh release view "$TAG" >/dev/null 2>&1
+          fi
+          gh release upload "$TAG" release-assets/*.apk release-assets/*.aar --clobber
