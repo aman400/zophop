@@ -68,6 +68,11 @@ interface ChatTransportBridge {
 
     suspend fun deleteMessageForEveryone(messageId: String)
 
+    suspend fun editChatMessage(
+        messageId: String,
+        newBody: String,
+    ): Boolean = false
+
     suspend fun sendDirectChatMessageToPeer(
         peer: P2pPeerConfig,
         chatId: String,

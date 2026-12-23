@@ -650,6 +650,7 @@ class CompanionHubManager
                 }
                 CompanionCommandType.TOGGLE_REACTION -> executeToggleReactionCommand(caps, cmd)
                 CompanionCommandType.DELETE_MESSAGE -> executeDeleteCommand(caps, cmd)
+                CompanionCommandType.EDIT_MESSAGE -> executeEditCommand(caps, cmd)
                 CompanionCommandType.TOGGLE_PIN -> {
                     requireCap(caps, CompanionCapability.CHAT_SEND)
                     if (cmd.messageId.isNotBlank()) chatRepository.togglePinnedStatus(cmd.messageId)
@@ -1006,6 +1007,23 @@ class CompanionHubManager
                 )
             }
             return CompanionCommandAck(cmd.commandId, ok = true, canonicalMessageId = cmd.messageId)
+        }
+
+        private suspend fun executeEditCommand(
+            caps: Set<String>,
+            cmd: CompanionCommandPacket,
+        ): CompanionCommandAck {
+            requireCap(caps, CompanionCapability.CHAT_SEND)
+            val newBody = cmd.body.trim()
+            if (cmd.messageId.isBlank() || newBody.isBlank()) {
+                return CompanionCommandAck(cmd.commandId, ok = false, error = "Invalid edit payload")
+            }
+            val ok = p2pServiceManager.editMessage(cmd.messageId, newBody)
+            return if (ok) {
+                CompanionCommandAck(cmd.commandId, ok = true, canonicalMessageId = cmd.messageId)
+            } else {
+                CompanionCommandAck(cmd.commandId, ok = false, error = "Message cannot be edited")
+            }
         }
 
         private suspend fun executeUpdateLocalProfileCommand(cmd: CompanionCommandPacket): CompanionCommandAck {
@@ -1738,6 +1756,8 @@ class CompanionHubManager
                 isPinned = m.isPinned,
                 pinnedAt = m.pinnedAt,
                 isStarred = m.isStarred,
+                isEdited = m.isEdited,
+                editedAt = m.editedAt,
             )
 
         private fun toReactionSnapshot(r: ChatReactionEntity): CompanionReactionSnapshot =

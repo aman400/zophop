@@ -142,6 +142,11 @@ class AppChatTransportBridge
             p2pServiceManager.deleteMessageForEveryone(messageId)
         }
 
+        override suspend fun editChatMessage(
+            messageId: String,
+            newBody: String,
+        ): Boolean = p2pServiceManager.editMessage(messageId, newBody)
+
         override suspend fun sendDirectChatMessageToPeer(
             peer: P2pPeerConfig,
             chatId: String,

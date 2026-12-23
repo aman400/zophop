@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
@@ -134,6 +135,7 @@ internal fun ChatDetailScaffoldTopBar(
     onOpenIncomingLiveLocation: (() -> Unit)? = null,
     onTogglePin: (String) -> Unit = {},
     onToggleStar: (String) -> Unit = {},
+    onEditMessage: ((ChatMessageEntity) -> Unit)? = null,
     onBack: () -> Unit,
     onDeleteChatClick: () -> Unit,
     onClearTextSelection: () -> Unit,
@@ -191,6 +193,7 @@ internal fun ChatDetailScaffoldTopBar(
                         onDeleteMessages = onDeleteMessages,
                         onTogglePin = onTogglePin,
                         onToggleStar = onToggleStar,
+                        onEditMessage = onEditMessage,
                     )
                 }
             "search" ->
@@ -294,6 +297,7 @@ internal fun ChatDetailSelectionTopBarSlot(
     onDeleteMessages: (List<String>) -> Unit,
     onTogglePin: (String) -> Unit = {},
     onToggleStar: (String) -> Unit = {},
+    onEditMessage: ((ChatMessageEntity) -> Unit)? = null,
 ) {
     val single = selectedMessages.singleOrNull()
     val isSingleAudio = single?.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)
@@ -401,6 +405,7 @@ internal fun ChatDetailSelectionTopBarSlot(
         onDelete = { onDeleteMessages(selectedMessages.map { it.id }) },
         onTogglePin = onTogglePin,
         onToggleStar = onToggleStar,
+        onEditMessage = onEditMessage,
     )
 }
 
@@ -424,6 +429,7 @@ internal fun ChatSelectionTopBar(
     onDelete: () -> Unit,
     onTogglePin: (String) -> Unit = {},
     onToggleStar: (String) -> Unit = {},
+    onEditMessage: ((ChatMessageEntity) -> Unit)? = null,
 ) {
     val singleMessage = selectedMessages.singleOrNull()
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -552,6 +558,7 @@ internal fun ChatSelectionTopBar(
                     allowCopyAndShare = allowCopyAndShare,
                     onTogglePin = onTogglePin,
                     onToggleStar = onToggleStar,
+                    onEditMessage = onEditMessage,
                     onShareExternally = onShareExternally,
                     onSaveMedia = onSaveMedia,
                     onMessageInfo = onMessageInfo,
@@ -575,6 +582,7 @@ private fun ChatSelectionOverflowMenu(
     allowCopyAndShare: Boolean,
     onTogglePin: (String) -> Unit,
     onToggleStar: (String) -> Unit,
+    onEditMessage: ((ChatMessageEntity) -> Unit)? = null,
     onShareExternally: () -> Unit,
     onSaveMedia: (() -> Unit)?,
     onMessageInfo: () -> Unit,
@@ -593,6 +601,25 @@ private fun ChatSelectionOverflowMenu(
         modifier = Modifier.widthIn(min = 240.dp, max = 288.dp),
     ) {
         ChatMenuSectionLabel("Message actions")
+        val canEditSingle =
+            singleMessage != null &&
+                onEditMessage != null &&
+                singleMessage.direction == dev.zophop.data.ChatDirection.OUTGOING &&
+                !singleMessage.isDeleted &&
+                singleMessage.messageType.equals(ChatMessageType.TEXT, ignoreCase = true) &&
+                singleMessage.sourceType != "WORKFLOW"
+        if (canEditSingle) {
+            ChatOverflowMenuRow(
+                icon = Icons.Outlined.Edit,
+                label = "Edit message",
+                badgeContainer = cs.primaryContainer.copy(alpha = 0.7f),
+                iconTint = cs.primary,
+                onClick = {
+                    onDismiss()
+                    onEditMessage(singleMessage)
+                },
+            )
+        }
         if (singleMessage != null && !singleMessage.isDeleted) {
             ChatOverflowMenuRow(
                 icon = Icons.Outlined.PushPin,

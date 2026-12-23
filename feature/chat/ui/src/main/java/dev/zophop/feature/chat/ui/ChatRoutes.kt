@@ -45,12 +45,9 @@ fun ChatsRoute(
     onOpenPairingSettings: ((ConnectedChatDevice) -> Unit)? = null,
     onOpenDeliveryPolicy: ((ConnectedChatDevice) -> Unit)? = null,
 ) {
-    val threadsNullable by
-        remember {
-            chatsViewModel.chatThreads
-        }.collectAsState(initial = null)
-    val isChatsLoading = threadsNullable == null
-    val threads = threadsNullable.orEmpty()
+    val threads by chatsViewModel.chatThreads.collectAsState()
+    val isInitialThreadsLoaded by chatsViewModel.isInitialThreadsLoaded.collectAsState()
+    val isChatsLoading = !isInitialThreadsLoaded
     val connectedDevices by chatsViewModel.connectedChatDevices.collectAsState()
     val liveLocationSessions by chatsViewModel.liveLocationSessions.collectAsState()
     val peerLocationPolicies by chatsViewModel.peerLocationPolicies.collectAsState()
@@ -151,9 +148,7 @@ private fun rememberMapLibreStyleConfig(chatsViewModel: ChatsViewModel): MapLibr
     LaunchedEffect(Unit) {
         chatsViewModel.refreshSettings()
     }
-    val allCredentials by
-        remember { chatsViewModel.credentialRepository.getAllCredentialsFlow() }
-            .collectAsState(initial = emptyList())
+    val allCredentials by chatsViewModel.credentials.collectAsState()
     return remember(chatSettings, allCredentials) {
         val cred =
             chatSettings.mapLibreStyleCredentialId.takeIf { it.isNotBlank() }?.let { id ->
@@ -256,9 +251,7 @@ fun ChatDetailRoute(
         chatsViewModel.refreshSettings()
         chatsViewModel.ensureLocalIdentity()
     }
-    val allCredentials by
-        remember { chatsViewModel.credentialRepository.getAllCredentialsFlow() }
-            .collectAsState(initial = emptyList())
+    val allCredentials by chatsViewModel.credentials.collectAsState()
     val mapLibreStyleConfig =
         remember(chatSettings, allCredentials) {
             val cred =
@@ -402,6 +395,7 @@ fun ChatDetailRoute(
         onMarkAsRead = { chatsViewModel.markChatAsRead(effectiveChatId) },
         onDeleteMessage = { msgId -> chatsViewModel.deleteChatMessage(msgId) },
         onDeleteMessageForEveryone = { msgId -> chatsViewModel.deleteChatMessageForEveryone(msgId) },
+        onEditMessage = { msgId, newBody -> chatsViewModel.editChatMessage(msgId, newBody) },
         onDeleteChat = { chatsViewModel.deleteChatThread(effectiveChatId) },
         liveLocationSessions = liveLocationSessions,
         peerLocationPolicies = peerLocationPolicies,

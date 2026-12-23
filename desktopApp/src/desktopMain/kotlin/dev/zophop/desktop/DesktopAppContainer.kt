@@ -666,9 +666,29 @@ class DesktopAppContainer(
                 }
                 0
             }
+            is DecodedChatWire.Edit -> {
+                val target = chatRepository.getMessageById(decoded.targetMessageId)
+                if (target != null &&
+                    target.direction == ChatDirection.INCOMING &&
+                    !target.isDeleted &&
+                    target.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)
+                ) {
+                    val editedAt = decoded.editedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    if (!target.isEdited || editedAt >= target.editedAt) {
+                        chatRepository.markMessageEdited(
+                            messageId = decoded.targetMessageId,
+                            newBody = decoded.newBody,
+                            editedAt = editedAt,
+                            pendingEditSync = false,
+                        )
+                    }
+                }
+                0
+            }
             is DecodedChatWire.Message -> {
                 if (msg.topic.equals(ChatRichLimits.REACTION_TOPIC, ignoreCase = true) ||
-                    msg.topic.equals(ChatRichLimits.DELETE_TOPIC, ignoreCase = true)
+                    msg.topic.equals(ChatRichLimits.DELETE_TOPIC, ignoreCase = true) ||
+                    msg.topic.equals(ChatRichLimits.EDIT_TOPIC, ignoreCase = true)
                 ) {
                     return 0
                 }
@@ -1113,6 +1133,67 @@ class DesktopAppContainer(
                 if (!outcome.isSuccess) {
                     return Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Delete sync failed" }))
                 }
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun editMessageWithSync(
+        message: ChatMessageEntity,
+        newBody: String,
+        peer: P2pPeerConfig? = null,
+    ): Result<Unit> {
+        val trimmed = newBody.trim().take(ChatRichLimits.MAX_CAPTION_LENGTH)
+        if (trimmed.isBlank()) return Result.failure(IllegalArgumentException("Message cannot be empty"))
+        if (message.direction != ChatDirection.OUTGOING ||
+            message.isDeleted ||
+            !message.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)
+        ) {
+            return Result.failure(IllegalStateException("Message cannot be edited"))
+        }
+        if (trimmed == message.body) return Result.success(Unit)
+        val now = System.currentTimeMillis()
+        chatRepository.markMessageEdited(
+            messageId = message.id,
+            newBody = trimmed,
+            editedAt = now,
+            pendingEditSync = !companionClient.isCompanionMode() && message.targetPeerId.isNotBlank(),
+        )
+        if (companionClient.isCompanionMode()) {
+            return companionClient.sendCommand(
+                CompanionCommandPacket(
+                    commandType = CompanionCommandType.EDIT_MESSAGE,
+                    chatId = message.chatId,
+                    targetPeerId = message.targetPeerId,
+                    messageId = message.id,
+                    body = trimmed,
+                ),
+            )
+        }
+        val targetPeer = peer ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, message.targetPeerId)
+        if (targetPeer != null) {
+            val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+            val wire =
+                ChatRichContentCodec.encodeEditWireBody(
+                    targetMessageId = message.id,
+                    newBody = trimmed,
+                    editedAt = now,
+                )
+            val outcome =
+                p2pClient.sendMessage(
+                    P2pMessageSendRequest(
+                        peer = targetPeer,
+                        localIdentity = identity,
+                        topic = ChatRichLimits.EDIT_TOPIC,
+                        body = wire,
+                        messageId = "${ChatRichLimits.EDIT_EVENT_ID_PREFIX}${message.id}_$now",
+                        timeoutSeconds = 6L,
+                    ),
+                )
+            if (outcome.isSuccess) {
+                chatRepository.markEditsSynced(listOf(message.id))
+            } else {
+                return Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Edit sync failed" }))
             }
         }
         return Result.success(Unit)

@@ -36,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Mic
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material.icons.outlined.TextFormat
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -79,7 +81,12 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -89,6 +96,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import dev.zophop.data.ChatMarkdownFormat
+import dev.zophop.data.ChatMarkdownFormatter
 import dev.zophop.data.ChatRichContentFormatter
 import kotlinx.coroutines.CoroutineScope
 import java.awt.FileDialog
@@ -181,11 +190,32 @@ internal fun DesktopChatComposer(
     onSendVoiceNote: (RecordedVoiceNote) -> Unit,
     onError: (String?) -> Unit,
     enterToSend: Boolean = true,
+    isEditing: Boolean = false,
 ) {
     val recorder = remember(chatId) { DesktopVoiceNoteRecorder(scope) }
     val recordingState by recorder.state.collectAsState()
     var showEmojiPicker by remember(chatId) { mutableStateOf(false) }
     var showAttachMenu by remember(chatId) { mutableStateOf(false) }
+    var showFormatBar by remember(chatId) { mutableStateOf(false) }
+    var textFieldValue by remember(chatId) {
+        mutableStateOf(TextFieldValue(text = draft, selection = TextRange(draft.length)))
+    }
+    if (textFieldValue.text != draft) {
+        textFieldValue = TextFieldValue(text = draft, selection = TextRange(draft.length))
+    }
+    val hasSelection = !textFieldValue.selection.collapsed
+
+    fun applyFormat(format: ChatMarkdownFormat) {
+        val edit =
+            ChatMarkdownFormatter.applyFormat(
+                text = textFieldValue.text,
+                selectionStart = textFieldValue.selection.start,
+                selectionEnd = textFieldValue.selection.end,
+                format = format,
+            )
+        textFieldValue = TextFieldValue(edit.text, TextRange(edit.selectionStart, edit.selectionEnd))
+        onDraftChange(edit.text)
+    }
 
     DisposableEffect(chatId) {
         onDispose { recorder.cancel() }
@@ -216,168 +246,269 @@ internal fun DesktopChatComposer(
                 },
             )
         } else {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                // Attachment Menu Button
-                Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                    IconButton(
-                        onClick = { showAttachMenu = true },
+            Column(modifier = Modifier.fillMaxWidth()) {
+                androidx.compose.animation.AnimatedVisibility(visible = hasSelection || showFormatBar) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(start = 60.dp, end = 16.dp, top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChatMarkdownFormat.entries.forEach { format ->
+                            Surface(
+                                onClick = { applyFormat(format) },
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(0.5.dp, palette.incomingBorder.copy(alpha = 0.55f)),
+                            ) {
+                                Text(
+                                    text = format.label,
+                                    style =
+                                        MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (format == ChatMarkdownFormat.BOLD) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            fontStyle = if (format == ChatMarkdownFormat.ITALIC) FontStyle.Italic else FontStyle.Normal,
+                                            textDecoration =
+                                                if (format == ChatMarkdownFormat.STRIKETHROUGH) TextDecoration.LineThrough else TextDecoration.None,
+                                            fontFamily =
+                                                if (format == ChatMarkdownFormat.INLINE_CODE || format == ChatMarkdownFormat.CODE_BLOCK) {
+                                                    FontFamily.Monospace
+                                                } else {
+                                                    FontFamily.Default
+                                                },
+                                        ),
+                                    color = palette.incomingText,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Attachment Menu Button
+                    Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                        IconButton(
+                            onClick = { showAttachMenu = true },
+                            enabled = !isEditing,
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.AttachFile,
+                                contentDescription = "Attach",
+                                tint = palette.incomingMeta,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showAttachMenu,
+                            onDismissRequest = { showAttachMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Photos & videos") },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier.size(28.dp).clip(CircleShape).background(Color(0xFF9333EA).copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = Color(0xFF9333EA), modifier = Modifier.size(16.dp))
+                                    }
+                                },
+                                onClick = {
+                                    showAttachMenu = false
+                                    val chosen = pickMultipleDesktopFiles("Select Photos or Videos", PHOTO_VIDEO_EXTENSIONS)
+                                    if (chosen.isNotEmpty()) onSendMediaFiles(chosen)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Document") },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier.size(28.dp).clip(CircleShape).background(Color(0xFF2563EB).copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Default.Description, contentDescription = null, tint = Color(0xFF2563EB), modifier = Modifier.size(16.dp))
+                                    }
+                                },
+                                onClick = {
+                                    showAttachMenu = false
+                                    pickSingleDesktopFile("Select Document", null)?.let(onSendDocumentFile)
+                                },
+                            )
+                        }
+                    }
+
+                    // Multi-line WhatsApp pill text input with emoji picker inside
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(0.5.dp, palette.incomingBorder.copy(alpha = 0.45f)),
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp, max = 120.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            Box(
+                                modifier = Modifier.weight(1f).padding(vertical = 11.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (draft.isEmpty()) {
+                                    Text(
+                                        text = "Type a message",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = palette.incomingMeta,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = textFieldValue,
+                                    onValueChange = { next ->
+                                        textFieldValue = next
+                                        if (next.text != draft) onDraftChange(next.text)
+                                    },
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.incomingText),
+                                    cursorBrush = SolidColor(palette.accent),
+                                    maxLines = 4,
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .onPreviewKeyEvent { event ->
+                                                if (event.type == KeyEventType.KeyDown) {
+                                                    val cmd = event.isCtrlPressed || event.isMetaPressed
+                                                    when {
+                                                        cmd && event.key == Key.B -> {
+                                                            applyFormat(ChatMarkdownFormat.BOLD)
+                                                            true
+                                                        }
+                                                        cmd && event.key == Key.I -> {
+                                                            applyFormat(ChatMarkdownFormat.ITALIC)
+                                                            true
+                                                        }
+                                                        cmd && event.key == Key.E -> {
+                                                            applyFormat(ChatMarkdownFormat.INLINE_CODE)
+                                                            true
+                                                        }
+                                                        cmd && event.isShiftPressed && event.key == Key.X -> {
+                                                            applyFormat(ChatMarkdownFormat.STRIKETHROUGH)
+                                                            true
+                                                        }
+                                                        event.key == Key.Enter -> {
+                                                            when {
+                                                                enterToSend && event.isShiftPressed -> {
+                                                                    val pos = textFieldValue.selection.end
+                                                                    val nextText =
+                                                                        textFieldValue.text.replaceRange(
+                                                                            textFieldValue.selection.min,
+                                                                            textFieldValue.selection.max,
+                                                                            "\n",
+                                                                        )
+                                                                    textFieldValue =
+                                                                        TextFieldValue(
+                                                                            nextText,
+                                                                            TextRange((textFieldValue.selection.min + 1).coerceAtMost(nextText.length)),
+                                                                        )
+                                                                    onDraftChange(nextText)
+                                                                    pos >= 0
+                                                                }
+                                                                enterToSend || cmd -> {
+                                                                    onSendText()
+                                                                    true
+                                                                }
+                                                                else -> false
+                                                            }
+                                                        }
+                                                        else -> false
+                                                    }
+                                                } else {
+                                                    false
+                                                }
+                                            },
+                                )
+                            }
+                            if (draft.isNotBlank()) {
+                                IconButton(
+                                    onClick = { showFormatBar = !showFormatBar },
+                                    modifier = Modifier.padding(bottom = 3.dp).size(34.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.TextFormat,
+                                        contentDescription = "Formatting options",
+                                        tint = if (showFormatBar || hasSelection) palette.accent else palette.incomingMeta,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier.padding(bottom = 3.dp).size(38.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                IconButton(
+                                    onClick = { showEmojiPicker = !showEmojiPicker },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.EmojiEmotions,
+                                        contentDescription = "Emoji picker",
+                                        tint = if (showEmojiPicker) palette.accent else palette.incomingMeta,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+                                if (showEmojiPicker) {
+                                    DesktopEmojiPickerPopup(
+                                        palette = palette,
+                                        onDismiss = { showEmojiPicker = false },
+                                        onPickEmoji = { emoji -> onDraftChange(draft + emoji) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Smart Send / Save Edit / Voice Note Mic morph button
+                    val hasText = draft.isNotBlank()
+                    Surface(
+                        onClick = {
+                            if (hasText || isEditing) {
+                                if (hasText) onSendText()
+                            } else {
+                                onError(null)
+                                val ok = recorder.start()
+                                if (!ok) {
+                                    onError(recorder.state.value.errorMessage ?: "Microphone unavailable")
+                                }
+                            }
+                        },
+                        shape = CircleShape,
+                        color = palette.accent,
                         modifier = Modifier.size(44.dp),
                     ) {
-                        Icon(
-                            Icons.Default.AttachFile,
-                            contentDescription = "Attach",
-                            tint = palette.incomingMeta,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showAttachMenu,
-                        onDismissRequest = { showAttachMenu = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Photos & videos") },
-                            leadingIcon = {
-                                Box(
-                                    modifier = Modifier.size(28.dp).clip(CircleShape).background(Color(0xFF9333EA).copy(alpha = 0.16f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = Color(0xFF9333EA), modifier = Modifier.size(16.dp))
-                                }
-                            },
-                            onClick = {
-                                showAttachMenu = false
-                                val chosen = pickMultipleDesktopFiles("Select Photos or Videos", PHOTO_VIDEO_EXTENSIONS)
-                                if (chosen.isNotEmpty()) onSendMediaFiles(chosen)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Document") },
-                            leadingIcon = {
-                                Box(
-                                    modifier = Modifier.size(28.dp).clip(CircleShape).background(Color(0xFF2563EB).copy(alpha = 0.16f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Default.Description, contentDescription = null, tint = Color(0xFF2563EB), modifier = Modifier.size(16.dp))
-                                }
-                            },
-                            onClick = {
-                                showAttachMenu = false
-                                pickSingleDesktopFile("Select Document", null)?.let(onSendDocumentFile)
-                            },
-                        )
-                    }
-                }
-
-                // Multi-line WhatsApp pill text input with emoji picker inside
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(0.5.dp, palette.incomingBorder.copy(alpha = 0.45f)),
-                    modifier = Modifier.weight(1f).heightIn(min = 44.dp, max = 120.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
-                        Box(
-                            modifier = Modifier.weight(1f).padding(vertical = 11.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            if (draft.isEmpty()) {
-                                Text(
-                                    text = "Type a message",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = palette.incomingMeta,
-                                )
-                            }
-                            BasicTextField(
-                                value = draft,
-                                onValueChange = onDraftChange,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.incomingText),
-                                cursorBrush = SolidColor(palette.accent),
-                                maxLines = 4,
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .onPreviewKeyEvent { event ->
-                                            if (event.key == Key.Enter && event.type == KeyEventType.KeyDown) {
-                                                val sendModifier = event.isCtrlPressed || event.isMetaPressed
-                                                when {
-                                                    enterToSend && event.isShiftPressed -> {
-                                                        onDraftChange("$draft\n")
-                                                        true
-                                                    }
-                                                    enterToSend || sendModifier -> {
-                                                        onSendText()
-                                                        true
-                                                    }
-                                                    else -> false
-                                                }
-                                            } else {
-                                                false
-                                            }
-                                        },
-                            )
-                        }
-                        Box(
-                            modifier = Modifier.padding(bottom = 3.dp).size(38.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            IconButton(
-                                onClick = { showEmojiPicker = !showEmojiPicker },
-                                modifier = Modifier.size(36.dp),
-                            ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            AnimatedContent(
+                                targetState = Pair(isEditing, hasText),
+                                transitionSpec = { (fadeIn(tween(120)) + scaleIn(initialScale = 0.7f)) togetherWith (fadeOut(tween(100)) + scaleOut(targetScale = 0.7f)) },
+                                label = "ComposerActionMorph",
+                            ) { (editMode, sendMode) ->
                                 Icon(
-                                    Icons.Outlined.EmojiEmotions,
-                                    contentDescription = "Emoji picker",
-                                    tint = if (showEmojiPicker) palette.accent else palette.incomingMeta,
-                                    modifier = Modifier.size(21.dp),
+                                    imageVector =
+                                        when {
+                                            editMode -> Icons.Default.Check
+                                            sendMode -> Icons.AutoMirrored.Filled.Send
+                                            else -> Icons.Default.Mic
+                                        },
+                                    contentDescription =
+                                        when {
+                                            editMode -> "Save edit"
+                                            sendMode -> "Send"
+                                            else -> "Record voice note"
+                                        },
+                                    tint = palette.onAccent,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
-                            if (showEmojiPicker) {
-                                DesktopEmojiPickerPopup(
-                                    palette = palette,
-                                    onDismiss = { showEmojiPicker = false },
-                                    onPickEmoji = { emoji -> onDraftChange(draft + emoji) },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Smart Send / Voice Note Mic morph button
-                val hasText = draft.isNotBlank()
-                Surface(
-                    onClick = {
-                        if (hasText) {
-                            onSendText()
-                        } else {
-                            onError(null)
-                            val ok = recorder.start()
-                            if (!ok) {
-                                onError(recorder.state.value.errorMessage ?: "Microphone unavailable")
-                            }
-                        }
-                    },
-                    shape = CircleShape,
-                    color = palette.accent,
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        AnimatedContent(
-                            targetState = hasText,
-                            transitionSpec = { (fadeIn(tween(120)) + scaleIn(initialScale = 0.7f)) togetherWith (fadeOut(tween(100)) + scaleOut(targetScale = 0.7f)) },
-                            label = "ComposerActionMorph",
-                        ) { sendMode ->
-                            Icon(
-                                imageVector = if (sendMode) Icons.AutoMirrored.Filled.Send else Icons.Default.Mic,
-                                contentDescription = if (sendMode) "Send" else "Record voice note",
-                                tint = palette.onAccent,
-                                modifier = Modifier.size(20.dp),
-                            )
                         }
                     }
                 }

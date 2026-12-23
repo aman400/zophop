@@ -437,6 +437,9 @@ interface ChatDao {
             deletedAt = :deletedAt,
             deletedBy = :deletedBy,
             pendingDeleteSync = :pendingDeleteSync,
+            isEdited = 0,
+            editedAt = 0,
+            pendingEditSync = 0,
             body = '',
             payloadJson = '',
             messageType = 'TEXT',
@@ -503,6 +506,52 @@ interface ChatDao {
         """,
     )
     suspend fun markDeletesSynced(messageIds: List<String>): Int
+
+    @Query(
+        """
+        UPDATE chat_messages
+        SET body = :newBody,
+            isEdited = 1,
+            editedAt = :editedAt,
+            pendingEditSync = :pendingEditSync
+        WHERE id = :messageId
+          AND isDeleted = 0
+          AND messageType = 'TEXT'
+        """,
+    )
+    suspend fun markMessageEdited(
+        messageId: String,
+        newBody: String,
+        editedAt: Long,
+        pendingEditSync: Boolean,
+    ): Int
+
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE isEdited = 1 AND isDeleted = 0 AND pendingEditSync = 1 AND targetPeerId = :peerId
+        ORDER BY editedAt ASC
+        """,
+    )
+    suspend fun getPendingEditMessagesForPeer(peerId: String): List<ChatMessageEntity>
+
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE isEdited = 1 AND isDeleted = 0 AND pendingEditSync = 1
+        ORDER BY editedAt ASC
+        """,
+    )
+    suspend fun getAllPendingEditMessages(): List<ChatMessageEntity>
+
+    @Query(
+        """
+        UPDATE chat_messages
+        SET pendingEditSync = 0
+        WHERE id IN (:messageIds)
+        """,
+    )
+    suspend fun markEditsSynced(messageIds: List<String>): Int
 
     @Query("DELETE FROM chat_messages WHERE chatId = :chatId")
     suspend fun deleteChatThread(chatId: String)

@@ -58,6 +58,7 @@ object CompanionCommandType {
     const val MARK_CHAT_READ = "MARK_CHAT_READ"
     const val TOGGLE_REACTION = "TOGGLE_REACTION"
     const val DELETE_MESSAGE = "DELETE_MESSAGE"
+    const val EDIT_MESSAGE = "EDIT_MESSAGE"
     const val TOGGLE_PIN = "TOGGLE_PIN"
     const val TOGGLE_STAR = "TOGGLE_STAR"
     const val SET_TYPING = "SET_TYPING"
@@ -196,6 +197,8 @@ data class CompanionMessageSnapshot(
     val isPinned: Boolean = false,
     val pinnedAt: Long = 0L,
     val isStarred: Boolean = false,
+    val isEdited: Boolean = false,
+    val editedAt: Long = 0L,
 )
 
 @Serializable

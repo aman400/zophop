@@ -99,6 +99,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.zophop.data.ChatDirection
+import dev.zophop.data.ChatMarkdownParser
+import dev.zophop.data.ChatMarkdownStyle
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRichContentCodec
@@ -776,7 +778,12 @@ internal fun DesktopBubbleReplyQuote(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = preview.ifBlank { "Original message" },
+                    text =
+                        if (isDeletedQuote) {
+                            preview.ifBlank { "Original message" }
+                        } else {
+                            ChatMarkdownParser.stripToPlainPreview(preview).ifBlank { "Original message" }
+                        },
                     style = MaterialTheme.typography.bodySmall,
                     fontSize = 12.sp,
                     fontStyle = if (isDeletedQuote) FontStyle.Italic else FontStyle.Normal,
@@ -991,28 +998,61 @@ internal fun DesktopLinkifiedText(
             if (emojiStyle != null) {
                 buildAnnotatedString { append(text.trim()) }
             } else {
+                val parsedMd = ChatMarkdownParser.parse(text)
+                val mdText = parsedMd.displayText
+                val codeRanges = mutableListOf<IntRange>()
                 buildAnnotatedString {
-                    append(text)
+                    append(mdText)
                     val occupiedRanges = mutableListOf<IntRange>()
 
-                    // 1. Inline code (`code`)
-                    DesktopContextualActionEngine.INLINE_CODE_REGEX.findAll(text).forEach { match ->
-                        addStyle(
-                            SpanStyle(
-                                fontFamily = FontFamily.Monospace,
-                                background = codeBg,
-                                fontSize = 12.5.sp,
-                            ),
-                            start = match.range.first,
-                            end = match.range.last + 1,
-                        )
-                        occupiedRanges.add(match.range)
+                    // 1. Markdown styles (bold, italic, strike, code, quote, list marker)
+                    for (mdSpan in parsedMd.spans) {
+                        val s = mdSpan.start.coerceIn(0, mdText.length)
+                        val e = mdSpan.end.coerceIn(0, mdText.length)
+                        if (e <= s) continue
+                        val style =
+                            when (mdSpan.style) {
+                                ChatMarkdownStyle.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
+                                ChatMarkdownStyle.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
+                                ChatMarkdownStyle.STRIKETHROUGH -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+                                ChatMarkdownStyle.INLINE_CODE -> {
+                                    codeRanges.add(s until e)
+                                    occupiedRanges.add(s until e)
+                                    SpanStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        background = codeBg,
+                                        fontSize = 12.5.sp,
+                                    )
+                                }
+                                ChatMarkdownStyle.CODE_BLOCK -> {
+                                    codeRanges.add(s until e)
+                                    occupiedRanges.add(s until e)
+                                    SpanStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        background = codeBg,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                ChatMarkdownStyle.QUOTE -> SpanStyle(fontStyle = FontStyle.Italic)
+                                ChatMarkdownStyle.LIST_MARKER ->
+                                    SpanStyle(
+                                        color = linkColor,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                            }
+                        addStyle(style, start = s, end = e)
+                    }
+
+                    fun mapRange(rawStart: Int, rawEnd: Int): IntRange {
+                        val s = parsedMd.origToDisplay[rawStart.coerceIn(0, text.length)]
+                        val e = parsedMd.origToDisplay[rawEnd.coerceIn(0, text.length)]
+                        return s until e
                     }
 
                     // 2. HTTP/HTTPS URLs (trailing punctuation cleaned cleanly)
                     DesktopContextualActionEngine.extractUrls(text).forEach { span ->
-                        val r = span.start until span.end
-                        if (occupiedRanges.none { r.first <= it.last && r.last >= it.first }) {
+                        val r = mapRange(span.start, span.end)
+                        if (r.first <= r.last && occupiedRanges.none { r.first <= it.last && r.last >= it.first }) {
                             addLink(
                                 LinkAnnotation.Url(
                                     url = span.url,
@@ -1025,8 +1065,8 @@ internal fun DesktopLinkifiedText(
                                                 ),
                                         ),
                                 ),
-                                start = span.start,
-                                end = span.end,
+                                start = r.first,
+                                end = r.last + 1,
                             )
                             occupiedRanges.add(r)
                         }
@@ -1034,8 +1074,8 @@ internal fun DesktopLinkifiedText(
 
                     // 3. Email addresses (mailto: with clipboard fallback)
                     DesktopContextualActionEngine.EMAIL_REGEX.findAll(text).forEach { match ->
-                        val r = match.range
-                        if (occupiedRanges.none { r.first <= it.last && r.last >= it.first }) {
+                        val r = mapRange(match.range.first, match.range.last + 1)
+                        if (r.first <= r.last && occupiedRanges.none { r.first <= it.last && r.last >= it.first }) {
                             val email = match.value
                             addLink(
                                 LinkAnnotation.Clickable(
@@ -1063,9 +1103,10 @@ internal fun DesktopLinkifiedText(
 
                     // 4. Phone numbers (click copies to clipboard)
                     DesktopContextualActionEngine.PHONE_REGEX.findAll(text).forEach { match ->
-                        val r = match.range
+                        val r = mapRange(match.range.first, match.range.last + 1)
                         val phone = match.value.trim()
-                        if (DesktopContextualActionEngine.isValidPhoneCandidate(phone) &&
+                        if (r.first <= r.last &&
+                            DesktopContextualActionEngine.isValidPhoneCandidate(phone) &&
                             occupiedRanges.none { r.first <= it.last && r.last >= it.first }
                         ) {
                             addLink(
@@ -1093,7 +1134,7 @@ internal fun DesktopLinkifiedText(
                     // 5. In-chat search match highlighting
                     val trimmedQuery = highlightQuery.trim()
                     if (trimmedQuery.isNotEmpty()) {
-                        val lowerText = text.lowercase()
+                        val lowerText = mdText.lowercase()
                         val lowerQuery = trimmedQuery.lowercase()
                         var startIdx = 0
                         while (startIdx < lowerText.length) {

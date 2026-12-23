@@ -902,8 +902,10 @@ internal fun WhatsAppMessageBubble(
                     )
                 }
 
+            val hasReplyQuote = !isDeleted && message.replyToMessageId.isNotBlank()
             val isPlainTextMessage =
                 !isDeleted &&
+                    !hasReplyQuote &&
                     !(isWorkflow && sourceVisual != null) &&
                     (richPayload == null || message.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)) &&
                     contextualActions.isEmpty()
@@ -951,7 +953,7 @@ internal fun WhatsAppMessageBubble(
                                             quotedMsg.direction == ChatDirection.OUTGOING,
                                         )
                                     } else {
-                                        message.replyToPreview
+                                        dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(message.replyToPreview)
                                     },
                                 accentColor = palette.accent,
                                 bubbleColor = bubbleColor,
@@ -1903,6 +1905,15 @@ private fun MessageBubbleFooter(
                 contentDescription = "Starred message",
                 tint = Color(0xFFEAB308),
                 modifier = Modifier.size(11.dp),
+            )
+        }
+        if (message.isEdited && !message.isDeleted) {
+            Text(
+                text = "Edited",
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.sp,
+                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                color = metaColor,
             )
         }
         Text(

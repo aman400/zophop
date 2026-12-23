@@ -55,14 +55,19 @@ import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material.icons.outlined.TextFormat
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -79,9 +84,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,10 +115,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.zophop.data.ChatMarkdownFormat
+import dev.zophop.data.ChatMarkdownFormatter
+import dev.zophop.data.ChatMarkdownParser
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.ui.chats.ChatAudioPlayerController
@@ -139,6 +153,7 @@ internal fun ChatDetailComposerHost(
     palette: ChatWindowPalette,
     isDark: Boolean,
     replyTargetMessage: ChatMessageEntity?,
+    editingTargetMessage: ChatMessageEntity? = null,
     isEmojiKeyboardOpen: Boolean,
     voiceRecordMode: VoiceRecordUiMode,
     canSendRichMessage: Boolean,
@@ -149,6 +164,8 @@ internal fun ChatDetailComposerHost(
     keyboardController: SoftwareKeyboardController?,
     onSendTypingSignal: ((Boolean) -> Unit)?,
     onDismissReply: () -> Unit,
+    onDismissEdit: () -> Unit = {},
+    onConfirmEdit: (ChatMessageEntity, String) -> Unit = { _, _ -> },
     onEmojiKeyboardOpenChange: (Boolean) -> Unit,
     onOpenAttachmentPicker: () -> Unit,
     onOpenQuickCamera: () -> Unit,
@@ -170,6 +187,10 @@ internal fun ChatDetailComposerHost(
         rememberSaveable(chatId, saver = TextFieldState.Saver) {
             TextFieldState()
         }
+    var showFormatBar by remember(chatId) { mutableStateOf(false) }
+    val hasSelection by remember(draftTextState) {
+        derivedStateOf { !draftTextState.selection.collapsed }
+    }
     val activeMentionToken by remember(draftTextState, mentionCandidates) {
         derivedStateOf {
             if (mentionCandidates.isEmpty()) {
@@ -186,6 +207,14 @@ internal fun ChatDetailComposerHost(
         }
     }
     val composerFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(editingTargetMessage?.id) {
+        val editing = editingTargetMessage
+        if (editing != null) {
+            draftTextState.setTextAndPlaceCursorAtEnd(editing.body)
+            composerFocusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
     val holdCancelFraction = remember(chatId) { mutableFloatStateOf(0f) }
     val holdLockFraction = remember(chatId) { mutableFloatStateOf(0f) }
     val lastReplyTargetHolder = remember(chatId) { RefHolder<ChatMessageEntity?>(null) }
@@ -193,43 +222,12 @@ internal fun ChatDetailComposerHost(
     val currentOnSendTypingSignal by rememberUpdatedState(onSendTypingSignal)
     val currentOnReceiveRichUris by rememberUpdatedState(onReceiveRichUris)
     val receiveContentListener =
-        remember(canSendRichMessage) {
-            if (!canSendRichMessage) {
-                null
-            } else {
-                ReceiveContentListener { transferableContent ->
-                    val clipData = transferableContent.clipEntry.clipData
-                    val hasUriItem =
-                        (0 until clipData.itemCount).any { idx ->
-                            clipData.getItemAt(idx).uri != null
-                        }
-                    if (!hasUriItem) {
-                        return@ReceiveContentListener transferableContent
-                    }
-                    val receivedUris = mutableListOf<Uri>()
-                    val remaining =
-                        transferableContent.consume { item ->
-                            val uri = item.uri
-                            if (uri != null) {
-                                receivedUris.add(uri)
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                    if (receivedUris.isNotEmpty()) {
-                        val fromKeyboard =
-                            transferableContent.source == TransferableContent.Source.Keyboard
-                        currentOnReceiveRichUris?.invoke(
-                            receivedUris,
-                            fromKeyboard,
-                            transferableContent,
-                        )
-                    }
-                    remaining
-                }
-            }
-        }
+        rememberRichContentReceiveListener(
+            canSendRichMessage = canSendRichMessage,
+            onReceiveRichUris = { receivedUris, fromKeyboard, retainToken ->
+                currentOnReceiveRichUris?.invoke(receivedUris, fromKeyboard, retainToken)
+            },
+        )
 
     DisposableEffect(emojiPickerReuseHolder) {
         onDispose {
@@ -241,27 +239,12 @@ internal fun ChatDetailComposerHost(
         lastReplyTargetHolder.value = replyTargetMessage
     }
 
-    if (onSendTypingSignal != null) {
-        LaunchedEffect(chatId) {
-            var lastSentActive = false
-            var lastActiveSignalAtMs = 0L
-            snapshotFlow { draftTextState.text.isNotEmpty() to draftTextState.text.length }
-                .collect { (isTypingNow, _) ->
-                    val now = System.currentTimeMillis()
-                    if (isTypingNow) {
-                        if (!lastSentActive || now - lastActiveSignalAtMs >= 2500L) {
-                            currentOnSendTypingSignal?.invoke(true)
-                            lastSentActive = true
-                            lastActiveSignalAtMs = now
-                        }
-                    } else if (lastSentActive) {
-                        currentOnSendTypingSignal?.invoke(false)
-                        lastSentActive = false
-                        lastActiveSignalAtMs = 0L
-                    }
-                }
-        }
-    }
+    TypingSignalEffect(
+        chatId = chatId,
+        enabled = onSendTypingSignal != null,
+        draftTextState = draftTextState,
+        onSendTypingSignal = { isTyping -> currentOnSendTypingSignal?.invoke(isTyping) },
+    )
 
     Column(
         modifier =
@@ -273,27 +256,17 @@ internal fun ChatDetailComposerHost(
                     ),
                 ),
     ) {
-        AnimatedVisibility(
-            visible = replyTargetMessage != null,
-            enter =
-                expandVertically(
-                    expandFrom = Alignment.Bottom,
-                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                ) + fadeIn(tween(150)),
-            exit =
-                shrinkVertically(
-                    shrinkTowards = Alignment.Bottom,
-                    animationSpec = tween(120),
-                ) + fadeOut(tween(100)),
-        ) {
-            lastReplyTargetHolder.value?.let { replyMsg ->
-                ChatComposerReplyBanner(
-                    replyTo = replyMsg,
-                    palette = palette,
-                    onDismiss = onDismissReply,
-                )
-            }
-        }
+        ChatDetailComposerBanners(
+            editingTargetMessage = editingTargetMessage,
+            replyTargetMessage = replyTargetMessage,
+            lastReplyTarget = lastReplyTargetHolder.value,
+            palette = palette,
+            onDismissEdit = {
+                draftTextState.clearText()
+                onDismissEdit()
+            },
+            onDismissReply = onDismissReply,
+        )
         if (voiceRecordMode == VoiceRecordUiMode.LOCKED) {
             ChatVoiceLockedComposerBarHost(
                 snapshotFlow = audioRecorder.snapshot,
@@ -326,12 +299,38 @@ internal fun ChatDetailComposerHost(
                         },
                     )
                 }
+                AnimatedVisibility(
+                    visible = (hasSelection || showFormatBar) && voiceRecordMode == VoiceRecordUiMode.IDLE,
+                    enter = fadeIn(tween(120)) + expandVertically(expandFrom = Alignment.Bottom),
+                    exit = fadeOut(tween(90)) + shrinkVertically(shrinkTowards = Alignment.Bottom),
+                ) {
+                    ChatComposerMarkdownBar(
+                        palette = palette,
+                        onFormat = { format ->
+                            val edit =
+                                ChatMarkdownFormatter.applyFormat(
+                                    text = draftTextState.text.toString(),
+                                    selectionStart = draftTextState.selection.start,
+                                    selectionEnd = draftTextState.selection.end,
+                                    format = format,
+                                )
+                            draftTextState.edit {
+                                replace(0, length, edit.text)
+                                selection = TextRange(edit.selectionStart, edit.selectionEnd)
+                            }
+                            composerFocusRequester.requestFocus()
+                        },
+                    )
+                }
                 Box(modifier = Modifier.fillMaxWidth()) {
                     WhatsAppReplyComposerBar(
                         palette = palette,
                         draftState = draftTextState,
                         receiveContentListener = receiveContentListener,
                         isEmojiKeyboardOpen = isEmojiKeyboardOpen,
+                        isEditing = editingTargetMessage != null,
+                        isFormatBarOpen = showFormatBar || hasSelection,
+                        onToggleFormatBar = { showFormatBar = !showFormatBar },
                         onToggleEmojiKeyboard = {
                             if (isEmojiKeyboardOpen) {
                                 onEmojiKeyboardOpenChange(false)
@@ -370,13 +369,22 @@ internal fun ChatDetailComposerHost(
                         onSendClick = {
                             val textToSend = draftTextState.text.toString().trim()
                             if (textToSend.isBlank()) return@WhatsAppReplyComposerBar
-                            val replyMsg = replyTargetMessage
-                            draftTextState.clearText()
-                            onDismissReply()
-                            onSendTextMessage(textToSend, replyMsg)
+                            val editingMsg = editingTargetMessage
+                            if (editingMsg != null) {
+                                draftTextState.clearText()
+                                showFormatBar = false
+                                onDismissEdit()
+                                onConfirmEdit(editingMsg, textToSend)
+                            } else {
+                                val replyMsg = replyTargetMessage
+                                draftTextState.clearText()
+                                showFormatBar = false
+                                onDismissReply()
+                                onSendTextMessage(textToSend, replyMsg)
+                            }
                         },
                         enterToSend = enterToSend,
-                        canRecordVoice = canSendRichMessage,
+                        canRecordVoice = canSendRichMessage && editingTargetMessage == null,
                         isHoldRecording = voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING,
                         onStartVoiceRecording = onStartVoiceRecording,
                         onHoldDragProgress = { cancelFrac, lockFrac ->
@@ -456,6 +464,9 @@ private fun WhatsAppReplyComposerBar(
     draftState: TextFieldState,
     receiveContentListener: ReceiveContentListener?,
     isEmojiKeyboardOpen: Boolean,
+    isEditing: Boolean = false,
+    isFormatBarOpen: Boolean = false,
+    onToggleFormatBar: () -> Unit = {},
     onToggleEmojiKeyboard: () -> Unit,
     onTextFieldTapped: () -> Unit,
     focusRequester: FocusRequester,
@@ -613,7 +624,7 @@ private fun WhatsAppReplyComposerBar(
                                 },
                             ),
                 )
-                if (onAttachClick != null || onCameraClick != null) {
+                if (hasDraft || onAttachClick != null || onCameraClick != null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier =
@@ -621,7 +632,24 @@ private fun WhatsAppReplyComposerBar(
                                 .defaultMinSize(minHeight = 56.dp)
                                 .padding(end = 6.dp),
                     ) {
-                        if (onAttachClick != null) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = hasDraft,
+                            enter = fadeIn(tween(120)) + expandHorizontally(tween(120)),
+                            exit = fadeOut(tween(90)) + shrinkHorizontally(tween(90)),
+                        ) {
+                            IconButton(
+                                onClick = onToggleFormatBar,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.TextFormat,
+                                    contentDescription = "Formatting options",
+                                    tint = if (isFormatBarOpen) palette.accent else palette.incomingMeta,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                        }
+                        if (onAttachClick != null && !isEditing) {
                             IconButton(
                                 onClick = onAttachClick,
                                 modifier = Modifier.size(38.dp),
@@ -697,10 +725,115 @@ private fun WhatsAppReplyComposerBar(
                             }.testTag("chat_send_button"),
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Send message",
+                        imageVector = if (isEditing) Icons.Default.Check else Icons.AutoMirrored.Filled.Send,
+                        contentDescription = if (isEditing) "Save edit" else "Send message",
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatComposerEditingBanner(
+    editingMessage: ChatMessageEntity,
+    palette: ChatWindowPalette,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        color = palette.composerFieldBg,
+        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Edit,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Editing message",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.accent,
+                    maxLines = 1,
+                )
+                Text(
+                    text = ChatMarkdownParser.stripToPlainPreview(editingMessage.body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.incomingMeta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Cancel edit",
+                    tint = palette.incomingMeta,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatComposerMarkdownBar(
+    palette: ChatWindowPalette,
+    onFormat: (ChatMarkdownFormat) -> Unit,
+) {
+    LazyRow(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        items(ChatMarkdownFormat.entries) { format ->
+            Surface(
+                onClick = { onFormat(format) },
+                shape = RoundedCornerShape(10.dp),
+                color = palette.composerFieldBg,
+                border = BorderStroke(0.5.dp, palette.incomingBorder),
+            ) {
+                Text(
+                    text = format.label,
+                    style =
+                        MaterialTheme.typography.labelMedium.copy(
+                            fontWeight =
+                                if (format == ChatMarkdownFormat.BOLD) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            fontStyle =
+                                if (format == ChatMarkdownFormat.ITALIC) FontStyle.Italic else FontStyle.Normal,
+                            textDecoration =
+                                if (format == ChatMarkdownFormat.STRIKETHROUGH) TextDecoration.LineThrough else TextDecoration.None,
+                            fontFamily =
+                                if (format == ChatMarkdownFormat.INLINE_CODE || format == ChatMarkdownFormat.CODE_BLOCK) {
+                                    FontFamily.Monospace
+                                } else {
+                                    FontFamily.Default
+                                },
+                        ),
+                    color = palette.incomingText,
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                )
             }
         }
     }
@@ -875,6 +1008,129 @@ private fun WhatsAppEmojiKeyboardPanel(
                     Modifier
                         .fillMaxWidth()
                         .height(260.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun rememberRichContentReceiveListener(
+    canSendRichMessage: Boolean,
+    onReceiveRichUris: (uris: List<Uri>, fromKeyboard: Boolean, retainToken: Any?) -> Unit,
+): ReceiveContentListener? =
+    remember(canSendRichMessage) {
+        if (!canSendRichMessage) {
+            null
+        } else {
+            ReceiveContentListener { transferableContent ->
+                val clipData = transferableContent.clipEntry.clipData
+                val hasUriItem =
+                    (0 until clipData.itemCount).any { idx ->
+                        clipData.getItemAt(idx).uri != null
+                    }
+                if (!hasUriItem) {
+                    return@ReceiveContentListener transferableContent
+                }
+                val receivedUris = mutableListOf<Uri>()
+                val remaining =
+                    transferableContent.consume { item ->
+                        val uri = item.uri
+                        if (uri != null) {
+                            receivedUris.add(uri)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                if (receivedUris.isNotEmpty()) {
+                    val fromKeyboard =
+                        transferableContent.source == TransferableContent.Source.Keyboard
+                    onReceiveRichUris(receivedUris, fromKeyboard, transferableContent)
+                }
+                remaining
+            }
+        }
+    }
+
+@Composable
+private fun TypingSignalEffect(
+    chatId: String,
+    enabled: Boolean,
+    draftTextState: TextFieldState,
+    onSendTypingSignal: (Boolean) -> Unit,
+) {
+    if (!enabled) return
+    val currentCallback by rememberUpdatedState(onSendTypingSignal)
+    LaunchedEffect(chatId) {
+        var lastSentActive = false
+        var lastActiveSignalAtMs = 0L
+        snapshotFlow { draftTextState.text.isNotEmpty() to draftTextState.text.length }
+            .collect { (isTypingNow, _) ->
+                val now = System.currentTimeMillis()
+                if (isTypingNow) {
+                    if (!lastSentActive || now - lastActiveSignalAtMs >= 2500L) {
+                        currentCallback(true)
+                        lastSentActive = true
+                        lastActiveSignalAtMs = now
+                    }
+                } else if (lastSentActive) {
+                    currentCallback(false)
+                    lastSentActive = false
+                    lastActiveSignalAtMs = 0L
+                }
+            }
+    }
+}
+
+@Composable
+private fun ChatDetailComposerBanners(
+    editingTargetMessage: ChatMessageEntity?,
+    replyTargetMessage: ChatMessageEntity?,
+    lastReplyTarget: ChatMessageEntity?,
+    palette: ChatWindowPalette,
+    onDismissEdit: () -> Unit,
+    onDismissReply: () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = editingTargetMessage != null,
+        enter =
+            expandVertically(
+                expandFrom = Alignment.Bottom,
+                animationSpec = spring(stiffness = Spring.StiffnessMedium),
+            ) + fadeIn(tween(150)),
+        exit =
+            shrinkVertically(
+                shrinkTowards = Alignment.Bottom,
+                animationSpec = tween(120),
+            ) + fadeOut(tween(100)),
+    ) {
+        editingTargetMessage?.let { editMsg ->
+            ChatComposerEditingBanner(
+                editingMessage = editMsg,
+                palette = palette,
+                onDismiss = onDismissEdit,
+            )
+        }
+    }
+    AnimatedVisibility(
+        visible = replyTargetMessage != null && editingTargetMessage == null,
+        enter =
+            expandVertically(
+                expandFrom = Alignment.Bottom,
+                animationSpec = spring(stiffness = Spring.StiffnessMedium),
+            ) + fadeIn(tween(150)),
+        exit =
+            shrinkVertically(
+                shrinkTowards = Alignment.Bottom,
+                animationSpec = tween(120),
+            ) + fadeOut(tween(100)),
+    ) {
+        lastReplyTarget?.let { replyMsg ->
+            ChatComposerReplyBanner(
+                replyTo = replyMsg,
+                palette = palette,
+                onDismiss = onDismissReply,
             )
         }
     }

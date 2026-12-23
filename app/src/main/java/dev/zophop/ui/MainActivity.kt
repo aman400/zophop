@@ -6,13 +6,14 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,7 +69,7 @@ class MainActivity : FragmentActivity() {
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        val splashScreen = installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -84,18 +85,30 @@ class MainActivity : FragmentActivity() {
             )
         }
 
+        // Initialize ViewModels before first composition so theme and initial Room loads start immediately.
+        val mainViewModel = viewModel
+        val initialChatsViewModel = chatsViewModel
+        val splashStartElapsedMs = SystemClock.elapsedRealtime()
+        splashScreen.setKeepOnScreenCondition {
+            val elapsedMs = SystemClock.elapsedRealtime() - splashStartElapsedMs
+            val initialDataReady =
+                initialChatsViewModel.isInitialThreadsLoaded.value &&
+                    initialChatsViewModel.isInitialCredentialsLoaded.value
+            !initialDataReady && elapsedMs < MAX_SPLASH_HOLD_MS
+        }
+
         checkPermissions()
         handleIntent(intent)
 
         setContent {
-            val uiState by viewModel.uiState.collectAsState()
+            val uiState by mainViewModel.uiState.collectAsState()
             val themeMode = AppThemeMode.fromId(uiState.themeMode)
             val themePalette = AppThemePalette.fromId(uiState.themePalette)
             val timeFormat = AppTimeFormat.fromId(uiState.timeFormat)
             val isDark = resolveDarkTheme(themeMode)
             val view = LocalView.current
             if (!view.isInEditMode) {
-                LaunchedEffect(isDark) {
+                SideEffect {
                     WindowCompat.getInsetsController(window, view).apply {
                         isAppearanceLightStatusBars = !isDark
                         isAppearanceLightNavigationBars = !isDark
@@ -143,7 +156,6 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         checkPermissions()
         viewModel.checkPermissionsAndStatus()
-        viewModel.discoverInstalledPlugins()
         liveLocationCoordinator.onAppResume()
     }
 
@@ -260,5 +272,9 @@ class MainActivity : FragmentActivity() {
             runtimeNotifGranted &&
             NotificationManagerCompat.from(this).areNotificationsEnabled()
         hasFullScreenIntentPermission = hasFullScreenCallIntentPermission(this)
+    }
+
+    private companion object {
+        private const val MAX_SPLASH_HOLD_MS = 500L
     }
 }

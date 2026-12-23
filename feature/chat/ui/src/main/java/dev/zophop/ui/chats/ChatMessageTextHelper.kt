@@ -28,11 +28,14 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import dev.zophop.data.ChatMarkdownParser
+import dev.zophop.data.ChatMarkdownStyle
 import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.domain.engine.executors.ChatContextualAction
 import dev.zophop.domain.engine.executors.ChatContextualActionType
@@ -49,7 +52,6 @@ private val ISO_DATE_REGEX = Regex("^\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}$")
 private val TIME_ONLY_REGEX = Regex("^\\d{1,2}:\\d{2}(?::\\d{2})?$")
 private val PHONE_CANDIDATE_REGEX =
     Regex("(?<![\\w.@:/])(?:\\+\\d[\\d\\s().-]{5,18}\\d|\\(?\\d{2,5}\\)?[\\s.-]\\d{2,5}(?:[\\s.-]\\d{2,6})+|[1-9]\\d{9})(?![\\w.@:/])")
-private val INLINE_CODE_REGEX = Regex("`([^`]+)`")
 internal val MENTION_TOKEN_REGEX = Regex("@([a-z][a-z0-9_]{2,23})(?![a-z0-9_])")
 
 data class ChatMentionCandidate(
@@ -370,74 +372,44 @@ fun buildChatMessageAnnotatedText(
 ): AnnotatedString {
     val trimmedQuery = highlightQuery.trim()
     val allKnownUsernames = knownUsernames + mentionDisplayNames.keys
-    val hasCodeBlocks = body.contains('`')
     val hasMentions = allKnownUsernames.isNotEmpty() && body.contains('@')
-    val hasFormatting = entities.isNotEmpty() || trimmedQuery.isNotEmpty() || hasCodeBlocks
+    val parsedMarkdown = ChatMarkdownParser.parse(body)
+    val hasFormatting = entities.isNotEmpty() || trimmedQuery.isNotEmpty() || parsedMarkdown.hasMarkdown
     if (!hasFormatting && !hasMentions) {
         return AnnotatedString(body)
     }
 
+    val mdBody = parsedMarkdown.displayText
     val resolvedMentions =
         if (hasMentions) {
-            resolveDisplayMentions(body, allKnownUsernames, mentionDisplayNames)
+            resolveDisplayMentions(mdBody, allKnownUsernames, mentionDisplayNames)
         } else {
             null
         }
-    val displayBody = resolvedMentions?.displayBody ?: body
+    val displayBody = resolvedMentions?.displayBody ?: mdBody
+
+    fun mapOrigIndex(rawIdx: Int): Int {
+        val mdIdx = parsedMarkdown.origToDisplay[rawIdx.coerceIn(0, body.length)]
+        return resolvedMentions?.origToDisplay?.getOrNull(mdIdx.coerceIn(0, mdBody.length)) ?: mdIdx
+    }
 
     return buildAnnotatedString {
         append(displayBody)
-
-        if (hasCodeBlocks) {
-            for (match in INLINE_CODE_REGEX.findAll(displayBody)) {
-                val start = match.range.first
-                val end = match.range.last + 1
-                addStyle(
-                    style =
-                        SpanStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp,
-                            background = linkColor.copy(alpha = 0.12f),
-                        ),
-                    start = start,
-                    end = end,
-                )
-            }
-        }
-
-        val linkSpanStyle =
-            SpanStyle(
-                color = linkColor,
-                textDecoration = TextDecoration.Underline,
-                fontWeight = FontWeight.Medium,
-            )
-        val linkStyles = TextLinkStyles(style = linkSpanStyle)
-        val indexMap = resolvedMentions?.origToDisplay
-        for (entity in entities) {
-            val start = indexMap?.getOrNull(entity.start) ?: entity.start
-            val end = indexMap?.getOrNull(entity.end) ?: entity.end
-            if (start < 0 || end <= start || end > displayBody.length) continue
-            if (enableLinkClicks) {
-                addLink(
-                    clickable =
-                        LinkAnnotation.Clickable(
-                            tag = "${entity.type.name}:${entity.uri}",
-                            styles = linkStyles,
-                            linkInteractionListener = { onEntityClick(entity) },
-                        ),
-                    start = start,
-                    end = end,
-                )
-            } else {
-                addStyle(
-                    style = linkSpanStyle,
-                    start = start,
-                    end = end,
-                )
-            }
-        }
-
+        applyMarkdownStyles(
+            spans = parsedMarkdown.spans,
+            mdBodyLength = mdBody.length,
+            displayBodyLength = displayBody.length,
+            mentionOrigToDisplay = resolvedMentions?.origToDisplay,
+            linkColor = linkColor,
+        )
+        applyEntityLinks(
+            entities = entities,
+            displayBodyLength = displayBody.length,
+            linkColor = linkColor,
+            enableLinkClicks = enableLinkClicks,
+            mapOrigIndex = ::mapOrigIndex,
+            onEntityClick = onEntityClick,
+        )
         if (resolvedMentions != null && resolvedMentions.spans.isNotEmpty()) {
             addMentionStyles(
                 spans = resolvedMentions.spans,
@@ -448,26 +420,122 @@ fun buildChatMessageAnnotatedText(
                 onMentionClick = onMentionClick,
             )
         }
+        applySearchHighlight(
+            displayBody = displayBody,
+            trimmedQuery = trimmedQuery,
+            highlightColor = highlightColor,
+            highlightBackground = highlightBackground,
+        )
+    }
+}
 
-        if (trimmedQuery.isNotEmpty()) {
-            var startIndex = 0
-            while (startIndex < displayBody.length) {
-                val matchIndex = displayBody.indexOf(trimmedQuery, startIndex = startIndex, ignoreCase = true)
-                if (matchIndex < 0) break
-                val endIndex = matchIndex + trimmedQuery.length
-                addStyle(
-                    style =
-                        SpanStyle(
-                            fontWeight = FontWeight.Bold,
-                            color = highlightColor,
-                            background = highlightBackground,
-                        ),
-                    start = matchIndex,
-                    end = endIndex,
-                )
-                startIndex = endIndex
-            }
+private fun AnnotatedString.Builder.applyMarkdownStyles(
+    spans: List<dev.zophop.data.ChatMarkdownSpan>,
+    mdBodyLength: Int,
+    displayBodyLength: Int,
+    mentionOrigToDisplay: IntArray?,
+    linkColor: Color,
+) {
+    for (mdSpan in spans) {
+        val start = mentionOrigToDisplay?.getOrNull(mdSpan.start.coerceIn(0, mdBodyLength)) ?: mdSpan.start
+        val end = mentionOrigToDisplay?.getOrNull(mdSpan.end.coerceIn(0, mdBodyLength)) ?: mdSpan.end
+        if (start < 0 || end <= start || end > displayBodyLength) continue
+        addStyle(style = markdownSpanStyle(mdSpan.style, linkColor), start = start, end = end)
+    }
+}
+
+private fun markdownSpanStyle(
+    style: ChatMarkdownStyle,
+    linkColor: Color,
+): SpanStyle =
+    when (style) {
+        ChatMarkdownStyle.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
+        ChatMarkdownStyle.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
+        ChatMarkdownStyle.STRIKETHROUGH -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+        ChatMarkdownStyle.INLINE_CODE ->
+            SpanStyle(
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Medium,
+                fontSize = 14.sp,
+                background = linkColor.copy(alpha = 0.14f),
+            )
+        ChatMarkdownStyle.CODE_BLOCK ->
+            SpanStyle(
+                fontFamily = FontFamily.Monospace,
+                fontSize = 13.5.sp,
+                background = linkColor.copy(alpha = 0.12f),
+            )
+        ChatMarkdownStyle.QUOTE -> SpanStyle(fontStyle = FontStyle.Italic)
+        ChatMarkdownStyle.LIST_MARKER ->
+            SpanStyle(
+                color = linkColor,
+                fontWeight = FontWeight.Bold,
+            )
+    }
+
+private fun AnnotatedString.Builder.applyEntityLinks(
+    entities: List<ChatDetectedEntity>,
+    displayBodyLength: Int,
+    linkColor: Color,
+    enableLinkClicks: Boolean,
+    mapOrigIndex: (Int) -> Int,
+    onEntityClick: (ChatDetectedEntity) -> Unit,
+) {
+    val linkSpanStyle =
+        SpanStyle(
+            color = linkColor,
+            textDecoration = TextDecoration.Underline,
+            fontWeight = FontWeight.Medium,
+        )
+    val linkStyles = TextLinkStyles(style = linkSpanStyle)
+    for (entity in entities) {
+        val start = mapOrigIndex(entity.start)
+        val end = mapOrigIndex(entity.end)
+        if (start < 0 || end <= start || end > displayBodyLength) continue
+        if (enableLinkClicks) {
+            addLink(
+                clickable =
+                    LinkAnnotation.Clickable(
+                        tag = "${entity.type.name}:${entity.uri}",
+                        styles = linkStyles,
+                        linkInteractionListener = { onEntityClick(entity) },
+                    ),
+                start = start,
+                end = end,
+            )
+        } else {
+            addStyle(
+                style = linkSpanStyle,
+                start = start,
+                end = end,
+            )
         }
+    }
+}
+
+private fun AnnotatedString.Builder.applySearchHighlight(
+    displayBody: String,
+    trimmedQuery: String,
+    highlightColor: Color,
+    highlightBackground: Color,
+) {
+    if (trimmedQuery.isEmpty()) return
+    var startIndex = 0
+    while (startIndex < displayBody.length) {
+        val matchIndex = displayBody.indexOf(trimmedQuery, startIndex = startIndex, ignoreCase = true)
+        if (matchIndex < 0) break
+        val endIndex = matchIndex + trimmedQuery.length
+        addStyle(
+            style =
+                SpanStyle(
+                    fontWeight = FontWeight.Bold,
+                    color = highlightColor,
+                    background = highlightBackground,
+                ),
+            start = matchIndex,
+            end = endIndex,
+        )
+        startIndex = endIndex
     }
 }
 
