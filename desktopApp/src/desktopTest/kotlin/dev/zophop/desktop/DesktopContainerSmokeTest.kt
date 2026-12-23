@@ -113,8 +113,8 @@ class DesktopContainerSmokeTest {
     @Test
     fun callMediaEngineCreatesOfferAndAnswer() =
         runBlocking {
-            val caller = DesktopCallMediaEngine()
-            val callee = DesktopCallMediaEngine()
+            val caller = DesktopCallMediaEngine(useDummyAudio = true, enableLocalVideoCapture = false)
+            val callee = DesktopCallMediaEngine(useDummyAudio = true, enableLocalVideoCapture = false)
             try {
                 val offerRes =
                     caller.createOffer(
@@ -122,9 +122,13 @@ class DesktopContainerSmokeTest {
                         displayName = "Desktop",
                         mediaType = dev.zophop.feature.calls.domain.P2pCallMediaType.VIDEO,
                     )
-                assertTrue("createOffer failed: ${offerRes.exceptionOrNull()}", offerRes.isSuccess)
+                assertTrue(
+                    "createOffer failed: ${offerRes.exceptionOrNull()?.stackTraceToString()}",
+                    offerRes.isSuccess,
+                )
                 val offerSdp = offerRes.getOrThrow()
                 assertTrue("Offer SDP blank", offerSdp.isNotBlank())
+                assertTrue("Offer SDP missing audio media section:\n$offerSdp", offerSdp.contains("m=audio"))
 
                 val answerRes =
                     callee.acceptOfferAndCreateAnswer(
@@ -133,10 +137,17 @@ class DesktopContainerSmokeTest {
                         remoteOfferSdp = offerSdp,
                         mediaType = dev.zophop.feature.calls.domain.P2pCallMediaType.VIDEO,
                     )
-                assertTrue("acceptOfferAndCreateAnswer failed: ${answerRes.exceptionOrNull()}", answerRes.isSuccess)
+                assertTrue(
+                    "acceptOfferAndCreateAnswer failed: ${answerRes.exceptionOrNull()?.stackTraceToString()}",
+                    answerRes.isSuccess,
+                )
                 val answerSdp = answerRes.getOrThrow()
+                assertTrue("Answer SDP missing audio media section:\n$answerSdp", answerSdp.contains("m=audio"))
                 val setRes = caller.setRemoteAnswer(answerSdp)
-                assertTrue("setRemoteAnswer failed: ${setRes.exceptionOrNull()}", setRes.isSuccess)
+                assertTrue(
+                    "setRemoteAnswer failed: ${setRes.exceptionOrNull()?.stackTraceToString()}",
+                    setRes.isSuccess,
+                )
             } finally {
                 caller.release()
                 callee.release()

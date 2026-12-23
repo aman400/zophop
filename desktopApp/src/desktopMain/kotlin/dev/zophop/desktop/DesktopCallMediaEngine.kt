@@ -17,7 +17,10 @@ import dev.onvoid.webrtc.RTCSdpType
 import dev.onvoid.webrtc.RTCSessionDescription
 import dev.onvoid.webrtc.SetSessionDescriptionObserver
 import dev.onvoid.webrtc.media.MediaDevices
+import dev.onvoid.webrtc.media.audio.AudioDeviceModule
+import dev.onvoid.webrtc.media.audio.AudioLayer
 import dev.onvoid.webrtc.media.audio.AudioOptions
+import dev.onvoid.webrtc.media.audio.AudioTrackSource
 import dev.onvoid.webrtc.media.video.VideoDeviceSource
 import dev.onvoid.webrtc.media.video.VideoFrame
 import dev.onvoid.webrtc.media.video.VideoTrack
@@ -37,11 +40,15 @@ import java.awt.image.BufferedImage
 /**
  * Desktop [CallMediaEngine] backed by `webrtc-java` ([PeerConnectionFactory] + [RTCPeerConnection]).
  */
-class DesktopCallMediaEngine : CallMediaEngine {
+class DesktopCallMediaEngine(
+    private val useDummyAudio: Boolean = false,
+    private val enableLocalVideoCapture: Boolean = true,
+) : CallMediaEngine {
     private var listener: CallMediaEngine.Listener? = null
+    private var audioDeviceModule: AudioDeviceModule? = null
     private var factory: PeerConnectionFactory? = null
     private var peerConnection: RTCPeerConnection? = null
-    private var audioSource: dev.onvoid.webrtc.media.audio.AudioTrackSource? = null
+    private var audioSource: AudioTrackSource? = null
     private var audioTrack: dev.onvoid.webrtc.media.audio.AudioTrack? = null
     private var videoSource: VideoDeviceSource? = null
     private var localVideoTrack: VideoTrack? = null
@@ -64,7 +71,32 @@ class DesktopCallMediaEngine : CallMediaEngine {
     }
 
     private fun ensureFactory(): PeerConnectionFactory =
-        factory ?: PeerConnectionFactory().also { factory = it }
+        factory ?: run {
+            val created =
+                if (useDummyAudio) {
+                    val adm = AudioDeviceModule(AudioLayer.kDummyAudio)
+                    try {
+                        PeerConnectionFactory(adm).also { audioDeviceModule = adm }
+                    } catch (t: Throwable) {
+                        runCatching { adm.dispose() }
+                        throw t
+                    }
+                } else {
+                    try {
+                        PeerConnectionFactory()
+                    } catch (_: Throwable) {
+                        val adm = AudioDeviceModule(AudioLayer.kDummyAudio)
+                        try {
+                            PeerConnectionFactory(adm).also { audioDeviceModule = adm }
+                        } catch (t: Throwable) {
+                            runCatching { adm.dispose() }
+                            throw t
+                        }
+                    }
+                }
+            factory = created
+            created
+        }
 
     private fun createPeerConnection(iceConfig: CallIceConfig): RTCPeerConnection {
         close()
@@ -153,7 +185,7 @@ class DesktopCallMediaEngine : CallMediaEngine {
         pc: RTCPeerConnection,
         mediaType: P2pCallMediaType,
     ) {
-        if (mediaType != P2pCallMediaType.VIDEO) return
+        if (!enableLocalVideoCapture || mediaType != P2pCallMediaType.VIDEO) return
         val pcf = ensureFactory()
         runCatching {
             val captureDevices = MediaDevices.getVideoCaptureDevices()
@@ -278,6 +310,8 @@ class DesktopCallMediaEngine : CallMediaEngine {
         close()
         runCatching { factory?.dispose() }
         factory = null
+        runCatching { audioDeviceModule?.dispose() }
+        audioDeviceModule = null
     }
 
     private suspend fun awaitCreateOffer(pc: RTCPeerConnection): RTCSessionDescription {
