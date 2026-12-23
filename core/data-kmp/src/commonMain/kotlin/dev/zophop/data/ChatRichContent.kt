@@ -646,7 +646,7 @@ object ChatRichContentFormatter {
         payloadJson: String,
     ): String {
         val normalizedType = messageType.trim().uppercase()
-        val trimmedBody = body.trim()
+        val trimmedBody = ChatMarkdownParser.stripToPlainPreview(body.trim())
         val payload = ChatRichContentCodec.parsePayload(payloadJson)
         return when (normalizedType) {
             ChatMessageType.PHOTO ->

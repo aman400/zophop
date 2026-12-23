@@ -3964,7 +3964,8 @@ class P2pServiceManager
                 else -> {
                     val wasUnsentLocally =
                         msg.deliveryStatus == ChatDeliveryStatus.PENDING ||
-                            msg.deliveryStatus == ChatDeliveryStatus.QUEUED
+                            msg.deliveryStatus == ChatDeliveryStatus.QUEUED ||
+                            msg.deliveryStatus == ChatDeliveryStatus.FAILED
                     val shouldSyncToPeer = !wasUnsentLocally && msg.targetPeerId.isNotBlank()
                     val now = currentTimeMsProvider()
                     repo.markMessageEdited(

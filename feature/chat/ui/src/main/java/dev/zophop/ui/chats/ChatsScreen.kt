@@ -1123,7 +1123,7 @@ private fun WorkflowThreadCard(
                                             body = thread.lastBody,
                                             payloadJson = thread.lastPayloadJson,
                                         )
-                                    else -> thread.lastBody
+                                    else -> dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(thread.lastBody)
                                 }
                             }
                         Text(
@@ -1254,7 +1254,7 @@ private fun WhatsAppSearchedMessageRow(
                     payloadJson = message.payloadJson,
                 )
             } else {
-                message.body
+                dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(message.body)
             }
         }
     val snippet =
@@ -1644,7 +1644,7 @@ private fun WhatsAppThreadRow(
                                         body = thread.lastBody,
                                         payloadJson = thread.lastPayloadJson,
                                     )
-                                else -> thread.lastBody
+                                else -> dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(thread.lastBody)
                             }
                         }
                     Text(

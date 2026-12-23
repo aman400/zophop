@@ -479,6 +479,8 @@ class DesktopAppContainer(
             ) {
                 companionClient.sendPresencePing()
                 companionClient.requestInitialOrCatchUpSync()
+            } else if (!companionClient.isCompanionMode()) {
+                syncPendingEdits()
             }
         }
     }
@@ -668,7 +670,11 @@ class DesktopAppContainer(
             }
             is DecodedChatWire.Edit -> {
                 val target = chatRepository.getMessageById(decoded.targetMessageId)
+                val peerMatches =
+                    target != null &&
+                        (target.targetPeerId.isBlank() || target.targetPeerId.equals(msg.peerId, ignoreCase = true))
                 if (target != null &&
+                    peerMatches &&
                     target.direction == ChatDirection.INCOMING &&
                     !target.isDeleted &&
                     target.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)
@@ -1152,12 +1158,18 @@ class DesktopAppContainer(
             return Result.failure(IllegalStateException("Message cannot be edited"))
         }
         if (trimmed == message.body) return Result.success(Unit)
+        val wasUnsentLocally =
+            message.deliveryStatus == ChatDeliveryStatus.PENDING ||
+                message.deliveryStatus == ChatDeliveryStatus.QUEUED ||
+                message.deliveryStatus == ChatDeliveryStatus.FAILED
+        val shouldSyncToPeer =
+            !companionClient.isCompanionMode() && !wasUnsentLocally && message.targetPeerId.isNotBlank()
         val now = System.currentTimeMillis()
         chatRepository.markMessageEdited(
             messageId = message.id,
             newBody = trimmed,
             editedAt = now,
-            pendingEditSync = !companionClient.isCompanionMode() && message.targetPeerId.isNotBlank(),
+            pendingEditSync = shouldSyncToPeer,
         )
         if (companionClient.isCompanionMode()) {
             return companionClient.sendCommand(
@@ -1169,6 +1181,9 @@ class DesktopAppContainer(
                     body = trimmed,
                 ),
             )
+        }
+        if (!shouldSyncToPeer) {
+            return Result.success(Unit)
         }
         val targetPeer = peer ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, message.targetPeerId)
         if (targetPeer != null) {
@@ -1197,6 +1212,50 @@ class DesktopAppContainer(
             }
         }
         return Result.success(Unit)
+    }
+
+    suspend fun syncPendingEdits(targetPeerId: String? = null) {
+        if (companionClient.isCompanionMode()) return
+        val pending =
+            if (targetPeerId.isNullOrBlank()) {
+                chatRepository.getAllPendingEditMessages()
+            } else {
+                chatRepository.getPendingEditMessagesForPeer(targetPeerId)
+            }
+        if (pending.isEmpty()) return
+        val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+        pending.groupBy { it.targetPeerId }.forEach { (peerId, editedMsgs) ->
+            if (peerId.isBlank()) return@forEach
+            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return@forEach
+            val syncedIds = mutableListOf<String>()
+            for (msg in editedMsgs) {
+                val wire =
+                    ChatRichContentCodec.encodeEditWireBody(
+                        targetMessageId = msg.id,
+                        newBody = msg.body,
+                        editedAt = msg.editedAt,
+                    )
+                val outcome =
+                    p2pClient.sendMessage(
+                        P2pMessageSendRequest(
+                            peer = peer,
+                            localIdentity = identity,
+                            topic = ChatRichLimits.EDIT_TOPIC,
+                            body = wire,
+                            messageId = "${ChatRichLimits.EDIT_EVENT_ID_PREFIX}${msg.id}_${msg.editedAt}",
+                            timeoutSeconds = 6L,
+                        ),
+                    )
+                if (outcome.isSuccess) {
+                    syncedIds += msg.id
+                } else {
+                    break
+                }
+            }
+            if (syncedIds.isNotEmpty()) {
+                chatRepository.markEditsSynced(syncedIds)
+            }
+        }
     }
 
     suspend fun runWorkflowManually(workflow: Workflow): WorkflowExecutionResult {

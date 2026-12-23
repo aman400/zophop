@@ -63,6 +63,18 @@ abstract class SyncVersionTask @Inject constructor(
         )
         logger.lifecycle("Updated docs/version.js -> APP_VERSION = \"$versionName\"")
 
+        // 1b. Update fallback version in docs/docs.js
+        val docsJsFile = layout.projectDirectory.file("docs/docs.js").asFile
+        if (docsJsFile.exists()) {
+            val updatedDocsJs =
+                docsJsFile.readText().replace(
+                    Regex("""const version = typeof APP_VERSION !== "undefined" \? APP_VERSION : "$semverPattern";"""),
+                    """const version = typeof APP_VERSION !== "undefined" ? APP_VERSION : "$versionName";""",
+                )
+            docsJsFile.writeText(updatedDocsJs)
+            logger.lifecycle("Updated docs/docs.js fallback -> \"$versionName\"")
+        }
+
         // 2. Update README.md
         val readmeFile = layout.projectDirectory.file("README.md").asFile
         if (readmeFile.exists()) {
