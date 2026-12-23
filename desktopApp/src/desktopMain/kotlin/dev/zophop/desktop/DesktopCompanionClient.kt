@@ -1056,6 +1056,8 @@ class DesktopCompanionClient(
             isPinned = s.isPinned,
             pinnedAt = s.pinnedAt,
             isStarred = s.isStarred,
+            isEdited = s.isEdited,
+            editedAt = s.editedAt,
         )
 
     private fun fromReactionSnapshot(r: CompanionReactionSnapshot): ChatReactionEntity =

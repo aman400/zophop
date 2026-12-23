@@ -433,7 +433,7 @@ fun MainAppScreen(
     val workflowsNullable by viewModel.workflows.collectAsState(initial = null)
     val credentialsNullable by viewModel.credentials.collectAsState(initial = null)
     val preconditionsNullable by viewModel.preconditions.collectAsState(initial = null)
-    val chatThreadsNullable by resolvedChatsViewModel.chatThreads.collectAsState(initial = null)
+    val chatThreads by resolvedChatsViewModel.chatThreads.collectAsState()
 
     val isWorkflowsLoading = workflowsNullable == null
     val isCredentialsLoading = credentialsNullable == null
@@ -442,7 +442,6 @@ fun MainAppScreen(
     val workflows = workflowsNullable.orEmpty()
     val credentials = credentialsNullable.orEmpty()
     val preconditions = preconditionsNullable.orEmpty()
-    val chatThreads = chatThreadsNullable.orEmpty()
     val unreadChatCount by resolvedChatsViewModel.unreadChatCount.collectAsState()
     val connectedChatDevices by resolvedChatsViewModel.connectedChatDevices.collectAsState()
 

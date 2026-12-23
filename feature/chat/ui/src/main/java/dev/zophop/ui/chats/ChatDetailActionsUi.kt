@@ -385,6 +385,14 @@ internal fun ChatMessageInfoDialog(
                 ""
             }
         }
+    val editedAtFormatted =
+        remember(message.isEdited, message.editedAt, use24Hour) {
+            if (message.isEdited && message.editedAt > 0L) {
+                formatFullDateTime(message.editedAt, use24Hour = use24Hour)
+            } else {
+                ""
+            }
+        }
     val nextRetryFormatted =
         remember(message.nextRetryAtMs, use24Hour) {
             if (message.nextRetryAtMs > 0L) {
@@ -406,52 +414,14 @@ internal fun ChatMessageInfoDialog(
                         .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                MessageInfoDetailRow(label = "Sender", value = message.sender.ifBlank { message.chatTitle })
-                MessageInfoDetailRow(label = "Time", value = formattedTimestamp)
-                MessageInfoDetailRow(label = "Status", value = directionLabel)
-                MessageInfoDetailRow(label = "Source", value = message.sourceType)
-                if (deletedAtFormatted.isNotBlank()) {
-                    MessageInfoDetailRow(label = "Deleted at", value = deletedAtFormatted)
-                }
-                if (message.retryAttemptCount > 0) {
-                    MessageInfoDetailRow(label = "Auto retries", value = message.retryAttemptCount.toString())
-                }
-                if (nextRetryFormatted.isNotBlank()) {
-                    MessageInfoDetailRow(label = "Next retry", value = nextRetryFormatted)
-                }
-                if (message.workflowName.isNotBlank()) {
-                    MessageInfoDetailRow(label = "Workflow", value = message.workflowName)
-                }
-                val wfTag = message.executionId.ifBlank { message.workflowId }.trim().removePrefix("#")
-                if (wfTag.isNotBlank()) {
-                    MessageInfoDetailRow(label = "Workflow ID", value = "#$wfTag")
-                }
-                if (message.errorMessage.isNotBlank()) {
-                    MessageInfoDetailRow(
-                        label = if (message.deliveryStatus == "QUEUED") "Queue status" else "Error",
-                        value = message.errorMessage,
-                    )
-                }
-                if (message.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)) {
-                    ChatRichContentCodec.parsePayload(message.payloadJson)?.let { audioPayload ->
-                        MessageInfoDetailRow(
-                            label = "Duration",
-                            value = ChatRichContentFormatter.formatAudioDuration(audioPayload.durationMs),
-                        )
-                        if (audioPayload.sizeBytes > 0L) {
-                            MessageInfoDetailRow(
-                                label = "Audio size",
-                                value = ChatRichContentFormatter.formatByteSize(audioPayload.sizeBytes),
-                            )
-                        }
-                        if (audioPayload.mimeType.isNotBlank()) {
-                            MessageInfoDetailRow(
-                                label = "Format",
-                                value = audioPayload.mimeType,
-                            )
-                        }
-                    }
-                }
+                MessageInfoMetadataRows(
+                    message = message,
+                    formattedTimestamp = formattedTimestamp,
+                    directionLabel = directionLabel,
+                    deletedAtFormatted = deletedAtFormatted,
+                    editedAtFormatted = editedAtFormatted,
+                    nextRetryFormatted = nextRetryFormatted,
+                )
 
                 if (!message.isDeleted && entities.isNotEmpty()) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
@@ -531,6 +501,66 @@ internal fun ChatMessageInfoDialog(
             }
         },
     )
+}
+
+@Composable
+private fun MessageInfoMetadataRows(
+    message: ChatMessageEntity,
+    formattedTimestamp: String,
+    directionLabel: String,
+    deletedAtFormatted: String,
+    editedAtFormatted: String,
+    nextRetryFormatted: String,
+) {
+    MessageInfoDetailRow(label = "Sender", value = message.sender.ifBlank { message.chatTitle })
+    MessageInfoDetailRow(label = "Time", value = formattedTimestamp)
+    MessageInfoDetailRow(label = "Status", value = directionLabel)
+    MessageInfoDetailRow(label = "Source", value = message.sourceType)
+    if (deletedAtFormatted.isNotBlank()) {
+        MessageInfoDetailRow(label = "Deleted at", value = deletedAtFormatted)
+    }
+    if (editedAtFormatted.isNotBlank()) {
+        MessageInfoDetailRow(label = "Edited at", value = editedAtFormatted)
+    }
+    if (message.retryAttemptCount > 0) {
+        MessageInfoDetailRow(label = "Auto retries", value = message.retryAttemptCount.toString())
+    }
+    if (nextRetryFormatted.isNotBlank()) {
+        MessageInfoDetailRow(label = "Next retry", value = nextRetryFormatted)
+    }
+    if (message.workflowName.isNotBlank()) {
+        MessageInfoDetailRow(label = "Workflow", value = message.workflowName)
+    }
+    val wfTag = message.executionId.ifBlank { message.workflowId }.trim().removePrefix("#")
+    if (wfTag.isNotBlank()) {
+        MessageInfoDetailRow(label = "Workflow ID", value = "#$wfTag")
+    }
+    if (message.errorMessage.isNotBlank()) {
+        MessageInfoDetailRow(
+            label = if (message.deliveryStatus == "QUEUED") "Queue status" else "Error",
+            value = message.errorMessage,
+        )
+    }
+    if (message.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)) {
+        ChatRichContentCodec.parsePayload(message.payloadJson)?.let { audioPayload ->
+            MessageInfoDetailRow(
+                label = "Duration",
+                value = ChatRichContentFormatter.formatAudioDuration(audioPayload.durationMs),
+            )
+            if (audioPayload.sizeBytes > 0L) {
+                MessageInfoDetailRow(
+                    label = "Audio size",
+                    value = ChatRichContentFormatter.formatByteSize(audioPayload.sizeBytes),
+                )
+            }
+            if (audioPayload.mimeType.isNotBlank()) {
+                MessageInfoDetailRow(
+                    label = "Format",
+                    value = audioPayload.mimeType,
+                )
+            }
+        }
+    }
 }
 
 @Composable

@@ -386,32 +386,27 @@ fun ChatsScreen(
             threads.map { normalizeChatThreadKey(it.chatId) }.toSet()
         }
 
-    val unreadThreadCount = remember(threads) { threads.count { it.unreadCount > 0 } }
-    val hasPeerThreads =
+    val linkedDeviceByChatId =
         remember(threads, connectedDevices, allThreadIds) {
-            threads.any { thread ->
-                val linkedDevice =
+            threads.associate { thread ->
+                thread.chatId to
                     findConnectedDeviceForChat(
                         thread.chatId,
                         thread.chatTitle,
                         connectedDevices,
                         allThreadIds,
                     )
-                !isWorkflowThread(thread, linkedDevice)
             }
         }
+
+    val unreadThreadCount = remember(threads) { threads.count { it.unreadCount > 0 } }
+    val hasPeerThreads =
+        remember(threads, linkedDeviceByChatId) {
+            threads.any { thread -> !isWorkflowThread(thread, linkedDeviceByChatId[thread.chatId]) }
+        }
     val hasWorkflowThreads =
-        remember(threads, connectedDevices, allThreadIds) {
-            threads.any { thread ->
-                val linkedDevice =
-                    findConnectedDeviceForChat(
-                        thread.chatId,
-                        thread.chatTitle,
-                        connectedDevices,
-                        allThreadIds,
-                    )
-                isWorkflowThread(thread, linkedDevice)
-            }
+        remember(threads, linkedDeviceByChatId) {
+            threads.any { thread -> isWorkflowThread(thread, linkedDeviceByChatId[thread.chatId]) }
         }
     val hasQueuedThreads =
         remember(threads) {
@@ -694,12 +689,13 @@ private fun ChatsSearchResultsContent(
         contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
     ) {
         if (matchingThreads.isNotEmpty()) {
-            item(key = "search_header_chats") {
+            item(key = "search_header_chats", contentType = "search_header") {
                 SearchSectionHeader(title = "Chats")
             }
             items(
                 items = matchingThreads,
                 key = { "thread_${it.chatId}" },
+                contentType = { "search_thread" },
             ) { thread ->
                 val linkedDevice =
                     remember(thread.chatId, connectedDevices, allThreadIds) {
@@ -722,12 +718,13 @@ private fun ChatsSearchResultsContent(
         }
 
         if (matchingMessages.isNotEmpty()) {
-            item(key = "search_header_messages") {
+            item(key = "search_header_messages", contentType = "search_header") {
                 SearchSectionHeader(title = "Messages")
             }
             items(
                 items = matchingMessages,
                 key = { "msg_${it.id}" },
+                contentType = { "search_message" },
             ) { msg ->
                 val linkedDevice =
                     remember(msg.chatId, msg.chatTitle, connectedDevices, allThreadIds) {
@@ -776,11 +773,13 @@ private fun ChatsThreadListContent(
     liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
     peerLocationPolicies: Map<String, PeerLocationSharePolicy> = emptyMap(),
 ) {
+    val sessionIndex = remember(liveLocationSessions) { buildLiveLocationSessionIndex(liveLocationSessions) }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 6.dp, bottom = 88.dp),
     ) {
-        item(key = "notification_permission_banner") {
+        item(key = "notification_permission_banner", contentType = "permission_banner") {
             AnimatedVisibility(
                 visible = showNotificationBanner,
                 enter = expandVertically() + fadeIn(),
@@ -793,7 +792,7 @@ private fun ChatsThreadListContent(
                 )
             }
         }
-        item(key = "full_screen_call_permission_banner") {
+        item(key = "full_screen_call_permission_banner", contentType = "permission_banner") {
             AnimatedVisibility(
                 visible = showFullScreenCallBanner,
                 enter = expandVertically() + fadeIn(),
@@ -823,19 +822,9 @@ private fun ChatsThreadListContent(
             val peerId = linkedDevice?.peer?.peerId.orEmpty()
             val isPeerTyping = peerId.isNotBlank() && remoteTypingState[peerId] == true
             val peerPolicy = if (peerId.isNotBlank()) peerLocationPolicies[peerId] else null
-            val incomingLiveSession =
-                liveLocationSessions.values.firstOrNull {
-                    !it.isOutgoing &&
-                        (it.chatId == thread.chatId || (peerId.isNotBlank() && it.peerId == peerId)) &&
-                        it.isEffectivelyActive()
-                }
-            val hasActiveOutgoingSession =
-                liveLocationSessions.values.any {
-                    it.isOutgoing &&
-                        (it.chatId == thread.chatId || (peerId.isNotBlank() && it.peerId == peerId)) &&
-                        it.isEffectivelyActive()
-                }
-            val isLiveLocationActive = hasActiveOutgoingSession || (peerPolicy?.isActiveNow() == true)
+            val incomingLiveSession = sessionIndex.findIncoming(thread.chatId, peerId)
+            val isLiveLocationActive =
+                sessionIndex.hasOutgoing(thread.chatId, peerId) || (peerPolicy?.isActiveNow() == true)
             val isLiveLocationWarning =
                 peerPolicy != null &&
                     peerPolicy.isActiveNow() &&
@@ -849,23 +838,53 @@ private fun ChatsThreadListContent(
                 highlightQuery = "",
                 onClick = { onOpenChat(thread) },
                 onLongClick = { onLongClickThread(thread) },
-                onAvatarClick =
-                    if (linkedDevice != null && onOpenPeerProfile != null) {
-                        { onOpenPeerProfile(linkedDevice) }
-                    } else {
-                        null
-                    },
+                onAvatarClick = linkedDevice?.let { device -> onOpenPeerProfile?.let { cb -> { cb(device) } } },
                 onViewIncomingLocation =
-                    if (incomingLiveSession != null && onViewIncomingLiveLocation != null) {
-                        { onViewIncomingLiveLocation(incomingLiveSession, linkedDevice) }
-                    } else {
-                        null
+                    incomingLiveSession?.let { session ->
+                        onViewIncomingLiveLocation?.let { cb -> { cb(session, linkedDevice) } }
                     },
                 incomingLiveLocationUpdatedAtMs = incomingLiveSession?.updatedAtMs ?: 0L,
                 modifier = Modifier.animateItem(),
             )
         }
     }
+}
+
+private class LiveLocationSessionIndex(
+    private val incomingByChatId: Map<String, ChatLiveLocationSession>,
+    private val incomingByPeerId: Map<String, ChatLiveLocationSession>,
+    private val outgoingChatIds: Set<String>,
+    private val outgoingPeerIds: Set<String>,
+) {
+    fun findIncoming(
+        chatId: String,
+        peerId: String,
+    ): ChatLiveLocationSession? = incomingByChatId[chatId] ?: if (peerId.isNotBlank()) incomingByPeerId[peerId] else null
+
+    fun hasOutgoing(
+        chatId: String,
+        peerId: String,
+    ): Boolean = chatId in outgoingChatIds || (peerId.isNotBlank() && peerId in outgoingPeerIds)
+}
+
+private fun buildLiveLocationSessionIndex(
+    sessions: Map<String, ChatLiveLocationSession>,
+): LiveLocationSessionIndex {
+    val incomingByChatId = mutableMapOf<String, ChatLiveLocationSession>()
+    val incomingByPeerId = mutableMapOf<String, ChatLiveLocationSession>()
+    val outgoingChatIds = mutableSetOf<String>()
+    val outgoingPeerIds = mutableSetOf<String>()
+    sessions.values.forEach { session ->
+        if (!session.isEffectivelyActive()) return@forEach
+        if (session.isOutgoing) {
+            if (session.chatId.isNotBlank()) outgoingChatIds.add(session.chatId)
+            if (session.peerId.isNotBlank()) outgoingPeerIds.add(session.peerId)
+        } else {
+            if (session.chatId.isNotBlank()) incomingByChatId.putIfAbsent(session.chatId, session)
+            if (session.peerId.isNotBlank()) incomingByPeerId.putIfAbsent(session.peerId, session)
+        }
+    }
+    return LiveLocationSessionIndex(incomingByChatId, incomingByPeerId, outgoingChatIds, outgoingPeerIds)
 }
 
 @Composable
@@ -1099,7 +1118,7 @@ private fun WorkflowThreadCard(
                                             body = thread.lastBody,
                                             payloadJson = thread.lastPayloadJson,
                                         )
-                                    else -> thread.lastBody
+                                    else -> dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(thread.lastBody)
                                 }
                             }
                         Text(
@@ -1230,7 +1249,7 @@ private fun WhatsAppSearchedMessageRow(
                     payloadJson = message.payloadJson,
                 )
             } else {
-                message.body
+                dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(message.body)
             }
         }
     val snippet =
@@ -1620,7 +1639,7 @@ private fun WhatsAppThreadRow(
                                         body = thread.lastBody,
                                         payloadJson = thread.lastPayloadJson,
                                     )
-                                else -> thread.lastBody
+                                else -> dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(thread.lastBody)
                             }
                         }
                     Text(

@@ -470,6 +470,17 @@ class P2pServiceManager
                         } else {
                             0
                         }
+                    val editTargetIds =
+                        messageIds
+                            .filter { it.startsWith(ChatRichLimits.EDIT_EVENT_ID_PREFIX) }
+                            .map { it.removePrefix(ChatRichLimits.EDIT_EVENT_ID_PREFIX).substringBeforeLast('_') }
+                            .filter { it.isNotBlank() }
+                    val syncedEdits =
+                        if (editTargetIds.isNotEmpty()) {
+                            chatRepository?.markEditsSynced(editTargetIds) ?: 0
+                        } else {
+                            0
+                        }
                     val profileAckCount =
                         messageIds
                             .filter { it.startsWith(P2pConstants.PROFILE_EVENT_ID_PREFIX) }
@@ -479,7 +490,7 @@ class P2pServiceManager
                                 P2pIdentityStore.markPeerLocalProfileSynced(credentialRepository, peerId, ts)
                                 1
                             } ?: 0
-                    deliveredCount + syncedReactions + syncedDeletes + profileAckCount
+                    deliveredCount + syncedReactions + syncedDeletes + syncedEdits + profileAckCount
                 },
                 onPeerAuthenticatedRequest = { peerId ->
                     triggerOpportunisticPeerSync(peerId)
@@ -1561,9 +1572,11 @@ class P2pServiceManager
                     val deliverableMsgs = filterDeliverableQueuedMessagesForPeer(peer, isVpnTransport).size
                     val reactionCount = repo.getPendingOutgoingReactionsForPeer(peerId).size
                     val deleteCount = repo.getPendingDeleteMessagesForPeer(peerId).size
+                    val editCount = repo.getPendingEditMessagesForPeer(peerId).size
                     val deliverableReactions = if (reactionCount > 0 && canControlSync) reactionCount else 0
                     val deliverableDeletes = if (deleteCount > 0 && canControlSync) deleteCount else 0
-                    deliverableMsgs + deliverableReactions + deliverableDeletes + pendingProfileCount
+                    val deliverableEdits = if (editCount > 0 && canControlSync) editCount else 0
+                    deliverableMsgs + deliverableReactions + deliverableDeletes + deliverableEdits + pendingProfileCount
                 }
             }
         }
@@ -1589,104 +1602,178 @@ class P2pServiceManager
             val queued = filterDeliverableQueuedMessagesForPeer(peer, isVpnTransport).take(safeLimit)
             val repo = chatRepository
             val canControlSync = canDeliverReactionForPeer(peer, isVpnTransport)
-            val pendingReactions =
-                if (repo != null && queued.size < safeLimit && canControlSync) {
-                    repo.getPendingOutgoingReactionsForPeer(peerId).take(safeLimit - queued.size)
-                } else {
-                    emptyList()
+            val controlLimit = (safeLimit - queued.size).coerceAtLeast(0)
+            val batch = loadPullControlBatch(repo, peerId, controlLimit, canControlSync)
+            val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+            val totalItems = queued.size + batch.totalCount
+            val needsProfileSync =
+                canControlSync &&
+                    localIdentity.profileUpdatedAt > peer.syncedLocalProfileUpdatedAt &&
+                    totalItems < safeLimit
+            if (totalItems == 0 && !needsProfileSync) {
+                return emptyList()
+            }
+            val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
+            return buildList {
+                addAll(createQueuedMessageEnvelopes(queued, peer, localIdentity, localEndpoints))
+                addAll(createReactionEnvelopes(batch.reactions, peer, localIdentity, localEndpoints))
+                addAll(createDeleteEnvelopes(batch.deletes, peer, localIdentity, localEndpoints))
+                addAll(createEditEnvelopes(batch.edits, peer, localIdentity, localEndpoints))
+                if (needsProfileSync) {
+                    add(createProfileSyncEnvelope(peer, localIdentity, localEndpoints))
                 }
-            val remainingAfterReactions = (safeLimit - queued.size - pendingReactions.size).coerceAtLeast(0)
-            val pendingDeletes =
-                if (repo != null && remainingAfterReactions > 0 && canControlSync) {
+            }
+        }
+
+        private data class PullControlBatch(
+            val reactions: List<ChatReactionEntity> = emptyList(),
+            val deletes: List<ChatMessageEntity> = emptyList(),
+            val edits: List<ChatMessageEntity> = emptyList(),
+        ) {
+            val totalCount: Int
+                get() = reactions.size + deletes.size + edits.size
+        }
+
+        private suspend fun loadPullControlBatch(
+            repo: ChatRepository?,
+            peerId: String,
+            limit: Int,
+            canControlSync: Boolean,
+        ): PullControlBatch {
+            if (repo == null || limit <= 0 || !canControlSync) {
+                return PullControlBatch()
+            }
+            val reactions = repo.getPendingOutgoingReactionsForPeer(peerId).take(limit)
+            val remainingAfterReactions = (limit - reactions.size).coerceAtLeast(0)
+            val deletes =
+                if (remainingAfterReactions > 0) {
                     repo.getPendingDeleteMessagesForPeer(peerId).take(remainingAfterReactions)
                 } else {
                     emptyList()
                 }
-            val localIdentity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-            val hasCapacityForProfile = (queued.size + pendingReactions.size + pendingDeletes.size) < safeLimit
-            val needsProfileSync =
-                canControlSync &&
-                    localIdentity.profileUpdatedAt > peer.syncedLocalProfileUpdatedAt &&
-                    hasCapacityForProfile
-            val hasNothingToPull =
-                queued.isEmpty() && pendingReactions.isEmpty() && pendingDeletes.isEmpty()
-            if (hasNothingToPull && !needsProfileSync) {
-                return emptyList()
-            }
-            val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(localIdentity.listenPort)
-            val msgEnvelopes =
-                queued.mapNotNull { msg ->
-                    val wireBody = encodeWirePayloadForMessage(msg) ?: return@mapNotNull null
-                    P2pClient.createSignedEncryptedEnvelope(
-                        peer = peer,
-                        localIdentity = localIdentity,
-                        messageId = msg.id,
-                        topic = msg.topic.ifBlank { P2pConstants.DIRECT_CHAT_TOPIC },
-                        body = wireBody,
-                        messageTimestampMs = msg.timestamp.takeIf { it > 0L } ?: currentTimeMsProvider(),
-                        localVpnEndpoint = localEndpoints.vpnEndpoint,
-                        localLanEndpoint = localEndpoints.lanEndpoint,
-                    )
-                }
-            val reactionEnvelopes =
-                pendingReactions.mapNotNull { reaction ->
-                    val eventId = reaction.lastEventId.trim()
-                    if (eventId.isBlank()) return@mapNotNull null
-                    val wireBody =
-                        ChatRichContentCodec.encodeReactionWireBody(
-                            targetMessageId = reaction.messageId,
-                            emoji = reaction.emoji,
-                            removed = reaction.isRemoved,
-                            updatedAt = reaction.updatedAt,
-                        )
-                    P2pClient.createSignedEncryptedEnvelope(
-                        peer = peer,
-                        localIdentity = localIdentity,
-                        messageId = eventId,
-                        topic = ChatRichLimits.REACTION_TOPIC,
-                        body = wireBody,
-                        messageTimestampMs = reaction.updatedAt.takeIf { it > 0L } ?: currentTimeMsProvider(),
-                        localVpnEndpoint = localEndpoints.vpnEndpoint,
-                        localLanEndpoint = localEndpoints.lanEndpoint,
-                    )
-                }
-            val deleteEnvelopes =
-                pendingDeletes.map { deletedMsg ->
-                    val wireBody =
-                        ChatRichContentCodec.encodeDeleteWireBody(
-                            targetMessageId = deletedMsg.id,
-                            deletedAt = deletedMsg.deletedAt,
-                        )
-                    P2pClient.createSignedEncryptedEnvelope(
-                        peer = peer,
-                        localIdentity = localIdentity,
-                        messageId = "${ChatRichLimits.DELETE_EVENT_ID_PREFIX}${deletedMsg.id}",
-                        topic = ChatRichLimits.DELETE_TOPIC,
-                        body = wireBody,
-                        messageTimestampMs = deletedMsg.deletedAt.takeIf { it > 0L } ?: currentTimeMsProvider(),
-                        localVpnEndpoint = localEndpoints.vpnEndpoint,
-                        localLanEndpoint = localEndpoints.lanEndpoint,
-                    )
-                }
-            val profileEnvelopes =
-                if (needsProfileSync) {
-                    val payload = buildProfileSyncPayload(localIdentity)
-                    listOf(
-                        P2pClient.createSignedEncryptedEnvelope(
-                            peer = peer,
-                            localIdentity = localIdentity,
-                            messageId = "${P2pConstants.PROFILE_EVENT_ID_PREFIX}${localIdentity.profileUpdatedAt}",
-                            topic = P2pConstants.PROFILE_SYNC_TOPIC,
-                            body = AppJson.encodeToString(payload),
-                            messageTimestampMs = localIdentity.profileUpdatedAt,
-                            localVpnEndpoint = localEndpoints.vpnEndpoint,
-                            localLanEndpoint = localEndpoints.lanEndpoint,
-                        ),
-                    )
+            val remainingAfterDeletes = (remainingAfterReactions - deletes.size).coerceAtLeast(0)
+            val edits =
+                if (remainingAfterDeletes > 0) {
+                    repo.getPendingEditMessagesForPeer(peerId).take(remainingAfterDeletes)
                 } else {
                     emptyList()
                 }
-            return msgEnvelopes + reactionEnvelopes + deleteEnvelopes + profileEnvelopes
+            return PullControlBatch(reactions = reactions, deletes = deletes, edits = edits)
+        }
+
+        private fun createQueuedMessageEnvelopes(
+            queued: List<ChatMessageEntity>,
+            peer: P2pPeerConfig,
+            localIdentity: P2pIdentity,
+            localEndpoints: dev.zophop.plugin.p2p.LocalNetworkEndpoints,
+        ): List<P2pEnvelope> =
+            queued.mapNotNull { msg ->
+                val wireBody = encodeWirePayloadForMessage(msg) ?: return@mapNotNull null
+                P2pClient.createSignedEncryptedEnvelope(
+                    peer = peer,
+                    localIdentity = localIdentity,
+                    messageId = msg.id,
+                    topic = msg.topic.ifBlank { P2pConstants.DIRECT_CHAT_TOPIC },
+                    body = wireBody,
+                    messageTimestampMs = msg.timestamp.takeIf { it > 0L } ?: currentTimeMsProvider(),
+                    localVpnEndpoint = localEndpoints.vpnEndpoint,
+                    localLanEndpoint = localEndpoints.lanEndpoint,
+                )
+            }
+
+        private fun createReactionEnvelopes(
+            pendingReactions: List<ChatReactionEntity>,
+            peer: P2pPeerConfig,
+            localIdentity: P2pIdentity,
+            localEndpoints: dev.zophop.plugin.p2p.LocalNetworkEndpoints,
+        ): List<P2pEnvelope> =
+            pendingReactions.mapNotNull { reaction ->
+                val eventId = reaction.lastEventId.trim()
+                if (eventId.isBlank()) return@mapNotNull null
+                val wireBody =
+                    ChatRichContentCodec.encodeReactionWireBody(
+                        targetMessageId = reaction.messageId,
+                        emoji = reaction.emoji,
+                        removed = reaction.isRemoved,
+                        updatedAt = reaction.updatedAt,
+                    )
+                P2pClient.createSignedEncryptedEnvelope(
+                    peer = peer,
+                    localIdentity = localIdentity,
+                    messageId = eventId,
+                    topic = ChatRichLimits.REACTION_TOPIC,
+                    body = wireBody,
+                    messageTimestampMs = reaction.updatedAt.takeIf { it > 0L } ?: currentTimeMsProvider(),
+                    localVpnEndpoint = localEndpoints.vpnEndpoint,
+                    localLanEndpoint = localEndpoints.lanEndpoint,
+                )
+            }
+
+        private fun createDeleteEnvelopes(
+            pendingDeletes: List<ChatMessageEntity>,
+            peer: P2pPeerConfig,
+            localIdentity: P2pIdentity,
+            localEndpoints: dev.zophop.plugin.p2p.LocalNetworkEndpoints,
+        ): List<P2pEnvelope> =
+            pendingDeletes.map { deletedMsg ->
+                val wireBody =
+                    ChatRichContentCodec.encodeDeleteWireBody(
+                        targetMessageId = deletedMsg.id,
+                        deletedAt = deletedMsg.deletedAt,
+                    )
+                P2pClient.createSignedEncryptedEnvelope(
+                    peer = peer,
+                    localIdentity = localIdentity,
+                    messageId = "${ChatRichLimits.DELETE_EVENT_ID_PREFIX}${deletedMsg.id}",
+                    topic = ChatRichLimits.DELETE_TOPIC,
+                    body = wireBody,
+                    messageTimestampMs = deletedMsg.deletedAt.takeIf { it > 0L } ?: currentTimeMsProvider(),
+                    localVpnEndpoint = localEndpoints.vpnEndpoint,
+                    localLanEndpoint = localEndpoints.lanEndpoint,
+                )
+            }
+
+        private fun createEditEnvelopes(
+            pendingEdits: List<ChatMessageEntity>,
+            peer: P2pPeerConfig,
+            localIdentity: P2pIdentity,
+            localEndpoints: dev.zophop.plugin.p2p.LocalNetworkEndpoints,
+        ): List<P2pEnvelope> =
+            pendingEdits.map { editedMsg ->
+                val wireBody =
+                    ChatRichContentCodec.encodeEditWireBody(
+                        targetMessageId = editedMsg.id,
+                        newBody = editedMsg.body,
+                        editedAt = editedMsg.editedAt,
+                    )
+                P2pClient.createSignedEncryptedEnvelope(
+                    peer = peer,
+                    localIdentity = localIdentity,
+                    messageId = "${ChatRichLimits.EDIT_EVENT_ID_PREFIX}${editedMsg.id}_${editedMsg.editedAt}",
+                    topic = ChatRichLimits.EDIT_TOPIC,
+                    body = wireBody,
+                    messageTimestampMs = editedMsg.editedAt.takeIf { it > 0L } ?: currentTimeMsProvider(),
+                    localVpnEndpoint = localEndpoints.vpnEndpoint,
+                    localLanEndpoint = localEndpoints.lanEndpoint,
+                )
+            }
+
+        private fun createProfileSyncEnvelope(
+            peer: P2pPeerConfig,
+            localIdentity: P2pIdentity,
+            localEndpoints: dev.zophop.plugin.p2p.LocalNetworkEndpoints,
+        ): P2pEnvelope {
+            val payload = buildProfileSyncPayload(localIdentity)
+            return P2pClient.createSignedEncryptedEnvelope(
+                peer = peer,
+                localIdentity = localIdentity,
+                messageId = "${P2pConstants.PROFILE_EVENT_ID_PREFIX}${localIdentity.profileUpdatedAt}",
+                topic = P2pConstants.PROFILE_SYNC_TOPIC,
+                body = AppJson.encodeToString(payload),
+                messageTimestampMs = localIdentity.profileUpdatedAt,
+                localVpnEndpoint = localEndpoints.vpnEndpoint,
+                localLanEndpoint = localEndpoints.lanEndpoint,
+            )
         }
 
         private suspend fun buildForcedProfileEnvelopeForPeer(
@@ -2455,6 +2542,7 @@ class P2pServiceManager
 
                     syncPendingReactions(repo = repo, targetPeerId = targetPeerId, settings = settings)
                     syncPendingDeletes(repo = repo, targetPeerId = targetPeerId, settings = settings)
+                    syncPendingEdits(repo = repo, targetPeerId = targetPeerId, settings = settings)
                     syncPendingProfiles(targetPeerId = targetPeerId, settings = settings)
 
                     val remaining =
@@ -3532,8 +3620,13 @@ class P2pServiceManager
                         handleInboundDelete(inbound, decoded)
                         null
                     }
+                    decoded is DecodedChatWire.Edit -> {
+                        handleInboundEdit(inbound, decoded)
+                        null
+                    }
                     inbound.topic.equals(ChatRichLimits.REACTION_TOPIC, ignoreCase = true) ||
-                        inbound.topic.equals(ChatRichLimits.DELETE_TOPIC, ignoreCase = true) -> null
+                        inbound.topic.equals(ChatRichLimits.DELETE_TOPIC, ignoreCase = true) ||
+                        inbound.topic.equals(ChatRichLimits.EDIT_TOPIC, ignoreCase = true) -> null
                     else -> decoded as? DecodedChatWire.Message
                 } ?: return 0
 
@@ -3826,6 +3919,115 @@ class P2pServiceManager
                     }
                     if (syncedMessageIds.isNotEmpty()) {
                         repo.markDeletesSynced(syncedMessageIds)
+                    }
+                }
+        }
+
+        private suspend fun handleInboundEdit(
+            inbound: P2pInboundMessage,
+            edit: DecodedChatWire.Edit,
+        ) {
+            val repo = chatRepository ?: return
+            val targetMessage = repo.getMessageById(edit.targetMessageId) ?: return
+            if (targetMessage.direction != ChatDirection.INCOMING) return
+            if (targetMessage.targetPeerId.isNotBlank() &&
+                !targetMessage.targetPeerId.equals(inbound.peerId, ignoreCase = true)
+            ) {
+                return
+            }
+            if (targetMessage.isDeleted || !targetMessage.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)) return
+            val editedAt = sanitizeInboundTimestamp(edit.editedAt.takeIf { it > 0L } ?: inbound.timestamp)
+            if (targetMessage.isEdited && editedAt < targetMessage.editedAt) return
+            repo.markMessageEdited(
+                messageId = targetMessage.id,
+                newBody = edit.newBody,
+                editedAt = editedAt,
+                pendingEditSync = false,
+            )
+        }
+
+        suspend fun editMessage(
+            messageId: String,
+            newBody: String,
+        ): Boolean {
+            val repo = chatRepository
+            val trimmed = newBody.trim().take(ChatRichLimits.MAX_CAPTION_LENGTH)
+            val msg = if (repo != null && trimmed.isNotBlank()) repo.getMessageById(messageId) else null
+            val isEditable =
+                msg != null &&
+                    msg.direction == ChatDirection.OUTGOING &&
+                    !msg.isDeleted &&
+                    msg.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)
+            return when {
+                repo == null || msg == null || !isEditable -> false
+                msg.body == trimmed -> true
+                else -> {
+                    val wasUnsentLocally =
+                        msg.deliveryStatus == ChatDeliveryStatus.PENDING ||
+                            msg.deliveryStatus == ChatDeliveryStatus.QUEUED ||
+                            msg.deliveryStatus == ChatDeliveryStatus.FAILED
+                    val shouldSyncToPeer = !wasUnsentLocally && msg.targetPeerId.isNotBlank()
+                    val now = currentTimeMsProvider()
+                    repo.markMessageEdited(
+                        messageId = msg.id,
+                        newBody = trimmed,
+                        editedAt = now,
+                        pendingEditSync = shouldSyncToPeer,
+                    )
+                    if (shouldSyncToPeer) {
+                        serviceScope.launch {
+                            syncPendingChatMessages(targetPeerId = msg.targetPeerId, ignoreBackoff = true)
+                        }
+                    }
+                    true
+                }
+            }
+        }
+
+        private suspend fun syncPendingEdits(
+            repo: ChatRepository,
+            targetPeerId: String?,
+            settings: AppSettings,
+        ) {
+            val pending =
+                if (targetPeerId.isNullOrBlank()) {
+                    repo.getAllPendingEditMessages()
+                } else {
+                    repo.getPendingEditMessagesForPeer(targetPeerId)
+                }
+            if (pending.isEmpty()) return
+            pending
+                .groupBy { it.targetPeerId }
+                .forEach { (peerId, editedMsgs) ->
+                    if (peerId.isBlank()) return@forEach
+                    val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId) ?: return@forEach
+                    val policy = resolveEffectivePolicy(peer, settings)
+                    val precGate = evaluatePeerPreconditions(policy)
+                    if (precGate is PreconditionResult.Failed) return@forEach
+                    val syncedMessageIds = mutableListOf<String>()
+                    for (editedMsg in editedMsgs) {
+                        val wireBody =
+                            ChatRichContentCodec.encodeEditWireBody(
+                                targetMessageId = editedMsg.id,
+                                newBody = editedMsg.body,
+                                editedAt = editedMsg.editedAt,
+                            )
+                        val res =
+                            sendDirectChatMessage(
+                                peer = peer,
+                                body = wireBody,
+                                topic = ChatRichLimits.EDIT_TOPIC,
+                                messageId = "${ChatRichLimits.EDIT_EVENT_ID_PREFIX}${editedMsg.id}_${editedMsg.editedAt}",
+                                requireVpn = policy.requireVpn,
+                            )
+                        if (res.isSuccess) {
+                            syncedMessageIds += editedMsg.id
+                        } else {
+                            break
+                        }
+                    }
+                    if (syncedMessageIds.isNotEmpty()) {
+                        repo.markEditsSynced(syncedMessageIds)
                     }
                 }
         }

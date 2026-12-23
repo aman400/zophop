@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -68,9 +69,16 @@ class ChatsViewModel @Inject constructor(
     private val _settings = MutableStateFlow(settingsRepo.getSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    private val _isInitialThreadsLoaded = MutableStateFlow(false)
+    val isInitialThreadsLoaded: StateFlow<Boolean> = _isInitialThreadsLoaded.asStateFlow()
+
+    private val _isInitialCredentialsLoaded = MutableStateFlow(false)
+    val isInitialCredentialsLoaded: StateFlow<Boolean> = _isInitialCredentialsLoaded.asStateFlow()
+
     val chatThreads: StateFlow<List<ChatThreadSummary>> =
         chatRepository
             .getChatThreadsFlow()
+            .onEach { _isInitialThreadsLoaded.value = true }
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000),
@@ -107,6 +115,7 @@ class ChatsViewModel @Inject constructor(
     val credentials: StateFlow<List<Credential>> =
         credentialRepository
             .getAllCredentialsFlow()
+            .onEach { _isInitialCredentialsLoaded.value = true }
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000),
@@ -171,7 +180,9 @@ class ChatsViewModel @Inject constructor(
         )
 
     fun refreshSettings() {
-        _settings.value = settingsRepo.getSettings()
+        viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
+            _settings.value = settingsRepo.getSettings()
+        }
     }
 
     private val chatLimits = ConcurrentHashMap<String, MutableStateFlow<Int>>()
@@ -310,6 +321,19 @@ class ChatsViewModel @Inject constructor(
         persistentMutationScope.launch {
             withContext(NonCancellable) {
                 chatTransportBridge.deleteMessageForEveryone(messageId)
+            }
+        }
+    }
+
+    fun editChatMessage(
+        messageId: String,
+        newBody: String,
+    ) {
+        val trimmed = newBody.trim()
+        if (trimmed.isBlank()) return
+        persistentMutationScope.launch {
+            withContext(NonCancellable) {
+                chatTransportBridge.editChatMessage(messageId, trimmed)
             }
         }
     }

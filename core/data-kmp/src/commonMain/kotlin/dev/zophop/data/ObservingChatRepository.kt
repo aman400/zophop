@@ -149,6 +149,19 @@ class ObservingChatRepository(
         return count
     }
 
+    override suspend fun markMessageEdited(
+        messageId: String,
+        newBody: String,
+        editedAt: Long,
+        pendingEditSync: Boolean,
+    ): Int {
+        val count = delegate.markMessageEdited(messageId, newBody, editedAt, pendingEditSync)
+        if (count > 0) {
+            listenerProvider()?.onMessageUpdated(messageId)
+        }
+        return count
+    }
+
     override suspend fun upsertReactionIfNewer(reaction: ChatReactionEntity): Boolean {
         val updated = delegate.upsertReactionIfNewer(reaction)
         if (updated) {

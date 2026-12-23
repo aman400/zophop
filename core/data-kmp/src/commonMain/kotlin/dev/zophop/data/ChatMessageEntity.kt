@@ -62,6 +62,9 @@ data class ChatMessageEntity(
     val isPinned: Boolean = false,
     val pinnedAt: Long = 0L,
     val isStarred: Boolean = false,
+    val isEdited: Boolean = false,
+    val editedAt: Long = 0L,
+    val pendingEditSync: Boolean = false,
 )
 
 @Entity(

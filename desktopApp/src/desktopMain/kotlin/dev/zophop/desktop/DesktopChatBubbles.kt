@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,6 +101,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.zophop.data.ChatDirection
+import dev.zophop.data.ChatMarkdownParser
+import dev.zophop.data.ChatMarkdownStyle
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRichContentCodec
@@ -110,6 +114,7 @@ import dev.zophop.data.LiveLocationMode
 import dev.zophop.domain.model.AppJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -776,7 +781,12 @@ internal fun DesktopBubbleReplyQuote(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = preview.ifBlank { "Original message" },
+                    text =
+                        if (isDeletedQuote) {
+                            preview.ifBlank { "Original message" }
+                        } else {
+                            ChatMarkdownParser.stripToPlainPreview(preview).ifBlank { "Original message" }
+                        },
                     style = MaterialTheme.typography.bodySmall,
                     fontSize = 12.sp,
                     fontStyle = if (isDeletedQuote) FontStyle.Italic else FontStyle.Normal,
@@ -991,28 +1001,61 @@ internal fun DesktopLinkifiedText(
             if (emojiStyle != null) {
                 buildAnnotatedString { append(text.trim()) }
             } else {
+                val parsedMd = ChatMarkdownParser.parse(text)
+                val mdText = parsedMd.displayText
+                val codeRanges = mutableListOf<IntRange>()
                 buildAnnotatedString {
-                    append(text)
+                    append(mdText)
                     val occupiedRanges = mutableListOf<IntRange>()
 
-                    // 1. Inline code (`code`)
-                    DesktopContextualActionEngine.INLINE_CODE_REGEX.findAll(text).forEach { match ->
-                        addStyle(
-                            SpanStyle(
-                                fontFamily = FontFamily.Monospace,
-                                background = codeBg,
-                                fontSize = 12.5.sp,
-                            ),
-                            start = match.range.first,
-                            end = match.range.last + 1,
-                        )
-                        occupiedRanges.add(match.range)
+                    // 1. Markdown styles (bold, italic, strike, code, quote, list marker)
+                    for (mdSpan in parsedMd.spans) {
+                        val s = mdSpan.start.coerceIn(0, mdText.length)
+                        val e = mdSpan.end.coerceIn(0, mdText.length)
+                        if (e <= s) continue
+                        val style =
+                            when (mdSpan.style) {
+                                ChatMarkdownStyle.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
+                                ChatMarkdownStyle.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
+                                ChatMarkdownStyle.STRIKETHROUGH -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+                                ChatMarkdownStyle.INLINE_CODE -> {
+                                    codeRanges.add(s until e)
+                                    occupiedRanges.add(s until e)
+                                    SpanStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        background = codeBg,
+                                        fontSize = 12.5.sp,
+                                    )
+                                }
+                                ChatMarkdownStyle.CODE_BLOCK -> {
+                                    codeRanges.add(s until e)
+                                    occupiedRanges.add(s until e)
+                                    SpanStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        background = codeBg,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                ChatMarkdownStyle.QUOTE -> SpanStyle(fontStyle = FontStyle.Italic)
+                                ChatMarkdownStyle.LIST_MARKER ->
+                                    SpanStyle(
+                                        color = linkColor,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                            }
+                        addStyle(style, start = s, end = e)
+                    }
+
+                    fun mapRange(rawStart: Int, rawEnd: Int): IntRange {
+                        val s = parsedMd.origToDisplay[rawStart.coerceIn(0, text.length)]
+                        val e = parsedMd.origToDisplay[rawEnd.coerceIn(0, text.length)]
+                        return s until e
                     }
 
                     // 2. HTTP/HTTPS URLs (trailing punctuation cleaned cleanly)
                     DesktopContextualActionEngine.extractUrls(text).forEach { span ->
-                        val r = span.start until span.end
-                        if (occupiedRanges.none { r.first <= it.last && r.last >= it.first }) {
+                        val r = mapRange(span.start, span.end)
+                        if (r.first <= r.last && occupiedRanges.none { r.first <= it.last && r.last >= it.first }) {
                             addLink(
                                 LinkAnnotation.Url(
                                     url = span.url,
@@ -1025,8 +1068,8 @@ internal fun DesktopLinkifiedText(
                                                 ),
                                         ),
                                 ),
-                                start = span.start,
-                                end = span.end,
+                                start = r.first,
+                                end = r.last + 1,
                             )
                             occupiedRanges.add(r)
                         }
@@ -1034,8 +1077,8 @@ internal fun DesktopLinkifiedText(
 
                     // 3. Email addresses (mailto: with clipboard fallback)
                     DesktopContextualActionEngine.EMAIL_REGEX.findAll(text).forEach { match ->
-                        val r = match.range
-                        if (occupiedRanges.none { r.first <= it.last && r.last >= it.first }) {
+                        val r = mapRange(match.range.first, match.range.last + 1)
+                        if (r.first <= r.last && occupiedRanges.none { r.first <= it.last && r.last >= it.first }) {
                             val email = match.value
                             addLink(
                                 LinkAnnotation.Clickable(
@@ -1063,9 +1106,10 @@ internal fun DesktopLinkifiedText(
 
                     // 4. Phone numbers (click copies to clipboard)
                     DesktopContextualActionEngine.PHONE_REGEX.findAll(text).forEach { match ->
-                        val r = match.range
+                        val r = mapRange(match.range.first, match.range.last + 1)
                         val phone = match.value.trim()
-                        if (DesktopContextualActionEngine.isValidPhoneCandidate(phone) &&
+                        if (r.first <= r.last &&
+                            DesktopContextualActionEngine.isValidPhoneCandidate(phone) &&
                             occupiedRanges.none { r.first <= it.last && r.last >= it.first }
                         ) {
                             addLink(
@@ -1093,7 +1137,7 @@ internal fun DesktopLinkifiedText(
                     // 5. In-chat search match highlighting
                     val trimmedQuery = highlightQuery.trim()
                     if (trimmedQuery.isNotEmpty()) {
-                        val lowerText = text.lowercase()
+                        val lowerText = mdText.lowercase()
                         val lowerQuery = trimmedQuery.lowercase()
                         var startIdx = 0
                         while (startIdx < lowerText.length) {
@@ -1617,7 +1661,9 @@ private fun DesktopAudioBubbleContent(
     onNotice: (String) -> Unit,
 ) {
     var isPlaying by remember(payload.mediaId) { mutableStateOf(false) }
+    var isLoadingAudio by remember(payload.mediaId) { mutableStateOf(false) }
     var activeClip by remember(payload.mediaId) { mutableStateOf<Clip?>(null) }
+    val playbackScope = rememberCoroutineScope()
     val cardBg =
         if (isOutgoing) {
             MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.24f else 0.55f)
@@ -1657,40 +1703,66 @@ private fun DesktopAudioBubbleContent(
                     Modifier
                         .size(40.dp)
                         .clip(CircleShape)
-                        .clickable {
-                            val file = container.resolveMediaFile(payload.mediaId, payload.fileName)
-                            if (file == null) {
-                                onNotice("Audio file not available locally")
-                            } else if (isPlaying) {
+                        .clickable(enabled = !isLoadingAudio) {
+                            if (isPlaying) {
                                 runCatching { activeClip?.stop() }
                                 isPlaying = false
-                            } else {
-                                val started =
-                                    runCatching {
-                                        val stream = AudioSystem.getAudioInputStream(file)
-                                        val clip = AudioSystem.getClip()
-                                        clip.open(stream)
-                                        clip.start()
-                                        activeClip?.close()
-                                        activeClip = clip
-                                        isPlaying = true
-                                        true
-                                    }.getOrDefault(false)
-                                if (!started) {
-                                    if (!DesktopMediaHelper.openExternalFile(container, payload)) {
-                                        onNotice("Cannot play audio format on this system")
+                                return@clickable
+                            }
+                            isLoadingAudio = true
+                            playbackScope.launch {
+                                val result =
+                                    withContext(Dispatchers.IO) {
+                                        val file = container.resolveMediaFile(payload.mediaId, payload.fileName)
+                                        if (file == null) {
+                                            "missing" to null
+                                        } else {
+                                            val clip =
+                                                runCatching {
+                                                    AudioSystem.getAudioInputStream(file).use { stream ->
+                                                        AudioSystem.getClip().apply {
+                                                            open(stream)
+                                                            start()
+                                                        }
+                                                    }
+                                                }.getOrNull()
+                                            if (clip != null) {
+                                                "ok" to clip
+                                            } else {
+                                                val opened = DesktopMediaHelper.openExternalFile(container, payload)
+                                                (if (opened) "external" else "unsupported") to null
+                                            }
+                                        }
+                                    }
+                                isLoadingAudio = false
+                                when (result.first) {
+                                    "missing" -> onNotice("Audio file not available locally")
+                                    "unsupported" -> onNotice("Cannot play audio format on this system")
+                                    "ok" -> {
+                                        val newClip = result.second
+                                        runCatching { activeClip?.close() }
+                                        activeClip = newClip
+                                        isPlaying = newClip != null
                                     }
                                 }
                             }
                         },
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = accentColor,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    if (isLoadingAudio) {
+                        CircularProgressIndicator(
+                            color = accentColor,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else {
+                        Icon(
+                            if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = accentColor,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

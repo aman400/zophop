@@ -701,11 +701,6 @@ internal fun WhatsAppMessageBubble(
                 emptyList()
             } else {
                 getCachedChatEntities(message.body)
-                    ?: if (message.body.length <= MAX_SYNC_ENTITY_DETECTION_LENGTH) {
-                        detectChatEntities(message.body)
-                    } else {
-                        null
-                    }
             }
         }
     val detectedEntities by
@@ -902,8 +897,10 @@ internal fun WhatsAppMessageBubble(
                     )
                 }
 
+            val hasReplyQuote = !isDeleted && message.replyToMessageId.isNotBlank()
             val isPlainTextMessage =
                 !isDeleted &&
+                    !hasReplyQuote &&
                     !(isWorkflow && sourceVisual != null) &&
                     (richPayload == null || message.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)) &&
                     contextualActions.isEmpty()
@@ -951,7 +948,7 @@ internal fun WhatsAppMessageBubble(
                                             quotedMsg.direction == ChatDirection.OUTGOING,
                                         )
                                     } else {
-                                        message.replyToPreview
+                                        dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(message.replyToPreview)
                                     },
                                 accentColor = palette.accent,
                                 bubbleColor = bubbleColor,
@@ -1133,7 +1130,6 @@ private fun DeletedMessageBubbleContent(
 }
 
 private const val MAX_PREWARM_MESSAGES = 60
-private const val MAX_SYNC_ENTITY_DETECTION_LENGTH = 512
 
 private val contextualActionsCache = object : LruCache<String, List<ChatContextualAction>>(256) {}
 
@@ -1192,25 +1188,7 @@ private fun rememberChatContextualActions(
             if (!enabled) {
                 emptyList()
             } else {
-                val cached = synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) }
-                if (cached != null) {
-                    cached
-                } else {
-                    val fast =
-                        ChatContextualActionEngine.extractFastActions(
-                            body = message.body,
-                            sender = message.sender,
-                            topic = message.topic,
-                            workflowName = message.workflowName,
-                            direction = message.direction,
-                        )
-                    if (!ChatContextualActionEngine.mayNeedOsClassifier(message.body, fast)) {
-                        synchronized(contextualActionsCache) {
-                            contextualActionsCache.put(cacheKey, fast)
-                        }
-                    }
-                    fast
-                }
+                synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) }.orEmpty()
             }
         }
     val actionsState =
@@ -1903,6 +1881,15 @@ private fun MessageBubbleFooter(
                 contentDescription = "Starred message",
                 tint = Color(0xFFEAB308),
                 modifier = Modifier.size(11.dp),
+            )
+        }
+        if (message.isEdited && !message.isDeleted) {
+            Text(
+                text = "Edited",
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.sp,
+                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                color = metaColor,
             )
         }
         Text(

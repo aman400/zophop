@@ -109,6 +109,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -118,8 +119,8 @@ jobs:
             PRERELEASE_FLAG="--prerelease"
             LATEST_FLAG="--latest=false"
           fi
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "$TAG" --generate-notes $PRERELEASE_FLAG $LATEST_FLAG || \
-              gh release view "$TAG" >/dev/null 2>&1
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --title "$TAG" --generate-notes $PRERELEASE_FLAG $LATEST_FLAG || \
+              gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1
           fi
-          gh release upload "$TAG" release-assets/*.apk release-assets/*.aar --clobber
+          gh release upload "$TAG" --repo "$REPO" release-assets/*.apk release-assets/*.aar --clobber

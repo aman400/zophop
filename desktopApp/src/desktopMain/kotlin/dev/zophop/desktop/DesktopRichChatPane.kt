@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -371,6 +372,7 @@ fun DesktopChatsPane(
     var showMessageSearch by remember { mutableStateOf(false) }
     var inChatMatchCursor by remember { mutableStateOf(0) }
     var replyTarget by remember { mutableStateOf<ChatMessageEntity?>(null) }
+    var editTarget by remember { mutableStateOf<ChatMessageEntity?>(null) }
     var pendingDeleteMessages by remember { mutableStateOf<Pair<List<ChatMessageEntity>, P2pPeerConfig?>?>(null) }
     var pendingDeleteChatId by remember { mutableStateOf<Pair<String, String>?>(null) }
     var forwardTarget by remember { mutableStateOf<ChatMessageEntity?>(null) }
@@ -451,7 +453,13 @@ fun DesktopChatsPane(
 
     val scope = rememberCoroutineScope()
     val use24Hour = rememberUse24HourTime()
-    val enableSmartChatActions = remember(activeChatId) { container.settingsRepository.getSettings().enableSmartChatActions }
+    val enableSmartChatActions by
+        produceState(initialValue = true, key1 = activeChatId) {
+            value =
+                withContext(Dispatchers.IO) {
+                    container.settingsRepository.getSettings().enableSmartChatActions
+                }
+        }
     val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val palette = rememberDesktopChatPalette(isDark)
 
@@ -586,17 +594,22 @@ fun DesktopChatsPane(
                 DesktopChatSortOption.NAME_ASC -> matched.sortedBy { it.title.lowercase() }
             }
         }
+    val starredPreviewPairs =
+        remember(allStarredMessages) {
+            allStarredMessages.map { msg -> msg to formatDesktopMessagePreview(msg).lowercase() }
+        }
     val filteredStarredGlobal =
-        remember(allStarredMessages, searchQuery) {
+        remember(starredPreviewPairs, searchQuery) {
             val q = searchQuery.trim().lowercase()
             if (q.isBlank()) {
-                allStarredMessages
+                starredPreviewPairs.map { it.first }
             } else {
-                allStarredMessages.filter { msg ->
-                    msg.chatTitle.lowercase().contains(q) ||
-                        msg.sender.lowercase().contains(q) ||
-                        formatDesktopMessagePreview(msg).lowercase().contains(q)
-                }
+                starredPreviewPairs
+                    .filter { (msg, previewLower) ->
+                        msg.chatTitle.lowercase().contains(q) ||
+                            msg.sender.lowercase().contains(q) ||
+                            previewLower.contains(q)
+                    }.map { it.first }
             }
         }
 
@@ -1070,18 +1083,26 @@ fun DesktopChatsPane(
                                                 if (thread?.lastDirection == ChatDirection.OUTGOING) {
                                                     DeliveryStatusIcon(thread.lastDeliveryStatus)
                                                 }
+                                                val isSinkItem = item is DesktopChatListItem.SinkItem
                                                 val formattedLast =
-                                                    thread?.let {
-                                                        val rawPreview =
-                                                            ChatRichContentFormatter.formatPreview(
-                                                                messageType = it.lastMessageType,
-                                                                body = it.lastBody,
-                                                                payloadJson = it.lastPayloadJson,
-                                                            )
-                                                        if (item is DesktopChatListItem.SinkItem) {
-                                                            formatDesktopWorkflowBody(rawPreview)
-                                                        } else {
-                                                            rawPreview
+                                                    remember(
+                                                        thread?.lastMessageType,
+                                                        thread?.lastBody,
+                                                        thread?.lastPayloadJson,
+                                                        isSinkItem,
+                                                    ) {
+                                                        thread?.let {
+                                                            val rawPreview =
+                                                                ChatRichContentFormatter.formatPreview(
+                                                                    messageType = it.lastMessageType,
+                                                                    body = it.lastBody,
+                                                                    payloadJson = it.lastPayloadJson,
+                                                                )
+                                                            if (isSinkItem) {
+                                                                formatDesktopWorkflowBody(rawPreview)
+                                                            } else {
+                                                                rawPreview
+                                                            }
                                                         }
                                                     }
                                                 val fallbackText =
@@ -1984,7 +2005,25 @@ fun DesktopChatsPane(
                                             },
                                             onNotice = { copyNotice = it },
                                             onScrollToQuotedMessage = scrollToMessage,
-                                            onReply = { replyTarget = msg },
+                                            onReply = {
+                                                editTarget = null
+                                                replyTarget = msg
+                                            },
+                                            onEdit =
+                                                if (peer != null &&
+                                                    msg.direction == ChatDirection.OUTGOING &&
+                                                    !msg.isDeleted &&
+                                                    msg.messageType.equals(ChatMessageType.TEXT, ignoreCase = true) &&
+                                                    !isDesktopWorkflowMessage(msg)
+                                                ) {
+                                                    {
+                                                        replyTarget = null
+                                                        editTarget = msg
+                                                        draft = msg.body
+                                                    }
+                                                } else {
+                                                    null
+                                                },
                                             onCopy = {
                                                 val text = formatDesktopMessagePreview(msg)
                                                 clipboard.setText(AnnotatedString(text))
@@ -2178,7 +2217,49 @@ fun DesktopChatsPane(
                     )
                 }
                 if (peer != null) {
-                    replyTarget?.let { target ->
+                    editTarget?.let { target ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Editing message",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.accent,
+                                    )
+                                    Text(
+                                        dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(target.body),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editTarget = null
+                                        draft = ""
+                                    },
+                                    modifier = Modifier.size(22.dp),
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Cancel Edit", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                    replyTarget?.takeIf { editTarget == null }?.let { target ->
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier.fillMaxWidth(),
@@ -2251,15 +2332,26 @@ fun DesktopChatsPane(
                         palette = palette,
                         scope = scope,
                         enterToSend = desktopEnterToSend,
+                        isEditing = editTarget != null,
                         onSendText = {
                             val text = draft.trim()
                             if (text.isNotEmpty()) {
-                                val currentReply = replyTarget
-                                draft = ""
-                                replyTarget = null
-                                scope.launch {
-                                    val res = container.sendChatMessage(peer, text, replyTo = currentReply)
-                                    statusMessage = res.exceptionOrNull()?.message
+                                val currentEdit = editTarget
+                                if (currentEdit != null) {
+                                    draft = ""
+                                    editTarget = null
+                                    scope.launch {
+                                        val res = container.editMessageWithSync(currentEdit, text, peer)
+                                        statusMessage = res.exceptionOrNull()?.message
+                                    }
+                                } else {
+                                    val currentReply = replyTarget
+                                    draft = ""
+                                    replyTarget = null
+                                    scope.launch {
+                                        val res = container.sendChatMessage(peer, text, replyTo = currentReply)
+                                        statusMessage = res.exceptionOrNull()?.message
+                                    }
                                 }
                             }
                         },
@@ -2618,6 +2710,9 @@ fun DesktopChatsPane(
                             "Type" to infoMsg.messageType,
                             "Status" to infoMsg.deliveryStatus.ifBlank { "UNKNOWN" },
                             "Timestamp" to "$formattedTime (${infoMsg.timestamp})",
+                            infoMsg.takeIf { it.isEdited && it.editedAt > 0L }?.let {
+                                "Edited at" to formatClockTime(it.editedAt, use24Hour = use24Hour)
+                            },
                             infoMsg.errorMessage.takeIf { it.isNotBlank() }?.let { "Error" to it },
                             "Pinned" to if (infoMsg.isPinned) "Yes" else "No",
                             "Starred" to if (infoMsg.isStarred) "Yes" else "No",
@@ -2668,6 +2763,7 @@ private fun DesktopPhotoAlbumBubble(
     onTileClick: (Int) -> Unit,
     onScrollToQuotedMessage: (String) -> Unit,
     onReply: () -> Unit,
+    onEdit: (() -> Unit)? = null,
     onCopy: () -> Unit,
     onReact: (String) -> Unit,
     onTogglePin: () -> Unit,
@@ -2876,6 +2972,7 @@ private fun DesktopMessageBubble(
     onNotice: (String) -> Unit,
     onScrollToQuotedMessage: (String) -> Unit,
     onReply: () -> Unit,
+    onEdit: (() -> Unit)? = null,
     onCopy: () -> Unit,
     onReact: (String) -> Unit,
     onTogglePin: () -> Unit,
@@ -3078,6 +3175,14 @@ private fun DesktopMessageBubble(
                             if (msg.isStarred) {
                                 Icon(Icons.Default.Star, contentDescription = "Starred", tint = metaColor, modifier = Modifier.size(11.dp))
                             }
+                            if (msg.isEdited && !msg.isDeleted) {
+                                Text(
+                                    "Edited",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                                    color = metaColor,
+                                )
+                            }
                             Text(
                                 formatClockTime(msg.timestamp, use24Hour = use24Hour),
                                 style = MaterialTheme.typography.labelSmall,
@@ -3098,6 +3203,7 @@ private fun DesktopMessageBubble(
                             onOpen = { showActionsMenu = true },
                             onDismiss = { showActionsMenu = false },
                             onReply = onReply,
+                            onEdit = onEdit,
                             onCopy = onCopy,
                             onTogglePin = onTogglePin,
                             onToggleStar = onToggleStar,
@@ -3174,6 +3280,7 @@ private fun DesktopBubbleChevronAnchor(
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
     onReply: () -> Unit,
+    onEdit: (() -> Unit)? = null,
     onCopy: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleStar: () -> Unit,
@@ -3205,6 +3312,7 @@ private fun DesktopBubbleChevronAnchor(
                 isStarred = isStarred,
                 onDismiss = onDismiss,
                 onReply = onReply,
+                onEdit = onEdit,
                 onCopy = onCopy,
                 onTogglePin = onTogglePin,
                 onToggleStar = onToggleStar,
@@ -3223,6 +3331,7 @@ private fun DesktopMessageActionsMenu(
     isStarred: Boolean,
     onDismiss: () -> Unit,
     onReply: () -> Unit,
+    onEdit: (() -> Unit)? = null,
     onCopy: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleStar: () -> Unit,
@@ -3242,6 +3351,16 @@ private fun DesktopMessageActionsMenu(
                 onReply()
             },
         )
+        if (onEdit != null) {
+            DropdownMenuItem(
+                text = { Text("Edit") },
+                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = {
+                    onDismiss()
+                    onEdit()
+                },
+            )
+        }
         DropdownMenuItem(
             text = { Text("Copy") },
             leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
