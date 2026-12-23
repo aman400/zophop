@@ -41,6 +41,7 @@ class DesktopCallMediaEngine : CallMediaEngine {
     private var listener: CallMediaEngine.Listener? = null
     private var factory: PeerConnectionFactory? = null
     private var peerConnection: RTCPeerConnection? = null
+    private var audioSource: dev.onvoid.webrtc.media.audio.AudioTrackSource? = null
     private var audioTrack: dev.onvoid.webrtc.media.audio.AudioTrack? = null
     private var videoSource: VideoDeviceSource? = null
     private var localVideoTrack: VideoTrack? = null
@@ -108,11 +109,17 @@ class DesktopCallMediaEngine : CallMediaEngine {
             }
         val pc = pcf.createPeerConnection(config, observer)
         runCatching {
-            val audioSource = pcf.createAudioSource(AudioOptions())
-            val track = pcf.createAudioTrack("zophop_audio", audioSource)
-            track.setEnabled(!muted)
-            pc.addTrack(track, listOf("zophop_stream"))
-            audioTrack = track
+            val src = pcf.createAudioSource(AudioOptions())
+            try {
+                val track = pcf.createAudioTrack("zophop_audio", src)
+                track.setEnabled(!muted)
+                pc.addTrack(track, listOf("zophop_stream"))
+                audioSource = src
+                audioTrack = track
+            } catch (t: Throwable) {
+                runCatching { src.dispose() }
+                throw t
+            }
         }
         peerConnection = pc
         return pc
@@ -154,17 +161,24 @@ class DesktopCallMediaEngine : CallMediaEngine {
                 preferredVideoDeviceName?.let { wanted ->
                     captureDevices.firstOrNull { it.name.equals(wanted, ignoreCase = true) }
                 } ?: captureDevices.firstOrNull() ?: return
-            val src =
-                VideoDeviceSource().apply {
-                    setVideoCaptureDevice(cam)
-                    start()
-                }
-            val track = pcf.createVideoTrack("zophop_video", src)
-            track.setEnabled(localVideoEnabled)
-            track.addSink(localSink)
-            pc.addTrack(track, listOf("zophop_stream"))
-            videoSource = src
-            localVideoTrack = track
+            val src = VideoDeviceSource()
+            var track: VideoTrack? = null
+            try {
+                src.setVideoCaptureDevice(cam)
+                src.start()
+                track = pcf.createVideoTrack("zophop_video", src)
+                track.setEnabled(localVideoEnabled)
+                track.addSink(localSink)
+                pc.addTrack(track, listOf("zophop_stream"))
+                videoSource = src
+                localVideoTrack = track
+            } catch (t: Throwable) {
+                runCatching { track?.removeSink(localSink) }
+                runCatching { track?.dispose() }
+                runCatching { src.stop() }
+                runCatching { src.dispose() }
+                throw t
+            }
         }
     }
 
@@ -245,6 +259,8 @@ class DesktopCallMediaEngine : CallMediaEngine {
         runCatching { remoteVideoTrack?.removeSink(remoteSink) }
         remoteVideoTrack = null
         runCatching { localVideoTrack?.removeSink(localSink) }
+        runCatching { peerConnection?.close() }
+        peerConnection = null
         runCatching { localVideoTrack?.dispose() }
         localVideoTrack = null
         runCatching { videoSource?.stop() }
@@ -252,8 +268,8 @@ class DesktopCallMediaEngine : CallMediaEngine {
         videoSource = null
         runCatching { audioTrack?.dispose() }
         audioTrack = null
-        runCatching { peerConnection?.close() }
-        peerConnection = null
+        runCatching { audioSource?.dispose() }
+        audioSource = null
         _remoteVideoFrame.value = null
         _localVideoFrame.value = null
     }

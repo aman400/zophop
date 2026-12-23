@@ -106,7 +106,7 @@ class DesktopContainerSmokeTest {
                 val reactions = container.chatRepository.getReactionsForChatFlow("p2p:peer-a").first()
                 assertTrue(reactions.any { it.messageId == "msg-1" && it.emoji == "👍" && !it.isRemoved })
             } finally {
-                container.shutdown()
+                container.shutdownAndAwait()
             }
         }
 
