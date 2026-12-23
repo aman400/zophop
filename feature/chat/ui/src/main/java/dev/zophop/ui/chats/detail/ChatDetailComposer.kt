@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -22,12 +23,14 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.TransferableContent
 import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
@@ -45,13 +48,20 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.contextmenu.builder.item
+import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
@@ -63,11 +73,21 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DataObject
+import androidx.compose.material.icons.filled.FormatBold
+import androidx.compose.material.icons.filled.FormatItalic
+import androidx.compose.material.icons.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.FormatListNumbered
+import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.FormatStrikethrough
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.TextFormat
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -101,6 +121,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -115,6 +137,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -123,6 +146,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.zophop.data.ChatMarkdownEditorRole
 import dev.zophop.data.ChatMarkdownFormat
 import dev.zophop.data.ChatMarkdownFormatter
 import dev.zophop.data.ChatMarkdownParser
@@ -139,6 +163,7 @@ import dev.zophop.ui.chats.ChatVoiceRecordingHoldBarHost
 import dev.zophop.ui.chats.ChatWindowPalette
 import dev.zophop.ui.chats.VoiceRecordUiMode
 import dev.zophop.ui.chats.applyMentionSelection
+import dev.zophop.ui.chats.buildChatMessageAnnotatedText
 import dev.zophop.ui.chats.deleteGraphemeFromState
 import dev.zophop.ui.chats.extractActiveMentionToken
 import dev.zophop.ui.chats.filterMentionCandidates
@@ -188,9 +213,7 @@ internal fun ChatDetailComposerHost(
             TextFieldState()
         }
     var showFormatBar by remember(chatId) { mutableStateOf(false) }
-    val hasSelection by remember(draftTextState) {
-        derivedStateOf { !draftTextState.selection.collapsed }
-    }
+    var showMarkdownPreview by remember(chatId) { mutableStateOf(false) }
     val activeMentionToken by remember(draftTextState, mentionCandidates) {
         derivedStateOf {
             if (mentionCandidates.isEmpty()) {
@@ -299,28 +322,20 @@ internal fun ChatDetailComposerHost(
                         },
                     )
                 }
-                AnimatedVisibility(
-                    visible = (hasSelection || showFormatBar) && voiceRecordMode == VoiceRecordUiMode.IDLE,
-                    enter = fadeIn(tween(120)) + expandVertically(expandFrom = Alignment.Bottom),
-                    exit = fadeOut(tween(90)) + shrinkVertically(shrinkTowards = Alignment.Bottom),
-                ) {
-                    ChatComposerMarkdownBar(
-                        palette = palette,
-                        onFormat = { format ->
-                            val edit =
-                                ChatMarkdownFormatter.applyFormat(
-                                    text = draftTextState.text.toString(),
-                                    selectionStart = draftTextState.selection.start,
-                                    selectionEnd = draftTextState.selection.end,
-                                    format = format,
-                                )
-                            draftTextState.edit {
-                                replace(0, length, edit.text)
-                                selection = TextRange(edit.selectionStart, edit.selectionEnd)
-                            }
-                            composerFocusRequester.requestFocus()
-                        },
-                    )
+                val applyComposerFormat: (ChatMarkdownFormat) -> Unit = { format ->
+                    val edit =
+                        ChatMarkdownFormatter.applyFormat(
+                            text = draftTextState.text.toString(),
+                            selectionStart = draftTextState.selection.start,
+                            selectionEnd = draftTextState.selection.end,
+                            format = format,
+                        )
+                    draftTextState.edit {
+                        replace(0, length, edit.text)
+                        selection = TextRange(edit.selectionStart, edit.selectionEnd)
+                    }
+                    showMarkdownPreview = false
+                    composerFocusRequester.requestFocus()
                 }
                 Box(modifier = Modifier.fillMaxWidth()) {
                     WhatsAppReplyComposerBar(
@@ -329,8 +344,16 @@ internal fun ChatDetailComposerHost(
                         receiveContentListener = receiveContentListener,
                         isEmojiKeyboardOpen = isEmojiKeyboardOpen,
                         isEditing = editingTargetMessage != null,
-                        isFormatBarOpen = showFormatBar || hasSelection,
-                        onToggleFormatBar = { showFormatBar = !showFormatBar },
+                        isFormatBarOpen = showFormatBar,
+                        isPreviewOpen = showMarkdownPreview,
+                        onTogglePreview = { showMarkdownPreview = !showMarkdownPreview },
+                        onApplyMarkdownFormat = applyComposerFormat,
+                        onToggleFormatBar = {
+                            val next = !showFormatBar
+                            showFormatBar = next
+                            if (!next) showMarkdownPreview = false
+                            composerFocusRequester.requestFocus()
+                        },
                         onToggleEmojiKeyboard = {
                             if (isEmojiKeyboardOpen) {
                                 onEmojiKeyboardOpenChange(false)
@@ -373,12 +396,14 @@ internal fun ChatDetailComposerHost(
                             if (editingMsg != null) {
                                 draftTextState.clearText()
                                 showFormatBar = false
+                                showMarkdownPreview = false
                                 onDismissEdit()
                                 onConfirmEdit(editingMsg, textToSend)
                             } else {
                                 val replyMsg = replyTargetMessage
                                 draftTextState.clearText()
                                 showFormatBar = false
+                                showMarkdownPreview = false
                                 onDismissReply()
                                 onSendTextMessage(textToSend, replyMsg)
                             }
@@ -466,6 +491,9 @@ private fun WhatsAppReplyComposerBar(
     isEmojiKeyboardOpen: Boolean,
     isEditing: Boolean = false,
     isFormatBarOpen: Boolean = false,
+    isPreviewOpen: Boolean = false,
+    onTogglePreview: () -> Unit = {},
+    onApplyMarkdownFormat: (ChatMarkdownFormat) -> Unit = {},
     onToggleFormatBar: () -> Unit = {},
     onToggleEmojiKeyboard: () -> Unit,
     onTextFieldTapped: () -> Unit,
@@ -484,7 +512,12 @@ private fun WhatsAppReplyComposerBar(
     onClickLockVoiceRecording: () -> Unit = {},
 ) {
     val hasDraft by remember(draftState) { derivedStateOf { draftState.text.isNotBlank() } }
+    val hasSelection by remember(draftState) { derivedStateOf { !draftState.selection.collapsed } }
+    val hasMarkdownSyntax by remember(draftState) {
+        derivedStateOf { ChatMarkdownParser.mightContainMarkdown(draftState.text.toString()) }
+    }
     val showMicMode = !hasDraft && canRecordVoice
+    val showIntegratedPreview = isFormatBarOpen && isPreviewOpen && hasMarkdownSyntax
 
     val textFieldInteractionSource = remember { MutableInteractionSource() }
     val latestOnTextFieldTapped by rememberUpdatedState(onTextFieldTapped)
@@ -514,9 +547,16 @@ private fun WhatsAppReplyComposerBar(
         )
     val fieldBorderColor by
         animateColorAsState(
-            targetValue = if (hasDraft) palette.accent.copy(alpha = 0.35f) else palette.incomingBorder,
+            targetValue =
+                if (hasDraft || isFormatBarOpen) palette.accent.copy(alpha = 0.38f) else palette.incomingBorder,
             animationSpec = tween(200),
             label = "ComposerFieldBorder",
+        )
+    val fieldCornerRadius by
+        animateDpAsState(
+            targetValue = if (isFormatBarOpen) 20.dp else 28.dp,
+            animationSpec = tween(180),
+            label = "ComposerFieldCorner",
         )
 
     Row(
@@ -528,7 +568,7 @@ private fun WhatsAppReplyComposerBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(fieldCornerRadius),
             color = palette.composerFieldBg,
             border = BorderStroke(0.5.dp, fieldBorderColor),
             tonalElevation = 2.dp,
@@ -538,93 +578,167 @@ private fun WhatsAppReplyComposerBar(
                     .weight(1f)
                     .graphicsLayer { alpha = if (isHoldRecording) 0f else 1f },
         ) {
-            Row(
-                verticalAlignment = Alignment.Bottom,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                IconButton(
-                    onClick = onToggleEmojiKeyboard,
-                    modifier =
-                        Modifier
-                            .padding(start = 6.dp, bottom = 8.dp)
-                            .size(40.dp),
+            Column(modifier = Modifier.fillMaxWidth()) {
+                AnimatedVisibility(
+                    visible = isFormatBarOpen,
+                    enter = fadeIn(tween(120)) + expandVertically(expandFrom = Alignment.Top, animationSpec = tween(160)),
+                    exit = fadeOut(tween(90)) + shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(130)),
                 ) {
-                    Icon(
-                        imageVector =
-                            if (isEmojiKeyboardOpen) {
-                                Icons.Default.Keyboard
-                            } else {
-                                Icons.Outlined.EmojiEmotions
-                            },
-                        contentDescription =
-                            if (isEmojiKeyboardOpen) {
-                                "Switch to keyboard"
-                            } else {
-                                "Open emoji picker"
-                            },
-                        tint = if (isEmojiKeyboardOpen) palette.accent else palette.incomingMeta,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                OutlinedTextField(
-                    state = draftState,
-                    interactionSource = textFieldInteractionSource,
-                    placeholder = {
-                        Text(
-                            text = "Message",
-                            color = palette.incomingMeta,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        ChatComposerMarkdownBar(
+                            draftState = draftState,
+                            palette = palette,
+                            canPreview = hasMarkdownSyntax,
+                            isPreviewOpen = showIntegratedPreview,
+                            onTogglePreview = onTogglePreview,
+                            onFormat = onApplyMarkdownFormat,
                         )
-                    },
-                    lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 4),
-                    keyboardOptions =
-                        if (enterToSend) {
-                            KeyboardOptions(imeAction = ImeAction.Send)
-                        } else {
-                            KeyboardOptions.Default
-                        },
-                    onKeyboardAction =
-                        if (enterToSend) {
-                            KeyboardActionHandler {
-                                if (hasDraft) {
-                                    onSendClick()
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                    colors =
-                        OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            focusedTextColor = palette.incomingText,
-                            unfocusedTextColor = palette.incomingText,
-                            focusedBorderColor = Color.Transparent,
-                            unfocusedBorderColor = Color.Transparent,
-                        ),
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .focusRequester(focusRequester)
-                            .onPreviewKeyEvent { keyEvent ->
-                                if (shouldSendOnEnterKeyEvent(keyEvent, enterToSend, hasDraft)) {
-                                    onSendClick()
-                                    true
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = palette.incomingBorder.copy(alpha = 0.55f),
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    IconButton(
+                        onClick = onToggleEmojiKeyboard,
+                        modifier =
+                            Modifier
+                                .padding(start = 6.dp, bottom = 8.dp)
+                                .size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector =
+                                if (isEmojiKeyboardOpen) {
+                                    Icons.Default.Keyboard
                                 } else {
-                                    false
-                                }
-                            }
-                            .then(
-                                if (receiveContentListener != null) {
-                                    Modifier.contentReceiver(receiveContentListener)
-                                } else {
-                                    Modifier
+                                    Icons.Outlined.EmojiEmotions
                                 },
-                            ),
-                )
-                if (hasDraft || onAttachClick != null || onCameraClick != null) {
+                            contentDescription =
+                                if (isEmojiKeyboardOpen) {
+                                    "Switch to keyboard"
+                                } else {
+                                    "Open emoji picker"
+                                },
+                            tint = if (isEmojiKeyboardOpen) palette.accent else palette.incomingMeta,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    val markdownOutputTransformation =
+                        remember(palette.incomingMeta, palette.accent) {
+                            ChatMarkdownOutputTransformation(
+                                markerColor = palette.incomingMeta.copy(alpha = 0.5f),
+                                accentColor = palette.accent,
+                                codeBackgroundColor = palette.accent.copy(alpha = 0.14f),
+                            )
+                        }
+                    val markdownEnterTransformation =
+                        remember {
+                            ChatMarkdownEnterInputTransformation()
+                        }
+                    if (showIntegratedPreview) {
+                        ChatMarkdownInlinePreviewContent(
+                            rawText = draftState.text.toString(),
+                            palette = palette,
+                            onTapToEdit = onTogglePreview,
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 56.dp)
+                                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                        )
+                    } else {
+                        OutlinedTextField(
+                            state = draftState,
+                            interactionSource = textFieldInteractionSource,
+                            inputTransformation = markdownEnterTransformation,
+                            outputTransformation = markdownOutputTransformation,
+                            placeholder = {
+                                Text(
+                                    text = "Message",
+                                    color = palette.incomingMeta,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 4),
+                            keyboardOptions =
+                                if (enterToSend) {
+                                    KeyboardOptions(imeAction = ImeAction.Send)
+                                } else {
+                                    KeyboardOptions.Default
+                                },
+                            onKeyboardAction =
+                                if (enterToSend) {
+                                    KeyboardActionHandler {
+                                        if (hasDraft) {
+                                            onSendClick()
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                            colors =
+                                OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedTextColor = palette.incomingText,
+                                    unfocusedTextColor = palette.incomingText,
+                                    focusedBorderColor = Color.Transparent,
+                                    unfocusedBorderColor = Color.Transparent,
+                                ),
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .focusRequester(focusRequester)
+                                    .appendTextContextMenuComponents {
+                                        if (!draftState.selection.collapsed) {
+                                            separator()
+                                            item(key = "md_bold", label = "Bold") {
+                                                onApplyMarkdownFormat(ChatMarkdownFormat.BOLD)
+                                                close()
+                                            }
+                                            item(key = "md_italic", label = "Italic") {
+                                                onApplyMarkdownFormat(ChatMarkdownFormat.ITALIC)
+                                                close()
+                                            }
+                                            item(key = "md_strike", label = "Strike") {
+                                                onApplyMarkdownFormat(ChatMarkdownFormat.STRIKETHROUGH)
+                                                close()
+                                            }
+                                            item(key = "md_code", label = "Code") {
+                                                onApplyMarkdownFormat(ChatMarkdownFormat.INLINE_CODE)
+                                                close()
+                                            }
+                                        }
+                                    }
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        val shortcutFormat = resolveMarkdownShortcut(keyEvent)
+                                        when {
+                                            shortcutFormat != null -> {
+                                                onApplyMarkdownFormat(shortcutFormat)
+                                                true
+                                            }
+                                            shouldSendOnEnterKeyEvent(keyEvent, enterToSend, hasDraft) -> {
+                                                onSendClick()
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
+                                    .then(
+                                        if (receiveContentListener != null) {
+                                            Modifier.contentReceiver(receiveContentListener)
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier =
@@ -632,44 +746,38 @@ private fun WhatsAppReplyComposerBar(
                                 .defaultMinSize(minHeight = 56.dp)
                                 .padding(end = 6.dp),
                     ) {
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = hasDraft,
-                            enter = fadeIn(tween(120)) + expandHorizontally(tween(120)),
-                            exit = fadeOut(tween(90)) + shrinkHorizontally(tween(90)),
+                        IconButton(
+                            onClick = onToggleFormatBar,
+                            modifier = Modifier.size(36.dp),
                         ) {
-                            IconButton(
-                                onClick = onToggleFormatBar,
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.TextFormat,
-                                    contentDescription = "Formatting options",
-                                    tint = if (isFormatBarOpen) palette.accent else palette.incomingMeta,
-                                    modifier = Modifier.size(21.dp),
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Outlined.TextFormat,
+                                contentDescription = if (isFormatBarOpen) "Hide formatting" else "Formatting options",
+                                tint = if (isFormatBarOpen || hasSelection) palette.accent else palette.incomingMeta,
+                                modifier = Modifier.size(21.dp),
+                            )
                         }
                         if (onAttachClick != null && !isEditing) {
                             IconButton(
                                 onClick = onAttachClick,
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.AttachFile,
                                     contentDescription = "Attach media or share",
                                     tint = palette.incomingMeta,
-                                    modifier = Modifier.size(21.dp),
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = !hasDraft && onCameraClick != null,
+                        AnimatedVisibility(
+                            visible = !hasDraft && !isFormatBarOpen && onCameraClick != null,
                             enter = fadeIn(tween(150)) + expandHorizontally(tween(150)) + scaleIn(initialScale = 0.85f),
                             exit = fadeOut(tween(100)) + shrinkHorizontally(tween(120)) + scaleOut(targetScale = 0.85f),
                         ) {
                             IconButton(
                                 onClick = { onCameraClick?.invoke() },
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.CameraAlt,
@@ -796,46 +904,231 @@ private fun ChatComposerEditingBanner(
 
 @Composable
 private fun ChatComposerMarkdownBar(
+    draftState: TextFieldState,
     palette: ChatWindowPalette,
+    canPreview: Boolean,
+    isPreviewOpen: Boolean,
+    onTogglePreview: () -> Unit,
     onFormat: (ChatMarkdownFormat) -> Unit,
 ) {
-    LazyRow(
+    val activeFormats by remember(draftState) {
+        derivedStateOf {
+            ChatMarkdownFormatter.activeFormats(
+                text = draftState.text.toString(),
+                selectionStart = draftState.selection.start,
+                selectionEnd = draftState.selection.end,
+            )
+        }
+    }
+    Row(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .height(38.dp)
+                .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        items(ChatMarkdownFormat.entries) { format ->
-            Surface(
-                onClick = { onFormat(format) },
-                shape = RoundedCornerShape(10.dp),
-                color = palette.composerFieldBg,
-                border = BorderStroke(0.5.dp, palette.incomingBorder),
+        Row(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChatMarkdownIconButton(ChatMarkdownFormat.BOLD, ChatMarkdownFormat.BOLD in activeFormats, palette, onFormat)
+            ChatMarkdownIconButton(ChatMarkdownFormat.ITALIC, ChatMarkdownFormat.ITALIC in activeFormats, palette, onFormat)
+            ChatMarkdownIconButton(
+                ChatMarkdownFormat.STRIKETHROUGH,
+                ChatMarkdownFormat.STRIKETHROUGH in activeFormats,
+                palette,
+                onFormat,
+            )
+            ComposerToolbarDivider(palette.incomingBorder)
+            ChatMarkdownIconButton(ChatMarkdownFormat.INLINE_CODE, ChatMarkdownFormat.INLINE_CODE in activeFormats, palette, onFormat)
+            ChatMarkdownIconButton(ChatMarkdownFormat.CODE_BLOCK, ChatMarkdownFormat.CODE_BLOCK in activeFormats, palette, onFormat)
+            ComposerToolbarDivider(palette.incomingBorder)
+            ChatMarkdownIconButton(ChatMarkdownFormat.QUOTE, ChatMarkdownFormat.QUOTE in activeFormats, palette, onFormat)
+            ChatMarkdownIconButton(ChatMarkdownFormat.BULLET_LIST, ChatMarkdownFormat.BULLET_LIST in activeFormats, palette, onFormat)
+            ChatMarkdownIconButton(
+                ChatMarkdownFormat.NUMBERED_LIST,
+                ChatMarkdownFormat.NUMBERED_LIST in activeFormats,
+                palette,
+                onFormat,
+            )
+        }
+        if (canPreview) {
+            ComposerToolbarDivider(palette.incomingBorder)
+            IconButton(
+                onClick = onTogglePreview,
+                modifier =
+                    Modifier
+                        .size(30.dp)
+                        .semantics {
+                            contentDescription = if (isPreviewOpen) "Edit markdown" else "Preview formatted message"
+                        },
             ) {
-                Text(
-                    text = format.label,
-                    style =
-                        MaterialTheme.typography.labelMedium.copy(
-                            fontWeight =
-                                if (format == ChatMarkdownFormat.BOLD) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            fontStyle =
-                                if (format == ChatMarkdownFormat.ITALIC) FontStyle.Italic else FontStyle.Normal,
-                            textDecoration =
-                                if (format == ChatMarkdownFormat.STRIKETHROUGH) TextDecoration.LineThrough else TextDecoration.None,
-                            fontFamily =
-                                if (format == ChatMarkdownFormat.INLINE_CODE || format == ChatMarkdownFormat.CODE_BLOCK) {
-                                    FontFamily.Monospace
-                                } else {
-                                    FontFamily.Default
-                                },
-                        ),
-                    color = palette.incomingText,
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                Icon(
+                    imageVector = if (isPreviewOpen) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    contentDescription = null,
+                    tint = if (isPreviewOpen) palette.accent else palette.incomingMeta,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ComposerToolbarDivider(color: Color) {
+    Box(
+        modifier =
+            Modifier
+                .padding(horizontal = 4.dp)
+                .width(1.dp)
+                .height(16.dp)
+                .background(color.copy(alpha = 0.45f)),
+    )
+}
+
+@Composable
+private fun ChatMarkdownIconButton(
+    format: ChatMarkdownFormat,
+    isActive: Boolean,
+    palette: ChatWindowPalette,
+    onFormat: (ChatMarkdownFormat) -> Unit,
+) {
+    val icon =
+        when (format) {
+            ChatMarkdownFormat.BOLD -> Icons.Default.FormatBold
+            ChatMarkdownFormat.ITALIC -> Icons.Default.FormatItalic
+            ChatMarkdownFormat.STRIKETHROUGH -> Icons.Default.FormatStrikethrough
+            ChatMarkdownFormat.INLINE_CODE -> Icons.Default.Code
+            ChatMarkdownFormat.CODE_BLOCK -> Icons.Default.DataObject
+            ChatMarkdownFormat.QUOTE -> Icons.Default.FormatQuote
+            ChatMarkdownFormat.BULLET_LIST -> Icons.Default.FormatListBulleted
+            ChatMarkdownFormat.NUMBERED_LIST -> Icons.Default.FormatListNumbered
+        }
+    val description =
+        if (format.shortcutHint.isNotBlank()) "${format.tooltip} (${format.shortcutHint})" else format.tooltip
+    Surface(
+        onClick = { onFormat(format) },
+        shape = RoundedCornerShape(8.dp),
+        color = if (isActive) palette.accent.copy(alpha = 0.16f) else Color.Transparent,
+        modifier = Modifier.size(30.dp).semantics { contentDescription = description },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (isActive) palette.accent else palette.incomingText.copy(alpha = 0.85f),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatMarkdownInlinePreviewContent(
+    rawText: String,
+    palette: ChatWindowPalette,
+    onTapToEdit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val previewAnnotated =
+        remember(rawText, palette.accent) {
+            buildChatMessageAnnotatedText(
+                body = rawText,
+                entities = emptyList(),
+                highlightQuery = "",
+                linkColor = palette.accent,
+                enableLinkClicks = false,
+                onEntityClick = {},
+            )
+        }
+    Surface(
+        onClick = onTapToEdit,
+        color = Color.Transparent,
+        modifier = modifier,
+    ) {
+        Text(
+            text = previewAnnotated,
+            style = MaterialTheme.typography.bodyLarge,
+            color = palette.incomingText,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private class ChatMarkdownOutputTransformation(
+    private val markerColor: Color,
+    private val accentColor: Color,
+    private val codeBackgroundColor: Color,
+) : OutputTransformation {
+    override fun TextFieldBuffer.transformOutput() {
+        val raw = asCharSequence().toString()
+        val spans = ChatMarkdownParser.parseForRawEditor(raw)
+        if (spans.isEmpty()) return
+        spans.forEach { span ->
+            val start = span.start.coerceIn(0, length)
+            val end = span.end.coerceIn(start, length)
+            if (end <= start) return@forEach
+            val style =
+                when (span.role) {
+                    ChatMarkdownEditorRole.MARKER -> SpanStyle(color = markerColor)
+                    ChatMarkdownEditorRole.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
+                    ChatMarkdownEditorRole.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
+                    ChatMarkdownEditorRole.STRIKETHROUGH -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+                    // Keep identical fontSize so line height never jumps while typing.
+                    ChatMarkdownEditorRole.INLINE_CODE,
+                    ChatMarkdownEditorRole.CODE_BLOCK,
+                    ->
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            background = codeBackgroundColor,
+                        )
+                    ChatMarkdownEditorRole.QUOTE -> SpanStyle(fontStyle = FontStyle.Italic)
+                    ChatMarkdownEditorRole.LIST_MARKER ->
+                        SpanStyle(color = accentColor, fontWeight = FontWeight.Bold)
+                }
+            addStyle(style, start, end)
+        }
+    }
+}
+
+private class ChatMarkdownEnterInputTransformation : InputTransformation {
+    override fun TextFieldBuffer.transformInput() {
+        val range = if (changes.changeCount == 1) changes.getRange(0) else null
+        val isSingleNewline =
+            range != null &&
+                range.length == 1 &&
+                asCharSequence().substring(range.start, range.end) == "\n"
+        if (isSingleNewline) {
+            val textBeforeNewline = asCharSequence().toString().removeRange(range.start, range.end)
+            val edit = ChatMarkdownFormatter.handleEnterKey(textBeforeNewline, range.start, range.start)
+            if (edit != null) {
+                replace(0, length, edit.text)
+                selection = TextRange(edit.selectionStart, edit.selectionEnd)
+            }
+        }
+    }
+}
+
+private fun resolveMarkdownShortcut(event: KeyEvent): ChatMarkdownFormat? {
+    if (event.type != KeyEventType.KeyDown) return null
+    val cmd = event.isCtrlPressed || event.isMetaPressed
+    if (!cmd) return null
+    return when {
+        event.isShiftPressed && event.key == Key.X -> ChatMarkdownFormat.STRIKETHROUGH
+        event.isShiftPressed && event.key == Key.C -> ChatMarkdownFormat.CODE_BLOCK
+        event.isShiftPressed && event.key == Key.Period -> ChatMarkdownFormat.QUOTE
+        event.isShiftPressed && event.key == Key.Eight -> ChatMarkdownFormat.BULLET_LIST
+        event.isShiftPressed && event.key == Key.Seven -> ChatMarkdownFormat.NUMBERED_LIST
+        !event.isShiftPressed && event.key == Key.B -> ChatMarkdownFormat.BOLD
+        !event.isShiftPressed && event.key == Key.I -> ChatMarkdownFormat.ITALIC
+        !event.isShiftPressed && event.key == Key.E -> ChatMarkdownFormat.INLINE_CODE
+        else -> null
     }
 }
 

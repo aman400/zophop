@@ -1181,8 +1181,8 @@ class MainViewModel @Inject constructor(
     fun deleteExecutionLog(logId: String) {
         persistentMutationScope.launch {
             withContext(NonCancellable) {
-                workflowRepository.deleteExecutionLogById(logId)
                 dev.zophop.worker.PendingExecutionContextStore(getApplication()).remove(logId)
+                workflowRepository.deleteExecutionLogById(logId)
             }
         }
     }

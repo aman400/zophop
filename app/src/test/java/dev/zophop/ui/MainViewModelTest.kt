@@ -993,11 +993,18 @@ class MainViewModelTest {
 
             viewModel.deleteExecutionLog(failedLogId)
             var attempts = 0
-            while (attempts < 40 && viewModel.workflowRepository.getExecutionLogById(failedLogId) != null) {
+            while (
+                attempts < 40 &&
+                (
+                    viewModel.workflowRepository.getExecutionLogById(failedLogId) != null ||
+                        contextStore.getRecord(failedLogId) != null
+                )
+            ) {
                 Thread.sleep(50)
                 testDispatcher.scheduler.advanceUntilIdle()
                 attempts++
             }
+            assertNull(viewModel.workflowRepository.getExecutionLogById(failedLogId))
             assertNull(contextStore.getRecord(failedLogId))
         }
 
