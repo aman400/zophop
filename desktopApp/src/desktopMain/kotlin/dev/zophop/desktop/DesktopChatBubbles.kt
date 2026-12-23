@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,6 +114,7 @@ import dev.zophop.data.LiveLocationMode
 import dev.zophop.domain.model.AppJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -1658,7 +1661,9 @@ private fun DesktopAudioBubbleContent(
     onNotice: (String) -> Unit,
 ) {
     var isPlaying by remember(payload.mediaId) { mutableStateOf(false) }
+    var isLoadingAudio by remember(payload.mediaId) { mutableStateOf(false) }
     var activeClip by remember(payload.mediaId) { mutableStateOf<Clip?>(null) }
+    val playbackScope = rememberCoroutineScope()
     val cardBg =
         if (isOutgoing) {
             MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.24f else 0.55f)
@@ -1698,40 +1703,66 @@ private fun DesktopAudioBubbleContent(
                     Modifier
                         .size(40.dp)
                         .clip(CircleShape)
-                        .clickable {
-                            val file = container.resolveMediaFile(payload.mediaId, payload.fileName)
-                            if (file == null) {
-                                onNotice("Audio file not available locally")
-                            } else if (isPlaying) {
+                        .clickable(enabled = !isLoadingAudio) {
+                            if (isPlaying) {
                                 runCatching { activeClip?.stop() }
                                 isPlaying = false
-                            } else {
-                                val started =
-                                    runCatching {
-                                        val stream = AudioSystem.getAudioInputStream(file)
-                                        val clip = AudioSystem.getClip()
-                                        clip.open(stream)
-                                        clip.start()
-                                        activeClip?.close()
-                                        activeClip = clip
-                                        isPlaying = true
-                                        true
-                                    }.getOrDefault(false)
-                                if (!started) {
-                                    if (!DesktopMediaHelper.openExternalFile(container, payload)) {
-                                        onNotice("Cannot play audio format on this system")
+                                return@clickable
+                            }
+                            isLoadingAudio = true
+                            playbackScope.launch {
+                                val result =
+                                    withContext(Dispatchers.IO) {
+                                        val file = container.resolveMediaFile(payload.mediaId, payload.fileName)
+                                        if (file == null) {
+                                            "missing" to null
+                                        } else {
+                                            val clip =
+                                                runCatching {
+                                                    AudioSystem.getAudioInputStream(file).use { stream ->
+                                                        AudioSystem.getClip().apply {
+                                                            open(stream)
+                                                            start()
+                                                        }
+                                                    }
+                                                }.getOrNull()
+                                            if (clip != null) {
+                                                "ok" to clip
+                                            } else {
+                                                val opened = DesktopMediaHelper.openExternalFile(container, payload)
+                                                (if (opened) "external" else "unsupported") to null
+                                            }
+                                        }
+                                    }
+                                isLoadingAudio = false
+                                when (result.first) {
+                                    "missing" -> onNotice("Audio file not available locally")
+                                    "unsupported" -> onNotice("Cannot play audio format on this system")
+                                    "ok" -> {
+                                        val newClip = result.second
+                                        runCatching { activeClip?.close() }
+                                        activeClip = newClip
+                                        isPlaying = newClip != null
                                     }
                                 }
                             }
                         },
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = accentColor,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    if (isLoadingAudio) {
+                        CircularProgressIndicator(
+                            color = accentColor,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else {
+                        Icon(
+                            if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = accentColor,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

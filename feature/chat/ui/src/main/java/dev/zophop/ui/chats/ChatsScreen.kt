@@ -386,32 +386,27 @@ fun ChatsScreen(
             threads.map { normalizeChatThreadKey(it.chatId) }.toSet()
         }
 
-    val unreadThreadCount = remember(threads) { threads.count { it.unreadCount > 0 } }
-    val hasPeerThreads =
+    val linkedDeviceByChatId =
         remember(threads, connectedDevices, allThreadIds) {
-            threads.any { thread ->
-                val linkedDevice =
+            threads.associate { thread ->
+                thread.chatId to
                     findConnectedDeviceForChat(
                         thread.chatId,
                         thread.chatTitle,
                         connectedDevices,
                         allThreadIds,
                     )
-                !isWorkflowThread(thread, linkedDevice)
             }
         }
+
+    val unreadThreadCount = remember(threads) { threads.count { it.unreadCount > 0 } }
+    val hasPeerThreads =
+        remember(threads, linkedDeviceByChatId) {
+            threads.any { thread -> !isWorkflowThread(thread, linkedDeviceByChatId[thread.chatId]) }
+        }
     val hasWorkflowThreads =
-        remember(threads, connectedDevices, allThreadIds) {
-            threads.any { thread ->
-                val linkedDevice =
-                    findConnectedDeviceForChat(
-                        thread.chatId,
-                        thread.chatTitle,
-                        connectedDevices,
-                        allThreadIds,
-                    )
-                isWorkflowThread(thread, linkedDevice)
-            }
+        remember(threads, linkedDeviceByChatId) {
+            threads.any { thread -> isWorkflowThread(thread, linkedDeviceByChatId[thread.chatId]) }
         }
     val hasQueuedThreads =
         remember(threads) {

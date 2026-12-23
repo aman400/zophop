@@ -69,6 +69,9 @@ data class FormattedTextEdit(
  */
 object ChatMarkdownParser {
     private const val MAX_NESTING_DEPTH = 3
+    private const val MAX_INLINE_DELIM_LOOKAHEAD = 512
+    private const val MAX_EDITOR_HIGHLIGHT_LENGTH = 8_192
+    private const val MAX_PREVIEW_INPUT_LENGTH = 512
 
     fun mightContainMarkdown(raw: String): Boolean {
         if (raw.isEmpty()) return false
@@ -136,7 +139,9 @@ object ChatMarkdownParser {
      * style text live while keeping raw markers visible and cursor mapping 1:1.
      */
     fun parseForRawEditor(raw: String): List<ChatMarkdownEditorSpan> {
-        if (raw.isEmpty() || !mightContainMarkdown(raw)) return emptyList()
+        if (raw.isEmpty() || raw.length > MAX_EDITOR_HIGHLIGHT_LENGTH || !mightContainMarkdown(raw)) {
+            return emptyList()
+        }
         val spans = mutableListOf<ChatMarkdownEditorSpan>()
         var i = 0
         var atLineStart = true
@@ -181,8 +186,12 @@ object ChatMarkdownParser {
      * Strips markdown syntax for single-line previews (chat list, reply quote, notifications).
      */
     fun stripToPlainPreview(raw: String): String {
-        if (raw.isEmpty() || !mightContainMarkdown(raw)) return raw
-        return parse(raw).displayText
+        if (raw.isEmpty()) return raw
+        val bounded = if (raw.length > MAX_PREVIEW_INPUT_LENGTH) raw.substring(0, MAX_PREVIEW_INPUT_LENGTH) else raw
+        if (!mightContainMarkdown(bounded)) {
+            return bounded.replace('\n', ' ').trim()
+        }
+        return parse(bounded).displayText
             .replace("▎ ", "")
             .replace('\n', ' ')
             .trim()
@@ -485,10 +494,11 @@ object ChatMarkdownParser {
         delim: String,
         requireBoundary: Boolean,
     ): Int {
+        val cappedLimit = minOf(limit, from + MAX_INLINE_DELIM_LOOKAHEAD)
         var idx = from
-        while (idx + delim.length <= limit) {
+        while (idx + delim.length <= cappedLimit) {
             val found = raw.indexOf(delim, idx)
-            if (found == -1 || found + delim.length > limit) return -1
+            if (found == -1 || found + delim.length > cappedLimit) return -1
             if (found > from) {
                 val beforeClose = raw[found - 1]
                 val afterIdx = found + delim.length

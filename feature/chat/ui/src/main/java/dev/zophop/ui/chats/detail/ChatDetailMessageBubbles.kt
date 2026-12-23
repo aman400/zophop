@@ -701,11 +701,6 @@ internal fun WhatsAppMessageBubble(
                 emptyList()
             } else {
                 getCachedChatEntities(message.body)
-                    ?: if (message.body.length <= MAX_SYNC_ENTITY_DETECTION_LENGTH) {
-                        detectChatEntities(message.body)
-                    } else {
-                        null
-                    }
             }
         }
     val detectedEntities by
@@ -1135,7 +1130,6 @@ private fun DeletedMessageBubbleContent(
 }
 
 private const val MAX_PREWARM_MESSAGES = 60
-private const val MAX_SYNC_ENTITY_DETECTION_LENGTH = 512
 
 private val contextualActionsCache = object : LruCache<String, List<ChatContextualAction>>(256) {}
 
@@ -1194,25 +1188,7 @@ private fun rememberChatContextualActions(
             if (!enabled) {
                 emptyList()
             } else {
-                val cached = synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) }
-                if (cached != null) {
-                    cached
-                } else {
-                    val fast =
-                        ChatContextualActionEngine.extractFastActions(
-                            body = message.body,
-                            sender = message.sender,
-                            topic = message.topic,
-                            workflowName = message.workflowName,
-                            direction = message.direction,
-                        )
-                    if (!ChatContextualActionEngine.mayNeedOsClassifier(message.body, fast)) {
-                        synchronized(contextualActionsCache) {
-                            contextualActionsCache.put(cacheKey, fast)
-                        }
-                    }
-                    fast
-                }
+                synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) }.orEmpty()
             }
         }
     val actionsState =

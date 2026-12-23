@@ -453,7 +453,13 @@ fun DesktopChatsPane(
 
     val scope = rememberCoroutineScope()
     val use24Hour = rememberUse24HourTime()
-    val enableSmartChatActions = remember(activeChatId) { container.settingsRepository.getSettings().enableSmartChatActions }
+    val enableSmartChatActions by
+        produceState(initialValue = true, key1 = activeChatId) {
+            value =
+                withContext(Dispatchers.IO) {
+                    container.settingsRepository.getSettings().enableSmartChatActions
+                }
+        }
     val isDark = LocalAppIsDark.current ?: isSystemInDarkTheme()
     val palette = rememberDesktopChatPalette(isDark)
 
@@ -588,17 +594,22 @@ fun DesktopChatsPane(
                 DesktopChatSortOption.NAME_ASC -> matched.sortedBy { it.title.lowercase() }
             }
         }
+    val starredPreviewPairs =
+        remember(allStarredMessages) {
+            allStarredMessages.map { msg -> msg to formatDesktopMessagePreview(msg).lowercase() }
+        }
     val filteredStarredGlobal =
-        remember(allStarredMessages, searchQuery) {
+        remember(starredPreviewPairs, searchQuery) {
             val q = searchQuery.trim().lowercase()
             if (q.isBlank()) {
-                allStarredMessages
+                starredPreviewPairs.map { it.first }
             } else {
-                allStarredMessages.filter { msg ->
-                    msg.chatTitle.lowercase().contains(q) ||
-                        msg.sender.lowercase().contains(q) ||
-                        formatDesktopMessagePreview(msg).lowercase().contains(q)
-                }
+                starredPreviewPairs
+                    .filter { (msg, previewLower) ->
+                        msg.chatTitle.lowercase().contains(q) ||
+                            msg.sender.lowercase().contains(q) ||
+                            previewLower.contains(q)
+                    }.map { it.first }
             }
         }
 
@@ -1072,18 +1083,26 @@ fun DesktopChatsPane(
                                                 if (thread?.lastDirection == ChatDirection.OUTGOING) {
                                                     DeliveryStatusIcon(thread.lastDeliveryStatus)
                                                 }
+                                                val isSinkItem = item is DesktopChatListItem.SinkItem
                                                 val formattedLast =
-                                                    thread?.let {
-                                                        val rawPreview =
-                                                            ChatRichContentFormatter.formatPreview(
-                                                                messageType = it.lastMessageType,
-                                                                body = it.lastBody,
-                                                                payloadJson = it.lastPayloadJson,
-                                                            )
-                                                        if (item is DesktopChatListItem.SinkItem) {
-                                                            formatDesktopWorkflowBody(rawPreview)
-                                                        } else {
-                                                            rawPreview
+                                                    remember(
+                                                        thread?.lastMessageType,
+                                                        thread?.lastBody,
+                                                        thread?.lastPayloadJson,
+                                                        isSinkItem,
+                                                    ) {
+                                                        thread?.let {
+                                                            val rawPreview =
+                                                                ChatRichContentFormatter.formatPreview(
+                                                                    messageType = it.lastMessageType,
+                                                                    body = it.lastBody,
+                                                                    payloadJson = it.lastPayloadJson,
+                                                                )
+                                                            if (isSinkItem) {
+                                                                formatDesktopWorkflowBody(rawPreview)
+                                                            } else {
+                                                                rawPreview
+                                                            }
                                                         }
                                                     }
                                                 val fallbackText =
