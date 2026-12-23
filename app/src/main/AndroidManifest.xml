@@ -146,6 +146,18 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.p2p.FindMyDeviceActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:showOnLockScreen="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.ZopHop"
+            android:turnScreenOn="true"
+            tools:targetApi="o_mr1" />
+
         <receiver
             android:name=".receiver.SmsReceiver"
             android:permission="android.permission.BROADCAST_SMS"
@@ -189,6 +201,14 @@
                 <action android:name="dev.zophop.ACTION_MARK_CHAT_READ" />
                 <action android:name="dev.zophop.ACTION_REPLY_CHAT" />
                 <action android:name="dev.zophop.ACTION_COPY_OTP" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".receiver.FindMyDeviceStopReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="dev.zophop.ACTION_STOP_FIND_MY_DEVICE" />
             </intent-filter>
         </receiver>
 

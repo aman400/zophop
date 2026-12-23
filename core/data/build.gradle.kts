@@ -30,18 +30,12 @@ kotlin {
     }
 }
 
-ksp {
-    arg("room.schemaLocation", "$projectDir/schemas")
-}
-
 dependencies {
-    implementation(project(":core:model"))
+    api(project(":core:model"))
+    api(project(":core:data-kmp"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.exifinterface)
-    implementation(libs.androidx.room.runtime)
-    implementation(libs.androidx.room.ktx)
-    ksp(libs.androidx.room.compiler)
 
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.hilt.android)
@@ -49,4 +43,5 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.androidx.sqlite.bundled)
 }

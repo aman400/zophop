@@ -12,6 +12,7 @@ import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
+import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.CredentialRepository
 import dev.zophop.data.DatabaseEncryption
 import dev.zophop.domain.model.CredentialType
@@ -181,6 +182,31 @@ class BlobUploadWorker
             return keyBytes?.takeIf { it.size == 32 }?.let { Base64.getEncoder().encodeToString(it) }
         }
 
+        private fun prepareStagingFile(
+            mediaId: String,
+            stagingDir: File,
+            stagingFile: File,
+            transferKey: ByteArray,
+        ): UploadOutcome.PermanentFailure? {
+            val sourceSize = ChatMediaStore.getMediaFile(context, mediaId)?.length() ?: 0L
+            val usable = stagingDir.usableSpace
+            return when {
+                sourceSize > ChatRichLimits.MAX_ZMEDIA1_BLOB_BYTES ->
+                    UploadOutcome.PermanentFailure("File exceeds 60 GiB Blob Server ZMEDIA1 encryption limit; use direct LAN or WebRTC P2P")
+                sourceSize > 0L && usable in 1L until (sourceSize + ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES) ->
+                    UploadOutcome.PermanentFailure("Not enough free storage space to stage encrypted upload")
+                else -> {
+                    val exported = ChatMediaStore.exportEncryptedForTransfer(context, mediaId, stagingFile, transferKey)
+                    if (!exported || !stagingFile.exists() || stagingFile.length() <= 0L) {
+                        stagingFile.delete()
+                        UploadOutcome.PermanentFailure("Local attachment could not be prepared for upload")
+                    } else {
+                        null
+                    }
+                }
+            }
+        }
+
         private suspend fun executeUpload(
             mediaId: String,
             blobUrl: String,
@@ -192,28 +218,27 @@ class BlobUploadWorker
             val stagingDir = File(context.cacheDir, STAGING_DIR_NAME).apply { mkdirs() }
             val stagingFile = File(stagingDir, "$blobId.tx")
             val reusedStagingFile = stagingFile.exists() && stagingFile.length() > 0L
-
-            if (!reusedStagingFile) {
-                val exported = ChatMediaStore.exportEncryptedForTransfer(context, mediaId, stagingFile, transferKey)
-                if (!exported || !stagingFile.exists() || stagingFile.length() <= 0L) {
-                    stagingFile.delete()
-                    return UploadOutcome.PermanentFailure("Local attachment could not be prepared for upload")
-                }
-            }
-
-            val client = BlobWorkerHttpClients.uploadClient()
-
-            val outcome =
-                if (stagingFile.length() <= CHUNK_SIZE_BYTES) {
-                    uploadSingle(client, blobUrl, authToken, stagingFile, transferKeyBase64)
+            val prepError =
+                if (!reusedStagingFile) {
+                    prepareStagingFile(mediaId, stagingDir, stagingFile, transferKey)
                 } else {
-                    uploadChunked(client, blobUrl, authToken, blobId, stagingFile, reusedStagingFile, transferKeyBase64)
+                    null
                 }
-
-            if (outcome is UploadOutcome.Success || outcome is UploadOutcome.PermanentFailure) {
-                stagingFile.delete()
+            return if (prepError != null) {
+                prepError
+            } else {
+                val client = BlobWorkerHttpClients.uploadClient()
+                val outcome =
+                    if (stagingFile.length() <= CHUNK_SIZE_BYTES) {
+                        uploadSingle(client, blobUrl, authToken, stagingFile, transferKeyBase64)
+                    } else {
+                        uploadChunked(client, blobUrl, authToken, blobId, stagingFile, reusedStagingFile, transferKeyBase64)
+                    }
+                if (outcome is UploadOutcome.Success || outcome is UploadOutcome.PermanentFailure) {
+                    stagingFile.delete()
+                }
+                outcome
             }
-            return outcome
         }
 
         private suspend fun resolveAuthToken(blobUrl: String): String? {
@@ -487,7 +512,7 @@ class BlobUploadWorker
         companion object {
             private const val TAG = "BlobUploadWorker"
             private const val STAGING_DIR_NAME = "blob_upload_tmp"
-            private const val CHUNK_SIZE_BYTES = 512L * 1024L
+            private const val CHUNK_SIZE_BYTES = ChatRichLimits.BLOB_CHUNK_SIZE_BYTES
 
             const val KEY_MEDIA_ID = "media_id"
             const val KEY_BLOB_URL = "blob_url"

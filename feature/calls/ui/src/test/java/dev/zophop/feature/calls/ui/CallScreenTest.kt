@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -182,7 +183,7 @@ class CallScreenTest {
 
         composeRule.onNodeWithTag("call_route_button").performClick()
         composeRule.onNodeWithTag("audio_output_sheet").assertIsDisplayed()
-        composeRule.onNodeWithText("Sony WH-1000XM5").assertIsDisplayed()
+        composeRule.onNodeWithTag("audio_device_bt_7").assertIsDisplayed().assertTextContains("Sony WH-1000XM5")
         composeRule.onNodeWithText("Phone earpiece").assertIsDisplayed()
         composeRule.onNodeWithText("Phone speaker").assertIsDisplayed()
 
@@ -457,5 +458,128 @@ class CallScreenTest {
         composeRule.waitForIdle()
         assertTrue(accepted)
         assertTrue(declined)
+    }
+
+    @Test
+    fun audioCallQuickSwitcher_switchesBetweenPhoneSpeakerAndBluetoothInOneTap() {
+        val btDevice = CallAudioDevice(id = "bt_1", route = CallAudioRoute.BLUETOOTH, name = "AirPods Pro")
+        val phoneDevice = CallAudioDevice(id = CallAudioDevice.ID_EARPIECE, route = CallAudioRoute.EARPIECE, name = "Phone")
+        val speakerDevice = CallAudioDevice(id = CallAudioDevice.ID_SPEAKER, route = CallAudioRoute.SPEAKER, name = "Speaker")
+        val selected = mutableListOf<CallAudioDevice>()
+
+        composeRule.setContent {
+            MaterialTheme {
+                CallScreen(
+                    state =
+                        CallSessionState(
+                            callId = "call-quick-audio",
+                            peerId = "peer-1",
+                            peerName = "Alice",
+                            phase = CallPhase.ACTIVE,
+                            connectedAtMillis = System.currentTimeMillis(),
+                            audioRoute = CallAudioRoute.EARPIECE,
+                            activeAudioDeviceId = phoneDevice.id,
+                            activeAudioDeviceName = phoneDevice.name,
+                            availableAudioDevices = listOf(phoneDevice, speakerDevice, btDevice),
+                        ),
+                    hasMicPermission = true,
+                    onRequestMicPermission = {},
+                    onAccept = {},
+                    onDecline = {},
+                    onEndCall = {},
+                    onToggleMute = {},
+                    onSelectAudioRoute = {},
+                    onSelectAudioDevice = { selected.add(it) },
+                    onMinimize = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("call_audio_quick_switcher").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_audio_quick_bt_1").performClick()
+        composeRule.onNodeWithTag("call_audio_quick_${CallAudioDevice.ID_SPEAKER}").performClick()
+        composeRule.onNodeWithTag("call_audio_quick_${CallAudioDevice.ID_EARPIECE}").performClick()
+        assertEquals(listOf(btDevice, speakerDevice, phoneDevice), selected)
+    }
+
+    @Test
+    fun videoCallQuickSwitcher_switchesBetweenSpeakerPhoneAndBluetoothInOneTap() {
+        val btDevice = CallAudioDevice(id = "bt_2", route = CallAudioRoute.BLUETOOTH, name = "Pixel Buds")
+        val phoneDevice = CallAudioDevice(id = CallAudioDevice.ID_EARPIECE, route = CallAudioRoute.EARPIECE, name = "Phone")
+        val speakerDevice = CallAudioDevice(id = CallAudioDevice.ID_SPEAKER, route = CallAudioRoute.SPEAKER, name = "Speaker")
+        var selected: CallAudioDevice? = null
+
+        composeRule.setContent {
+            MaterialTheme {
+                CallScreen(
+                    state =
+                        CallSessionState(
+                            callId = "call-quick-video",
+                            peerId = "peer-2",
+                            peerName = "Bob Video",
+                            mediaType = P2pCallMediaType.VIDEO,
+                            phase = CallPhase.ACTIVE,
+                            connectedAtMillis = System.currentTimeMillis(),
+                            audioRoute = CallAudioRoute.SPEAKER,
+                            activeAudioDeviceId = speakerDevice.id,
+                            activeAudioDeviceName = speakerDevice.name,
+                            availableAudioDevices = listOf(phoneDevice, speakerDevice, btDevice),
+                            isLocalVideoEnabled = true,
+                            isRemoteVideoEnabled = true,
+                        ),
+                    hasMicPermission = true,
+                    hasCameraPermission = true,
+                    onRequestMicPermission = {},
+                    onAccept = {},
+                    onDecline = {},
+                    onEndCall = {},
+                    onToggleMute = {},
+                    onSelectAudioRoute = {},
+                    onSelectAudioDevice = { selected = it },
+                    onMinimize = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("call_audio_quick_switcher").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_audio_quick_bt_2").performClick()
+        assertEquals(btDevice, selected)
+    }
+
+    @Test
+    fun endedCallScreen_displaysOutcomeAndTriggersDoneDismiss() {
+        var dismissed = false
+        composeRule.setContent {
+            MaterialTheme {
+                CallScreen(
+                    state =
+                        CallSessionState(
+                            callId = "call-ended-ui",
+                            peerId = "peer-1",
+                            peerName = "Alice",
+                            phase = CallPhase.ENDED,
+                            mediaType = P2pCallMediaType.VIDEO,
+                            statusDetail = "Call ended",
+                            connectedAtMillis = System.currentTimeMillis() - 65_000L,
+                        ),
+                    hasMicPermission = true,
+                    hasCameraPermission = true,
+                    onRequestMicPermission = {},
+                    onAccept = {},
+                    onDecline = {},
+                    onEndCall = {},
+                    onDismissEnded = { dismissed = true },
+                    onToggleMute = {},
+                    onSelectAudioRoute = {},
+                    onMinimize = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("call_ended_screen").assertIsDisplayed()
+        composeRule.onNodeWithText("Alice").assertIsDisplayed()
+        composeRule.onNodeWithText("Call ended").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_ended_done_button").performClick()
+        assertTrue(dismissed)
     }
 }

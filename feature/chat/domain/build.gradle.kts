@@ -35,6 +35,7 @@ kotlin {
 }
 
 dependencies {
+    api(project(":feature:chat:domain-kmp"))
     implementation(project(":core:model"))
     implementation(project(":core:data"))
     implementation(project(":core:engine"))

@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ZopHop Desktop — Companion App for macOS, Windows &amp; Linux</title>
+  <meta name="description" content="Download and set up ZopHop Desktop on macOS, Windows, and Linux. Sync messages, calls, live location, and Find My Device with your Android phone.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="assets/app-icon.svg">
+  <link rel="stylesheet" href="styles.css">
+  <script src="version.js" defer></script>
+  <script src="docs.js" defer></script>
+</head>
+<body>
+  <div class="ambient-glow" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="container nav-bar">
+      <a href="index.html" class="logo">
+        <img src="assets/app-icon.svg" alt="ZopHop" class="logo-img">
+        <span class="logo-title">ZopHop</span>
+        <span class="logo-ver app-version-v">v4.0.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="index.html" class="nav-link">Overview</a>
+        <a href="desktop.html" class="nav-link active">Desktop</a>
+        <a href="manual.html" class="nav-link">Manual</a>
+        <a href="plugins.html" class="nav-link">Plugin SDK</a>
+        <a href="releases.html" class="nav-link">Downloads</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="sidebarToggle" class="icon-btn mobile-menu-btn" type="button" title="Menu">☰</button>
+        <button id="themeToggle" class="icon-btn" type="button" title="Switch theme">☀️</button>
+        <a href="https://github.com/aman400/zophop" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="container">
+    <div class="docs-layout">
+      <aside class="docs-sidebar" id="docsSidebar">
+        <input type="search" id="sidebarSearch" class="sidebar-search" placeholder="Search desktop guide...">
+        <div class="sidebar-group">Desktop App</div>
+        <ul class="sidebar-nav">
+          <li><a href="#desktop-top" class="sidebar-link active" data-keywords="desktop overview mac windows linux">Overview</a></li>
+          <li><a href="#modes" class="sidebar-link" data-keywords="companion independent mode sync">Companion vs Independent</a></li>
+          <li><a href="#pair-phone" class="sidebar-link" data-keywords="pair link android qr code sas replace">Link Your Android Phone</a></li>
+          <li><a href="#features" class="sidebar-link" data-keywords="calls notifications tray find my phone location">Calls, Tray &amp; Find My Phone</a></li>
+          <li><a href="#install" class="sidebar-link" data-keywords="install dmg msi deb macos windows linux unsigned">Install Instructions</a></li>
+          <li><a href="#verify" class="sidebar-link" data-keywords="sha256 checksum verify hash">Verify Downloads</a></li>
+        </ul>
+      </aside>
+
+      <main class="docs-main">
+        <div class="doc-hero" id="desktop-top">
+          <span class="eyebrow">Desktop App &bull; <span class="app-version-v">v4.0.0</span></span>
+          <h1>ZopHop for macOS, Windows &amp; Linux</h1>
+          <p>Keep your private chats, voice &amp; video calls, and phone alerts right at your desk. Free, open source, and distributed directly from GitHub Releases.</p>
+          <div style="margin-top:20px; display:flex; gap:10px; flex-wrap:wrap;">
+            <a href="releases.html#desktop" class="btn btn-primary app-smart-desktop-link" target="_blank" rel="noopener">
+              <span>↓</span> <span class="app-smart-desktop-label">Download for macOS (.dmg)</span>
+            </a>
+            <a href="releases.html#desktop" class="btn btn-secondary">All Platforms &amp; Checksums</a>
+          </div>
+        </div>
+
+        <div class="showcase-frame" style="margin-bottom:28px;">
+          <img src="assets/screenshots/desktop-companion-showcase.jpg" alt="ZopHop Desktop Companion Mode interface">
+        </div>
+
+        <section class="doc-section" id="modes">
+          <h2>Companion Mode vs Independent Mode</h2>
+          <p>ZopHop Desktop works in two ways. You can switch between them anytime in <strong>Settings → Operating Mode</strong>.</p>
+          <div class="grid-2" style="margin-top:16px;">
+            <div class="card">
+              <div class="card-icon">📱</div>
+              <h3>Companion Mode</h3>
+              <p>Mirrors your Android phone. Your recent chats, profile pictures, live locations, and calls stay in sync. Great for replying from your keyboard or ringing your misplaced phone.</p>
+            </div>
+            <div class="card">
+              <div class="card-icon sky">💻</div>
+              <h3>Independent Mode</h3>
+              <p>Uses your computer as its own standalone ZopHop device with its own local database and pairing identity—no Android phone required.</p>
+            </div>
+          </div>
+          <div class="callout" style="margin-top:16px;">
+            <p><strong>Clean switching:</strong> When you switch from Companion to Independent—or replace your linked phone with a different one—ZopHop automatically closes the old database, wipes cached companion data, and reloads live with no manual restart needed. Your standalone Independent database stays untouched.</p>
+          </div>
+        </section>
+
+        <section class="doc-section" id="pair-phone">
+          <h2>Link Your Android Phone</h2>
+          <div class="steps">
+            <div class="step">
+              <span class="step-num">1</span>
+              <div>
+                <strong>Open Link Desktop on Android</strong>
+                <p>Go to <strong>Vault → Linked Desktops → Link Desktop</strong> and tap <strong>Copy Pairing URI</strong>.</p>
+              </div>
+            </div>
+            <div class="step">
+              <span class="step-num">2</span>
+              <div>
+                <strong>Paste the link on Desktop</strong>
+                <p>Open <strong>Settings → Operating Mode → Link to Android Phone</strong>, switch to the <strong>Paste Peer URI</strong> tab, paste the link, and click <strong>Pair Device</strong>.</p>
+              </div>
+            </div>
+            <div class="step">
+              <span class="step-num">3</span>
+              <div>
+                <strong>Confirm the 6-digit code</strong>
+                <p>Check that the 6-digit security code matches on both screens, then tap <strong>Approve</strong> on your phone.</p>
+              </div>
+            </div>
+            <div class="step">
+              <span class="step-num">4</span>
+              <div>
+                <strong>Start chatting &amp; calling</strong>
+                <p>Your last 50 messages per chat load right away, and older messages fetch automatically as you scroll up.</p>
+              </div>
+            </div>
+          </div>
+
+          <h3>Replacing a Linked Phone</h3>
+          <p>To connect a different phone, open <strong>Settings → Operating Mode → Replace Companion</strong>. ZopHop validates the new phone's pairing link, wipes the old phone's local cache, and switches live as soon as pairing succeeds.</p>
+        </section>
+
+        <section class="doc-section" id="features">
+          <h2>Calls, Notifications &amp; Find My Phone</h2>
+          <div class="showcase-frame" style="margin:16px 0 22px;">
+            <img src="assets/screenshots/desktop-calls-showcase.jpg" alt="ZopHop Desktop active video call stage">
+          </div>
+          <ul>
+            <li><strong>Calls with audio &amp; video:</strong> Make encrypted WebRTC calls, switch camera/mic/speaker, hear a soft outgoing ringtone, and see a clean <strong>Call Ended</strong> screen with a <strong>Done</strong> button.</li>
+            <li><strong>Runs in the background:</strong> Closing the window keeps ZopHop running in your menu bar / system tray so message and call alerts still arrive. Quit anytime from the tray menu or <code>Cmd+Q</code>.</li>
+            <li><strong>Find My Phone:</strong> Click <strong>Find my phone</strong> from the chat menu, Settings, or system tray to ring your phone at high volume. A red heads-up banner stays visible across every tab with a timer and an instant <strong>Stop Ringing</strong> button.</li>
+            <li><strong>Smart chat tools:</strong> Copy OTP codes, open links, preview shared Media/Files/Links in one dialog, filter &amp; sort chats, and toggle <em>Enter to send</em> in Settings.</li>
+            <li><strong>Focused interface:</strong> Workflows and Telegram/SMTP plugins are Android-only right now, keeping Desktop fast and focused on chats, calls, and credentials.</li>
+          </ul>
+        </section>
+
+        <section class="doc-section" id="install">
+          <h2>Install Instructions</h2>
+          <p>ZopHop Desktop installers are unsigned open-source builds published directly on GitHub Releases. Your OS will show a quick one-time prompt the first time you open the app.</p>
+
+          <div class="tabs" data-tabs="desktop-install">
+            <div class="tab-bar">
+              <button type="button" class="tab-btn active" data-tab="macos">macOS (arm64)</button>
+              <button type="button" class="tab-btn" data-tab="windows">Windows (x64)</button>
+              <button type="button" class="tab-btn" data-tab="linux">Linux (x64)</button>
+            </div>
+            <div class="tab-panel active" data-panel="macos">
+              <ol>
+                <li>Download <a class="app-desktop-dmg-link" href="#"><code class="app-desktop-dmg-name">ZopHop-4.0.0.dmg</code></a>.</li>
+                <li>Open it and drag <strong>ZopHop</strong> into <strong>Applications</strong>.</li>
+                <li>Run this once in Terminal so macOS lets the unsigned app launch:</li>
+              </ol>
+              <div class="code-wrap">
+                <div class="code-head"><span>Terminal</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre>xattr -cr /Applications/ZopHop.app</pre>
+              </div>
+              <p>Allow Camera, Microphone, and Local Network access when prompted for calls and pairing.</p>
+            </div>
+            <div class="tab-panel" data-panel="windows">
+              <ol>
+                <li>Download and run <a class="app-desktop-msi-link" href="#"><code class="app-desktop-msi-name">ZopHop-4.0.0.msi</code></a>.</li>
+                <li>If SmartScreen shows <strong>"Windows protected your PC"</strong>, click <strong>More info → Run anyway</strong>.</li>
+                <li>Launch ZopHop from the Start Menu or desktop shortcut.</li>
+              </ol>
+            </div>
+            <div class="tab-panel" data-panel="linux">
+              <ol>
+                <li>Download <a class="app-desktop-deb-link" href="#"><code class="app-desktop-deb-name">zophop_4.0.0_amd64.deb</code></a>.</li>
+                <li>Install with <code>apt</code>:</li>
+              </ol>
+              <div class="code-wrap">
+                <div class="code-head"><span>Shell</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre>sudo apt install ./zophop_*.deb</pre>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="doc-section" id="verify">
+          <h2>Verify Your Download (SHA-256)</h2>
+          <p>Download <a class="app-desktop-sums-link" href="#"><code>SHA256SUMS-desktop.txt</code></a> from the same release and compare the hash:</p>
+          <div class="code-wrap">
+            <div class="code-head"><span>macOS / Linux</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>shasum -a 256 ZopHop-*.dmg   # macOS
+sha256sum zophop_*.deb       # Linux</pre>
+          </div>
+          <div class="code-wrap">
+            <div class="code-head"><span>Windows (PowerShell)</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>Get-FileHash ZopHop-*.msi -Algorithm SHA256</pre>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>ZopHop <span class="app-version-v">v4.0.0</span> &bull; Open source under MIT License</div>
+      <div class="footer-links">
+        <a href="index.html">Overview</a>
+        <a href="desktop.html">Desktop</a>
+        <a href="manual.html">Manual</a>
+        <a href="plugins.html">Plugin SDK</a>
+        <a href="releases.html">Downloads</a>
+        <a href="https://github.com/aman400/zophop" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

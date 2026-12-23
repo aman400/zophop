@@ -24,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -88,7 +89,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -142,6 +143,7 @@ fun CallScreen(
     hasBluetoothPermission: Boolean = true,
     onRequestBluetoothPermission: () -> Unit = {},
     onSelectAudioDevice: (CallAudioDevice) -> Unit = { onSelectAudioRoute(it.route) },
+    onDismissEnded: () -> Unit = onMinimize,
     hasCameraPermission: Boolean = true,
     onRequestCameraPermission: () -> Unit = {},
     onToggleVideo: () -> Unit = {},
@@ -150,41 +152,210 @@ fun CallScreen(
     localVideoContent: (@Composable (Modifier, Boolean) -> Unit)? = null,
     remoteVideoContent: (@Composable (Modifier, Boolean, () -> Unit) -> Unit)? = null,
 ) {
-    if (state.isVideoCall) {
-        VideoCallScreen(
-            state = state,
-            hasMicPermission = hasMicPermission,
-            hasCameraPermission = hasCameraPermission,
-            hasBluetoothPermission = hasBluetoothPermission,
-            isInPictureInPictureMode = isInPictureInPictureMode,
-            onRequestMicPermission = onRequestMicPermission,
-            onRequestCameraPermission = onRequestCameraPermission,
-            onRequestBluetoothPermission = onRequestBluetoothPermission,
-            onAccept = onAccept,
-            onDecline = onDecline,
-            onEndCall = onEndCall,
-            onToggleMute = onToggleMute,
-            onToggleVideo = onToggleVideo,
-            onSwitchCamera = onSwitchCamera,
-            onSelectAudioDevice = onSelectAudioDevice,
-            onMinimize = onMinimize,
-            localVideoContent = localVideoContent,
-            remoteVideoContent = remoteVideoContent,
+    val isEnded = state.phase == CallPhase.ENDED
+    AnimatedContent(
+        targetState = isEnded,
+        transitionSpec = {
+            (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.96f))
+                .togetherWith(fadeOut(tween(180)))
+        },
+        label = "CallScreenEndedTransition",
+    ) { ended ->
+        if (ended) {
+            CallEndedScreen(
+                state = state,
+                onDismiss = onDismissEnded,
+            )
+        } else if (state.isVideoCall) {
+            VideoCallScreen(
+                state = state,
+                hasMicPermission = hasMicPermission,
+                hasCameraPermission = hasCameraPermission,
+                hasBluetoothPermission = hasBluetoothPermission,
+                isInPictureInPictureMode = isInPictureInPictureMode,
+                onRequestMicPermission = onRequestMicPermission,
+                onRequestCameraPermission = onRequestCameraPermission,
+                onRequestBluetoothPermission = onRequestBluetoothPermission,
+                onAccept = onAccept,
+                onDecline = onDecline,
+                onEndCall = onEndCall,
+                onToggleMute = onToggleMute,
+                onToggleVideo = onToggleVideo,
+                onSwitchCamera = onSwitchCamera,
+                onSelectAudioDevice = onSelectAudioDevice,
+                onMinimize = onMinimize,
+                localVideoContent = localVideoContent,
+                remoteVideoContent = remoteVideoContent,
+            )
+        } else {
+            VoiceCallScreen(
+                state = state,
+                hasMicPermission = hasMicPermission,
+                hasBluetoothPermission = hasBluetoothPermission,
+                onRequestMicPermission = onRequestMicPermission,
+                onRequestBluetoothPermission = onRequestBluetoothPermission,
+                onAccept = onAccept,
+                onDecline = onDecline,
+                onEndCall = onEndCall,
+                onToggleMute = onToggleMute,
+                onSelectAudioDevice = onSelectAudioDevice,
+                onMinimize = onMinimize,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CallEndedScreen(
+    state: CallSessionState,
+    onDismiss: () -> Unit,
+) {
+    val isVideo = state.isVideoCall
+    val bgColor = if (isVideo) Color(0xFF0B141A) else MaterialTheme.colorScheme.background
+    val textPrimary = if (isVideo) Color.White else MaterialTheme.colorScheme.onBackground
+    val textMuted =
+        if (isVideo) Color.White.copy(alpha = 0.68f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val durationSeconds =
+        remember(state.callId, state.connectedAtMillis, state.phase) {
+            if (state.connectedAtMillis > 0L) {
+                ((System.currentTimeMillis() - state.connectedAtMillis).coerceAtLeast(0L)) / 1000L
+            } else {
+                0L
+            }
+        }
+    val rippleProgress = remember(state.callId) { Animatable(0f) }
+    val badgeScale = remember(state.callId) { Animatable(0.5f) }
+    LaunchedEffect(state.callId) {
+        badgeScale.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         )
-    } else {
-        VoiceCallScreen(
-            state = state,
-            hasMicPermission = hasMicPermission,
-            hasBluetoothPermission = hasBluetoothPermission,
-            onRequestMicPermission = onRequestMicPermission,
-            onRequestBluetoothPermission = onRequestBluetoothPermission,
-            onAccept = onAccept,
-            onDecline = onDecline,
-            onEndCall = onEndCall,
-            onToggleMute = onToggleMute,
-            onSelectAudioDevice = onSelectAudioDevice,
-            onMinimize = onMinimize,
+    }
+    LaunchedEffect(state.callId) {
+        rippleProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 700),
         )
+    }
+    val endedColor = MaterialTheme.colorScheme.error
+    val statusText = state.statusDetail.ifBlank { "Call ended" }
+    val peerDisplayName = state.peerName.ifBlank { state.peerId.take(8).ifBlank { "ZopHop Peer" } }
+
+    Surface(
+        color = bgColor,
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .testTag("call_ended_screen"),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 28.dp, vertical = 32.dp),
+        ) {
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(164.dp)
+                            .drawBehind {
+                                val p = rippleProgress.value
+                                val radius = (size.minDimension / 2f) * (0.6f + 0.4f * p)
+                                drawCircle(
+                                    color = endedColor.copy(alpha = (1f - p) * 0.28f),
+                                    radius = radius,
+                                )
+                            },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CallAvatarWithPulse(
+                        peerName = peerDisplayName,
+                        avatarUri = state.avatarUri,
+                        isPulsing = false,
+                        isSpeaking = false,
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = endedColor,
+                        border = BorderStroke(3.dp, bgColor),
+                        modifier =
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(14.dp)
+                                .size(38.dp)
+                                .graphicsLayer {
+                                    scaleX = badgeScale.value
+                                    scaleY = badgeScale.value
+                                },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.CallEnd,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = peerDisplayName,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = textMuted,
+                )
+                if (durationSeconds > 0L) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isVideo) Color.White.copy(alpha = 0.1f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = formatTimer(durationSeconds),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = textPrimary.copy(alpha = 0.9f),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(999.dp),
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor =
+                            if (isVideo) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = textPrimary,
+                    ),
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("call_ended_done_button"),
+            ) {
+                Text(
+                    text = "Done",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
     }
 }
 
@@ -739,39 +910,53 @@ private fun VideoCallScreen(
                     lightLabelColor = Color.White.copy(alpha = 0.85f),
                 )
             } else {
-                WhatsAppVideoControlsBar(
-                    state = state,
-                    hasCameraPermission = hasCameraPermission,
-                    hasBluetoothPermission = hasBluetoothPermission,
-                    onSwitchCamera = onSwitchCamera,
-                    onToggleVideo = {
-                        if (!hasCameraPermission) {
-                            onRequestCameraPermission()
-                        } else {
-                            onToggleVideo()
-                        }
-                    },
-                    onAudioButtonClick = {
-                        val devices = state.availableAudioDevices.ifEmpty { CallAudioDevice.defaultDevices() }
-                        val showSheet = devices.size > 2 || !hasBluetoothPermission
-                        if (showSheet) {
-                            showAudioSheet = true
-                        } else {
-                            val nextRoute =
-                                if (state.audioRoute == CallAudioRoute.SPEAKER) {
-                                    CallAudioRoute.EARPIECE
-                                } else {
-                                    CallAudioRoute.SPEAKER
-                                }
-                            val nextDevice =
-                                devices.firstOrNull { it.route == nextRoute }
-                                    ?: CallAudioDevice(nextRoute.name, nextRoute, nextRoute.label)
-                            onSelectAudioDevice(nextDevice)
-                        }
-                    },
-                    onToggleMute = onToggleMute,
-                    onEndCall = onEndCall,
-                )
+                val quickDevices = state.availableAudioDevices.ifEmpty { CallAudioDevice.defaultDevices() }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AudioOutputQuickSwitcher(
+                        devices = quickDevices,
+                        state = state,
+                        hasBluetoothPermission = hasBluetoothPermission,
+                        darkSurface = true,
+                        onSelectDevice = onSelectAudioDevice,
+                        onRequestBluetoothPermission = onRequestBluetoothPermission,
+                    )
+                    WhatsAppVideoControlsBar(
+                        state = state,
+                        hasCameraPermission = hasCameraPermission,
+                        hasBluetoothPermission = hasBluetoothPermission,
+                        onSwitchCamera = onSwitchCamera,
+                        onToggleVideo = {
+                            if (!hasCameraPermission) {
+                                onRequestCameraPermission()
+                            } else {
+                                onToggleVideo()
+                            }
+                        },
+                        onAudioButtonClick = {
+                            val showSheet = quickDevices.size > 2 || !hasBluetoothPermission
+                            if (showSheet) {
+                                showAudioSheet = true
+                            } else {
+                                val nextRoute =
+                                    if (state.audioRoute == CallAudioRoute.SPEAKER) {
+                                        CallAudioRoute.EARPIECE
+                                    } else {
+                                        CallAudioRoute.SPEAKER
+                                    }
+                                val nextDevice =
+                                    quickDevices.firstOrNull { it.route == nextRoute }
+                                        ?: CallAudioDevice(nextRoute.name, nextRoute, nextRoute.label)
+                                onSelectAudioDevice(nextDevice)
+                            }
+                        },
+                        onToggleMute = onToggleMute,
+                        onEndCall = onEndCall,
+                    )
+                }
             }
         }
     }
@@ -1229,12 +1414,31 @@ private fun WhatsAppVideoControlsBar(
                         contentColor = if (isSpeakerOrExternal) Color.Black else Color.White,
                     ),
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = iconForAudioRoute(state.audioRoute),
                         contentDescription =
                             if (showAudioSheetChevron) "Choose audio output" else "Audio output route",
                     )
+                    if (showAudioSheetChevron) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(6.dp)
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.72f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1518,24 +1722,28 @@ private fun CallAvatarWithPulse(
     val initials = remember(peerName) { computePeerInitials(peerName) }
     val pulseTransition = rememberInfiniteTransition(label = "CallRingPulse")
     val animateRings = isPulsing || isSpeaking
-    val pulseScale1 by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (animateRings) 1.34f else 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(if (isSpeaking && !isPulsing) 650 else 1100),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "CallPulseScale1",
-    )
-    val pulseScale2 by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (animateRings) 1.18f else 1.05f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(if (isSpeaking && !isPulsing) 650 else 1100, delayMillis = 220),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "CallPulseScale2",
-    )
+    val pulseScale1State =
+        pulseTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = if (animateRings) 1.34f else 1f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(if (isSpeaking && !isPulsing) 650 else 1100),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+            label = "CallPulseScale1",
+        )
+    val pulseScale2State =
+        pulseTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = if (animateRings) 1.18f else 1.05f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(if (isSpeaking && !isPulsing) 650 else 1100, delayMillis = 220),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+            label = "CallPulseScale2",
+        )
     val ringColor =
         if (isSpeaking && !isPulsing) {
             WhatsAppAcceptGreen
@@ -1552,7 +1760,11 @@ private fun CallAvatarWithPulse(
                 modifier =
                     Modifier
                         .size(124.dp)
-                        .scale(pulseScale1)
+                        .graphicsLayer {
+                            val s = pulseScale1State.value
+                            scaleX = s
+                            scaleY = s
+                        }
                         .clip(CircleShape)
                         .background(ringColor.copy(alpha = if (isSpeaking && !isPulsing) 0.18f else 0.12f)),
             )
@@ -1560,7 +1772,11 @@ private fun CallAvatarWithPulse(
                 modifier =
                     Modifier
                         .size(124.dp)
-                        .scale(pulseScale2)
+                        .graphicsLayer {
+                            val s = pulseScale2State.value
+                            scaleX = s
+                            scaleY = s
+                        }
                         .clip(CircleShape)
                         .background(ringColor.copy(alpha = if (isSpeaking && !isPulsing) 0.32f else 0.22f)),
             )
@@ -1614,32 +1830,38 @@ private fun SwipeUpCallButton(
     var triggeredHaptic by remember { mutableStateOf(false) }
 
     val chevronTransition = rememberInfiniteTransition(label = "SwipeUpChevron")
-    val chevronOffsetY by chevronTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = -8f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(850),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "ChevronBob",
-    )
-    val chevronAlpha by chevronTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(850),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "ChevronAlpha",
-    )
+    val chevronOffsetYState =
+        chevronTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = -8f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(850),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+            label = "ChevronBob",
+        )
+    val chevronAlphaState =
+        chevronTransition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1.0f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(850),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+            label = "ChevronAlpha",
+        )
 
-    val isDragThresholdMet = dragY.value <= triggerThresholdPx
-    val dragProgress = (dragY.value / maxDragPx).coerceIn(0f, 1f)
-    val buttonScale by animateFloatAsState(
-        targetValue = if (isDragThresholdMet) 1.12f else 1.0f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "ButtonScale",
-    )
+    val isDragThresholdMet by remember(triggerThresholdPx) {
+        androidx.compose.runtime.derivedStateOf { dragY.value <= triggerThresholdPx }
+    }
+    val buttonScaleState =
+        animateFloatAsState(
+            targetValue = if (isDragThresholdMet) 1.12f else 1.0f,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            label = "ButtonScale",
+        )
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1652,15 +1874,19 @@ private fun SwipeUpCallButton(
                     .width(84.dp)
                     .height(148.dp)
                     .clip(RoundedCornerShape(42.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            colors =
-                                listOf(
-                                    containerColor.copy(alpha = 0.08f + 0.22f * dragProgress),
-                                    containerColor.copy(alpha = 0.16f + 0.12f * dragProgress),
+                    .drawBehind {
+                        val dragProgress = (dragY.value / maxDragPx).coerceIn(0f, 1f)
+                        drawRect(
+                            brush =
+                                Brush.verticalGradient(
+                                    colors =
+                                        listOf(
+                                            containerColor.copy(alpha = 0.08f + 0.22f * dragProgress),
+                                            containerColor.copy(alpha = 0.16f + 0.12f * dragProgress),
+                                        ),
                                 ),
-                        ),
-                    ).padding(bottom = 6.dp),
+                        )
+                    }.padding(bottom = 6.dp),
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1668,8 +1894,11 @@ private fun SwipeUpCallButton(
                     Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 12.dp)
-                        .offset(y = chevronOffsetY.dp)
-                        .graphicsLayer { alpha = (chevronAlpha * (1f - dragProgress * 0.5f)).coerceIn(0f, 1f) },
+                        .offset { IntOffset(0, (chevronOffsetYState.value * density.density).roundToInt()) }
+                        .graphicsLayer {
+                            val dragProgress = (dragY.value / maxDragPx).coerceIn(0f, 1f)
+                            alpha = (chevronAlphaState.value * (1f - dragProgress * 0.5f)).coerceIn(0f, 1f)
+                        },
             ) {
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowUp,
@@ -1724,7 +1953,11 @@ private fun SwipeUpCallButton(
                                 },
                             )
                         }.offset { IntOffset(0, dragY.value.roundToInt()) }
-                        .scale(buttonScale),
+                        .graphicsLayer {
+                            val s = buttonScaleState.value
+                            scaleX = s
+                            scaleY = s
+                        },
             ) {
                 FilledIconButton(
                     onClick = onClick,
@@ -1812,133 +2045,146 @@ private fun ActiveVoiceCallControls(
             devices.firstOrNull { it.route == state.audioRoute }?.name ?: state.audioRoute.label
         }
 
-    Surface(
-        shape = RoundedCornerShape(32.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 4.dp,
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        AudioOutputQuickSwitcher(
+            devices = devices,
+            state = state,
+            hasBluetoothPermission = hasBluetoothPermission,
+            darkSurface = false,
+            onSelectDevice = onSelectAudioDevice,
+            onRequestBluetoothPermission = onRequestBluetoothPermission,
+        )
+        Surface(
+            shape = RoundedCornerShape(32.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 4.dp,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                FilledTonalIconButton(
-                    onClick = onToggleMute,
-                    modifier =
-                        Modifier
-                            .size(56.dp)
-                            .testTag("call_mute_button"),
-                    colors =
-                        if (state.isMuted) {
-                            IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        } else {
-                            IconButtonDefaults.filledTonalIconButtonColors()
-                        },
-                ) {
-                    Icon(
-                        imageVector = if (state.isMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                        contentDescription = if (state.isMuted) "Unmute" else "Mute",
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = if (state.isMuted) "Muted" else "Mute",
-                    style = MaterialTheme.typography.labelSmall,
-                )
-            }
-
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                FilledTonalIconButton(
-                    onClick = {
-                        if (showSelectorSheet) {
-                            showAudioSheet = true
-                        } else {
-                            val nextRoute =
-                                if (state.audioRoute == CallAudioRoute.SPEAKER) {
-                                    CallAudioRoute.EARPIECE
-                                } else {
-                                    CallAudioRoute.SPEAKER
-                                }
-                            val nextDevice =
-                                devices.firstOrNull { it.route == nextRoute }
-                                    ?: CallAudioDevice(
-                                        id = nextRoute.name,
-                                        route = nextRoute,
-                                        name = nextRoute.label,
-                                    )
-                            onSelectAudioDevice(nextDevice)
-                        }
-                    },
-                    modifier =
-                        Modifier
-                            .size(56.dp)
-                            .testTag("call_route_button"),
-                    colors =
-                        if (state.audioRoute == CallAudioRoute.SPEAKER ||
-                            state.audioRoute == CallAudioRoute.BLUETOOTH ||
-                            state.audioRoute == CallAudioRoute.WIRED_HEADSET
-                        ) {
-                            IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        } else {
-                            IconButtonDefaults.filledTonalIconButtonColors()
-                        },
-                ) {
-                    Icon(
-                        imageVector = iconForAudioRoute(state.audioRoute),
-                        contentDescription = "Audio output route",
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.widthIn(max = 96.dp),
-                ) {
-                    Text(
-                        text = activeDeviceLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (showSelectorSheet) {
+            Row(
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    FilledTonalIconButton(
+                        onClick = onToggleMute,
+                        modifier =
+                            Modifier
+                                .size(56.dp)
+                                .testTag("call_mute_button"),
+                        colors =
+                            if (state.isMuted) {
+                                IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            } else {
+                                IconButtonDefaults.filledTonalIconButtonColors()
+                            },
+                    ) {
                         Icon(
-                            imageVector = Icons.Default.ArrowDropDown,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
+                            imageVector = if (state.isMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                            contentDescription = if (state.isMuted) "Unmute" else "Mute",
                         )
                     }
-                }
-            }
-
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                FilledIconButton(
-                    onClick = onEndCall,
-                    modifier =
-                        Modifier
-                            .size(56.dp)
-                            .testTag("call_end_button"),
-                    colors =
-                        IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError,
-                        ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CallEnd,
-                        contentDescription = "End call",
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (state.isMuted) "Muted" else "Mute",
+                        style = MaterialTheme.typography.labelSmall,
                     )
                 }
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "End",
-                    style = MaterialTheme.typography.labelSmall,
-                )
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    FilledTonalIconButton(
+                        onClick = {
+                            if (showSelectorSheet) {
+                                showAudioSheet = true
+                            } else {
+                                val nextRoute =
+                                    if (state.audioRoute == CallAudioRoute.SPEAKER) {
+                                        CallAudioRoute.EARPIECE
+                                    } else {
+                                        CallAudioRoute.SPEAKER
+                                    }
+                                val nextDevice =
+                                    devices.firstOrNull { it.route == nextRoute }
+                                        ?: CallAudioDevice(
+                                            id = nextRoute.name,
+                                            route = nextRoute,
+                                            name = nextRoute.label,
+                                        )
+                                onSelectAudioDevice(nextDevice)
+                            }
+                        },
+                        modifier =
+                            Modifier
+                                .size(56.dp)
+                                .testTag("call_route_button"),
+                        colors =
+                            if (state.audioRoute == CallAudioRoute.SPEAKER ||
+                                state.audioRoute == CallAudioRoute.BLUETOOTH ||
+                                state.audioRoute == CallAudioRoute.WIRED_HEADSET
+                            ) {
+                                IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            } else {
+                                IconButtonDefaults.filledTonalIconButtonColors()
+                            },
+                    ) {
+                        Icon(
+                            imageVector = iconForAudioRoute(state.audioRoute),
+                            contentDescription = "Audio output route",
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.widthIn(max = 96.dp),
+                    ) {
+                        Text(
+                            text = activeDeviceLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (showSelectorSheet) {
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    FilledIconButton(
+                        onClick = onEndCall,
+                        modifier =
+                            Modifier
+                                .size(56.dp)
+                                .testTag("call_end_button"),
+                        colors =
+                            IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CallEnd,
+                            contentDescription = "End call",
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "End",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
             }
         }
     }
@@ -1961,6 +2207,133 @@ private fun ActiveVoiceCallControls(
     }
 }
 
+@Composable
+private fun AudioOutputQuickSwitcher(
+    devices: List<CallAudioDevice>,
+    state: CallSessionState,
+    hasBluetoothPermission: Boolean,
+    darkSurface: Boolean,
+    onSelectDevice: (CallAudioDevice) -> Unit,
+    onRequestBluetoothPermission: () -> Unit,
+) {
+    val containerColor =
+        if (darkSurface) {
+            WhatsAppControlPillBg
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        }
+    val hasExplicitDevice =
+        state.activeAudioDeviceId.isNotBlank() &&
+            devices.any { it.id == state.activeAudioDeviceId }
+
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+        tonalElevation = if (darkSurface) 0.dp else 2.dp,
+        border =
+            if (darkSurface) {
+                BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f))
+            } else {
+                BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            },
+        modifier = Modifier.testTag("call_audio_quick_switcher"),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            devices.forEach { device ->
+                val isSelected =
+                    if (hasExplicitDevice) {
+                        device.id == state.activeAudioDeviceId
+                    } else {
+                        device.route == state.audioRoute
+                    }
+                val pillBg =
+                    when {
+                        isSelected && darkSurface -> WhatsAppActiveToggleBg
+                        isSelected -> MaterialTheme.colorScheme.primaryContainer
+                        else -> Color.Transparent
+                    }
+                val pillFg =
+                    when {
+                        isSelected && darkSurface -> Color.Black
+                        isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
+                        darkSurface -> Color.White.copy(alpha = 0.88f)
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = pillBg,
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { onSelectDevice(device) }
+                            .testTag("call_audio_quick_${device.id}"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = iconForAudioRoute(device.route),
+                            contentDescription = null,
+                            tint = pillFg,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = device.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = pillFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 112.dp),
+                        )
+                    }
+                }
+            }
+            if (!hasBluetoothPermission) {
+                val fg = if (darkSurface) Color.White.copy(alpha = 0.9f) else MaterialTheme.colorScheme.primary
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Transparent,
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onRequestBluetoothPermission)
+                            .testTag("call_audio_quick_bt_permission"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.BluetoothAudio,
+                            contentDescription = "Allow Bluetooth",
+                            tint = fg,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Bluetooth",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = fg,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AudioOutputSelectionSheet(
@@ -1972,6 +2345,7 @@ private fun AudioOutputSelectionSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val hasBluetoothDevice = devices.any { it.route == CallAudioRoute.BLUETOOTH }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1984,14 +2358,23 @@ private fun AudioOutputSelectionSheet(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = "Audio output",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
+            Column(
+                modifier = Modifier.padding(bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "Audio output",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Tap a device to switch immediately",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             devices.forEach { device ->
                 val isSelected =
@@ -2007,6 +2390,32 @@ private fun AudioOutputSelectionSheet(
                     isSelected = isSelected,
                     onClick = { onSelectDevice(device) },
                 )
+            }
+
+            if (hasBluetoothPermission && !hasBluetoothDevice) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.BluetoothAudio,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Connect a Bluetooth headset to see it here",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
 
             if (!hasBluetoothPermission) {
@@ -2025,11 +2434,20 @@ private fun AudioOutputSelectionSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.BluetoothAudio,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.BluetoothAudio,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Bluetooth devices",
@@ -2058,45 +2476,43 @@ private fun AudioOutputOptionRow(
     isSelected: Boolean,
     onClick: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color =
-            if (isSelected) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerLow
-            },
+        color = if (isSelected) cs.primaryContainer else cs.surfaceContainerLow,
+        border = if (isSelected) BorderStroke(1.dp, cs.primary.copy(alpha = 0.45f)) else null,
         modifier =
             Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
                 .clickable(onClick = onClick)
                 .testTag("audio_device_${device.id}"),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(
-                imageVector = iconForAudioRoute(device.route),
-                contentDescription = null,
-                tint =
-                    if (isSelected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-            )
+            Surface(
+                shape = CircleShape,
+                color = if (isSelected) cs.primary else cs.surfaceContainerHighest,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = iconForAudioRoute(device.route),
+                        contentDescription = null,
+                        tint = if (isSelected) cs.onPrimary else cs.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = device.name,
                     style = MaterialTheme.typography.titleMedium,
-                    color =
-                        if (isSelected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (isSelected) cs.onPrimaryContainer else cs.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -2105,18 +2521,27 @@ private fun AudioOutputOptionRow(
                     style = MaterialTheme.typography.bodySmall,
                     color =
                         if (isSelected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                            cs.onPrimaryContainer.copy(alpha = 0.8f)
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            cs.onSurfaceVariant
                         },
                 )
             }
             if (isSelected) {
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = "Selected",
-                    tint = MaterialTheme.colorScheme.primary,
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = cs.primary.copy(alpha = 0.16f),
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "Selected",
+                            tint = cs.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
             }
         }
     }

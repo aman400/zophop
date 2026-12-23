@@ -14,4 +14,4 @@ before_install:
     fi
 
 install:
-  - ./gradlew :core:model:publishReleasePublicationToMavenLocal :core:plugin-api:publishReleasePublicationToMavenLocal --stacktrace
+  - ./gradlew :core:model:publishToMavenLocal :core:plugin-api-kmp:publishToMavenLocal :core:plugin-api:publishReleasePublicationToMavenLocal --stacktrace

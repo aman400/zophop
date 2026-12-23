@@ -25,7 +25,8 @@ import (
 const (
 	defaultMaxSingleUploadBytes = 16 * 1024 * 1024 // 16 MiB
 	defaultMaxChunkBytes        = 4 * 1024 * 1024  // 4 MiB
-	defaultMaxTotalChunks       = 4096             // up to 2 GiB with 512 KiB chunks
+	defaultMaxTotalChunks       = 0                // 0 = unlimited (bounded by disk space)
+	defaultMinFreeBytes         = 0                // 0 = disabled
 	defaultTTLDays              = 7
 )
 
@@ -37,6 +38,7 @@ type blobConfig struct {
 	MaxSingleUploadBytes int64
 	MaxChunkBytes        int64
 	MaxTotalChunks       int
+	MinFreeBytes         int64
 	TTLDays              int
 }
 
@@ -66,11 +68,43 @@ func loadConfig() blobConfig {
 		Port:                 port,
 		AuthToken:            strings.TrimSpace(os.Getenv("BLOB_AUTH_TOKEN")),
 		AllowUnauthenticated: envBool("BLOB_ALLOW_UNAUTHENTICATED", false),
-		MaxSingleUploadBytes: defaultMaxSingleUploadBytes,
-		MaxChunkBytes:        defaultMaxChunkBytes,
-		MaxTotalChunks:       defaultMaxTotalChunks,
-		TTLDays:              defaultTTLDays,
+		MaxSingleUploadBytes: envInt64("BLOB_MAX_SINGLE_UPLOAD_BYTES", defaultMaxSingleUploadBytes),
+		MaxChunkBytes:        envInt64("BLOB_MAX_CHUNK_BYTES", defaultMaxChunkBytes),
+		MaxTotalChunks:       int(envInt64("BLOB_MAX_TOTAL_CHUNKS", defaultMaxTotalChunks)),
+		MinFreeBytes:         envInt64("BLOB_MIN_FREE_BYTES", defaultMinFreeBytes),
+		TTLDays:              int(envInt64("BLOB_TTL_DAYS", defaultTTLDays)),
 	}
+}
+
+func envInt64(key string, fallback int64) int64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v < 0 {
+		return fallback
+	}
+	return v
+}
+
+func hasSufficientDiskSpaceFor(cfg blobConfig, neededBytes int64) bool {
+	if cfg.MinFreeBytes <= 0 && neededBytes <= 0 {
+		return true
+	}
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(cfg.DataDir, &stat); err != nil {
+		return true
+	}
+	avail := uint64(stat.Bavail) * uint64(stat.Bsize)
+	var required uint64
+	if cfg.MinFreeBytes > 0 {
+		required += uint64(cfg.MinFreeBytes)
+	}
+	if neededBytes > 0 {
+		required += uint64(neededBytes)
+	}
+	return avail >= required
 }
 
 func envBool(key string, fallback bool) bool {
@@ -200,6 +234,11 @@ func handleUpload(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !hasSufficientDiskSpaceFor(cfg, r.ContentLength) {
+		http.Error(w, "Insufficient storage", http.StatusInsufficientStorage)
+		return
+	}
+
 	blobID := uuid.New().String()
 	tmpPath := filepath.Join(cfg.DataDir, blobID+".uploading")
 	destPath := filepath.Join(cfg.DataDir, blobID)
@@ -249,6 +288,11 @@ func handleUploadChunk(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !hasSufficientDiskSpaceFor(cfg, r.ContentLength) {
+		http.Error(w, "Insufficient storage", http.StatusInsufficientStorage)
+		return
+	}
+
 	blobID := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Blob-ID")))
 	chunkIdxStr := strings.TrimSpace(r.Header.Get("X-Chunk-Index"))
 	if !isValidBlobID(blobID) || chunkIdxStr == "" {
@@ -257,7 +301,7 @@ func handleUploadChunk(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
 	}
 
 	chunkIdx, err := strconv.Atoi(chunkIdxStr)
-	if err != nil || chunkIdx < 0 || chunkIdx >= cfg.MaxTotalChunks {
+	if err != nil || chunkIdx < 0 || (cfg.MaxTotalChunks > 0 && chunkIdx >= cfg.MaxTotalChunks) {
 		http.Error(w, "Invalid X-Chunk-Index", http.StatusBadRequest)
 		return
 	}
@@ -317,8 +361,23 @@ func handleUploadComplete(cfg blobConfig, w http.ResponseWriter, r *http.Request
 	}
 
 	totalChunks, err := strconv.Atoi(totalChunksStr)
-	if err != nil || totalChunks <= 0 || totalChunks > cfg.MaxTotalChunks {
+	if err != nil || totalChunks <= 0 || (cfg.MaxTotalChunks > 0 && totalChunks > cfg.MaxTotalChunks) {
 		http.Error(w, "Invalid X-Total-Chunks", http.StatusBadRequest)
+		return
+	}
+
+	var totalPartBytes int64
+	for i := 0; i < totalChunks; i++ {
+		partPath := filepath.Join(cfg.DataDir, fmt.Sprintf("%s.part_%d", blobID, i))
+		info, statErr := os.Stat(partPath)
+		if statErr != nil {
+			http.Error(w, fmt.Sprintf("Missing chunk %d", i), http.StatusBadRequest)
+			return
+		}
+		totalPartBytes += info.Size()
+	}
+	if !hasSufficientDiskSpaceFor(cfg, totalPartBytes) {
+		http.Error(w, "Insufficient storage", http.StatusInsufficientStorage)
 		return
 	}
 

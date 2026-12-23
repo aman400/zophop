@@ -34,6 +34,7 @@ kotlin {
 }
 
 dependencies {
+    api(project(":plugins:ntfy-kmp"))
     implementation(project(":core:plugin-api"))
     implementation(project(":core:data"))
     implementation(libs.androidx.core.ktx)

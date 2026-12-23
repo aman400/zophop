@@ -46,6 +46,7 @@ kotlin {
 }
 
 dependencies {
+    api(project(":feature:chat:transfer-kmp"))
     implementation(project(":core:webrtc"))
     implementation(project(":core:data"))
     implementation(project(":core:model"))

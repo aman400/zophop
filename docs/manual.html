@@ -3,563 +3,384 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ZopHop User &amp; Feature Manual — Complete Documentation</title>
-  <meta name="description" content="Complete HTML documentation for ZopHop: Visual Workflow Builder, all 24+ nodes, JSON &amp; Regex parsers, cURL import, Encrypted P2P Mesh, Audio &amp; Video Calls, Unified Chats, Preconditions, Live Execution Stepper, Biometric Vault, 7 Themes, Concurrency &amp; Encrypted Backups.">
+  <title>ZopHop User Manual — Chats, Calls, Desktop &amp; Automations</title>
+  <meta name="description" content="Plain-English guide to ZopHop for Android and Desktop: private chats, smart OTP chips, voice &amp; video calls, Find My Device, Desktop Companion Mode, visual workflows, Vault secrets, and optional self-hosted relays.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700;900&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="assets/app-icon.svg">
   <link rel="stylesheet" href="styles.css">
   <script src="version.js" defer></script>
   <script src="docs.js" defer></script>
 </head>
 <body>
+  <div class="ambient-glow" aria-hidden="true"></div>
 
-  <!-- Shared Top Navigation -->
   <header class="site-header">
     <div class="container nav-bar">
       <a href="index.html" class="logo">
-        <img src="assets/app-icon.svg" alt="ZopHop Logo" class="logo-img">
+        <img src="assets/app-icon.svg" alt="ZopHop" class="logo-img">
         <span class="logo-title">ZopHop</span>
-        <span class="logo-ver app-version-v">v1.0.0</span>
+        <span class="logo-ver app-version-v">v4.0.0</span>
       </a>
-
-      <nav class="nav-pages" aria-label="Documentation Pages">
-        <a href="index.html" class="nav-pill">Overview</a>
-        <a href="manual.html" class="nav-pill active">User Manual</a>
-        <a href="plugins.html" class="nav-pill">Plugin SDK</a>
-        <a href="releases.html" class="nav-pill">Releases</a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="index.html" class="nav-link">Overview</a>
+        <a href="desktop.html" class="nav-link">Desktop</a>
+        <a href="manual.html" class="nav-link active">Manual</a>
+        <a href="plugins.html" class="nav-link">Plugin SDK</a>
+        <a href="releases.html" class="nav-link">Downloads</a>
       </nav>
-
       <div class="nav-actions">
-        <button id="sidebarToggle" class="icon-btn mobile-menu-btn" type="button" title="Toggle Table of Contents">☰</button>
-        <button id="themeToggle" class="icon-btn" type="button" title="Toggle Dark/Light Theme">☀️</button>
-        <a href="https://github.com/aman400/zophop" target="_blank" class="btn btn-secondary btn-sm">GitHub</a>
+        <button id="sidebarToggle" class="icon-btn mobile-menu-btn" type="button" title="Menu">☰</button>
+        <button id="themeToggle" class="icon-btn" type="button" title="Switch theme">☀️</button>
+        <a href="https://github.com/aman400/zophop" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">GitHub</a>
       </div>
     </div>
   </header>
 
   <div class="container">
-    <div class="docs-shell">
-      <!-- Sticky Sidebar TOC -->
+    <div class="docs-layout">
       <aside class="docs-sidebar" id="docsSidebar">
-        <input type="search" id="sidebarSearch" class="sidebar-search" placeholder="Filter manual sections...">
+        <input type="search" id="sidebarSearch" class="sidebar-search" placeholder="Search manual...">
 
-        <div class="sidebar-group-title">Core Concepts</div>
+        <div class="sidebar-group">Getting Started</div>
         <ul class="sidebar-nav">
-          <li><a href="#overview" class="sidebar-link active" data-keywords="intro overview">Manual Overview</a></li>
-          <li><a href="#architecture" class="sidebar-link" data-keywords="gradle modules architecture engine">1. Architecture &amp; Modules</a></li>
-          <li><a href="#builder" class="sidebar-link" data-keywords="workflows pipeline graph card dry run test">2. Visual Pipeline Builder</a></li>
-          <li><a href="#nodes" class="sidebar-link" data-keywords="trigger sms notification cron call p2p message sink regex json condition vpn gps">3. Complete Node Catalog</a></li>
-          <li><a href="#curl" class="sidebar-link" data-keywords="http webhook curl import headers">4. HTTP Webhook &amp; cURL Import</a></li>
-          <li><a href="#p2p-chats" class="sidebar-link" data-keywords="p2p mesh qr mdns chats bubble conversation external reply otp maps contact calendar smart actions notification banner emoji reactions gif webp sticker contentreceiver large file webrtc chunk blob server pause resume cancel calls voice video pip camera stun turn">5. P2P Mesh, Files, Calls &amp; Chats</a></li>
+          <li><a href="#manual-top" class="sidebar-link active" data-keywords="overview manual intro">Overview</a></li>
+          <li><a href="#quick-start" class="sidebar-link" data-keywords="install setup first launch permissions android">Quick Start</a></li>
         </ul>
 
-        <div class="sidebar-group-title">Reliability &amp; Execution</div>
+        <div class="sidebar-group">Everyday Use</div>
         <ul class="sidebar-nav">
-          <li><a href="#preconditions" class="sidebar-link" data-keywords="precondition vpn healthcheck chained backoff retry queue">6. Preconditions &amp; Chains</a></li>
-          <li><a href="#logs" class="sidebar-link" data-keywords="stepper execution log queue cancel tile">7. Stepper, Logs &amp; Queue</a></li>
+          <li><a href="#chats-otps" class="sidebar-link" data-keywords="chat inbox otp sms bubble reaction search menu">Chats &amp; Smart OTPs</a></li>
+          <li><a href="#files-media" class="sidebar-link" data-keywords="file transfer gif sticker pdf photo webrtc blob unlimited">Files, Media &amp; Bubbles</a></li>
+          <li><a href="#calls" class="sidebar-link" data-keywords="voice video call pip speaker bluetooth ringtone disconnect">Voice &amp; Video Calls</a></li>
+          <li><a href="#find-location" class="sidebar-link" data-keywords="find my device alarm ring location map live">Find My Device &amp; Location</a></li>
+          <li><a href="#desktop-companion" class="sidebar-link" data-keywords="desktop mac windows linux companion independent sync">Desktop Companion Mode</a></li>
         </ul>
 
-        <div class="sidebar-group-title">Security &amp; Settings</div>
+        <div class="sidebar-group">Automations (Android)</div>
         <ul class="sidebar-nav">
-          <li><a href="#vault" class="sidebar-link" data-keywords="vault biometric keystore encrypted bearer gotify ntfy p2p blob_auth">8. Encrypted Vault</a></li>
-          <li><a href="#settings" class="sidebar-link" data-keywords="themes palettes light dark material you time format 12h 24h stun turn wake ping smart chat actions notifications concurrency backup export import">9. Settings, Calls &amp; Backup</a></li>
-          <li><a href="#setup" class="sidebar-link" data-keywords="install apk docker ntfy gotify coturn caddy wss-relay blob-server turn relay starter workflow">10. Setup &amp; Self-Hosting</a></li>
+          <li><a href="#workflows" class="sidebar-link" data-keywords="workflow pipeline builder trigger parser regex json curl webhook">Workflows &amp; Preconditions</a></li>
+          <li><a href="#logs" class="sidebar-link" data-keywords="execution logs stepper queue retry cancel tile">Execution Logs &amp; Queue</a></li>
+          <li><a href="#otp-presets" class="sidebar-link" data-keywords="bank hdfc icici sbi axis google otp regex preset">Bank &amp; OTP Presets</a></li>
         </ul>
 
-        <div class="sidebar-group-title">Reference</div>
+        <div class="sidebar-group">Privacy &amp; Settings</div>
         <ul class="sidebar-nav">
-          <li><a href="#presets" class="sidebar-link" data-keywords="bank hdfc icici sbi axis google otp regex">11. Bank &amp; OTP Presets</a></li>
-          <li><a href="#testing" class="sidebar-link" data-keywords="adb emulator sms logcat">12. ADB Emulator Testing</a></li>
-          <li><a href="#battery" class="sidebar-link" data-keywords="oem xiaomi samsung oneplus pixel battery">13. OEM Battery Fixes</a></li>
-          <li><a href="#security" class="sidebar-link" data-keywords="security flag_secure privacy redaction blob webrtc">14. Security Hardening</a></li>
+          <li><a href="#vault-backups" class="sidebar-link" data-keywords="vault secret biometric password backup export import">Vault &amp; Encrypted Backups</a></li>
+          <li><a href="#themes-permissions" class="sidebar-link" data-keywords="theme dark light material you time format battery xiaomi samsung oneplus pixel">Themes, Battery &amp; Permissions</a></li>
+          <li><a href="#self-hosting" class="sidebar-link" data-keywords="docker self host ntfy gotify coturn turn wss relay blob server">Self-Hosted Relays (Optional)</a></li>
+          <li><a href="#privacy-security" class="sidebar-link" data-keywords="security encryption flag_secure privacy ssrf adb">Security &amp; Troubleshooting</a></li>
         </ul>
       </aside>
 
-      <!-- Main Documentation Body -->
-      <main class="docs-content">
-        <div class="doc-hero" id="overview">
-          <span class="section-tag">Complete User &amp; Architecture Manual</span>
-          <h1 class="section-title">ZopHop <span class="app-version-v">v1.0.0</span> Documentation</h1>
-          <p class="section-subtitle" style="margin-bottom: 18px;">
-            ZopHop is an on-device Android automation, encrypted P2P messaging, large-file transfer, and WebRTC calling engine. Capture SMS, push notifications, calls, encrypted peer messages, or cron schedules; validate chained preconditions; execute visual workflow graphs; transfer up to 1 GiB chunked files over WebRTC or an encrypted Blob Server; send keyboard GIFs &amp; stickers directly inside chats and Conversation Bubbles; and deliver alerts to paired peers, ntfy, Gotify, Telegram, Email (SMTP), SMS, and HTTP webhooks.
-          </p>
-          <div style="display:flex; gap:10px; flex-wrap:wrap;">
-            <a href="plugins.html" class="btn btn-amber btn-sm">Build Custom Plugins (SDK) →</a>
-            <a href="releases.html" class="btn btn-secondary btn-sm">Release &amp; AAR Publishing →</a>
+      <main class="docs-main">
+        <div class="doc-hero" id="manual-top">
+          <span class="eyebrow">User Manual &bull; <span class="app-version-v">v4.0.0</span></span>
+          <h1>Everything ZopHop does, explained simply</h1>
+          <p>ZopHop keeps your private chats, voice &amp; video calls, phone alerts, and Android automations under your own control—with no cloud account required. Click any screenshot to zoom in.</p>
+          <div style="margin-top:20px; display:flex; gap:10px; flex-wrap:wrap;">
+            <a href="desktop.html" class="btn btn-primary btn-sm">Desktop App Guide →</a>
+            <a href="releases.html" class="btn btn-secondary btn-sm">Downloads</a>
+            <a href="plugins.html" class="btn btn-ghost btn-sm">Plugin SDK</a>
           </div>
         </div>
 
-        <!-- Section 1: Architecture -->
-        <section class="doc-section" id="architecture">
-          <h2>1. Architecture &amp; Multi-Module Structure</h2>
-          <p>Events flow through a deterministic 4-stage pipeline: <strong>Trigger Capture → Precondition Evaluation → Graph Execution → Built-In or External AIDL Delivery</strong>.</p>
-
-          <div class="arch-card" style="margin:18px 0;">
-            <div class="arch-svg-container">
-              <svg viewBox="0 0 1000 220" width="100%" height="220" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M 195 110 L 250 110" stroke="#10b981" stroke-width="3" stroke-dasharray="6 6"/>
-                <path d="M 455 110 L 510 110" stroke="#10b981" stroke-width="3"/>
-                <path d="M 730 110 L 785 110" stroke="#f59e0b" stroke-width="3"/>
-
-                <rect x="10" y="25" width="185" height="170" rx="14" fill="#111827" stroke="#10b981" stroke-width="2"/>
-                <text x="102" y="56" text-anchor="middle" fill="#d1fae5" font-family="Roboto, sans-serif" font-weight="700" font-size="13">1. Event Triggers</text>
-                <text x="102" y="88" text-anchor="middle" fill="#34d399" font-family="Roboto, sans-serif" font-size="12">SmsReceiver (PDU)</text>
-                <text x="102" y="112" text-anchor="middle" fill="#34d399" font-family="Roboto, sans-serif" font-size="12">NotificationListener</text>
-                <text x="102" y="136" text-anchor="middle" fill="#34d399" font-family="Roboto, sans-serif" font-size="12">Calls / P2P / Cron</text>
-                <text x="102" y="160" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="12">Manual / Dry-Run</text>
-
-                <rect x="250" y="25" width="205" height="170" rx="14" fill="#111827" stroke="#10b981" stroke-width="2"/>
-                <text x="352" y="56" text-anchor="middle" fill="#d1fae5" font-family="Roboto, sans-serif" font-weight="700" font-size="13">2. Precondition Engine</text>
-                <text x="352" y="88" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="12">VPN • Internet • SIM</text>
-                <text x="352" y="112" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="12">GPS • Battery • HTTP</text>
-                <text x="352" y="136" text-anchor="middle" fill="#34d399" font-family="Roboto, sans-serif" font-size="12">Chained Pipelines</text>
-                <text x="352" y="164" text-anchor="middle" fill="#fbbf24" font-family="Roboto, sans-serif" font-size="11">Retry / Queue + Backoff</text>
-
-                <rect x="510" y="25" width="220" height="170" rx="14" fill="#111827" stroke="#10b981" stroke-width="2"/>
-                <text x="620" y="56" text-anchor="middle" fill="#d1fae5" font-family="Roboto, sans-serif" font-weight="700" font-size="13">3. Workflow Engine</text>
-                <text x="620" y="88" text-anchor="middle" fill="#34d399" font-family="Roboto, sans-serif" font-size="12">Regex &amp; JSON Parser</text>
-                <text x="620" y="112" text-anchor="middle" fill="#34d399" font-family="Roboto, sans-serif" font-size="12">Condition Branching</text>
-                <text x="620" y="136" text-anchor="middle" fill="#34d399" font-family="Roboto, sans-serif" font-size="12">ExecutionContext Vars</text>
-                <text x="620" y="164" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="11">Live Stepper &amp; Cancel</text>
-
-                <rect x="785" y="25" width="205" height="170" rx="14" fill="#111827" stroke="#f59e0b" stroke-width="2"/>
-                <text x="887" y="56" text-anchor="middle" fill="#fef3c7" font-family="Roboto, sans-serif" font-weight="700" font-size="13">4. Delivery, Chats &amp; AIDL</text>
-                <text x="887" y="88" text-anchor="middle" fill="#fbbf24" font-family="Roboto, sans-serif" font-size="12">ntfy • Gotify • Webhook</text>
-                <text x="887" y="112" text-anchor="middle" fill="#fbbf24" font-family="Roboto, sans-serif" font-size="12">P2P / Chat • SMS • Notify</text>
-                <text x="887" y="136" text-anchor="middle" fill="#7dd3fc" font-family="Roboto, sans-serif" font-size="12">Telegram &amp; Custom APKs</text>
-                <text x="887" y="164" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="11">Vault AES-256 Redacted</text>
-              </svg>
+        <!-- Quick Start -->
+        <section class="doc-section" id="quick-start">
+          <h2>Quick Start</h2>
+          <p>Most people are up and running in under two minutes.</p>
+          <div class="steps">
+            <div class="step">
+              <span class="step-num">1</span>
+              <div>
+                <strong>Install ZopHop on Android</strong>
+                <p>Download <a class="app-apk-link" href="#"><code class="app-apk-name">ZopHop-v4.0.0.apk</code></a> (or pick your exact phone type on the <a href="releases.html">Downloads</a> page). If Play Protect warns about an app installed outside the Play Store, tap <strong>More details → Install anyway</strong>.</p>
+              </div>
+            </div>
+            <div class="step">
+              <span class="step-num">2</span>
+              <div>
+                <strong>Allow the permissions you actually need</strong>
+                <p>Open <strong>Settings &amp; Permissions</strong> inside ZopHop. Only grant what you plan to use: Notifications, SMS/Notification Listener (for automations), Microphone &amp; Camera (for calls), and <strong>Unrestricted</strong> battery usage so messages never stall.</p>
+              </div>
+            </div>
+            <div class="step">
+              <span class="step-num">3</span>
+              <div>
+                <strong>Pair another phone or your computer</strong>
+                <p>Open <strong>Vault → Linked Desktops</strong> (for macOS, Windows, or Linux) or <strong>P2P Mesh Devices</strong> (for another phone). Scan the QR code or paste the pairing link, check that the 6-digit code matches on both screens, and approve.</p>
+              </div>
             </div>
           </div>
 
-          <h3>Multi-Module Gradle Architecture</h3>
-          <div class="table-container">
+          <div class="callout amber">
+            <p><strong>Android 14–16 lockscreen call tip:</strong> On apps installed outside the Play Store, Android sometimes turns off full-screen call alerts by default. If incoming calls only show as a small banner while the phone is locked, tap <strong>Enable Full-Screen Calls</strong> on the Chats banner (or open <strong>Settings → App Permissions → Full-Screen Call Alerts</strong>).</p>
+          </div>
+        </section>
+
+        <!-- Chats & Smart OTPs -->
+        <section class="doc-section" id="chats-otps">
+          <h2>Chats &amp; Smart OTPs</h2>
+          <p>The <strong>Chats</strong> tab brings direct device messages, call history, and workflow alerts into one clean inbox—so you never have to hunt across three apps for a verification code or a message from your other phone.</p>
+
+          <div class="phone-grid" style="margin:20px 0;">
+            <figure class="phone-shot">
+              <img src="assets/screenshots/mobile-chats-list.png" alt="ZopHop unified chats inbox on Android">
+              <figcaption>
+                <strong>Unified Inbox</strong>
+                <span>Direct peer chats, call snippets, and unread badges in one list.</span>
+              </figcaption>
+            </figure>
+            <figure class="phone-shot">
+              <img src="assets/screenshots/mobile-chat-detail.png" alt="ZopHop chat detail with Copy OTP chip and call bubbles">
+              <figcaption>
+                <strong>One-Tap OTP Chips</strong>
+                <span>Smart offline chips let you copy codes, open links, or save contacts right from the bubble.</span>
+              </figcaption>
+            </figure>
+            <figure class="phone-shot">
+              <img src="assets/screenshots/mobile-chat-menu.png" alt="ZopHop redesigned chat overflow menu">
+              <figcaption>
+                <strong>Clean Chat Menu</strong>
+                <span>Grouped conversation actions, settings, and guarded delete confirmation.</span>
+              </figcaption>
+            </figure>
+          </div>
+
+          <ul>
+            <li><strong>Smart offline chips:</strong> Without sending anything to the cloud, ZopHop detects OTP codes (with one-tap <strong>Copy OTP</strong> marked sensitive so keyboards don't save it), links, phone numbers, addresses (<strong>Open Maps</strong>), contacts, and calendar events.</li>
+            <li><strong>Comfortable chat basics:</strong> Emoji reactions, an inline emoji panel, big emoji rendering (1–6 emojis), sticky date headers (<em>Today</em>, <em>Yesterday</em>), reply quotes, multi-select, search with jump-to-message, and clean deleted-message placeholders.</li>
+            <li><strong>Works even offline:</strong> Messages show clear status tags—<em>Pending</em>, <em>Queued</em>, <em>Sent</em>, <em>Delivered</em>, <em>Read</em>, or <em>Failed</em>. When your other phone reconnects over Wi-Fi, LAN, or VPN, queued messages send automatically.</li>
+            <li><strong>Reply from other apps:</strong> When ZopHop has Notification Listener access, you can reply to incoming messaging-app alerts right from ZopHop or from a notification bubble.</li>
+          </ul>
+        </section>
+
+        <!-- Files, Media & Bubbles -->
+        <section class="doc-section" id="files-media">
+          <h2>Files, Media &amp; Conversation Bubbles</h2>
+          <p>Share photos, videos, PDFs, contacts, locations, GIFs, and stickers securely between paired devices. Everything saved on your phone is encrypted at rest.</p>
+          <ul>
+            <li><strong>No tiny attachment cap:</strong> Small files (up to <strong>1.5 MiB</strong>) ride straight inside the encrypted chat message. Larger files stream automatically with <strong>no hard app size cap</strong> (bounded by your available disk space).</li>
+            <li><strong>Hybrid delivery:</strong> When both devices are online, large files stream directly peer-to-peer over a WebRTC DataChannel with checksum verification. When the other device is offline and you've configured a self-hosted Blob Server, files upload encrypted and wait until they come back online.</li>
+            <li><strong>Pause, resume &amp; cancel:</strong> Transfer bubbles show live progress with working <strong>Pause</strong>, <strong>Resume</strong>, and <strong>Cancel</strong> buttons. Files stay locked from opening or forwarding until the transfer finishes cleanly.</li>
+            <li><strong>Keyboard GIFs &amp; stickers:</strong> Pick a GIF or animated sticker straight from your Android keyboard and it drops right into the active chat instead of opening a share sheet.</li>
+            <li><strong>In-app viewers &amp; Android Bubbles:</strong> View zoomable photos and multi-page PDFs without leaving ZopHop. On Android 11+, pop any chat into a floating resizable Conversation Bubble.</li>
+          </ul>
+
+          <details class="doc-details">
+            <summary>Technical details: encryption &amp; transfer framing</summary>
+            <div class="details-body">
+              <ul>
+                <li>Attachments are encrypted at rest with AES-256-GCM in <code>ChatMediaStore</code>, and temporary share exports expire on a 10-minute cleanup timer.</li>
+                <li>Direct WebRTC DataChannel transfers split files into 256 KiB SHA-256 integrity blocks framed as 16 KiB SCTP packets.</li>
+                <li>Single-blob encrypted <code>zmedia1</code> archives carry a 60 GiB cryptographic safety limit under AES-GCM nonce bounds.</li>
+              </ul>
+            </div>
+          </details>
+        </section>
+
+        <!-- Voice & Video Calls -->
+        <section class="doc-section" id="calls">
+          <h2>Voice &amp; Video Calls</h2>
+          <p>Call your paired phones or computers directly from any chat header—end-to-end encrypted, with crisp audio and 720p30 video.</p>
+
+          <div class="showcase-frame" style="margin:20px 0;">
+            <img src="assets/screenshots/mobile-calls-alarm-showcase.jpg" alt="Android voice call with quick audio route switcher next to full-screen Find My Device alarm">
+          </div>
+
+          <ul>
+            <li><strong>One-tap audio switcher:</strong> Switch between <strong>Phone</strong>, <strong>Speaker</strong>, <strong>Bluetooth</strong>, or wired headsets right from the call bar without hunting through menus.</li>
+            <li><strong>Natural ringing:</strong> Outgoing calls play a gentle dual-tone ringback on both Android and Desktop so you always know the call is going through.</li>
+            <li><strong>Smooth hang-up:</strong> Ending a call tears down audio and video cleanly in the background and shows a brief, animated <strong>Call Ended</strong> screen with a <strong>Done</strong> button—no frozen UI.</li>
+            <li><strong>Picture-in-Picture &amp; camera controls:</strong> Video calls include front/rear camera switching, camera on/off toggle, a draggable tap-to-swap self-preview, and system Picture-in-Picture when you leave the app.</li>
+            <li><strong>Handles flaky networks:</strong> Calls automatically try to reconnect when you walk from Wi-Fi to cellular and display a live path pill (<em>Direct LAN</em>, <em>VPN</em>, <em>Direct P2P</em>, <em>STUN</em>, or <em>Relay</em>).</li>
+          </ul>
+        </section>
+
+        <!-- Find My Device & Location -->
+        <section class="doc-section" id="find-location">
+          <h2>Find My Device &amp; Live Location</h2>
+          <p>Misplaced your phone under the couch? Ring it straight from your computer or another paired phone—even if it's on silent.</p>
+          <ul>
+            <li><strong>Full-screen alarm screen:</strong> Triggering <strong>Find My Device</strong> wakes your phone with a high-contrast alarm screen showing who triggered it, a loud repeating ring, and a giant <strong>Stop</strong> button (pressing a volume button also silences it).</li>
+            <li><strong>Desktop heads-up banner:</strong> While your phone is ringing, ZopHop Desktop shows a persistent banner across every tab with a live timer and a one-click <strong>Stop Ringing</strong> button.</li>
+            <li><strong>Quick access:</strong> Trigger it right from the chat top bar menu, Settings, or the desktop system tray.</li>
+            <li><strong>Active location indicator:</strong> When location sharing is enabled on your paired phone, its last updated time and location icon appear in the desktop top bar and chat list and update live when you toggle it on or off.</li>
+          </ul>
+        </section>
+
+        <!-- Desktop Companion Mode -->
+        <section class="doc-section" id="desktop-companion">
+          <h2>Desktop Companion Mode</h2>
+          <p>ZopHop Desktop runs natively on <strong>macOS, Windows, and Linux</strong>. Use it in <strong>Companion Mode</strong> to mirror your Android phone, or in <strong>Independent Mode</strong> as its own standalone device.</p>
+
+          <div class="showcase-frame" style="margin:20px 0;">
+            <img src="assets/screenshots/desktop-companion-showcase.jpg" alt="ZopHop Desktop Companion Mode showing synced inbox, OTP chip, and Find My Phone controls">
+          </div>
+
+          <ul>
+            <li><strong>Syncs the essentials:</strong> Recent messages, older history on scroll, profile images, active locations, calls, and credentials stay in sync with your phone.</li>
+            <li><strong>Background alerts:</strong> Closing the window keeps ZopHop running in your menu bar or system tray so native message and call notifications keep arriving.</li>
+            <li><strong>Clean switching &amp; replace:</strong> Switching modes or replacing your linked phone wipes old cached companion data and reloads live automatically.</li>
+            <li><strong>Focused experience:</strong> Visual workflows and Android plugin APKs stay on Android so the desktop app stays fast and uncluttered.</li>
+          </ul>
+          <p><a href="desktop.html" class="btn btn-secondary btn-sm">Open Full Desktop Setup Guide →</a></p>
+        </section>
+
+        <!-- Workflows & Preconditions -->
+        <section class="doc-section" id="workflows">
+          <h2>Workflows &amp; Preconditions (Android)</h2>
+          <p>Build visual automations that listen for an event (like a bank SMS, app notification, call, schedule, or peer message), pull out the useful bit (like an OTP), check your conditions, and send it wherever you want.</p>
+
+          <div class="phone-grid" style="margin:20px 0;">
+            <figure class="phone-shot">
+              <img src="assets/screenshots/workflows-list.png" alt="ZopHop workflows list screen">
+              <figcaption>
+                <strong>Workflows Dashboard</strong>
+                <span>Toggle automations on or off and jump straight into logs or editing.</span>
+              </figcaption>
+            </figure>
+            <figure class="phone-shot">
+              <img src="assets/screenshots/pipeline-builder.png" alt="ZopHop visual pipeline builder">
+              <figcaption>
+                <strong>Pipeline Builder</strong>
+                <span>Connect triggers, parsers, conditions, and actions—then test before turning live.</span>
+              </figcaption>
+            </figure>
+            <figure class="phone-shot">
+              <img src="assets/screenshots/preconditions-list.png" alt="ZopHop preconditions list">
+              <figcaption>
+                <strong>Preconditions</strong>
+                <span>Wait for VPN, Wi-Fi, battery, or a health check before sending alerts.</span>
+              </figcaption>
+            </figure>
+          </div>
+
+          <div class="phone-grid" style="margin:20px 0;">
+            <figure class="phone-shot">
+              <img src="assets/screenshots/node-catalog.png" alt="ZopHop node catalog picker">
+              <figcaption>
+                <strong>Node Catalog</strong>
+                <span>Search triggers, parsers, logic checks, actions, and installed plugins.</span>
+              </figcaption>
+            </figure>
+            <figure class="phone-shot">
+              <img src="assets/screenshots/http-webhook-config.png" alt="HTTP Webhook editor screen">
+              <figcaption>
+                <strong>HTTP Webhook Editor</strong>
+                <span>Pick methods, headers, templates, and saved Vault credentials.</span>
+              </figcaption>
+            </figure>
+            <figure class="phone-shot">
+              <img src="assets/screenshots/crop-curl-import.png" alt="One-tap Import from cURL dialog">
+              <figcaption>
+                <strong>Import from cURL</strong>
+                <span>Paste any curl command to fill in URL, method, headers, and body automatically.</span>
+              </figcaption>
+            </figure>
+          </div>
+
+          <div class="tabs" data-tabs="node-catalog">
+            <div class="tab-bar">
+              <button type="button" class="tab-btn active" data-tab="triggers">Triggers</button>
+              <button type="button" class="tab-btn" data-tab="parsers">Parsers</button>
+              <button type="button" class="tab-btn" data-tab="checks">Checks &amp; Logic</button>
+              <button type="button" class="tab-btn" data-tab="actions">Actions</button>
+            </div>
+            <div class="tab-panel active" data-panel="triggers">
+              <ul>
+                <li><strong>SMS Trigger:</strong> Watch incoming texts with sender and keyword filters.</li>
+                <li><strong>App Notification:</strong> Match alerts from specific apps (or all apps).</li>
+                <li><strong>P2P Message:</strong> Run when a paired device sends a message on a topic.</li>
+                <li><strong>Incoming Call:</strong> React to calls matching a number pattern.</li>
+                <li><strong>Cron Schedule:</strong> Run on a timer like <code>every 15m</code>, <code>hourly</code>, or <code>0 8 * * *</code>.</li>
+                <li><strong>Manual / Dry-Run:</strong> Test any pipeline with sample text before enabling it.</li>
+              </ul>
+            </div>
+            <div class="tab-panel" data-panel="parsers">
+              <ul>
+                <li><strong>Regex Parser:</strong> Pull out OTPs, amounts, or custom named groups like <code>(?&lt;amount&gt;\d+)</code>.</li>
+                <li><strong>JSON Parser:</strong> Extract nested fields, array items (<code>items[-1]</code>), wildcards, or deep search (<code>..otp</code>).</li>
+                <li><strong>Notification Parser:</strong> Pull a specific token straight out of app notification text.</li>
+                <li><strong>Template Formatter:</strong> Build clean reusable message text with <code>${var}</code> placeholders.</li>
+              </ul>
+            </div>
+            <div class="tab-panel" data-panel="checks">
+              <ul>
+                <li><strong>Condition Evaluator:</strong> Split pipelines into <em>true</em> and <em>false</em> branches (equals, contains, regex, empty, or number comparisons).</li>
+                <li><strong>Device &amp; Network Checks:</strong> Internet (Wi-Fi/Cellular), VPN (<code>tun</code>, <code>wg</code>, Tailscale), GPS, Bluetooth, SIM carrier, Battery %, and HTTP Health Check.</li>
+                <li><strong>Chained Preconditions:</strong> Combine multiple checks into one reusable guard with retry, fixed/linear/exponential/jitter backoff, or queue-until-ready policies.</li>
+              </ul>
+            </div>
+            <div class="tab-panel" data-panel="actions">
+              <ul>
+                <li><strong>Send P2P Message</strong> or <strong>Save to Chat</strong> (Message Sink) inside ZopHop.</li>
+                <li><strong>Push services:</strong> ntfy, Gotify, local Android notification, or custom HTTP Webhook.</li>
+                <li><strong>Phone actions:</strong> Send SMS, get GPS coordinates, or answer/reject incoming calls.</li>
+                <li><strong>Optional plugin APKs:</strong> <a href="releases.html#android">Telegram Bot</a> and <a href="releases.html#android">Email (SMTP)</a>—or build your own with the <a href="plugins.html">Plugin SDK</a>.</li>
+              </ul>
+            </div>
+          </div>
+
+          <details class="doc-details">
+            <summary>Failure policies &amp; JSON parser quick reference</summary>
+            <div class="details-body">
+              <p>Each workflow step supports <code>STOP_WORKFLOW</code>, <code>RETRY_WITH_BACKOFF</code>, or <code>CONTINUE_ON_FAILURE</code>. Preconditions support <code>FAIL_IMMEDIATELY</code>, <code>RETRY</code> (<code>FIXED</code>, <code>LINEAR</code>, <code>EXPONENTIAL</code>, <code>RANDOMIZED</code>), and <code>QUEUE</code>.</p>
+              <p><strong>JSON Parser targets:</strong> <code>AUTO</code>, <code>STRING</code>, <code>NUMBER</code>, <code>DOUBLE</code>, <code>BOOLEAN</code>, <code>JSON_STRING</code>, <code>COUNT</code>, and <code>ARRAY</code>, plus a <code>defaultValue</code> fallback. Supports <code>data['x-header']</code>, <code>items[0].code</code>, <code>users[*].name</code>, <code>items.length</code>, and recursive <code>..otp</code>.</p>
+            </div>
+          </details>
+        </section>
+
+        <!-- Execution Logs -->
+        <section class="doc-section" id="logs">
+          <h2>Execution Logs &amp; Queue</h2>
+          <p>Every workflow run leaves a step-by-step trace showing what matched, how long each step took, and whether anything failed or is waiting in line. Secrets like Bearer tokens and API keys are automatically hidden.</p>
+
+          <div class="phone-grid" style="margin:20px 0;">
+            <figure class="phone-shot">
+              <img src="assets/screenshots/execution-logs.png" alt="ZopHop execution logs timeline">
+              <figcaption>
+                <strong>Run History</strong>
+                <span>Filter active, queued, passed, or failed runs at a glance.</span>
+              </figcaption>
+            </figure>
+            <figure class="phone-shot">
+              <img src="assets/screenshots/complete-log-dialog.png" alt="ZopHop complete execution log dialog">
+              <figcaption>
+                <strong>Complete Log View</strong>
+                <span>Copy IDs and inspect structured request/response details safely.</span>
+              </figcaption>
+            </figure>
+            <figure class="phone-shot">
+              <img src="assets/screenshots/crop-complete-log.png" alt="Redacted headers and body inside execution log">
+              <figcaption>
+                <strong>Auto-Redacted Secrets</strong>
+                <span>Tokens, cookies, and API keys are masked in logs automatically.</span>
+              </figcaption>
+            </figure>
+          </div>
+
+          <ul>
+            <li><strong>Queue controls:</strong> Tap <strong>Process Now</strong>, <strong>Retry from Failed Node</strong>, or <strong>Cancel</strong> (with a confirmation dialog).</li>
+            <li><strong>Quick Settings tile:</strong> Add <strong>SMS Automations</strong> to your Android pull-down shade to pause or resume all workflows in one tap.</li>
+          </ul>
+        </section>
+
+        <!-- Bank & OTP Presets -->
+        <section class="doc-section" id="otp-presets">
+          <h2>Bank &amp; 2FA OTP Presets</h2>
+          <p>Ready-to-paste sender and extraction patterns for common banks and login codes:</p>
+          <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Module</th><th>Responsibility</th></tr>
+                <tr>
+                  <th>Service</th>
+                  <th>Sender Filter</th>
+                  <th>Code Pattern</th>
+                  <th>Message Template</th>
+                </tr>
               </thead>
-              <tbody>
-                <tr><td><code>:app</code></td><td>Main Android app, navigation shell (Workflows, Chats, Preconditions, Vault, Settings), <code>AppCallTransportBridge</code>, <code>AppChatTransportBridge</code>, <code>AppFileTransferBridge</code>, <code>ZopHopNotificationListenerService</code> (triggers &amp; external reply capture), <code>P2pServiceManager</code>, <code>ChatSyncWorker</code>, <code>BlobUploadWorker</code>, <code>BlobDownloadWorker</code>, <code>ChatNotificationActionReceiver</code>, Quick Settings Tile, and <code>AppBackupBridge</code>.</td></tr>
-                <tr><td><code>:core:model</code></td><td>Domain models (<code>Workflow</code>, <code>Precondition</code>, <code>Credential</code>, <code>Serialization.kt</code>) — published via JitPack as <code>com.github.aman400.zophop:core-model</code>.</td></tr>
-                <tr><td><code>:core:plugin-api</code></td><td>AIDL contract (<code>INodePluginService</code>), <code>NodePluginManifest</code>, <code>NodePluginModule</code>, <code>ExecutionContext</code>, <code>HttpCredentialAdapter</code>, <code>UrlSecurityValidator</code>, <code>RegexSafety</code>, <code>ExecutionLogFormatter</code> — published via JitPack as <code>com.github.aman400.zophop:plugin-api</code>.</td></tr>
-                <tr><td><code>:core:data</code></td><td>Encrypted Vault storage (<code>CredentialRepository</code>), Room <code>AppDatabase</code> (v11 with exported schemas, <code>chat_messages</code> rich content/call history/deletion &amp; queue/retry fields, <code>ChatDao</code>, <code>ChatRepository</code>), <code>ChatMediaStore</code> (AES-256-GCM encrypted media + share cache TTL cleanup), <code>ChatRichContent</code> (<code>ChatTransferState</code>, <code>ChatRichLimits</code>), <code>DefaultWorkflowInitializer</code>, workflow &amp; log persistence, <code>SettingsRepository</code>.</td></tr>
-                <tr><td><code>:core:engine</code></td><td><code>WorkflowEngine</code>, <code>PreconditionEvaluator</code>, <code>UnifiedPluginRegistry</code>, <code>ExternalPluginExecutor</code>, <code>CurlCommandParser</code>, <code>MessageSinkExecutor</code>, <code>ChatNotificationHelper</code>, <code>ChatContextualActionEngine</code>, <code>ExternalNotificationReplyRegistry</code>, core node executors.</td></tr>
-                <tr><td><code>:core:ui</code></td><td>Material 3 theme engine (7 palettes with complete Light &amp; Dark <code>surfaceContainer*</code>/<code>outlineVariant</code> tokens), <code>AppTimeFormat</code> / <code>TimeFormatUtils</code> (12h/24h/System), <code>LocalAppIsDark</code>, <code>BiometricAuthHelper</code>, shared Compose components.</td></tr>
-                <tr><td><code>:feature:calls:domain</code></td><td>P2P audio &amp; video call coordinator (<code>CallCoordinator</code>), signaling codec (<code>P2pCallSignalPacket</code>, <code>CallSignalCodec</code>, <code>P2pCallMediaType</code>, <code>VIDEO_STATE</code>), <code>IceServerConfigParser</code>, and media/transport interfaces.</td></tr>
-                <tr><td><code>:feature:calls:engine</code></td><td>WebRTC audio &amp; 720p30 video engine (<code>WebRtcCallMediaEngine</code>, <code>CallVideoSurfaceView</code>), Jetpack Telecom integration (<code>CallsManager</code>), <code>CallForegroundService</code> (<code>microphone</code> + <code>camera</code>), <code>CallNotificationHelper</code>, and <code>CallNotificationActionReceiver</code>.</td></tr>
-                <tr><td><code>:feature:calls:ui</code></td><td>Voice &amp; video call screen &amp; activity (<code>CallActivity</code>, <code>CallScreen</code> with draggable swap PiP &amp; system Picture-in-Picture), audio route switcher, and <code>CallPermissionHelper</code> (microphone, camera &amp; Bluetooth rationale dialogs).</td></tr>
-                <tr><td><code>:feature:chat:domain</code></td><td><code>ChatsViewModel</code>, <code>ChatTransportBridge</code>, <code>PeerChatReconciler</code>, and chat media/device models.</td></tr>
-                <tr><td><code>:feature:chat:media</code></td><td><code>ChatAttachmentHelper</code> (with animated GIF/WebP &amp; transparent PNG sticker support), <code>ChatMediaPreviewAndViewers</code> (CameraX, gallery, GPS, contacts, in-app <code>PdfRenderer</code> &amp; zoomable image viewer), and <code>ChatPermissionHelper</code>.</td></tr>
-                <tr><td><code>:feature:chat:transfer</code></td><td><code>FileTransferCoordinator</code>, <code>WebRtcFileTransferService</code>, and <code>TransferProtocol</code> for chunked WebRTC DataChannel transfers (256 KiB SHA-256 blocks, 16 KiB SCTP frames), resume, and cancel signaling.</td></tr>
-                <tr><td><code>:feature:chat:ui</code></td><td><code>ChatRoutes</code>, <code>ChatsScreen</code>, <code>ChatDetailScreen</code> &amp; <code>ChatDetailComposer</code> (<code>TextFieldState</code> + <code>Modifier.contentReceiver</code> keyboard GIF/sticker insertion, emoji reactions, inline emoji keyboard, search, sticky headers), <code>ChatBubbleActivity</code>, <code>ChatRichBubblesUi</code>, <code>ChatLinkPreview</code>, and <code>NewChatDevicesScreen</code>.</td></tr>
-                <tr><td><code>:feature:workflows</code></td><td>Workflows list, Pipeline Builder editor, live <code>NodeExecutionStepper</code>, and Complete Execution Log modal.</td></tr>
-                <tr><td><code>:feature:preconditions</code></td><td>Reusable Preconditions list, Chained Pipeline editor, inline testing &amp; safe cancellation.</td></tr>
-                <tr><td><code>:feature:backup</code></td><td>Portable JSON backup export/import, dependency auto-resolution, PBKDF2/AES password encryption.</td></tr>
-                <tr><td><code>:plugins:*</code></td><td>Built-in SPI modules (<code>sms</code>, <code>notification</code>, <code>ntfy</code>, <code>gotify</code>, <code>call</code>, <code>gps</code>, <code>p2p</code>).</td></tr>
-                <tr><td><code>:external:telegram</code></td><td>Standalone external plugin APK (<code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</code>) over AIDL IPC.</td></tr>
-                <tr><td><code>:external:smtp</code></td><td>Standalone external plugin APK (<code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</code>) for STARTTLS/SMTPS/Plain email delivery over AIDL IPC.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <!-- Section 2: Workflows & Pipeline Builder -->
-        <section class="doc-section" id="builder">
-          <h2>2. Workflows &amp; Visual Pipeline Builder</h2>
-          <p>Each workflow is powered by a directed graph (<code>WorkflowGraph</code>) connecting <strong>Triggers</strong>, <strong>Parsers &amp; Extractors</strong>, <strong>Logic / Hardware Checks</strong>, and <strong>Actions</strong>. Click any screenshot below to zoom.</p>
-
-          <div class="shot-row">
-            <div class="shot-card" data-title="Workflows Dashboard">
-              <div class="shot-media"><img src="assets/screenshots/workflows-list.png" alt="Workflows List"></div>
-              <div class="shot-meta"><span class="shot-badge">Screen</span><div class="shot-title">Workflows Dashboard</div><div class="shot-caption">Active switches, metadata chips, precondition counts, and quick actions.</div></div>
-            </div>
-            <div class="shot-card" data-title="Pipeline Builder Canvas">
-              <div class="shot-media"><img src="assets/screenshots/pipeline-builder.png" alt="Pipeline Builder"></div>
-              <div class="shot-meta"><span class="shot-badge">Screen</span><div class="shot-title">Pipeline Builder</div><div class="shot-caption">Visual node pipeline with step ordering, branches, and dry-run testing.</div></div>
-            </div>
-            <div class="shot-card" data-title="Step Picker Node Catalog">
-              <div class="shot-media"><img src="assets/screenshots/node-catalog.png" alt="Node Catalog"></div>
-              <div class="shot-meta"><span class="shot-badge">Screen</span><div class="shot-title">Node Catalog</div><div class="shot-caption">Categorized Triggers, Parsers, Logic Checks, Actions &amp; External Plugins.</div></div>
-            </div>
-          </div>
-
-          <div class="shot-row">
-            <div class="shot-card" data-title="Workflow Card Detail (Cropped)">
-              <div class="shot-media"><img src="assets/screenshots/crop-workflow-card.png" alt="Workflow Card Cropping"></div>
-              <div class="shot-meta"><span class="shot-badge crop">Screen Crop</span><div class="shot-title">Workflow Card Controls</div><div class="shot-caption">Toggle auto-execution, view node/link/precondition badges, open Logs, Edit, or Delete.</div></div>
-            </div>
-            <div class="shot-card" data-title="Pipeline Nodes &amp; Branches (Cropped)">
-              <div class="shot-media"><img src="assets/screenshots/crop-pipeline-nodes.png" alt="Pipeline Nodes Cropping"></div>
-              <div class="shot-meta"><span class="shot-badge crop">Screen Crop</span><div class="shot-title">Pipeline Node Connections</div><div class="shot-caption">Per-node preconditions, failure policies, and true/false branching ports.</div></div>
-            </div>
-          </div>
-
-          <ul>
-            <li><strong>Instant Node &amp; Precondition Search</strong>: Filter steps by name or description inside both the Pipeline Step Picker (<code>AddNodeScreen</code>) and Chained Precondition node picker (<code>AddChainNodeDialog</code>).</li>
-            <li><strong>Conditional Branching</strong>: Edges carry <code>outputPort</code> (<code>main</code>, <code>true</code>, <code>false</code>) so Condition Evaluators route branches independently.</li>
-            <li><strong>Per-Node Preconditions</strong>: Attach reusable Vault preconditions (like <code>VPN</code>) directly to individual delivery steps.</li>
-            <li><strong>Per-Node Failure Policies</strong>: Choose <code>STOP_WORKFLOW</code>, <code>RETRY_WITH_BACKOFF</code>, or <code>CONTINUE_ON_FAILURE</code>.</li>
-            <li><strong>Dry-Run Test Mode</strong>: Tap <strong>Test Run</strong> inside the Pipeline Builder with simulated trigger fields (<code>testSender</code>, <code>testBody</code>, <code>testPayload</code>, <code>testTitle</code>) before enabling live triggers.</li>
-          </ul>
-        </section>
-
-        <!-- Section 3: Complete Node Catalog (Tabbed UI) -->
-        <section class="doc-section" id="nodes" data-tab-group="nodes">
-          <h2>3. Complete Node Catalog</h2>
-          <p>Filter node categories below to inspect every built-in and plugin node's <code>typeId</code>, configuration options, and emitted <code>ExecutionContext</code> output variables.</p>
-
-          <div class="tab-nav">
-            <button class="tab-btn active" data-tab="nodes-triggers" type="button">Triggers (6)</button>
-            <button class="tab-btn" data-tab="nodes-parsers" type="button">Parsers &amp; JSON (4)</button>
-            <button class="tab-btn" data-tab="nodes-logic" type="button">Logic &amp; Hardware (7)</button>
-            <button class="tab-btn" data-tab="nodes-actions" type="button">Actions &amp; Plugins (10+)</button>
-          </div>
-
-          <div class="tab-panel active" id="nodes-triggers">
-            <div class="table-container">
-              <table>
-                <thead><tr><th>Node</th><th><code>typeId</code></th><th>Key Configuration</th><th>Output Variables</th></tr></thead>
-                <tbody>
-                  <tr><td><strong>SMS Trigger</strong></td><td><code>dev.zophop.plugin.sms.SMS_TRIGGER</code></td><td>Sender regex (<code>.*HDFCBK.*</code>), body keyword regex, simulated <code>testSender</code>/<code>testBody</code></td><td><code>sender</code>, <code>body</code>, <code>header</code>, <code>text</code></td></tr>
-                  <tr><td><strong>App Notification</strong></td><td><code>dev.zophop.plugin.notification.NOTIFICATION_TRIGGER</code></td><td>Package filter (<code>com.whatsapp</code> or <code>.*</code>), text regex, test fields</td><td><code>package_name</code>, <code>title</code>, <code>text</code>, <code>sender</code>, <code>body</code></td></tr>
-                  <tr><td><strong>P2P Message Trigger</strong></td><td><code>dev.zophop.plugin.p2p.P2P_MESSAGE_TRIGGER</code></td><td>Paired peer regex (<code>peerIdFilter</code>), <code>topicFilter</code>, <code>bodyRegex</code>, optional single-peer Vault credential</td><td><code>body</code>, <code>text</code>, <code>sender</code>, <code>topic</code>, <code>peer_id</code>, <code>peer_name</code>, <code>peer_ip</code>, <code>vpn_interface</code>, <code>timestamp</code>, <code>key_version</code>, <code>message_id</code></td></tr>
-                  <tr><td><strong>Manual Trigger</strong></td><td><code>MANUAL_TRIGGER</code></td><td>Simulated event JSON/text payload (<code>testBody</code>)</td><td><code>body</code>, <code>text</code>, <code>timestamp</code></td></tr>
-                  <tr><td><strong>Cron Schedule</strong></td><td><code>CRON_TRIGGER</code></td><td>Interval/cron (<code>every 15m</code>, <code>hourly</code>, <code>daily</code>, <code>0 8 * * *</code>)</td><td><code>body</code>, <code>text</code>, <code>sender</code>, <code>timestamp</code></td></tr>
-                  <tr><td><strong>Incoming Call</strong></td><td><code>dev.zophop.plugin.call.CALL_TRIGGER</code></td><td>Caller number regex (<code>.*555.*</code>). Requires <code>READ_PHONE_STATE</code></td><td><code>caller_number</code>, <code>sender</code>, <code>header</code></td></tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="tab-panel" id="nodes-parsers">
-            <div class="table-container">
-              <table>
-                <thead><tr><th>Node</th><th><code>typeId</code></th><th>Capabilities</th><th>Outputs</th></tr></thead>
-                <tbody>
-                  <tr><td><strong>Parse Notification</strong></td><td><code>PARSE_NOTIFICATION</code></td><td>Regex field extraction from notification text into <code>outputKey</code></td><td><code>code</code>, <code>otp</code>, custom key</td></tr>
-                  <tr><td><strong>Regex Parser</strong></td><td><code>REGEX_PARSER</code></td><td>Capture group 1 and named groups <code>(?&lt;amount&gt;...)</code></td><td><code>code</code>, <code>otp</code>, named groups</td></tr>
-                  <tr><td><strong>JSON Parser</strong></td><td><code>JSON_PARSER</code></td><td>Path extraction from <code>http_response</code>/<code>body</code>; strips Markdown fences</td><td><code>json_output</code>, <code>code</code>, <code>otp</code>, custom key</td></tr>
-                  <tr><td><strong>Template Formatter</strong></td><td><code>TEMPLATE_FORMATTER</code></td><td>Renders <code>${var}</code> &amp; <code>{var}</code> tokens into reusable payloads</td><td><code>formatted_payload</code>, <code>payload</code></td></tr>
-                </tbody>
-              </table>
-            </div>
-            <h4>JSON Parser Query Syntax &amp; 8 Target Types</h4>
-            <ul>
-              <li><strong>Nested &amp; Bracket Keys</strong>: <code>data.user.id</code>, <code>data['x-api-status']</code></li>
-              <li><strong>Array &amp; Negative Indices</strong>: <code>items[0].code</code>, <code>items[-1]</code> (last item), <code>matrix[0][1]</code></li>
-              <li><strong>Wildcard Projection</strong>: <code>users[*].name</code></li>
-              <li><strong>Collection Lengths</strong>: <code>items.length</code>, <code>items.size</code>, <code>items.count</code></li>
-              <li><strong>Recursive Deep Search</strong>: <code>..otp</code> (finds first non-null <code>otp</code> key at any depth)</li>
-              <li><strong>Target Types (<code>targetType</code>)</strong>: <code>AUTO</code>, <code>STRING</code>, <code>NUMBER</code>, <code>DOUBLE</code>, <code>BOOLEAN</code>, <code>JSON_STRING</code>, <code>COUNT</code>, <code>ARRAY</code> (with <code>defaultValue</code> fallback).</li>
-            </ul>
-          </div>
-
-          <div class="tab-panel" id="nodes-logic">
-            <ul>
-              <li><strong>Condition Evaluator (<code>CONDITION</code>)</strong>: Branches onto <code>"true"</code> or <code>"false"</code> ports across 14 operators:
-                <ul>
-                  <li>String: <code>EQUALS</code>, <code>NOT_EQUALS</code>, <code>CONTAINS</code>, <code>NOT_CONTAINS</code>, <code>STARTS_WITH</code>, <code>ENDS_WITH</code>, <code>REGEX_MATCH</code>, <code>NOT_REGEX_MATCH</code></li>
-                  <li>Presence: <code>NOT_EMPTY</code>, <code>IS_EMPTY</code></li>
-                  <li>Numeric: <code>GREATER_THAN</code>, <code>GREATER_THAN_OR_EQUAL</code>, <code>LESS_THAN</code>, <code>LESS_THAN_OR_EQUAL</code></li>
-                </ul>
-              </li>
-              <li><strong>VPN Check (<code>VPN_CHECK</code>)</strong>: Inspects <code>tun</code>, <code>wg</code>, <code>tailscale</code>. Outputs <code>vpn_connected</code>, <code>vpn_interface</code>, <code>vpn_type</code>.</li>
-              <li><strong>GPS Check (<code>GPS_CHECK</code>)</strong>: Verifies location hardware &amp; captures coordinates. Outputs <code>gps_enabled</code>, <code>latitude</code>, <code>longitude</code>, <code>accuracy</code>, <code>maps_url</code>.</li>
-              <li><strong>Internet Check (<code>INTERNET_CHECK</code>)</strong>: Verifies active connectivity (<code>ANY</code>, <code>WIFI</code>, <code>CELLULAR</code>). Outputs <code>internet_connected</code>, <code>network_type</code>, <code>is_metered</code>.</li>
-              <li><strong>Bluetooth Check (<code>BLUETOOTH_CHECK</code>)</strong>: Checks Bluetooth state &amp; optional bonded device name. Outputs <code>bluetooth_enabled</code>, <code>bluetooth_connected</code>, <code>connected_device_name</code>, <code>bonded_device_count</code>.</li>
-              <li><strong>SIM Check (<code>SIM_CHECK</code>)</strong>: Verifies SIM readiness &amp; carrier name filter. Outputs <code>sim_ready</code>, <code>carrier_name</code>, <code>sim_count</code>, <code>is_roaming</code>.</li>
-              <li><strong>Battery Check (<code>BATTERY_CHECK</code>)</strong>: Enforces minimum battery % &amp; optional charging state. Outputs <code>battery_percent</code>, <code>is_charging</code>, <code>charging_status</code>.</li>
-            </ul>
-          </div>
-
-          <div class="tab-panel" id="nodes-actions">
-            <div class="table-container">
-              <table>
-                <thead><tr><th>Action Node</th><th><code>typeId</code></th><th>Capabilities &amp; Notes</th></tr></thead>
-                <tbody>
-                  <tr><td><strong>Send P2P Message</strong></td><td><code>dev.zophop.plugin.p2p.P2P_MESSAGE_ACTION</code></td><td>SPKI-pinned TLS (<code>HTTPS</code>/<code>WSS</code>/<code>AUTO</code>) + optional AES-256-GCM body E2EE to a paired peer over VPN or LAN.</td></tr>
-                  <tr><td><strong>Message Sink (Save to Chat)</strong></td><td><code>MESSAGE_SINK_ACTION</code></td><td>Stores workflow messages into ZopHop's Room-backed Chats (<code>chatTitle</code>, <code>senderLabel</code>, <code>messageBody</code>, <code>direction</code>, <code>notifyMode</code>).</td></tr>
-                  <tr><td><strong>ntfy Push</strong></td><td><code>dev.zophop.plugin.ntfy.NTFY_ACTION</code></td><td>Topic, priority (1–5), title, tags, <code>NTFY_AUTH</code> / <code>BEARER_TOKEN</code> Vault auth.</td></tr>
-                  <tr><td><strong>Gotify Push</strong></td><td><code>dev.zophop.plugin.gotify.GOTIFY_ACTION</code></td><td>Gotify server push with priority (1–10) &amp; <code>X-Gotify-Key</code> (<code>GOTIFY_AUTH</code>).</td></tr>
-                  <tr><td><strong>HTTP Webhook</strong></td><td><code>HTTP_ACTION</code></td><td><code>GET/POST/PUT/PATCH/DELETE/HEAD</code>, headers, JSON/Form/Raw body, Vault auth, <strong>cURL Import</strong>. Outputs <code>http_response</code>, <code>http_status</code>.</td></tr>
-                  <tr><td><strong>System Notification</strong></td><td><code>SEND_NOTIFICATION_ACTION</code></td><td>Displays local Android notification with <code>${variable}</code> title/body templates.</td></tr>
-                  <tr><td><strong>Send SMS</strong></td><td><code>dev.zophop.plugin.sms.SEND_SMS_ACTION</code></td><td>Sends outbound SMS via device SIM. Requires <code>SEND_SMS</code> permission.</td></tr>
-                  <tr><td><strong>Get GPS Location</strong></td><td><code>dev.zophop.plugin.gps.GET_LOCATION_ACTION</code></td><td>Fetches coordinates and writes <code>latitude</code>, <code>longitude</code>, <code>accuracy</code>, <code>maps_url</code>.</td></tr>
-                  <tr><td><strong>Answer / Disconnect Call</strong></td><td><code>dev.zophop.plugin.call.*</code></td><td>Rejects or answers incoming calls paired with <code>CALL_TRIGGER</code> (Android 9+).</td></tr>
-                  <tr><td><strong>Telegram Bot</strong> <span class="pill sky">External APK</span></td><td><code>dev.zophop.plugin.telegram.TELEGRAM_ACTION</code></td><td>Sends messages via <code>@BotFather</code> token (<code>TELEGRAM_AUTH</code>). Requires <code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</code>.</td></tr>
-                  <tr><td><strong>Send Email (SMTP)</strong> <span class="pill sky">External APK</span></td><td><code>dev.zophop.plugin.smtp.SMTP_ACTION</code></td><td>Sends plain-text or HTML emails via STARTTLS, SMTPS, or Plain SMTP (<code>SMTP_AUTH</code>). Requires <code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</code>.</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-
-        <!-- Section 4: HTTP Webhook & cURL Import -->
-        <section class="doc-section" id="curl">
-          <h2>4. HTTP Webhook Action &amp; Import from cURL</h2>
-          <p>The HTTP Webhook editor provides clickable <code>${variable}</code> chips, secret header masking, Vault credential adapters, and one-tap <strong>Import from cURL</strong> powered by <code>CurlCommandParser</code>.</p>
-
-          <div class="shot-row">
-            <div class="shot-card" data-title="HTTP Webhook Action Config">
-              <div class="shot-media"><img src="assets/screenshots/http-webhook-config.png" alt="HTTP Webhook Config"></div>
-              <div class="shot-meta"><span class="shot-badge">Screen</span><div class="shot-title">HTTP Webhook Editor</div><div class="shot-caption">Configure method, query params, headers, JSON body, and Vault auth.</div></div>
-            </div>
-            <div class="shot-card" data-title="Import from cURL Dialog (Cropped)">
-              <div class="shot-media"><img src="assets/screenshots/crop-curl-import.png" alt="Import from cURL Crop"></div>
-              <div class="shot-meta"><span class="shot-badge crop">Screen Crop</span><div class="shot-title">One-Tap cURL Import</div><div class="shot-caption">Paste any curl snippet (or tap Use Sample) to preview parsed method, headers &amp; payload.</div></div>
-            </div>
-          </div>
-
-          <ul>
-            <li><strong>Methods</strong>: <code>-X</code> / <code>--request</code> (automatically infers <code>POST</code> when body flags exist, or <code>GET</code> with <code>-G</code>).</li>
-            <li><strong>Headers &amp; Auth</strong>: <code>-H</code> / <code>--header</code>, <code>-u user:pass</code> (Basic Auth), <code>-A</code> (<code>User-Agent</code>), <code>-b</code> (<code>Cookie</code>), <code>-e</code> (<code>Referer</code>).</li>
-            <li><strong>Payloads &amp; Query Params</strong>: <code>-d</code> / <code>--data</code> / <code>--data-raw</code> / <code>--data-binary</code> / <code>-F</code> and URL query pairs.</li>
-          </ul>
-        </section>
-
-        <!-- Section 5: Encrypted P2P Mesh & Unified Chats -->
-        <section class="doc-section" id="p2p-chats">
-          <h2>5. Encrypted P2P Mesh, Conversation Bubbles &amp; Unified Chats</h2>
-          <p>ZopHop pairs peer Android devices over Tailscale/WireGuard VPN or local LAN with SPKI-pinned TLS (<code>:plugins:p2p</code>) and unifies direct device conversations, workflow-generated alerts, encrypted rich media attachments, Android Conversation Bubbles, external app reply bridging, precondition-gated offline queues, and offline Smart Chat Actions inside the <strong>Chats</strong> tab (Room <code>AppDatabase</code> v11 <code>chat_messages</code>).</p>
-
-          <div class="grid-2">
-            <div class="subcard">
-              <h4 style="margin-top:0;">SPKI-Pinned P2P Mesh</h4>
-              <ul class="card-list">
-                <li><strong>Collapsible Device Card</strong>: Expand <strong>P2P Mesh Devices</strong> (collapsed by default) in the Vault tab to inspect your local Peer ID, SPKI fingerprint, mDNS discovery, or rotate keys.</li>
-                <li><strong>QR &amp; mDNS Pairing</strong>: Exchange QR payloads or discover nearby LAN peers; ZopHop pins the ECDSA P-256 SPKI SHA-256 hash and derives an HMAC/E2EE shared secret (<code>P2P_PEER</code>). Re-pairing reconciles threads cleanly by Peer ID with no duplicates.</li>
-                <li><strong>Transport &amp; Optional History Delete</strong>: Supports <code>HTTPS</code>, <code>WSS</code>, and <code>AUTO</code> over VPN (<code>100.64.0.0/10</code> / <code>*.ts.net</code>) or LAN with live pings; deleting a peer offers an optional <em>Also delete chat history for this peer</em> toggle.</li>
-              </ul>
-            </div>
-            <div class="subcard">
-              <h4 style="margin-top:0;">Chat Listing, Zero-Config P2P &amp; Banner</h4>
-              <ul class="card-list">
-                <li><strong>Unified &amp; Zero-Config Delivery</strong>: Reconciles direct P2P messages and workflow sink alerts for the same peer into one chat, and automatically delivers remote workflow P2P messages into Chats even if no local P2P workflow exists on the receiver.</li>
-                <li><strong>Enable App Notifications &amp; Full-Screen Call Banners</strong>: When notifications are disabled, Chats shows a banner triggering either the native <code>POST_NOTIFICATIONS</code> prompt or <code>NotificationPermissionRationaleDialog</code> → Settings. When devices are connected on Android 14–16 and <code>USE_FULL_SCREEN_INTENT</code> is denied by default (common on non-Play-Store or sideloaded builds), Chats also surfaces an <strong>Enable Full-Screen Calls</strong> banner to allow <code>CallActivity</code> to wake and open over the lockscreen.</li>
-                <li><strong>Iconified Search &amp; New Chat</strong>: Search filters threads and stored messages with <code>#executionId</code> jump-to-scroll; FAB opens paired devices; overflow <em>Clear all chats</em> prompts confirmation.</li>
-              </ul>
-            </div>
-          </div>
-
-          <ul>
-            <li><strong>Precondition-Gated Queue, Exponential Backoff &amp; Manual Retry</strong>: Outgoing P2P messages support <code>Pending</code>, <code>Queued</code>, <code>Sent</code>, <code>Delivered</code>, <code>Read</code>, and <code>Failed</code> states. Configure global defaults in <strong>Settings</strong> or per-peer <strong>Queue &amp; Precondition Rules</strong> (gated by Biometric Lock when enabled) from the Chat top bar or Vault peer card: <strong>Require VPN</strong>, <strong>Peer Healthcheck (<code>/p2p/v1/health</code>)</strong>, and <strong>Attached Vault Preconditions</strong>. <code>ConnectivityMonitor</code> (OS network &amp; <code>TRANSPORT_VPN</code> callbacks) and <code>ChatSyncWorker</code> drain queued batches using bounded exponential backoff without battery-draining polling; exhausted runs move cleanly to <code>Failed</code> for one-tap retry or <strong>Retry all</strong>.</li>
-            <li><strong>Pull-on-Ping &amp; Opportunistic Peer Sync</strong>: Authenticated <code>/p2p/v1/health</code> and <code>/p2p/v1/hello</code> responses advertise peer-scoped <code>pendingMessageCount</code> (only for messages whose VPN transport &amp; Vault preconditions currently pass), prompting paginated <code>/p2p/v1/pull</code> + <code>/p2p/v1/pull-ack</code> downloads and debounced outbound flushes when peers reconnect.</li>
-            <li><strong>Modern Chat UI, Emoji Reactions, Sticky Headers &amp; Deleted Messages</strong>: Subtle WhatsApp-style animations, aligned composer actions, quick &amp; full <code>EmojiPickerView</code> <strong>emoji reactions</strong>, an inline <strong>Emoji</strong> keyboard panel, big-emoji sizing (1–6 emojis), auto-dismissing relative <strong>sticky date headers</strong> (<code>Today</code>, <code>Yesterday</code>, date labels), <strong>deleted message placeholders</strong>, and a compact topbar overflow menu (Settings, Queue Rules, Clear/Delete chat).</li>
-            <li><strong>P2P Audio &amp; Video Calls, PiP &amp; Patchy-Network Recovery (<code>:feature:calls:*</code>)</strong>: Tap the <strong>Voice call</strong> or <strong>Video call</strong> icon in any P2P chat header to start an end-to-end encrypted WebRTC call (<code>CallActivity</code>, <code>CallScreen</code>, <code>CallForegroundService</code> with Android 14+ <code>microphone</code> &amp; <code>camera</code> foreground service types) signaled over ZopHop's SPKI-pinned P2P mesh. Features Jetpack Telecom integration (<code>CallsManager</code>), full-screen incoming audio/video call notifications with <strong>Accept</strong>/<strong>Decline</strong>/<strong>Mute</strong>/<strong>Hang up</strong> actions, and in-chat audio/video call history cards. Video calls capture at 720p30 and include front/rear camera switching, camera on/off signaling (<code>VIDEO_STATE</code>), an auto-hiding HUD, a draggable tap-to-swap self-preview (<code>CallVideoSurfaceView</code>), and Android <strong>Picture-in-Picture (PiP)</strong> support when minimizing or leaving the screen. Both call modes provide live audio routing (<code>Phone</code>, <code>Speaker</code>, <code>Bluetooth</code>, <code>Wired Headset</code>), guided <code>RECORD_AUDIO</code>, <code>CAMERA</code> &amp; <code>BLUETOOTH_CONNECT</code> permission rationale dialogs, automatic ICE restarts across patchy networks (<code>RECONNECT_OFFER</code> / <code>RECONNECT_ANSWER</code>), and live transport badges (<code>Direct LAN</code>, <code>VPN</code>, <code>Direct P2P</code>, <code>Direct STUN</code>, <code>Relay</code>).</li>
-            <li><strong>Hybrid Chunked Large File Transfers (Up to 1 GiB)</strong>: Attachments up to 1.5 MiB (<code>MAX_INLINE_TRANSFER_BYTES</code>) travel inline over encrypted P2P packets, while files, videos, and large media up to <strong>1 GiB</strong> (<code>MAX_ATTACHMENT_BYTES</code>) route automatically through ZopHop's chunked transfer pipeline:
-              <ul>
-                <li><strong>Direct WebRTC DataChannel (<code>P2P_WEBRTC</code>)</strong>: When peers are online, <code>WebRtcFileTransferService</code> &amp; <code>FileTransferCoordinator</code> stream files in <strong>256 KiB SHA-256 integrity blocks</strong> framed as <strong>16 KiB SCTP packets</strong>, with pause/resume chunk tracking and automatic peer reconnection.</li>
-                <li><strong>Encrypted Blob Server Fallback (<code>BLOB_SERVER</code>)</strong>: When a peer is offline and a <code>BLOB_AUTH</code> Vault credential or peer Blob Server URL is configured, <code>BlobUploadWorker</code> &amp; <code>BlobDownloadWorker</code> encrypt and upload resumable chunks to your self-hosted <code>blob-server</code> so recipients can fetch files asynchronously.</li>
-                <li><strong>Pause, Resume, Cancel &amp; Integrity Guard (<code>ChatTransferState</code>)</strong>: Chat bubbles expose live progress plus <strong>Pause</strong>, <strong>Resume</strong>, and <strong>Cancel</strong> controls, distinct <code>Paused</code> / <code>Cancelled</code> / <code>Failed</code> badges (never stuck at an old percentage), and block Open, Share, and Forward actions until transfers complete and verify cleanly.</li>
-              </ul>
-            </li>
-            <li><strong>Direct Keyboard GIFs, Stickers &amp; Animated WebP</strong>: Inserting a GIF or sticker straight from Android's soft keyboard (<code>TextFieldState</code> + <code>Modifier.contentReceiver</code> in <code>ChatDetailComposer</code>) sends directly inside the active chat window instead of launching the external share picker. Animated GIFs and WebP stickers animate smoothly via <code>ImageDecoder</code> / <code>AnimatedImageDrawable</code> alongside transparent PNG sticker rendering.</li>
-            <li><strong>Encrypted Rich Media, In-App Viewers &amp; Permission Rationales</strong>: Send CameraX photos, gallery picks, PDFs/files (with <code>PdfRenderer</code> thumbnails and a dedicated in-app page-by-page PDF &amp; zoomable photo viewer), GPS locations (reverse-geocoded), or contacts—encrypted at rest with AES-256-GCM (<code>ChatMediaStore</code>), downsampled in a 16 MB <code>LruCache</code> (<code>ChatMediaBitmapCache</code>), and cleaned from temporary share caches on a 10-minute TTL. Denied Camera, Storage/Photos, Location, Contacts, or Notification permissions show clear rationale dialogs with App Settings links.</li>
-            <li><strong>Android Conversation Bubbles (<code>ChatBubbleActivity</code>)</strong>: Publishes dynamic <code>Conversation</code> shortcuts (<code>ShortcutInfoCompat</code> + <code>LocusIdCompat</code>) on Android 11+ and hosts conversations in an embedded, resizable bubble activity while preserving active bubbles on thread open or inline reply.</li>
-            <li><strong>External App Notification Reply Bridging (<code>ExternalNotificationReplyRegistry</code>)</strong>: <code>ZopHopNotificationListenerService</code> captures inline-reply <code>PendingIntent</code> + <code>RemoteInput</code> actions from incoming messaging app notifications and cleans stale keys on dismissal. Reply directly from ZopHop's Chat Window, Bubble, or notification inline <strong>Reply</strong> action.</li>
-            <li><strong>Offline Smart Chat Actions (<code>ChatContextualActionEngine</code>)</strong>: Zero Play Services detector combining deterministic rules and AOSP <code>TextClassifier</code> for in-bubble chips (<code>Copy OTP</code> with Android 13+ <code>EXTRA_IS_SENSITIVE</code>, <code>Open Maps</code>, <code>Save Contact</code>, <code>Add Calendar Event</code>, <code>Open Link</code>) plus one-tap <code>Copy OTP</code> notification actions.</li>
-            <li><strong>Nested Workflow Bubbles, Rich Entities &amp; SSRF-Safe Previews</strong>: Workflow messages display inner cards with top-right <code>#executionId</code> badges; URLs, phone numbers, and emails become clickable with cached OpenGraph previews protected by DNS-pinned &amp; network-interceptor public-IP checks (<code>ChatLinkPreview</code>), multi-select, free text selection, Share, and Message Info.</li>
-          </ul>
-        </section>
-
-        <!-- Section 6: Preconditions & Chained Pipelines -->
-        <section class="doc-section" id="preconditions">
-          <h2>6. Preconditions &amp; Chained Check Pipelines</h2>
-          <p>Attach reusable environmental preconditions to workflows or individual nodes so deliveries wait safely when a VPN tunnel or self-hosted service is offline.</p>
-
-          <div class="shot-row">
-            <div class="shot-card" data-title="Preconditions Screen">
-              <div class="shot-media"><img src="assets/screenshots/preconditions-list.png" alt="Preconditions List"></div>
-              <div class="shot-meta"><span class="shot-badge">Screen</span><div class="shot-title">Preconditions Manager</div><div class="shot-caption">Inline Test button, failure policies, and linked workflow counts.</div></div>
-            </div>
-            <div class="shot-card" data-title="Chained Precondition Detail (Cropped)">
-              <div class="shot-media"><img src="assets/screenshots/crop-precondition-chain.png" alt="Precondition Chain Cropping"></div>
-              <div class="shot-meta"><span class="shot-badge crop">Screen Crop</span><div class="shot-title">Chained Pipeline Cards</div><div class="shot-caption">Compose multi-step precondition chains with cycle protection.</div></div>
-            </div>
-          </div>
-
-          <div class="grid-2">
-            <div class="subcard">
-              <h4 style="margin-top:0;">7 Precondition Types</h4>
-              <ul class="card-list">
-                <li><strong>Internet Check</strong> (<code>INTERNET_CHECK</code>) — Active Wi-Fi / Cellular</li>
-                <li><strong>VPN Check</strong> (<code>VPN_CHECK</code>) — <code>tun0</code>, <code>wg</code>, Tailscale</li>
-                <li><strong>Health Check</strong> (<code>HEALTH_CHECK</code>) — <code>GET/HEAD/POST</code> HTTP probe</li>
-                <li><strong>SIM Check</strong> (<code>SIM_CHECK</code>) — Carrier name &amp; SIM slot</li>
-                <li><strong>GPS &amp; Battery Checks</strong> — Location enabled &amp; min % / charging</li>
-                <li><strong>Chained Pipeline</strong> (<code>CHAINED_CHECK</code>) — Multi-step sub-workflow guard</li>
-              </ul>
-            </div>
-            <div class="subcard">
-              <h4 style="margin-top:0;">Failure Policies &amp; 4 Backoff Curves</h4>
-              <ul class="card-list">
-                <li><strong><code>FAIL_IMMEDIATELY</code></strong> — Aborts run &amp; logs failure reason.</li>
-                <li><strong><code>RETRY</code></strong> — Retries up to <code>maxRetries</code> with <code>FIXED</code>, <code>LINEAR</code>, <code>EXPONENTIAL</code>, or <code>RANDOMIZED</code> jitter backoff.</li>
-                <li><strong><code>QUEUE</code></strong> — Holds execution in WorkManager queue until satisfied or <code>queueTimeoutMinutes</code> expires.</li>
-                <li><strong>Safe Cancellation</strong> — Ongoing tests/runs prompt <code>CancelExecutionConfirmDialog</code> before aborting.</li>
-              </ul>
-            </div>
-          </div>
-        </section>
-
-        <!-- Section 7: Execution Logs, Live Stepper & Queue -->
-        <section class="doc-section" id="logs">
-          <h2>7. Execution Logs, Live Stepper, Queue &amp; Cancellation</h2>
-          <p>Track every live, queued, and historical workflow run down to millisecond step timings and redacted HTTP request/response blocks.</p>
-
-          <div class="shot-row">
-            <div class="shot-card" data-title="Execution History &amp; Stepper">
-              <div class="shot-media"><img src="assets/screenshots/execution-logs.png" alt="Execution Logs"></div>
-              <div class="shot-meta"><span class="shot-badge">Screen</span><div class="shot-title">Execution History</div><div class="shot-caption">Live status badges, queue controls, and cancel confirmation.</div></div>
-            </div>
-            <div class="shot-card" data-title="Complete Execution Log Modal">
-              <div class="shot-media"><img src="assets/screenshots/complete-log-dialog.png" alt="Complete Log Modal"></div>
-              <div class="shot-meta"><span class="shot-badge">Screen</span><div class="shot-title">Complete Log Modal</div><div class="shot-caption">Filter All / Passed / Errors, copy WF/Exec IDs, and inspect redacted payloads.</div></div>
-            </div>
-            <div class="shot-card" data-title="Live Stepper Progress (Cropped)">
-              <div class="shot-media"><img src="assets/screenshots/crop-execution-stepper.png" alt="Stepper Cropping"></div>
-              <div class="shot-meta"><span class="shot-badge crop">Screen Crop</span><div class="shot-title">NodeExecutionStepper</div><div class="shot-caption">Step-by-step PENDING / RUNNING / SUCCESS / FAILED timeline.</div></div>
-            </div>
-            <div class="shot-card" data-title="Complete Log Trace (Cropped)">
-              <div class="shot-media"><img src="assets/screenshots/crop-complete-log.png" alt="Complete Log Cropping"></div>
-              <div class="shot-meta"><span class="shot-badge crop">Screen Crop</span><div class="shot-title">Structured Redacted Logs</div><div class="shot-caption">Bearer/Gotify tokens automatically masked while preserving headers &amp; JSON body.</div></div>
-            </div>
-          </div>
-
-          <ul>
-            <li><strong>Queue Actions</strong>: Tap <strong>Process Now</strong>, <strong>Retry from Failed Node</strong>, or <strong>Cancel</strong> (protected by confirmation dialog).</li>
-            <li><strong>Quick Settings Tile</strong>: Add <strong>SMS Automations</strong> (<code>WorkflowsTileService</code>) to your Android Quick Settings shade to pause or resume automation in one tap.</li>
-          </ul>
-        </section>
-
-        <!-- Section 8: Encrypted Vault -->
-        <section class="doc-section" id="vault">
-          <h2>8. Encrypted Credential Vault &amp; Biometric Lock</h2>
-          <p>Store tokens and API keys in AES-256-GCM <code>EncryptedSharedPreferences</code> backed by Android KeyStore <code>MasterKey</code> and optional Fingerprint / Device PIN gating via <code>BiometricAuthHelper</code>. When enabled, Biometric Lock also protects opening per-peer <strong>Queue &amp; Precondition Rules</strong> from Vault peer cards and Chat headers.</p>
-
-          <div class="shot-row">
-            <div class="shot-card" data-title="Encrypted Credential Vault">
-              <div class="shot-media"><img src="assets/screenshots/vault-screen.png" alt="Vault Screen"></div>
-              <div class="shot-meta"><span class="shot-badge">Screen</span><div class="shot-title">Encrypted Vault</div><div class="shot-caption">Manage Bearer, Basic, Headers, ntfy, Gotify, and plugin secrets.</div></div>
-            </div>
-            <div class="shot-card" data-title="Biometric Lock &amp; Usage Badges (Cropped)">
-              <div class="shot-media"><img src="assets/screenshots/crop-vault-card.png" alt="Vault Card Cropping"></div>
-              <div class="shot-meta"><span class="shot-badge crop">Screen Crop</span><div class="shot-title">Masked Cards &amp; Dependency Badges</div><div class="shot-caption">See how many workflows depend on each secret before editing or deleting.</div></div>
-            </div>
-          </div>
-
-          <div class="table-container">
-            <table>
-              <thead><tr><th>Credential Type</th><th>Stored Fields</th><th>Usage</th></tr></thead>
-              <tbody>
-                <tr><td><code>BEARER_TOKEN</code></td><td><code>token</code></td><td>HTTP Webhooks (<code>Authorization: Bearer ...</code>), ntfy.sh, fallback for plugins</td></tr>
-                <tr><td><code>BASIC_AUTH</code></td><td><code>username</code>, <code>password</code></td><td>HTTP Webhooks, self-hosted reverse proxies</td></tr>
-                <tr><td><code>HEADER_SET</code></td><td><code>headers</code> (multiline <code>Key: Value</code>)</td><td>Cloudflare Access, custom API keys</td></tr>
-                <tr><td><code>NTFY_AUTH</code></td><td><code>serverUrl</code>, <code>topic</code>, <code>token</code></td><td>ntfy Push Action &amp; HTTP Webhook adapter</td></tr>
-                <tr><td><code>GOTIFY_AUTH</code></td><td><code>serverUrl</code>, <code>appToken</code></td><td>Gotify Push Action &amp; HTTP Webhook adapter (<code>X-Gotify-Key</code>)</td></tr>
-                <tr><td><code>P2P_PEER</code> / <code>P2P_IDENTITY</code></td><td><code>peerId</code>, <code>primaryEndpoint</code>, <code>fallbackEndpoint</code>, <code>pinSha256</code>, <code>sharedSecret</code></td><td>Encrypted P2P Mesh triggers, actions, direct chats &amp; local TLS listener</td></tr>
-                <tr><td><code>BLOB_AUTH</code></td><td><code>serverUrl</code>, <code>token</code></td><td>Self-hosted encrypted Blob Server fallback for &gt;1.5 MiB large file transfers (falls back to <code>BEARER_TOKEN</code> when compatible)</td></tr>
-                <tr><td>Plugin Specs (e.g. <code>TELEGRAM_AUTH</code>, <code>SMTP_AUTH</code>)</td><td>Defined dynamically by plugins</td><td>Discovered automatically via <code>CredentialSpecRegistry</code></td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <!-- Section 9: Settings, Themes, Concurrency & Backups -->
-        <section class="doc-section" id="settings">
-          <h2>9. Settings, Themes, Concurrency &amp; Portable Backups</h2>
-
-          <div class="shot-row">
-            <div class="shot-card" data-title="Appearance &amp; Theme Settings">
-              <div class="shot-media"><img src="assets/screenshots/settings-appearance.png" alt="Settings Appearance"></div>
-              <div class="shot-meta"><span class="shot-badge">Screen</span><div class="shot-title">Appearance Studio</div><div class="shot-caption">Master automation toggle, Light/Dark/System mode &amp; Material You.</div></div>
-            </div>
-            <div class="shot-card" data-title="Concurrency &amp; Queue Limits">
-              <div class="shot-media"><img src="assets/screenshots/settings-concurrency.png" alt="Settings Concurrency"></div>
-              <div class="shot-meta"><span class="shot-badge">Screen</span><div class="shot-title">Engine Concurrency</div><div class="shot-caption">Tune parallel workers (1–10), queue size (5–100), and queue expiry (1–60m).</div></div>
-            </div>
-            <div class="shot-card" data-title="Backups &amp; Installed Plugins">
-              <div class="shot-media"><img src="assets/screenshots/settings-backup-plugins.png" alt="Settings Backup &amp; Plugins"></div>
-              <div class="shot-meta"><span class="shot-badge">Screen</span><div class="shot-title">Backups &amp; Plugins</div><div class="shot-caption">Selective encrypted export/import, permissions, and plugin toggles.</div></div>
-            </div>
-          </div>
-
-          <div class="shot-row">
-            <div class="shot-card" data-title="7 Color Palettes (Cropped)">
-              <div class="shot-media"><img src="assets/screenshots/crop-theme-palettes.png" alt="Theme Palettes Cropping"></div>
-              <div class="shot-meta"><span class="shot-badge crop">Screen Crop</span><div class="shot-title">6 Curated Palettes + Material You</div><div class="shot-caption">Emerald &amp; Amber, Ocean &amp; Teal, Indigo &amp; Violet, Crimson &amp; Coral, Forest &amp; Citrus, Slate &amp; Steel &amp; Dynamic colors with full Light/Dark container tokens.</div></div>
-            </div>
-            <div class="shot-card" data-title="Concurrency Sliders (Cropped)">
-              <div class="shot-media"><img src="assets/screenshots/crop-concurrency-queue.png" alt="Concurrency Sliders Cropping"></div>
-              <div class="shot-meta"><span class="shot-badge crop">Screen Crop</span><div class="shot-title">Worker &amp; Queue Controls</div><div class="shot-caption">Prevent bursts of incoming notifications from dropping or throttling.</div></div>
-            </div>
-            <div class="shot-card" data-title="Backup &amp; Plugins Section (Cropped)">
-              <div class="shot-media"><img src="assets/screenshots/crop-backup-plugins.png" alt="Backup &amp; Plugins Cropping"></div>
-              <div class="shot-meta"><span class="shot-badge crop">Screen Crop</span><div class="shot-title">Encrypted Backups &amp; Plugin Controls</div><div class="shot-caption">Auto-include referenced dependencies, password encrypt secrets, resolve conflicts.</div></div>
-            </div>
-          </div>
-
-          <ul>
-            <li><strong>Time Format (<code>12-Hour</code> / <code>24-Hour</code> / <code>System</code>)</strong>: Choose <strong>12-Hour</strong> (default), <strong>24-Hour</strong>, or <strong>System</strong> time formatting across Chats, Workflows, Execution Logs, and Settings (<code>AppTimeFormat</code> / <code>TimeFormatUtils</code>).</li>
-            <li><strong>P2P Mesh Listener, Chat Queue &amp; Audio/Video Call Traversal</strong>: Toggle the TLS listener (port <code>1024–65535</code>, default <code>8443</code>, <code>Mesh VPN + LAN</code> vs <code>Strict VPN-Only</code>), configure global P2P chat queue defaults (<strong>Require VPN</strong>, <strong>Peer Healthcheck</strong>, <strong>Attached Vault Preconditions</strong>, <strong>Max Retries</strong> <code>0–25</code>, <strong>Base Interval</strong> <code>5–3600s</code>, <strong>Queue Timeout</strong> <code>1–10080m</code>), and enable off-LAN <strong>STUN/TURN/TURNS</strong> NAT traversal for both P2P voice and video calls, <strong>Force TURN Relay</strong> IP masking (for all call audio &amp; video media), or an optional <code>ntfy</code>/<code>Gotify</code> <strong>Call Wake Ping Relay</strong> (<code>P2pCallTraversalSettingsCard</code>).</li>
-            <li><strong>Smart Chat Actions</strong>: Toggle <strong>On-Device Contextual Chips</strong> (offline <code>Copy OTP</code>, <code>Open Maps</code>, <code>Save Contact</code>, and <code>Calendar</code> chips in chats and notifications) and <strong>Workflow Execution Alerts</strong> (guarded by runtime permission &amp; rationale dialogs).</li>
-            <li><strong>Selective Export &amp; Dependency Resolution</strong>: Pick specific workflows and ZopHop automatically bundles referenced Vault credentials and Preconditions (<code>Auto-Include Dependencies</code>).</li>
-            <li><strong>Password-Encrypted Archives</strong>: Encrypt exported credentials with PBKDF2-HMAC-SHA256 + AES-256-GCM before sharing or saving to file.</li>
-            <li><strong>Import Conflict Policies</strong>: Choose <code>OVERWRITE</code>, <code>KEEP_BOTH</code>, or <code>SKIP_EXISTING</code> when restoring.</li>
-          </ul>
-        </section>
-
-        <!-- Section 10: Setup & Self-Hosting -->
-        <section class="doc-section" id="setup">
-          <h2>10. First-Time Setup &amp; Self-Hosted Server Guides</h2>
-          <ol>
-            <li>Download <code class="app-apk-name">ZopHop-v1.0.0.apk</code> (and optionally <code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</code> / <code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</code>) from <a href="https://github.com/aman400/zophop/releases" target="_blank">GitHub Releases</a>.</li>
-            <li>On Google Play Protect prompts, tap <strong>More details → Install anyway</strong>.</li>
-            <li>Open <strong>Settings &amp; Permissions</strong> inside ZopHop to grant <code>RECEIVE_SMS</code>, Notification Listener access, <code>POST_NOTIFICATIONS</code> (Android 13+), <code>RECORD_AUDIO</code> / <code>CAMERA</code> / <code>BLUETOOTH_CONNECT</code> / <code>USE_FULL_SCREEN_INTENT</code> (for P2P voice &amp; video calls — on Android 14–16 sideloaded builds, tap <strong>Enable Full-Screen Calls</strong> on the Chats banner or open <strong>Settings → App Permissions → Full-Screen Call Alerts</strong> so <code>fullScreenIntent</code> can launch <code>CallActivity</code> over the lockscreen), and <strong>Unrestricted</strong> battery usage.</li>
-            <li>On first launch, <code>DefaultWorkflowInitializer</code> creates the <strong>Initial Starter Workflow</strong> once (persisted in <code>zophop_workflow_init_prefs</code>) so deleting it keeps it deleted permanently.</li>
-          </ol>
-
-          <div class="grid-2">
-            <div>
-              <h4>ntfy (Docker Compose + ACLs)</h4>
-              <div class="code-box"><span class="code-label">docker-compose.yml (ntfy)</span>services:
-  ntfy:
-    image: binwiederhier/ntfy
-    command: ["serve"]
-    volumes:
-      - ./ntfy:/var/lib/ntfy
-    environment:
-      NTFY_BASE_URL: https://ntfy.example.com
-      NTFY_AUTH_DEFAULT_ACCESS: deny-all
-    ports: ["8080:80"]
-    restart: unless-stopped</div>
-            </div>
-            <div>
-              <h4>Gotify (Docker Compose)</h4>
-              <div class="code-box"><span class="code-label">docker-compose.yml (Gotify)</span>services:
-  gotify:
-    image: gotify/server:latest
-    restart: unless-stopped
-    volumes:
-      - ./gotify_data:/app/data
-    ports: ["8081:80"]</div>
-            </div>
-          </div>
-
-          <div class="subcard" style="margin-top:16px;">
-            <h4 style="margin-top:0;">All-in-One Relay, WSS Signaling, Blob Server &amp; Wake Stack (<code>deploy/turn-relay/</code>)</h4>
-            <p>For off-LAN WebRTC voice/video calls, CGNAT signaling, and encrypted &gt;1.5 MiB large file fallback on a lightweight <strong>1 GB RAM / 1 vCPU</strong> VPS, see <code>deploy/turn-relay/README.md</code> and <code>deploy/turn-relay/docker-compose.yml</code>. The stack pulls prebuilt multi-arch GHCR images (<code>ghcr.io/aman400/wss-relay:latest</code> and <code>ghcr.io/aman400/blob-server:latest</code>) alongside <code>coturn</code> (<code>3478/udp+tcp</code>, <code>5349/tcp</code> TLS, <code>49152–49251/udp</code>), <code>ntfy</code>, <code>caddy</code> for automatic Let's Encrypt HTTPS/WSS, and a <code>cert-sync</code> sidecar for zero-downtime certificate rotation.</p>
-          </div>
-        </section>
-
-        <!-- Section 11: Bank Presets -->
-        <section class="doc-section" id="presets">
-          <h2>11. Indian Banking &amp; 2FA OTP Filter Presets</h2>
-          <div class="table-container">
-            <table>
-              <thead><tr><th>Bank / Service</th><th>Sender Regex</th><th>Extraction Regex</th><th>Template Payload</th></tr></thead>
               <tbody>
                 <tr><td><strong>HDFC Bank</strong></td><td><code>.*HDFCBK.*</code></td><td><code>\b\d{6}\b</code></td><td><code>[${sender}] OTP: ${code}</code></td></tr>
                 <tr><td><strong>ICICI Bank</strong></td><td><code>.*ICICIB.*</code></td><td><code>\b\d{6}\b</code></td><td><code>[${sender}] OTP: ${code}</code></td></tr>
@@ -571,111 +392,216 @@
           </div>
         </section>
 
-        <!-- Section 12: Testing -->
-        <section class="doc-section" id="testing">
-          <h2>12. Testing with ADB Emulator</h2>
-          <p>Simulate incoming OTP SMS messages on Android Studio Emulator or inspect external plugin discovery logs:</p>
-          <div class="code-box"><span class="code-label">ADB Shell</span># Simulate bank &amp; 2FA SMS messages
+        <!-- Vault & Encrypted Backups -->
+        <section class="doc-section" id="vault-backups">
+          <h2>Vault &amp; Encrypted Backups</h2>
+          <p>Save API tokens, passwords, custom headers, and paired device keys inside the encrypted <strong>Vault</strong>. Credentials open in <strong>view-only mode</strong>—you tap <strong>Edit</strong> explicitly to make changes, and deleting anything asks for confirmation first.</p>
+
+          <div class="phone-grid" style="margin:20px 0;">
+            <figure class="phone-shot">
+              <img src="assets/screenshots/vault-screen.png" alt="ZopHop encrypted credential vault">
+              <figcaption>
+                <strong>Encrypted Vault</strong>
+                <span>Optional fingerprint / PIN lock protects secrets and peer queue rules.</span>
+              </figcaption>
+            </figure>
+            <figure class="phone-shot">
+              <img src="assets/screenshots/settings-backup-plugins.png" alt="ZopHop backup export and plugins screen">
+              <figcaption>
+                <strong>Portable Backups</strong>
+                <span>Export selected workflows and ZopHop bundles the secrets they need.</span>
+              </figcaption>
+            </figure>
+            <figure class="phone-shot">
+              <img src="assets/screenshots/crop-precondition-chain.png" alt="Chained precondition cards">
+              <figcaption>
+                <strong>Dependency Tracking</strong>
+                <span>See how many workflows rely on each secret or guard before changing it.</span>
+              </figcaption>
+            </figure>
+          </div>
+
+          <ul>
+            <li><strong>Built-in secret types:</strong> Bearer Token, Basic Auth, Custom Header Set, ntfy, Gotify, Blob Server, Paired P2P Peers, plus custom forms added by plugins like Telegram and SMTP.</li>
+            <li><strong>Password-protected backups:</strong> Export archives encrypted with your password (PBKDF2-HMAC-SHA256 + AES-256-GCM). When importing, pick <em>Overwrite</em>, <em>Keep Both</em>, or <em>Skip Existing</em>.</li>
+          </ul>
+        </section>
+
+        <!-- Themes, Battery & Permissions -->
+        <section class="doc-section" id="themes-permissions">
+          <h2>Themes, Battery &amp; Phone Settings</h2>
+          <p>Tune ZopHop's look, clock format, background worker limits, and phone battery settings so it never misses a message or call.</p>
+
+          <div class="phone-grid" style="margin:20px 0;">
+            <figure class="phone-shot">
+              <img src="assets/screenshots/settings-appearance.png" alt="ZopHop appearance settings">
+              <figcaption>
+                <strong>Appearance &amp; Clock</strong>
+                <span>Light, Dark, System, Material You, plus 12h / 24h / System time format.</span>
+              </figcaption>
+            </figure>
+            <figure class="phone-shot">
+              <img src="assets/screenshots/crop-theme-palettes.png" alt="ZopHop 7 color palettes">
+              <figcaption>
+                <strong>7 Theme Palettes</strong>
+                <span>Emerald, Ocean, Indigo, Crimson, Forest, Slate, and dynamic Material You.</span>
+              </figcaption>
+            </figure>
+            <figure class="phone-shot">
+              <img src="assets/screenshots/settings-concurrency.png" alt="ZopHop concurrency and queue limits">
+              <figcaption>
+                <strong>Queue &amp; Workers</strong>
+                <span>Tune parallel workers (1–10) and queue expiry so burst alerts don't drop.</span>
+              </figcaption>
+            </figure>
+          </div>
+
+          <h3>Keep ZopHop Reliable in the Background</h3>
+          <p>Some Android phones aggressively pause background apps. Pick your brand for the quick fix:</p>
+          <div class="tabs" data-tabs="oem-battery">
+            <div class="tab-bar">
+              <button type="button" class="tab-btn active" data-tab="xiaomi">Xiaomi / POCO</button>
+              <button type="button" class="tab-btn" data-tab="samsung">Samsung</button>
+              <button type="button" class="tab-btn" data-tab="oneplus">OnePlus / Oppo</button>
+              <button type="button" class="tab-btn" data-tab="pixel">Pixel / Stock</button>
+            </div>
+            <div class="tab-panel active" data-panel="xiaomi">
+              <ol>
+                <li>Open <strong>Security → Permissions → Background autostart</strong> and enable ZopHop (plus any installed plugin APKs).</li>
+                <li>Go to <strong>Settings → Apps → ZopHop → Battery Saver → No Restrictions</strong>.</li>
+                <li>Open Recents, long-press ZopHop, and tap the <strong>Lock</strong> icon.</li>
+              </ol>
+            </div>
+            <div class="tab-panel" data-panel="samsung">
+              <ol>
+                <li>Go to <strong>Settings → Apps → ZopHop → Battery → Unrestricted</strong>.</li>
+                <li>Open <strong>Device care → Battery → Background usage limits → Never auto sleeping apps</strong> and add ZopHop.</li>
+              </ol>
+            </div>
+            <div class="tab-panel" data-panel="oneplus">
+              <ol>
+                <li>Go to <strong>Settings → Apps → App Management → ZopHop → Battery usage</strong>.</li>
+                <li>Enable <strong>Allow background activity</strong> and <strong>Allow auto launch</strong>.</li>
+              </ol>
+            </div>
+            <div class="tab-panel" data-panel="pixel">
+              <ol>
+                <li>Go to <strong>Settings → Apps → ZopHop → App battery usage → Allow background usage → Unrestricted</strong>.</li>
+              </ol>
+            </div>
+          </div>
+        </section>
+
+        <!-- Self-Hosted Relays -->
+        <section class="doc-section" id="self-hosting">
+          <h2>Self-Hosted Relays (Optional)</h2>
+          <p>On the same Wi-Fi or a VPN like Tailscale/WireGuard, ZopHop works completely direct with zero servers. If you want off-LAN calls, wake pings, or offline large-file uploads, you can run ZopHop's lightweight Docker stack on a small VPS (1 GB RAM / 1 vCPU).</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Service</th>
+                  <th>What it does</th>
+                  <th>Image / Config</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>coturn</strong></td><td>Helps WebRTC voice &amp; video calls punch through strict firewalls.</td><td>Ports <code>3478</code>, <code>5349</code> TLS, <code>49152–49251/udp</code></td></tr>
+                <tr><td><strong>wss-relay</strong></td><td>Lightweight encrypted signaling relay when devices aren't on the same network.</td><td><code>ghcr.io/aman400/wss-relay:latest</code></td></tr>
+                <tr><td><strong>blob-server</strong></td><td>Holds encrypted large-file chunks while the recipient is offline.</td><td><code>ghcr.io/aman400/blob-server:latest</code></td></tr>
+                <tr><td><strong>ntfy / Gotify</strong></td><td>Optional push notification &amp; call wake-ping server.</td><td><code>binwiederhier/ntfy</code> or <code>gotify/server</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <details class="doc-details">
+            <summary>Minimal ntfy &amp; Gotify Docker Compose examples</summary>
+            <div class="details-body">
+              <p>For the full all-in-one stack with automatic HTTPS via Caddy and cert rotation, see <code>deploy/turn-relay/README.md</code> in the repository.</p>
+              <div class="code-wrap">
+                <div class="code-head"><span>docker-compose.yml (ntfy + Gotify)</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre>services:
+  ntfy:
+    image: binwiederhier/ntfy
+    command: ["serve"]
+    volumes:
+      - ./ntfy:/var/lib/ntfy
+    environment:
+      NTFY_BASE_URL: https://ntfy.example.com
+      NTFY_AUTH_DEFAULT_ACCESS: deny-all
+    ports: ["8080:80"]
+    restart: unless-stopped
+
+  gotify:
+    image: gotify/server:latest
+    volumes:
+      - ./gotify_data:/app/data
+    ports: ["8081:80"]
+    restart: unless-stopped</pre>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <!-- Security & Troubleshooting -->
+        <section class="doc-section" id="privacy-security">
+          <h2>Security, Privacy &amp; Troubleshooting</h2>
+          <ul>
+            <li><strong>No telemetry or cloud accounts:</strong> Zero analytics SDKs, and Android cloud auto-backup is disabled (<code>allowBackup="false"</code>).</li>
+            <li><strong>Device-to-device encryption:</strong> Paired devices pin each other's TLS certificate hash (ECDSA P-256 SPKI) and encrypt chat bodies and media with AES-256-GCM.</li>
+            <li><strong>Secret protection:</strong> Android Vault secrets live in KeyStore-backed <code>EncryptedSharedPreferences</code>. Release builds also enable <code>FLAG_SECURE</code> to block unwanted screenshots, and logs automatically redact tokens and cookies.</li>
+            <li><strong>Safe links &amp; webhooks:</strong> URL and link-preview checks block embedded credentials, local metadata IPs, and DNS-rebinding tricks.</li>
+          </ul>
+
+          <details class="doc-details">
+            <summary>Developer &amp; emulator testing commands (ADB)</summary>
+            <div class="details-body">
+              <div class="code-wrap">
+                <div class="code-head"><span>ADB Shell</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre># Send fake OTP SMS messages on an Android Emulator
 adb emu sms send VM-HDFCBK "Your OTP for transaction of Rs 500 is 482910."
 adb emu sms send Google "G-884920 is your Google verification code."
 
-# Inspect external plugin discovery &amp; execution logs
-adb logcat -s ExternalPluginRegistry:W ExternalPluginExecutor:W</div>
-        </section>
-
-        <!-- Section 13: OEM Battery Tabs -->
-        <section class="doc-section" id="battery" data-tab-group="oem-manual">
-          <h2>13. Troubleshooting &amp; OEM Battery Optimization Fixes</h2>
-          <div class="alert alert-amber" style="margin-bottom:16px;">
-            <span>📞</span>
-            <div>
-              <strong>Android 14–16 Lockscreen Call Wake-Up:</strong> On Android 14–16 devices, the OS can deny <code>USE_FULL_SCREEN_INTENT</code> by default for non-Play-Store or sideloaded builds. When that happens, tap <strong>Enable Full-Screen Calls</strong> on the Chats banner (or open <strong>Settings → App Permissions → Full-Screen Call Alerts</strong>) so Android allows <code>fullScreenIntent</code> to launch <code>CallActivity</code> over the lockscreen.
+# Watch plugin discovery &amp; execution logs
+adb logcat -s ExternalPluginRegistry:W ExternalPluginExecutor:W</pre>
+              </div>
             </div>
-          </div>
-          <div class="tab-nav">
-            <button class="tab-btn active" data-tab="m-xiaomi" type="button">Xiaomi / POCO</button>
-            <button class="tab-btn" data-tab="m-samsung" type="button">Samsung</button>
-            <button class="tab-btn" data-tab="m-oneplus" type="button">OnePlus / Oppo</button>
-            <button class="tab-btn" data-tab="m-pixel" type="button">Pixel / Stock</button>
-          </div>
-          <div class="subcard tab-panel active" id="m-xiaomi">
-            <h4 style="margin-top:0;">Xiaomi / Redmi / POCO (MIUI &amp; HyperOS)</h4>
-            <ol>
-              <li><strong>Autostart</strong>: Security App → Permissions → Background autostart → Enable ZopHop (and plugin APKs).</li>
-              <li><strong>No Restrictions</strong>: Settings → Apps → Manage Apps → ZopHop → Battery Saver → <strong>No Restrictions</strong>.</li>
-              <li><strong>Lock in Recents</strong>: Open Recents → Press &amp; hold ZopHop → Tap Lock.</li>
-            </ol>
-          </div>
-          <div class="subcard tab-panel" id="m-samsung">
-            <h4 style="margin-top:0;">Samsung Galaxy (One UI)</h4>
-            <ol>
-              <li>Settings → Apps → ZopHop → Battery → <strong>Unrestricted</strong>.</li>
-              <li>Settings → Device care → Battery → Background usage limits → <strong>Never auto sleeping apps</strong> → Add ZopHop.</li>
-            </ol>
-          </div>
-          <div class="subcard tab-panel" id="m-oneplus">
-            <h4 style="margin-top:0;">OnePlus / Oppo / Realme (OxygenOS &amp; ColorOS)</h4>
-            <ol>
-              <li>Settings → Apps → App Management → ZopHop → Battery usage → Enable <strong>Allow background activity</strong> &amp; <strong>Allow auto launch</strong>.</li>
-            </ol>
-          </div>
-          <div class="subcard tab-panel" id="m-pixel">
-            <h4 style="margin-top:0;">Google Pixel / Stock Android</h4>
-            <ol>
-              <li>Settings → Apps → ZopHop → App battery usage → Allow background usage → <strong>Unrestricted</strong>.</li>
-            </ol>
-          </div>
-        </section>
+          </details>
 
-        <!-- Section 14: Security -->
-        <section class="doc-section" id="security">
-          <h2>14. Security, Privacy &amp; Data Hardening</h2>
-          <ol>
-            <li><strong>Hardware-Backed Encryption</strong>: Vault secrets use AES-256-GCM <code>EncryptedSharedPreferences</code> with Android KeyStore <code>MasterKey</code> (with strict JVM test-runtime gating in <code>DatabaseEncryption</code>), and chat attachments are encrypted at rest via <code>ChatMediaStore</code> with 10-minute TTL cleanup on temporary <code>FileProvider</code> exports.</li>
-            <li><strong>Screen Protection (<code>FLAG_SECURE</code>)</strong>: Release builds block screenshots and screen recordings across the app.</li>
-            <li><strong>Log Redaction</strong>: <code>ExecutionLogFormatter</code> masks <code>Authorization</code>, <code>X-Gotify-Key</code>, <code>X-API-Key</code>, <code>Cookie</code>, and token headers.</li>
-            <li><strong>Zero Telemetry &amp; Cloud Backup Opt-Out</strong>: <code>android:allowBackup="false"</code> disables cloud auto-backups; zero analytics SDKs exist.</li>
-            <li><strong>URL Credential &amp; SSRF Guard</strong>: <code>HttpActionExecutor</code> and <code>UrlSecurityValidator</code> reject URLs containing embedded <code>user:pass@</code> credentials and block metadata/loopback/rebinding targets; <code>ChatLinkPreview</code> enforces DNS-pinned &amp; network-interceptor public-IP checks across page and thumbnail requests (including redirects).</li>
-            <li><strong>P2P Mesh, Large File &amp; Queue Security</strong>: SPKI-pinned TLS 1.2/1.3, HMAC-SHA256 request verification, timestamp + nonce replay caches, mandatory AES-256-GCM E2EE (<code>isEncrypted = true</code>) on P2P chat topics and pulled envelopes, client-side AES-256-GCM encryption + SHA-256 verification for chunked WebRTC/Blob transfers, HTTPS-enforced Blob Server URLs (<code>BlobUrlSecurity</code>), VPN-transport socket enforcement (<code>VPN_ONLY</code> / <code>requireVpn</code>), bounded HTTP payloads (<code>256 KB</code> control / <code>2 MB</code> message bodies, HTTP <code>413</code>), and far-future timestamp clamping.</li>
-            <li><strong>Reliable SMS Receiver Handoff</strong>: <code>SmsReceiver</code> falls back to <code>WorkManager</code> retry scheduling if SMS workflow processing exceeds the 8-second <code>goAsync()</code> receiver window.</li>
-          </ol>
-          <div class="alert alert-note" style="margin-top:18px;">
-            <span>🧩</span>
-            <div>
-              Want to extend ZopHop with your own triggers or delivery targets? Read the interactive <a href="plugins.html"><strong>Plugin SDK &amp; Slack Tutorial</strong></a>.
+          <details class="doc-details">
+            <summary>Key project modules (for contributors)</summary>
+            <div class="details-body">
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Module</th><th>Role</th></tr></thead>
+                  <tbody>
+                    <tr><td><code>:app</code></td><td>Android app shell, P2P hub, pairing UI, Find My Device, notification listeners &amp; workers.</td></tr>
+                    <tr><td><code>:desktopApp</code></td><td>Compose Multiplatform desktop app for macOS, Windows, and Linux.</td></tr>
+                    <tr><td><code>:core:data-kmp</code> / <code>:core:data</code></td><td>Room database, settings, encrypted chat media store, and Vault storage.</td></tr>
+                    <tr><td><code>:core:engine</code> / <code>:core:plugin-api</code></td><td>Workflow graph engine, precondition evaluator, AIDL plugin contracts, and security helpers.</td></tr>
+                    <tr><td><code>:feature:calls:*</code></td><td>Shared KMP call coordinator, WebRTC audio/video engine, Telecom integration, and call UI.</td></tr>
+                    <tr><td><code>:feature:chat:*</code></td><td>Unified inbox, rich bubbles, inline composer, chunked file transfer, and viewers.</td></tr>
+                    <tr><td><code>:plugins:*</code> &amp; <code>:external:*</code></td><td>Built-in nodes (SMS, P2P, ntfy, Gotify, GPS, Call) and standalone Telegram/SMTP plugin APKs.</td></tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
+          </details>
         </section>
       </main>
     </div>
   </div>
 
-  <!-- Lightbox Modal -->
-  <div class="lightbox" id="lightbox" aria-hidden="true">
-    <div class="lightbox-dialog">
-      <div class="lightbox-top">
-        <strong id="lightboxTitle">Screenshot Preview</strong>
-        <button class="lightbox-close" id="lightboxClose" type="button">Close (Esc)</button>
-      </div>
-      <div class="lightbox-body">
-        <img id="lightboxImg" src="" alt="Preview">
-        <p class="lightbox-caption" id="lightboxCaption"></p>
-      </div>
-    </div>
-  </div>
-
   <footer class="site-footer">
-    <div class="container footer-content">
-      <div>
-        <p><strong>ZopHop Automation Engine <span class="app-version-v">v1.0.0</span></strong> — Android 8.0+ (API 26–37)</p>
-        <p style="margin-top: 4px;">Open-source software released under the MIT License.</p>
-      </div>
+    <div class="container footer-inner">
+      <div>ZopHop <span class="app-version-v">v4.0.0</span> &bull; Open source under MIT License</div>
       <div class="footer-links">
         <a href="index.html">Overview</a>
-        <a href="manual.html">User Manual</a>
+        <a href="desktop.html">Desktop</a>
+        <a href="manual.html">Manual</a>
         <a href="plugins.html">Plugin SDK</a>
-        <a href="releases.html">Releases</a>
-        <a href="https://github.com/aman400/zophop" target="_blank">GitHub</a>
+        <a href="releases.html">Downloads</a>
+        <a href="https://github.com/aman400/zophop" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
   </footer>

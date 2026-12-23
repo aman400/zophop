@@ -18,6 +18,7 @@ import dev.zophop.data.MessageDao
 import dev.zophop.data.MessageEntity
 import dev.zophop.data.MessageStatus
 import dev.zophop.data.SettingsRepository
+import dev.zophop.data.getInstance
 import dev.zophop.filter.MessageTemplateParser
 import dev.zophop.network.NtfyClient
 import dev.zophop.network.OkHttpNtfyClient

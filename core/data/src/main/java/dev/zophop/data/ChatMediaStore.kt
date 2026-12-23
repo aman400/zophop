@@ -14,6 +14,7 @@ data class StreamMediaSaveResult(
     val sizeBytes: Long = 0L,
     val sha256: String = "",
     val sizeExceeded: Boolean = false,
+    val insufficientStorage: Boolean = false,
 )
 
 object ChatMediaStore {
@@ -111,7 +112,7 @@ object ChatMediaStore {
         mediaId: String,
         plainBytes: ByteArray,
     ): Boolean {
-        if (plainBytes.isEmpty() || plainBytes.size > ChatRichLimits.MAX_ATTACHMENT_BYTES) return false
+        if (plainBytes.isEmpty() || plainBytes.size > ChatRichLimits.MAX_IN_MEMORY_ATTACHMENT_BYTES) return false
         return saveEncryptedMediaFromStream(
             context = context,
             mediaId = mediaId,
@@ -125,8 +126,19 @@ object ChatMediaStore {
         mediaId: String,
         inputStream: InputStream,
         maxBytes: Long = ChatRichLimits.MAX_ATTACHMENT_BYTES,
+        expectedBytes: Long = 0L,
     ): StreamMediaSaveResult {
         val target = encryptedFileFor(context, mediaId) ?: return StreamMediaSaveResult(success = false)
+        val usable = target.parentFile?.usableSpace ?: 0L
+        val requiredFree =
+            if (expectedBytes > 0L && expectedBytes <= Long.MAX_VALUE - ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES) {
+                expectedBytes + ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES
+            } else {
+                ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES
+            }
+        if (usable in 1L until requiredFree) {
+            return StreamMediaSaveResult(success = false, insufficientStorage = true)
+        }
         val temp = File(target.parentFile, "${target.name}.tmp")
         val counting = CountingDigestInputStream(inputStream, maxBytes)
         return runCatching {

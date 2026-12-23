@@ -9,6 +9,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.zophop.data.AppDatabase
 import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.data.RoomWorkflowRepository
+import dev.zophop.data.getInstance
 import dev.zophop.domain.engine.ExecutionJobRegistry
 import dev.zophop.domain.engine.NodeExecutorFactory
 import dev.zophop.domain.engine.NodeStepState

@@ -35,6 +35,7 @@ kotlin {
 }
 
 dependencies {
+    api(project(":plugins:p2p-kmp"))
     implementation(project(":core:model"))
     implementation(project(":core:plugin-api"))
     implementation(project(":core:data"))

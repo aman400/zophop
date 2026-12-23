@@ -14,7 +14,9 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
 import android.media.AudioAttributes
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.os.Build
@@ -30,9 +32,21 @@ import androidx.core.graphics.drawable.IconCompat
 import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.feature.calls.domain.CallPhase
 import dev.zophop.feature.calls.domain.CallSessionState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.time.Duration.Companion.milliseconds
 
 object CallNotificationHelper {
-    const val CHANNEL_INCOMING_CALLS = "zophop_calls_incoming"
+    private const val LEGACY_CHANNEL_INCOMING_CALLS = "zophop_calls_incoming"
+    const val CHANNEL_INCOMING_CALLS = "zophop_calls_incoming_v2"
     const val CHANNEL_ONGOING_CALLS = "zophop_calls_ongoing"
     const val CHANNEL_MISSED_CALLS = "zophop_calls_missed"
 
@@ -47,11 +61,27 @@ object CallNotificationHelper {
 
     private const val INCOMING_CPU_WAKE_LOCK_TIMEOUT_MS = 50_000L
     private const val INCOMING_SCREEN_WAKE_LOCK_TIMEOUT_MS = 20_000L
+    private const val RINGBACK_SAMPLE_RATE = 24_000
+    private const val RINGBACK_BURST_MS = 1_100
+    private const val RINGBACK_PAUSE_MS = 2_600L
+    private const val RINGBACK_MAX_CYCLES = 18
+    private const val RINGBACK_AMPLITUDE = 0.11
 
     private val wakeLockLock = Any()
+    private val ringbackLock = Any()
+    private val ringbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     private var activeRingtone: Ringtone? = null
+
+    @Volatile
+    private var activeRingbackCallId: String? = null
+
+    @Volatile
+    private var ringbackJob: Job? = null
+
+    @Volatile
+    private var activeRingbackTrack: AudioTrack? = null
 
     @Volatile
     private var incomingCpuWakeLock: PowerManager.WakeLock? = null
@@ -61,6 +91,9 @@ object CallNotificationHelper {
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(LEGACY_CHANNEL_INCOMING_CALLS) != null) {
+            manager.deleteNotificationChannel(LEGACY_CHANNEL_INCOMING_CALLS)
+        }
         if (manager.getNotificationChannel(CHANNEL_INCOMING_CALLS) == null) {
             val incomingChannel =
                 NotificationChannel(
@@ -69,13 +102,10 @@ object CallNotificationHelper {
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
                     description = "Alerts for incoming encrypted P2P voice calls"
-                    val audioAttributes = AudioAttributes.Builder()
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                        .build()
-                    setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), audioAttributes)
-                    enableVibration(true)
-                    vibrationPattern = longArrayOf(0, 1000, 1000, 1000)
+                    // Audio and vibration are managed explicitly by startRinging() so they
+                    // loop cleanly, honor ringer mode, and stop immediately on answer/dismiss.
+                    setSound(null, null)
+                    enableVibration(false)
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
             manager.createNotificationChannel(incomingChannel)
@@ -194,6 +224,8 @@ object CallNotificationHelper {
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
+                .setSound(null)
+                .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .apply {
@@ -385,6 +417,7 @@ object CallNotificationHelper {
     }
 
     fun startRinging(context: Context) {
+        stopOutgoingRingback()
         stopRingingAudioAndVibration(context)
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val ringerMode = audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
@@ -433,6 +466,121 @@ object CallNotificationHelper {
     fun stopRinging(context: Context) {
         stopRingingAudioAndVibration(context)
         releaseIncomingWakeLocks()
+    }
+
+    fun startOutgoingRingback(callId: String) {
+        if (callId.isBlank()) return
+        synchronized(ringbackLock) {
+            if (activeRingbackCallId == callId && ringbackJob?.isActive == true) return
+            stopOutgoingRingbackLocked()
+            activeRingbackCallId = callId
+            val pcm = synthesizeRingbackBurst()
+            ringbackJob =
+                ringbackScope.launch {
+                    var cycle = 0
+                    while (isActive && cycle < RINGBACK_MAX_CYCLES && activeRingbackCallId == callId) {
+                        playRingbackBurst(pcm, callId)
+                        if (!isActive || activeRingbackCallId != callId) break
+                        delay(RINGBACK_PAUSE_MS.milliseconds)
+                        cycle++
+                    }
+                }
+        }
+    }
+
+    fun stopOutgoingRingback() {
+        synchronized(ringbackLock) {
+            stopOutgoingRingbackLocked()
+        }
+    }
+
+    private fun stopOutgoingRingbackLocked() {
+        activeRingbackCallId = null
+        ringbackJob?.cancel()
+        ringbackJob = null
+        runCatching {
+            activeRingbackTrack?.pause()
+            activeRingbackTrack?.flush()
+            activeRingbackTrack?.release()
+        }
+        activeRingbackTrack = null
+    }
+
+    private fun synthesizeRingbackBurst(): ShortArray {
+        val sampleCount = (RINGBACK_SAMPLE_RATE * RINGBACK_BURST_MS) / 1000
+        val fadeInSamples = (RINGBACK_SAMPLE_RATE * 0.08).toInt().coerceAtLeast(1)
+        val fadeOutSamples = (RINGBACK_SAMPLE_RATE * 0.14).toInt().coerceAtLeast(1)
+        val samples = ShortArray(sampleCount)
+        for (i in 0 until sampleCount) {
+            val env =
+                when {
+                    i < fadeInSamples -> 0.5 * (1.0 - cos(PI * i / fadeInSamples))
+                    i > sampleCount - fadeOutSamples -> {
+                        val rem = (sampleCount - i).coerceAtLeast(0)
+                        0.5 * (1.0 - cos(PI * rem / fadeOutSamples))
+                    }
+                    else -> 1.0
+                }
+            val wave =
+                0.55 * sin(2.0 * PI * 440.0 * i / RINGBACK_SAMPLE_RATE) +
+                    0.45 * sin(2.0 * PI * 480.0 * i / RINGBACK_SAMPLE_RATE)
+            val value = wave * env * RINGBACK_AMPLITUDE * Short.MAX_VALUE
+            samples[i] = value.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        return samples
+    }
+
+    private fun playRingbackBurst(
+        pcm: ShortArray,
+        callId: String,
+    ) {
+        val track =
+            runCatching {
+                val minBuf =
+                    AudioTrack.getMinBufferSize(
+                        RINGBACK_SAMPLE_RATE,
+                        AudioFormat.CHANNEL_OUT_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                    ).coerceAtLeast(pcm.size * 2)
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(RINGBACK_SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build(),
+                    )
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .setBufferSizeInBytes(maxOf(minBuf, pcm.size * 2))
+                    .build()
+            }.getOrNull() ?: return
+        synchronized(ringbackLock) {
+            if (activeRingbackCallId != callId) {
+                runCatching { track.release() }
+                return
+            }
+            activeRingbackTrack = track
+        }
+        runCatching {
+            track.write(pcm, 0, pcm.size)
+            track.play()
+            Thread.sleep(RINGBACK_BURST_MS.toLong() + 40L)
+        }
+        synchronized(ringbackLock) {
+            if (activeRingbackTrack === track) {
+                activeRingbackTrack = null
+            }
+        }
+        runCatching {
+            track.stop()
+            track.release()
+        }
     }
 
     private fun stopRingingAudioAndVibration(context: Context) {

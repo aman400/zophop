@@ -9,7 +9,9 @@ import android.os.BadParcelableException
 import android.os.IBinder
 import android.os.RemoteException
 import android.util.Log
+import dev.zophop.domain.engine.ExternalNodePluginLookup
 import dev.zophop.plugin.api.INodePluginService
+import dev.zophop.plugin.api.NodeExecutor
 import dev.zophop.plugin.api.NodePluginManifest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -28,7 +30,15 @@ data class ExternalPluginServiceInfo(
 
 open class ExternalPluginRegistry(
     private val context: Context?,
-) {
+) : ExternalNodePluginLookup {
+    override fun createExternalExecutor(
+        typeId: String,
+        credentialRepository: dev.zophop.data.CredentialRepository?,
+    ): NodeExecutor? {
+        val pluginInfo = getPluginByTypeId(typeId) ?: return null
+        return ExternalPluginExecutor(pluginInfo, credentialRepository)
+    }
+
     companion object {
         const val ACTION_NODE_SERVICE = "dev.zophop.plugin.ACTION_NODE_SERVICE"
         private const val DISCOVERY_TIMEOUT_MS = 5_000L

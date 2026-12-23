@@ -98,7 +98,7 @@ class CallVideoSurfaceView(
                     if (isInitialized) {
                         val latch = java.util.concurrent.CountDownLatch(1)
                         eglRenderer.releaseEglSurface { latch.countDown() }
-                        runCatching { latch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                        runCatching { latch.await(150, java.util.concurrent.TimeUnit.MILLISECONDS) }
                     }
                     return true
                 }

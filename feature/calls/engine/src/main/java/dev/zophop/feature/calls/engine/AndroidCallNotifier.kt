@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.zophop.feature.calls.domain.CallEndReason
+import dev.zophop.feature.calls.domain.CallPhase
 import dev.zophop.feature.calls.domain.CallSessionState
 import dev.zophop.feature.calls.domain.CallUiNotifier
 import javax.inject.Inject
@@ -37,6 +38,11 @@ class AndroidCallNotifier
         override fun onOutgoingOrActiveCallUpdated(state: CallSessionState) {
             CallNotificationHelper.stopRinging(appContext)
             CallNotificationHelper.cancelIncomingNotification(appContext)
+            if (state.phase == CallPhase.OUTGOING_RINGING) {
+                CallNotificationHelper.startOutgoingRingback(state.callId)
+            } else {
+                CallNotificationHelper.stopOutgoingRingback()
+            }
             CallForegroundService.startOrUpdate(
                 context = appContext,
                 peerName = state.peerName,
@@ -49,6 +55,7 @@ class AndroidCallNotifier
         }
 
         override fun onCallEnded(state: CallSessionState) {
+            CallNotificationHelper.stopOutgoingRingback()
             CallNotificationHelper.stopRinging(appContext)
             CallNotificationHelper.cancelIncomingNotification(appContext)
             CallForegroundService.stop(appContext)
