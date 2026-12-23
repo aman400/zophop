@@ -329,6 +329,7 @@ class DesktopAppContainer(
                         override fun onOutgoingOrActiveCallUpdated(state: CallSessionState) {
                             if (state.phase != dev.zophop.feature.calls.domain.CallPhase.INCOMING_RINGING) {
                                 notificationManager.stopIncomingCallAlert(state.callId)
+                                companionClient.clearMirrorCall(state.callId)
                             }
                             if (companionClient.isCompanionMode() &&
                                 !state.isOutgoing &&
@@ -356,6 +357,7 @@ class DesktopAppContainer(
 
                         override fun onCallEnded(state: CallSessionState) {
                             notificationManager.stopIncomingCallAlert(state.callId)
+                            companionClient.clearMirrorCall(state.callId)
                             val wasDismissedElsewhere =
                                 state.statusDetail == dev.zophop.feature.calls.domain.CallCoordinator.DISMISSED_ELSEWHERE_DETAIL
                             if (lastTakenCallId == state.callId) {

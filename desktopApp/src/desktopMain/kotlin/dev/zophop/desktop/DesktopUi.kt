@@ -152,12 +152,17 @@ fun DesktopApp(
         container.notificationManager.updateUnreadBadge(totalUnread)
     }
 
-    LaunchedEffect(callState.phase) {
+    LaunchedEffect(callState.phase, callState.callId) {
         if (callState.phase == CallPhase.INCOMING_RINGING || callState.phase == CallPhase.OUTGOING_RINGING) {
             selectedTab = DesktopTab.CALLS
             if (callState.phase == CallPhase.INCOMING_RINGING) {
                 onActivateWindow()
             }
+        }
+        if (callState.phase == CallPhase.OUTGOING_RINGING) {
+            container.notificationManager.startOutgoingRingback(callState.callId)
+        } else {
+            container.notificationManager.stopOutgoingRingback()
         }
     }
 
@@ -190,11 +195,12 @@ fun DesktopApp(
                         onStopRinging = { container.companionClient.stopRingingPrimaryDevice() },
                     )
                 }
+                val activeMirrorCall = mirrorCall
                 if (callState.phase != CallPhase.IDLE) {
                     ActiveCallBanner(container = container, callState = callState)
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                } else if (mirrorCall != null) {
-                    val mirrored = mirrorCall!!
+                } else if (activeMirrorCall != null) {
+                    val mirrored = activeMirrorCall
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
                         modifier = Modifier.fillMaxWidth(),
@@ -225,6 +231,8 @@ fun DesktopApp(
                             }
                             TextButton(
                                 onClick = {
+                                    container.companionClient.clearMirrorCall(mirrored.callId)
+                                    container.notificationManager.stopIncomingCallAlert(mirrored.callId)
                                     scope.launch {
                                         container.companionClient.sendCallEvent(
                                             mirrored.copy(eventType = CompanionCallEventType.DECLINED_ON_COMPANION),
@@ -281,7 +289,11 @@ fun DesktopApp(
                             DesktopTab.CHATS ->
                                 DesktopChatsPane(
                                     container = container,
-                                    onOpenPairDialog = { showPairDialog = true },
+                                    onOpenPairDialog = {
+                                        pairDialogInitialTab = 0
+                                        replaceCompanionName = null
+                                        showPairDialog = true
+                                    },
                                     onOpenSettings = { selectedTab = DesktopTab.SETTINGS },
                                 )
                             DesktopTab.CALLS -> DesktopCallsPane(container, onOpenChat = { selectedTab = DesktopTab.CHATS })
@@ -340,6 +352,7 @@ fun DesktopApp(
                     onDismiss = { showProfileDialog = false },
                 )
             }
+            val activeToast = inAppToast
             // Floating Incoming Call Notification Popup (always visible above any tab)
             if (callState.phase == CallPhase.INCOMING_RINGING) {
                 Box(modifier = Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.TopEnd) {
@@ -432,8 +445,8 @@ fun DesktopApp(
                         }
                     }
                 }
-            } else if (inAppToast != null) {
-                val toast = inAppToast!!
+            } else if (activeToast != null) {
+                val toast = activeToast
                 Box(modifier = Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.TopEnd) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),

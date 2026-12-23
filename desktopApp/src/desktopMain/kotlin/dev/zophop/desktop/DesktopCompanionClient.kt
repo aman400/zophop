@@ -43,6 +43,8 @@ import dev.zophop.plugin.p2p.P2pMessageSendRequest
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.plugin.p2p.P2pProfileSyncPayload
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,6 +54,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.Base64
 import java.util.UUID
+import kotlin.time.Duration.Companion.milliseconds
 
 enum class CompanionConnectionStatus {
     DISCONNECTED,
@@ -99,6 +102,10 @@ class DesktopCompanionClient(
 
     private val _activeMirrorCall = MutableStateFlow<CompanionCallEventPacket?>(null)
     val activeMirrorCall: StateFlow<CompanionCallEventPacket?> = _activeMirrorCall.asStateFlow()
+
+    @Volatile
+    private var mirrorCallAutoClearJob: Job? = null
+    private val endedMirrorCallIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val _hasMoreOlderByChat = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val hasMoreOlderByChat: StateFlow<Map<String, Boolean>> = _hasMoreOlderByChat.asStateFlow()
@@ -492,7 +499,14 @@ class DesktopCompanionClient(
                 val ev = runCatching { AppJson.decodeFromString<CompanionCallEventPacket>(msg.body) }.getOrNull() ?: return 0
                 when (ev.eventType) {
                     CompanionCallEventType.INCOMING_RINGING -> {
+                        if (ev.callId.isNotBlank() && ev.callId in endedMirrorCallIds) return 0
                         _activeMirrorCall.value = ev
+                        mirrorCallAutoClearJob?.cancel()
+                        mirrorCallAutoClearJob =
+                            scope.launch {
+                                delay(MIRROR_CALL_TIMEOUT_MS.milliseconds)
+                                clearMirrorCall(ev.callId)
+                            }
                         container.notificationManager.notifyIncomingCall(
                             callId = ev.callId,
                             callerName = ev.remotePeerName.ifBlank { "Phone call" },
@@ -500,17 +514,14 @@ class DesktopCompanionClient(
                         )
                     }
                     CompanionCallEventType.ANSWERED_ELSEWHERE -> {
-                        if (_activeMirrorCall.value?.callId == ev.callId) {
-                            _activeMirrorCall.value = null
-                        }
+                        markMirrorCallEnded(ev.callId)
                         container.notificationManager.stopIncomingCallAlert(ev.callId)
                         container.callCoordinator.dismissIncomingCallSilently(ev.callId)
                     }
                     CompanionCallEventType.CALL_ENDED -> {
-                        if (_activeMirrorCall.value?.callId == ev.callId) {
-                            _activeMirrorCall.value = null
-                        }
+                        markMirrorCallEnded(ev.callId)
                         container.notificationManager.stopIncomingCallAlert(ev.callId)
+                        container.callCoordinator.dismissIncomingCallSilently(ev.callId)
                     }
                 }
             }
@@ -557,8 +568,35 @@ class DesktopCompanionClient(
         }
     }
 
+    fun clearMirrorCall(callId: String) {
+        if (callId.isNotBlank()) {
+            markMirrorCallEnded(callId)
+        } else {
+            mirrorCallAutoClearJob?.cancel()
+            mirrorCallAutoClearJob = null
+            _activeMirrorCall.value = null
+        }
+    }
+
+    private fun markMirrorCallEnded(callId: String) {
+        if (callId.isNotBlank()) {
+            if (endedMirrorCallIds.size >= MAX_ENDED_MIRROR_CALL_IDS) {
+                endedMirrorCallIds.clear()
+            }
+            endedMirrorCallIds.add(callId)
+        }
+        if (callId.isBlank() || _activeMirrorCall.value?.callId == callId) {
+            mirrorCallAutoClearJob?.cancel()
+            mirrorCallAutoClearJob = null
+            _activeMirrorCall.value = null
+        }
+    }
+
     private fun clearInMemoryState() {
         _syncedPeers.value = emptyList()
+        mirrorCallAutoClearJob?.cancel()
+        mirrorCallAutoClearJob = null
+        endedMirrorCallIds.clear()
         _activeMirrorCall.value = null
         _hasMoreOlderByChat.value = emptyMap()
         _loadingOlderChatIds.value = emptySet()
@@ -1038,6 +1076,8 @@ class DesktopCompanionClient(
         private const val OUTGOING_CHUNK_RAW_BYTES = 450_000
         private const val MAX_INBOUND_MEDIA_CHUNKS = 64
         private const val CHUNK_ASSEMBLY_TTL_MS = 5L * 60L * 1000L
+        private const val MIRROR_CALL_TIMEOUT_MS = 55_000L
+        private const val MAX_ENDED_MIRROR_CALL_IDS = 32
 
         fun detectDesktopPlatform(): String {
             val os = System.getProperty("os.name").orEmpty().lowercase()

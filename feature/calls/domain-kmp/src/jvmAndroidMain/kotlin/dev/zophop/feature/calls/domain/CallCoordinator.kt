@@ -644,6 +644,18 @@ class CallCoordinator(
         }
     }
 
+    fun dismissEndedCall() {
+        scope.launch {
+            stateMutex.withLock {
+                if (_sessionState.value.phase == CallPhase.ENDED) {
+                    endedResetJob?.cancel()
+                    endedResetJob = null
+                    _sessionState.value = CallSessionState()
+                }
+            }
+        }
+    }
+
     fun toggleMute() {
         scope.launch {
             val packetToSend =
@@ -1187,7 +1199,6 @@ class CallCoordinator(
         canSendLocalIce = false
         hasAppliedRemoteSdp = false
         pendingIncomingOfferSdp = ""
-        mediaEngine.close()
 
         val durationSeconds =
             if (current.connectedAtMillis > 0L) {
@@ -1204,6 +1215,7 @@ class CallCoordinator(
             )
         _sessionState.value = ended
         uiNotifier.onCallEnded(ended)
+        mediaEngine.close()
 
         if (!hasLoggedCurrentCall && current.peerId.isNotBlank() && current.callId.isNotBlank()) {
             hasLoggedCurrentCall = true
@@ -1548,7 +1560,7 @@ class CallCoordinator(
         const val MAX_ICE_RESTART_ATTEMPTS = 3
         private const val SIGNAL_RETRY_BASE_DELAY_MS = 800L
         private const val SIGNAL_RETRY_MAX_ATTEMPTS = 3
-        private const val ENDED_STATE_LINGER_MS = 2_500L
+        private const val ENDED_STATE_LINGER_MS = 1_600L
         private const val MAX_PRE_INVITE_CALL_ENTRIES = 8
         private const val MAX_PRE_INVITE_ICE_PER_CALL = 16
     }

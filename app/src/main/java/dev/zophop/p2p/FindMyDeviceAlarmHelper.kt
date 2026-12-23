@@ -17,11 +17,15 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import dev.zophop.receiver.FindMyDeviceStopReceiver
+import dev.zophop.ui.p2p.FindMyDeviceActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -32,12 +36,21 @@ import kotlin.time.Duration.Companion.milliseconds
 object FindMyDeviceAlarmHelper {
     const val CHANNEL_FIND_MY_DEVICE = "zophop_find_my_device"
     const val ACTION_STOP_FIND_MY_DEVICE = "dev.zophop.ACTION_STOP_FIND_MY_DEVICE"
+    const val AUTO_STOP_TIMEOUT_MS = 60_000L
     private const val NOTIFICATION_ID = 4401
-    private const val AUTO_STOP_TIMEOUT_MS = 60_000L
     private const val WAKE_LOCK_TIMEOUT_MS = 65_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
+
+    private val _isRingingFlow = MutableStateFlow(false)
+    val isRingingFlow: StateFlow<Boolean> = _isRingingFlow.asStateFlow()
+
+    private val _sourceDeviceNameFlow = MutableStateFlow("")
+    val sourceDeviceNameFlow: StateFlow<String> = _sourceDeviceNameFlow.asStateFlow()
+
+    private val _ringingStartedAtMsFlow = MutableStateFlow(0L)
+    val ringingStartedAtMsFlow: StateFlow<Long> = _ringingStartedAtMsFlow.asStateFlow()
 
     @Volatile
     private var activeRingtone: Ringtone? = null
@@ -64,8 +77,11 @@ object FindMyDeviceAlarmHelper {
     ) {
         val appContext = context.applicationContext ?: context
         synchronized(lock) {
-            stopInternal(appContext)
+            stopInternal(appContext, resetFlows = false)
             isRinging = true
+            _sourceDeviceNameFlow.value = sourceDeviceName
+            _ringingStartedAtMsFlow.value = System.currentTimeMillis()
+            _isRingingFlow.value = true
 
             // Acquire short partial wake lock so alarm keeps ringing if screen is off
             runCatching {
@@ -158,10 +174,18 @@ object FindMyDeviceAlarmHelper {
         }
     }
 
-    private fun stopInternal(appContext: Context) {
+    private fun stopInternal(
+        appContext: Context,
+        resetFlows: Boolean = true,
+    ) {
         autoStopJob?.cancel()
         autoStopJob = null
         isRinging = false
+        if (resetFlows) {
+            _isRingingFlow.value = false
+            _sourceDeviceNameFlow.value = ""
+            _ringingStartedAtMsFlow.value = 0L
+        }
 
         runCatching { activeRingtone?.stop() }
         activeRingtone = null
@@ -228,6 +252,15 @@ object FindMyDeviceAlarmHelper {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
+        val fullScreenIntent = FindMyDeviceActivity.createIntent(context, sourceDeviceName)
+        val fullScreenPendingIntent =
+            PendingIntent.getActivity(
+                context,
+                4403,
+                fullScreenIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
         val contentText =
             if (sourceDeviceName.isNotBlank()) {
                 "Ringing from $sourceDeviceName"
@@ -235,6 +268,8 @@ object FindMyDeviceAlarmHelper {
                 "Ringing from a linked companion device"
             }
 
+        val canUseFullScreen =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || nm.canUseFullScreenIntent()
         val notification =
             NotificationCompat.Builder(context, CHANNEL_FIND_MY_DEVICE)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
@@ -245,10 +280,20 @@ object FindMyDeviceAlarmHelper {
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setOngoing(true)
                 .setSound(null)
+                .setContentIntent(fullScreenPendingIntent)
+                .apply {
+                    if (canUseFullScreen) {
+                        setFullScreenIntent(fullScreenPendingIntent, true)
+                    }
+                }
                 .setDeleteIntent(stopPendingIntent)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop Ringing", stopPendingIntent)
                 .build()
 
         runCatching { nm.notify(NOTIFICATION_ID, notification) }
+        val pm = context.getSystemService(PowerManager::class.java)
+        if (pm?.isInteractive == true) {
+            runCatching { context.startActivity(fullScreenIntent) }
+        }
     }
 }

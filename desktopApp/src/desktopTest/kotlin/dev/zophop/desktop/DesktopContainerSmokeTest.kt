@@ -32,6 +32,8 @@ class DesktopContainerSmokeTest {
         runBlocking {
             val container = DesktopAppContainer(appDir = tempFolder.newFolder("zophop-test"))
             try {
+                val curSettings = container.settingsRepository.getSettings()
+                container.settingsRepository.saveSettings(curSettings.copy(p2pListenPort = 0))
                 val identity = P2pIdentityStore.ensureLocalIdentity(container.credentialRepository)
                 assertTrue(identity.peerId.isNotBlank())
                 assertTrue(identity.pinSha256.isNotBlank())

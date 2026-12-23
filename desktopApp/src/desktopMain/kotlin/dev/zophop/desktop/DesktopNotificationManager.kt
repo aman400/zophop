@@ -94,6 +94,12 @@ class DesktopNotificationManager(
     @Volatile
     private var activeRingtoneLine: SourceDataLine? = null
 
+    private val activeOutgoingRingbackCallId = MutableStateFlow<String?>(null)
+    private var outgoingRingbackJob: Job? = null
+
+    @Volatile
+    private var activeOutgoingRingbackLine: SourceDataLine? = null
+
     private val seenMessageNotificationIds =
         Collections.synchronizedSet(
             Collections.newSetFromMap(
@@ -289,6 +295,7 @@ class DesktopNotificationManager(
 
     fun shutdown() {
         stopIncomingCallAlert()
+        stopOutgoingRingback()
         toastDismissJob?.cancel()
         runCatching {
             val icon = trayIcon
@@ -420,6 +427,91 @@ class DesktopNotificationManager(
                         cycle++
                     }
                 }
+        }
+    }
+
+    fun startOutgoingRingback(callId: String) {
+        if (!soundEnabledProvider() || callId.isBlank()) return
+        synchronized(callAlertLock) {
+            if (activeOutgoingRingbackCallId.value == callId && outgoingRingbackJob?.isActive == true) return
+            stopOutgoingRingbackLocked()
+            activeOutgoingRingbackCallId.value = callId
+            outgoingRingbackJob =
+                scope.launch {
+                    val maxCycles = 18
+                    var cycle = 0
+                    while (isActive && cycle < maxCycles && activeOutgoingRingbackCallId.value == callId) {
+                        playDualToneBurst(
+                            freqHzA = 440.0,
+                            freqHzB = 480.0,
+                            durationMs = 1100,
+                            volume = 0.08,
+                        )
+                        if (!isActive || activeOutgoingRingbackCallId.value != callId) break
+                        delay(2600.milliseconds)
+                        cycle++
+                    }
+                }
+        }
+    }
+
+    fun stopOutgoingRingback(callId: String? = null) {
+        synchronized(callAlertLock) {
+            if (callId != null && activeOutgoingRingbackCallId.value != callId) return
+            stopOutgoingRingbackLocked()
+        }
+    }
+
+    private fun stopOutgoingRingbackLocked() {
+        activeOutgoingRingbackCallId.value = null
+        outgoingRingbackJob?.cancel()
+        outgoingRingbackJob = null
+        runCatching {
+            activeOutgoingRingbackLine?.stop()
+            activeOutgoingRingbackLine?.close()
+        }
+        activeOutgoingRingbackLine = null
+    }
+
+    private fun playDualToneBurst(
+        freqHzA: Double,
+        freqHzB: Double,
+        durationMs: Int,
+        volume: Double,
+    ) {
+        runCatching {
+            val sampleRate = 22_050f
+            val numSamples = (sampleRate * durationMs / 1000f).toInt()
+            val fadeIn = (sampleRate * 0.08f).toInt().coerceAtLeast(1)
+            val fadeOut = (sampleRate * 0.14f).toInt().coerceAtLeast(1)
+            val pcm = ByteArray(numSamples)
+            for (i in 0 until numSamples) {
+                val env =
+                    when {
+                        i < fadeIn -> i / fadeIn.toDouble()
+                        i > numSamples - fadeOut -> (numSamples - i).coerceAtLeast(0) / fadeOut.toDouble()
+                        else -> 1.0
+                    }
+                val wave =
+                    0.55 * sin(2.0 * PI * freqHzA * i / sampleRate) +
+                        0.45 * sin(2.0 * PI * freqHzB * i / sampleRate)
+                val sample = wave * env * volume
+                pcm[i] = (sample * 127.0).toInt().coerceIn(-127, 127).toByte()
+            }
+            val format = AudioFormat(sampleRate, 8, 1, true, false)
+            AudioSystem.getSourceDataLine(format).use { line ->
+                activeOutgoingRingbackLine = line
+                try {
+                    line.open(format)
+                    line.start()
+                    line.write(pcm, 0, pcm.size)
+                    line.drain()
+                } finally {
+                    if (activeOutgoingRingbackLine === line) {
+                        activeOutgoingRingbackLine = null
+                    }
+                }
+            }
         }
     }
 

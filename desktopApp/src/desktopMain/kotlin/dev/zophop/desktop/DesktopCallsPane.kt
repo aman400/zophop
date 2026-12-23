@@ -29,12 +29,15 @@ import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallMissed
 import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
@@ -805,7 +808,7 @@ private fun WhatsAppCallStage(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             // Remote video or centered avatar
-            if (remoteVideoFrame != null && callState.isVideoCall) {
+            if (callState.phase != CallPhase.ENDED && remoteVideoFrame != null && callState.isVideoCall) {
                 Image(
                     bitmap = remoteVideoFrame,
                     contentDescription = "Remote Video",
@@ -818,7 +821,25 @@ private fun WhatsAppCallStage(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    PeerAvatar(name = callState.peerName.ifBlank { "Peer" }, sizeDp = 112, avatarUri = peerAvatarUri)
+                    Box(modifier = Modifier.size(112.dp)) {
+                        PeerAvatar(name = callState.peerName.ifBlank { "Peer" }, sizeDp = 112, avatarUri = peerAvatarUri)
+                        if (callState.phase == CallPhase.ENDED) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFFEA0038),
+                                modifier = Modifier.size(34.dp).align(Alignment.BottomEnd),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.CallEnd,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Text(
                         callState.peerName.ifBlank { "Peer" },
                         style = MaterialTheme.typography.headlineMedium,
@@ -830,7 +851,12 @@ private fun WhatsAppCallStage(
                         style = MaterialTheme.typography.bodyLarge,
                         color = Color(0xFF8696A0),
                     )
-                    if (callState.statusDetail.isNotBlank() && callState.phase != CallPhase.ENDED) {
+                    val normalizedStatus = statusText.trim().trimEnd('.', '…').lowercase()
+                    val normalizedDetail = callState.statusDetail.trim().trimEnd('.', '…').lowercase()
+                    if (normalizedDetail.isNotBlank() &&
+                        normalizedDetail != normalizedStatus &&
+                        callState.phase != CallPhase.ENDED
+                    ) {
                         Text(
                             callState.statusDetail,
                             style = MaterialTheme.typography.bodySmall,
@@ -866,7 +892,7 @@ private fun WhatsAppCallStage(
             }
 
             // Local PiP preview
-            if (localVideoFrame != null && callState.isVideoCall && callState.isLocalVideoEnabled) {
+            if (callState.phase != CallPhase.ENDED && localVideoFrame != null && callState.isVideoCall && callState.isLocalVideoEnabled) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     shadowElevation = 6.dp,
@@ -897,7 +923,11 @@ private fun WhatsAppCallStage(
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (callState.phase == CallPhase.INCOMING_RINGING) {
+                    if (callState.phase == CallPhase.ENDED) {
+                        Button(onClick = { container.callCoordinator.dismissEndedCall() }) {
+                            Text("Done")
+                        }
+                    } else if (callState.phase == CallPhase.INCOMING_RINGING) {
                         IconButton(
                             onClick = { container.callCoordinator.acceptIncomingCall() },
                             modifier = Modifier.size(52.dp).clip(CircleShape).background(Color(0xFF00A884)),
@@ -939,6 +969,14 @@ private fun WhatsAppCallStage(
                                 tint = if (callState.isMuted) Color.Black else Color.White,
                             )
                         }
+                        val isSpeakerOrExternal = callState.audioRoute != CallAudioRoute.EARPIECE
+                        val routeIcon =
+                            when (callState.audioRoute) {
+                                CallAudioRoute.SPEAKER -> Icons.Default.VolumeUp
+                                CallAudioRoute.BLUETOOTH -> Icons.Default.BluetoothAudio
+                                CallAudioRoute.WIRED_HEADSET -> Icons.Default.Headset
+                                CallAudioRoute.EARPIECE -> Icons.Default.PhoneInTalk
+                            }
                         IconButton(
                             onClick = {
                                 val nextRoute =
@@ -949,9 +987,17 @@ private fun WhatsAppCallStage(
                                     }
                                 container.callCoordinator.selectAudioRoute(nextRoute)
                             },
-                            modifier = Modifier.size(48.dp).clip(CircleShape).background(Color(0xFF2A3942)),
+                            modifier =
+                                Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSpeakerOrExternal) Color.White else Color(0xFF2A3942)),
                         ) {
-                            Icon(Icons.Default.VolumeUp, contentDescription = "Audio Output", tint = Color.White)
+                            Icon(
+                                routeIcon,
+                                contentDescription = "Audio Output: ${callState.audioRoute.label}",
+                                tint = if (isSpeakerOrExternal) Color.Black else Color.White,
+                            )
                         }
                         IconButton(
                             onClick = onOpenChat,

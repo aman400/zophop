@@ -60,24 +60,38 @@ fun main() {
                 try {
                     val old = containerRef.get()
                     old?.shutdownAndAwait()
-                    if (pendingCompanion != null) {
-                        DesktopCompanionClient.seedCompanionStorage(
-                            appDirRoot = appDir,
-                            localIdentity = pendingCompanion.localIdentity,
-                            primaryPeer = pendingCompanion.primaryPeer,
-                            avatarBase64 = pendingCompanion.avatarBase64,
-                            coverBase64 = pendingCompanion.coverBase64,
-                        )
-                    } else if (wipeAllCompanion) {
-                        DesktopCompanionClient.wipeAllCompanionData(appDir)
-                    }
+                    val seedError =
+                        if (pendingCompanion != null) {
+                            runCatching {
+                                DesktopCompanionClient.seedCompanionStorage(
+                                    appDirRoot = appDir,
+                                    localIdentity = pendingCompanion.localIdentity,
+                                    primaryPeer = pendingCompanion.primaryPeer,
+                                    avatarBase64 = pendingCompanion.avatarBase64,
+                                    coverBase64 = pendingCompanion.coverBase64,
+                                )
+                            }.exceptionOrNull()
+                        } else {
+                            if (wipeAllCompanion) {
+                                DesktopCompanionClient.wipeAllCompanionData(appDir)
+                            }
+                            null
+                        }
                     val next = buildContainer()
-                    if (pendingCompanion != null) {
+                    if (seedError == null && pendingCompanion != null) {
                         next.companionClient.restorePendingApprovalState(
                             primaryPeerId = pendingCompanion.primaryPeer.peerId,
                             primaryDeviceName =
                                 pendingCompanion.primaryPeer.name.ifBlank { pendingCompanion.primaryPeer.deviceName },
                             sasCode = pendingCompanion.sasCode,
+                        )
+                    } else if (seedError != null) {
+                        val cur = next.settingsRepository.getSettings()
+                        next.settingsRepository.saveSettings(DesktopCompanionClient.clearCompanionSettings(cur))
+                        next.companionClient.loadInitialState(next.settingsRepository.getSettings())
+                        next.notificationManager.notifySystem(
+                            title = "Companion Switch Failed",
+                            body = seedError.message ?: "Could not initialize companion storage.",
                         )
                     }
                     next.notificationManager.ensureTrayIcon()

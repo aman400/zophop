@@ -146,6 +146,18 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.p2p.FindMyDeviceActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:showOnLockScreen="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.ZopHop"
+            android:turnScreenOn="true"
+            tools:targetApi="o_mr1" />
+
         <receiver
             android:name=".receiver.SmsReceiver"
             android:permission="android.permission.BROADCAST_SMS"

@@ -470,7 +470,7 @@ fun DesktopChatsPane(
         val pending = pendingOpenLiveSession ?: return@LaunchedEffect
         val targetPeer = selectedPeer ?: return@LaunchedEffect
         if (pending.chatId == activeChatId || pending.peerId.equals(targetPeer.peerId, ignoreCase = true)) {
-            val peerTitle = activeItem?.title.orEmpty().ifBlank { targetPeer.name.ifBlank { targetPeer.deviceName }.ifBlank { targetPeer.peerId } }
+            val peerTitle = activeItem.title.ifBlank { targetPeer.name.ifBlank { targetPeer.deviceName }.ifBlank { targetPeer.peerId } }
             val matchingMsg =
                 rawMessages.lastOrNull {
                     it.messageType.equals(ChatMessageType.LOCATION, ignoreCase = true) &&
@@ -1338,7 +1338,7 @@ fun DesktopChatsPane(
                                                 )
                                         }
                                     }
-                                val activeUnreadCount = activeItem?.unreadCount ?: 0
+                                val activeUnreadCount = activeItem.unreadCount
                                 if (peer != null) {
                                     IconButton(
                                         onClick = {
