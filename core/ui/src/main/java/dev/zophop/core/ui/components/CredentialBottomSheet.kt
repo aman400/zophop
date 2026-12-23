@@ -257,6 +257,7 @@ fun CredentialBottomSheet(
                         activeSpec = activeSpec,
                         credentialDataMap = credentialDataMap,
                         isLockEnabled = isLockEnabled,
+                        isEditingExisting = credential != null,
                         onDataChanged = { credentialDataMap = it },
                     )
                 }
@@ -437,8 +438,12 @@ private fun CredentialFieldsList(
     activeSpec: dev.zophop.plugin.api.CredentialSpec,
     credentialDataMap: Map<String, String>,
     isLockEnabled: Boolean,
+    isEditingExisting: Boolean,
     onDataChanged: (Map<String, String>) -> Unit,
 ) {
+    val isP2pIdentityType =
+        activeSpec.typeId.equals(CredentialType.P2P_PEER, ignoreCase = true) ||
+            activeSpec.typeId.equals(CredentialType.P2P_IDENTITY, ignoreCase = true)
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -446,6 +451,7 @@ private fun CredentialFieldsList(
         activeSpec.fields.forEach { field ->
             key(activeSpec.typeId, field.key) {
                 val currentVal = credentialDataMap[field.key] ?: ""
+                val isLockedPeerId = isEditingExisting && isP2pIdentityType && field.key == "peerId"
                 when (field) {
                     is dev.zophop.plugin.api.ConfigFieldSpec.TextField -> {
                         val isSensitive =
@@ -454,7 +460,20 @@ private fun CredentialFieldsList(
                                 field.key.contains("password", true) ||
                                 field.key.contains("secret", true) ||
                                 field.key.contains("apiKey", true)
-                        if (isSensitive) {
+                        if (isLockedPeerId) {
+                            OutlinedTextField(
+                                value = currentVal,
+                                onValueChange = {},
+                                label = { Text(field.label) },
+                                readOnly = true,
+                                enabled = false,
+                                singleLine = true,
+                                supportingText = {
+                                    Text("Read-only identifier bound to pairing, relay routing, and chat history")
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else if (isSensitive) {
                             SensitiveTextField(
                                 value = currentVal,
                                 onValueChange = { newValue -> onDataChanged(credentialDataMap + (field.key to newValue)) },

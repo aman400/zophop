@@ -49,6 +49,8 @@ class AppCallTransportBridge
 
         init {
             p2pServiceManager.setInboundCallSignalListener { inbound ->
+                val consumedByCompanion = p2pServiceManager.maybeProxyInboundCallSignalToCompanions(inbound)
+                if (consumedByCompanion) return@setInboundCallSignalListener
                 val packet = CallSignalCodec.decode(inbound.body) ?: return@setInboundCallSignalListener
                 callCoordinatorProvider.get().onInboundSignal(
                     senderPeerId = inbound.peerId,

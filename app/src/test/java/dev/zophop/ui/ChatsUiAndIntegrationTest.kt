@@ -67,6 +67,7 @@ import dev.zophop.data.MIGRATION_7_8
 import dev.zophop.data.RoomChatRepository
 import dev.zophop.data.RoomCredentialRepository
 import dev.zophop.data.RoomWorkflowRepository
+import dev.zophop.data.getInstance
 import dev.zophop.domain.engine.NodeExecutorFactory
 import dev.zophop.domain.engine.PreconditionEvaluator
 import dev.zophop.domain.engine.WorkflowEngine
@@ -1147,7 +1148,7 @@ class ChatsUiAndIntegrationTest {
                     .build(),
             )
         val sqliteDb = helper.writableDatabase
-        MIGRATION_7_8.migrate(sqliteDb)
+        MIGRATION_7_8.migrate(androidx.sqlite.driver.SupportSQLiteConnection(sqliteDb))
         sqliteDb.query("SELECT id, targetPeerId, deliveryStatus, errorMessage FROM chat_messages WHERE id = 'legacy_1'").use { cursor ->
             assertTrue(cursor.moveToFirst())
             assertEquals("legacy_1", cursor.getString(0))

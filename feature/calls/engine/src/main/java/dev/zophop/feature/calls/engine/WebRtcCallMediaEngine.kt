@@ -440,7 +440,7 @@ class WebRtcCallMediaEngine
             engineScope.launch(webrtcDispatcher) {
                 releaseMediaResourcesLocked(clearUiSinks = true)
             }
-            engineScope.launch(Dispatchers.Main.immediate) {
+            engineScope.launch(Dispatchers.IO) {
                 restoreAudioSession(expectedGeneration)
             }
         }

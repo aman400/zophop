@@ -1,0 +1,1573 @@
+package dev.zophop.desktop
+
+import dev.zophop.data.AppDatabase
+import dev.zophop.data.ChatDeliveryStatus
+import dev.zophop.data.ChatDirection
+import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatMessageType
+import dev.zophop.data.ChatReactionEntity
+import dev.zophop.data.ChatRepository
+import dev.zophop.data.ChatRichContentCodec
+import dev.zophop.data.ChatRichContentFormatter
+import dev.zophop.data.ChatRichLimits
+import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.DecodedChatWire
+import dev.zophop.data.EncryptedSettingsRepository
+import dev.zophop.data.JvmSettingsStorage
+import dev.zophop.data.PreconditionRepository
+import dev.zophop.data.RoomChatRepository
+import dev.zophop.data.RoomCredentialRepository
+import dev.zophop.data.RoomPreconditionRepository
+import dev.zophop.data.RoomWorkflowRepository
+import dev.zophop.data.WorkflowExecutionLogEntity
+import dev.zophop.data.WorkflowRepository
+import dev.zophop.data.createJvmAppDatabase
+import dev.zophop.domain.engine.NodeExecutorFactory
+import dev.zophop.domain.engine.PreconditionEvaluator
+import dev.zophop.domain.engine.WorkflowEngine
+import dev.zophop.domain.engine.WorkflowExecutionResult
+import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
+import dev.zophop.domain.model.Workflow
+import dev.zophop.feature.calls.domain.CallCoordinator
+import dev.zophop.feature.calls.domain.CallEndReason
+import dev.zophop.feature.calls.domain.CallIceConfig
+import dev.zophop.feature.calls.domain.CallSessionState
+import dev.zophop.feature.calls.domain.CallSignalCodec
+import dev.zophop.feature.calls.domain.CallTransportBridge
+import dev.zophop.feature.calls.domain.CallUiNotifier
+import dev.zophop.feature.calls.domain.IceServerConfigParser
+import dev.zophop.feature.calls.domain.P2pCallMediaType
+import dev.zophop.feature.calls.domain.P2pCallSignalPacket
+import dev.zophop.plugin.api.ExecutionContext
+import dev.zophop.plugin.gotify.GotifyPluginModule
+import dev.zophop.plugin.ntfy.NtfyPluginModule
+import dev.zophop.plugin.p2p.ActivePairingValidationResult
+import dev.zophop.plugin.p2p.CompanionCallEventPacket
+import dev.zophop.plugin.p2p.CompanionCallEventType
+import dev.zophop.plugin.p2p.CompanionCommandPacket
+import dev.zophop.plugin.p2p.CompanionCommandType
+import dev.zophop.plugin.p2p.CompanionTopicHelper
+import dev.zophop.plugin.p2p.P2pClient
+import dev.zophop.plugin.p2p.P2pConstants
+import dev.zophop.plugin.p2p.P2pCrypto
+import dev.zophop.plugin.p2p.P2pIdentity
+import dev.zophop.plugin.p2p.P2pIdentityStore
+import dev.zophop.plugin.p2p.P2pInboundMessage
+import dev.zophop.plugin.p2p.P2pMessageSendRequest
+import dev.zophop.plugin.p2p.P2pNetworkUtils
+import dev.zophop.plugin.p2p.P2pPairingPayload
+import dev.zophop.plugin.p2p.P2pPeerConfig
+import dev.zophop.plugin.p2p.P2pPluginModule
+import dev.zophop.plugin.p2p.P2pProfileSyncPayload
+import dev.zophop.plugin.p2p.P2pRelayClient
+import dev.zophop.plugin.p2p.P2pTlsServer
+import dev.zophop.plugin.p2p.P2pTypingSignalPayload
+import dev.zophop.ui.chats.peerChatId
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
+
+private const val TYPING_STATE_TTL_MS = 4000L
+private const val TYPING_SIGNAL_TIMEOUT_SECONDS = 4L
+private const val MAX_RELAY_CHUNKED_COMPANION_BYTES = 16L * 1024L * 1024L
+
+internal fun resolveDesktopMediaTargetFile(
+    mediaDir: File,
+    mediaId: String,
+    preferredFileName: String = "",
+): File {
+    val safeId = mediaId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+    val safeExt = preferredFileName.substringAfterLast('.', "").replace(Regex("[^a-zA-Z0-9]"), "").take(8)
+    return File(mediaDir, if (safeExt.isNotBlank()) "$safeId.$safeExt" else safeId)
+}
+
+private val TypingJson = Json { ignoreUnknownKeys = true }
+
+class DesktopAppContainer(
+    private val appDir: File = File(System.getProperty("user.home"), ".zophop"),
+    private val onNotify: (title: String, body: String) -> Unit = { _, _ -> },
+    val onRequestStorageReload: (
+        (wipeAllCompanion: Boolean, pendingCompanion: PendingCompanionTransition?) -> Unit
+    )? = null,
+) {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val isShutdownStarted = AtomicBoolean(false)
+    val appDirRoot: File = appDir
+    val activeStorageDir: File
+
+    val settingsStorage: JvmSettingsStorage
+    val settingsRepository: EncryptedSettingsRepository
+    val database: AppDatabase
+    val credentialRepository: RoomCredentialRepository
+    val workflowRepository: WorkflowRepository
+    val preconditionRepository: PreconditionRepository
+    val chatRepository: ChatRepository
+    val mediaDir: File
+    val profileDir: File
+
+    val p2pClient: P2pClient
+    val p2pServer: P2pTlsServer
+    val relayClient: P2pRelayClient
+    val mdnsManager: DesktopMdnsManager
+    val locationManager: DesktopLocationManager
+    val companionClient: DesktopCompanionClient
+    val notificationManager: DesktopNotificationManager
+    val preconditionEvaluator: PreconditionEvaluator
+    val workflowEngine: WorkflowEngine
+    val callMediaEngine: DesktopCallMediaEngine
+    val callCoordinator: CallCoordinator
+
+    val isCompanionMode: Boolean
+        get() = companionClient.isCompanionMode()
+
+    private val _localIdentity = MutableStateFlow<P2pIdentity?>(null)
+    val localIdentity: StateFlow<P2pIdentity?> = _localIdentity.asStateFlow()
+
+    private val _serverPort = MutableStateFlow(0)
+    val serverPort: StateFlow<Int> = _serverPort.asStateFlow()
+
+    private val remoteTypingMap = ConcurrentHashMap<String, Long>()
+    private val typingExpiryJobs = ConcurrentHashMap<String, Job>()
+    private val _remoteTypingState = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    val remoteTypingState: StateFlow<Map<String, Boolean>> = _remoteTypingState.asStateFlow()
+
+    @Volatile
+    private var activePairingSession: PairingSession? = null
+
+    data class PairingSession(
+        val token: String,
+        val sharedSecret: String,
+        val expiresAtMs: Long,
+        val qrUri: String,
+    )
+
+    init {
+        appDir.mkdirs()
+        settingsStorage = JvmSettingsStorage(File(appDir, "settings.properties"))
+        settingsRepository = EncryptedSettingsRepository(settingsStorage)
+        val initialSettings = settingsRepository.getSettings()
+        activeStorageDir = DesktopCompanionClient.resolveActiveStorageDir(appDir, initialSettings).apply { mkdirs() }
+        mediaDir = File(activeStorageDir, "media").apply { mkdirs() }
+        profileDir = File(activeStorageDir, "profiles").apply { mkdirs() }
+        database = createJvmAppDatabase(File(activeStorageDir, "zophop_db.sqlite").absolutePath)
+        credentialRepository = RoomCredentialRepository(database.credentialDao())
+        workflowRepository = RoomWorkflowRepository(database.workflowDao())
+        preconditionRepository = RoomPreconditionRepository(database.preconditionDao())
+        chatRepository = RoomChatRepository(database.chatDao())
+        companionClient =
+            DesktopCompanionClient(
+                container = this,
+                scope = scope,
+                onNotify = onNotify,
+            ).also { it.loadInitialState(initialSettings) }
+        notificationManager =
+            DesktopNotificationManager(
+                soundEnabledProvider = { settingsRepository.getSettings().enableInChatSounds },
+            )
+
+        BuiltInPluginRegistry.registerModule(P2pPluginModule)
+        BuiltInPluginRegistry.registerModule(NtfyPluginModule)
+        BuiltInPluginRegistry.registerModule(GotifyPluginModule)
+
+        p2pClient = P2pClient()
+        preconditionEvaluator =
+            PreconditionEvaluator(
+                context = null,
+                credentialRepository = credentialRepository,
+            )
+        workflowEngine =
+            WorkflowEngine(
+                preconditionEvaluator = preconditionEvaluator,
+                credentialRepository = credentialRepository,
+                executorFactory =
+                    NodeExecutorFactory(
+                        credentialRepository = credentialRepository,
+                        chatRepository = chatRepository,
+                    ),
+            )
+
+        callMediaEngine = DesktopCallMediaEngine()
+        callCoordinator =
+            CallCoordinator(
+                transportBridge =
+                    object : CallTransportBridge {
+                        override suspend fun sendCallSignal(
+                            peerId: String,
+                            packet: P2pCallSignalPacket,
+                        ): Result<String> {
+                            if (companionClient.isCompanionMode()) {
+                                return companionClient.sendProxiedCallSignal(
+                                    callId = packet.callId,
+                                    remotePeerId = peerId,
+                                    packet = packet,
+                                )
+                            }
+                            val peer =
+                                P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
+                                    ?: return Result.failure(IllegalStateException("Peer '$peerId' not found"))
+                            val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                            val payload = CallSignalCodec.encode(packet)
+                            val outcome =
+                                p2pClient.sendMessage(
+                                    P2pMessageSendRequest(
+                                        peer = peer,
+                                        localIdentity = identity,
+                                        topic = P2pConstants.CALL_SIGNAL_TOPIC,
+                                        body = payload,
+                                        messageId = UUID.randomUUID().toString(),
+                                    ),
+                                )
+                            return if (outcome.isSuccess) {
+                                Result.success(outcome.endpointUsed)
+                            } else {
+                                Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Call signal failed" }))
+                            }
+                        }
+
+                        override suspend fun getLocalPeerId(): String =
+                            P2pIdentityStore.ensureLocalIdentity(credentialRepository).peerId
+
+                        override suspend fun resolvePeerDisplayName(
+                            peerId: String,
+                            fallbackName: String,
+                        ): String =
+                            P2pIdentityStore
+                                .findPeerByPeerId(credentialRepository, peerId)
+                                ?.let { it.name.ifBlank { it.deviceName } }
+                                ?.ifBlank { fallbackName }
+                                ?: fallbackName
+
+                        override suspend fun resolveChatIdForPeer(
+                            peerId: String,
+                            fallbackName: String,
+                        ): String = peerChatId(peerId)
+
+                        override suspend fun logCallHistoryEvent(
+                            peerId: String,
+                            peerName: String,
+                            chatId: String,
+                            callId: String,
+                            isOutgoing: Boolean,
+                            mediaType: P2pCallMediaType,
+                            outcome: CallEndReason,
+                            durationSeconds: Long,
+                        ) {
+                            val resolvedName = resolvePeerDisplayName(peerId, peerName)
+                            val resolvedChatId = chatId.ifBlank { resolveChatIdForPeer(peerId, resolvedName) }
+                            val payload =
+                                ChatRichPayload(
+                                    callId = callId,
+                                    callMediaType = mediaType.name,
+                                    callOutcome = outcome.name,
+                                    callDurationSeconds = durationSeconds,
+                                )
+                            val summaryText = ChatRichContentFormatter.formatCallPreview(payload)
+                            chatRepository.saveMessageIfAbsent(
+                                ChatMessageEntity(
+                                    id = "call_$callId",
+                                    chatId = resolvedChatId,
+                                    chatTitle = resolvedName,
+                                    sender = if (isOutgoing) "You" else resolvedName,
+                                    body = summaryText,
+                                    topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                                    sourceType = "P2P",
+                                    direction = if (isOutgoing) ChatDirection.OUTGOING else ChatDirection.INCOMING,
+                                    isRead = isOutgoing || outcome != CallEndReason.MISSED,
+                                    timestamp = System.currentTimeMillis(),
+                                    targetPeerId = peerId,
+                                    deliveryStatus = ChatDeliveryStatus.DELIVERED,
+                                    messageType = ChatMessageType.CALL,
+                                    payloadJson = ChatRichContentCodec.encodePayload(payload),
+                                ),
+                            )
+                        }
+
+                        override fun isRecordAudioPermissionGranted(): Boolean = true
+
+                        override fun isCameraPermissionGranted(): Boolean = true
+
+                        override suspend fun getIceConfig(): CallIceConfig {
+                            val s = settingsRepository.getSettings()
+                            return IceServerConfigParser.buildIceConfig(
+                                enabled = s.p2pCallIceEnabled,
+                                stunUrlsRaw = s.p2pCallStunUrls,
+                                turnUrlRaw = s.p2pCallTurnUrl,
+                                turnUsername = s.p2pCallTurnUsername,
+                                turnPassword = s.p2pCallTurnPassword,
+                                forceRelay = s.p2pCallForceRelay,
+                            )
+                        }
+                    },
+                mediaEngine = callMediaEngine,
+                uiNotifier =
+                    object : CallUiNotifier {
+                        @Volatile
+                        private var lastTakenCallId: String = ""
+
+                        override fun onIncomingCallRinging(state: CallSessionState) {
+                            notificationManager.notifyIncomingCall(
+                                callId = state.callId,
+                                callerName = state.peerName,
+                                mediaType = state.mediaType.name,
+                            )
+                        }
+
+                        override fun onOutgoingOrActiveCallUpdated(state: CallSessionState) {
+                            if (state.phase != dev.zophop.feature.calls.domain.CallPhase.INCOMING_RINGING) {
+                                notificationManager.stopIncomingCallAlert(state.callId)
+                                companionClient.clearMirrorCall(state.callId)
+                            }
+                            if (companionClient.isCompanionMode() &&
+                                !state.isOutgoing &&
+                                state.callId.isNotBlank() &&
+                                state.callId != lastTakenCallId &&
+                                (
+                                    state.phase == dev.zophop.feature.calls.domain.CallPhase.CONNECTING ||
+                                        state.phase == dev.zophop.feature.calls.domain.CallPhase.ACTIVE
+                                )
+                            ) {
+                                lastTakenCallId = state.callId
+                                scope.launch {
+                                    companionClient.sendCallEvent(
+                                        CompanionCallEventPacket(
+                                            eventType = CompanionCallEventType.TAKEN_ON_COMPANION,
+                                            callId = state.callId,
+                                            remotePeerId = state.peerId,
+                                            remotePeerName = state.peerName,
+                                            mediaType = state.mediaType.name,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        override fun onCallEnded(state: CallSessionState) {
+                            notificationManager.stopIncomingCallAlert(state.callId)
+                            companionClient.clearMirrorCall(state.callId)
+                            val wasDismissedElsewhere =
+                                state.statusDetail == dev.zophop.feature.calls.domain.CallCoordinator.DISMISSED_ELSEWHERE_DETAIL
+                            if (lastTakenCallId == state.callId) {
+                                lastTakenCallId = ""
+                            }
+                            if (companionClient.isCompanionMode() && state.callId.isNotBlank() && !wasDismissedElsewhere) {
+                                scope.launch {
+                                    companionClient.sendCallEvent(
+                                        CompanionCallEventPacket(
+                                            eventType = CompanionCallEventType.CALL_ENDED,
+                                            callId = state.callId,
+                                            remotePeerId = state.peerId,
+                                            remotePeerName = state.peerName,
+                                            mediaType = state.mediaType.name,
+                                            outcome = state.endReason?.name.orEmpty(),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        override fun openCallScreen() {
+                            // Handled by Desktop UI
+                        }
+                    },
+            )
+
+        p2pServer =
+            P2pTlsServer(
+                credentialRepository = credentialRepository,
+                onMessageReceived = ::handleInboundP2pMessage,
+                pairingValidator = ::validatePairingToken,
+                onPeerPaired = { peer ->
+                    P2pIdentityStore.upsertPeer(credentialRepository, peer)
+                    onNotify("Device Paired", "Paired with ${peer.name.ifBlank { peer.deviceName }.ifBlank { peer.peerId }}")
+                },
+                onPairProfileImageSave = { peerId, avatarB64, coverB64 ->
+                    val existing = P2pIdentityStore.findPeerByPeerId(credentialRepository, peerId)
+                    val savedAvatar =
+                        if (avatarB64.isNotBlank()) {
+                            resolveInboundProfileImagePath(
+                                peerId = peerId,
+                                existingPath = existing?.avatarUri.orEmpty(),
+                                encodedBase64 = avatarB64,
+                                maxBytes = DesktopProfileImageStore.MAX_REMOTE_AVATAR_BYTES,
+                                isCover = false,
+                            )
+                        } else {
+                            ""
+                        }
+                    val savedCover =
+                        if (coverB64.isNotBlank()) {
+                            resolveInboundProfileImagePath(
+                                peerId = peerId,
+                                existingPath = existing?.coverUri.orEmpty(),
+                                encodedBase64 = coverB64,
+                                maxBytes = DesktopProfileImageStore.MAX_REMOTE_COVER_BYTES,
+                                isCover = true,
+                            )
+                        } else {
+                            ""
+                        }
+                    savedAvatar to savedCover
+                },
+                onBuildLocalPairProfile = { identity -> buildProfileSyncPayload(identity) },
+            )
+        mdnsManager = DesktopMdnsManager()
+        locationManager = DesktopLocationManager(container = this, scope = scope)
+        relayClient =
+            P2pRelayClient(
+                onInboundEnvelope = { envelope ->
+                    val senderPeer = P2pIdentityStore.findPeerByPeerId(credentialRepository, envelope.senderPeerId)
+                    val bodyText =
+                        if (envelope.isEncrypted && senderPeer != null) {
+                            P2pCrypto.decryptE2eePayload(
+                                encrypted = envelope.encryptedBody,
+                                primarySecret = senderPeer.sharedSecret,
+                                previousSecret = senderPeer.previousSharedSecret,
+                            ) ?: envelope.body
+                        } else {
+                            envelope.body
+                        }
+                    handleInboundP2pMessage(
+                        P2pInboundMessage(
+                            messageId = envelope.messageId,
+                            peerId = envelope.senderPeerId,
+                            peerName = envelope.senderDeviceName,
+                            peerIp = "relay",
+                            vpnInterface = "",
+                            topic = envelope.topic,
+                            body = bodyText,
+                            timestamp = envelope.timestamp,
+                            keyVersion = envelope.keyVersion,
+                            credentialId = senderPeer?.credentialId.orEmpty(),
+                            viaWebSocket = true,
+                        ),
+                    )
+                    true
+                },
+            )
+    }
+
+    fun start() {
+        scope.launch {
+            val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+            _localIdentity.value = identity
+            val settings = settingsRepository.getSettings()
+            val hasPeers = P2pIdentityStore.getAllPeers(credentialRepository).isNotEmpty()
+            if (settings.p2pServerEnabled || hasPeers) {
+                val port = p2pServer.start(identity, settings.p2pListenPort)
+                _serverPort.value = port
+                registerMdnsForIdentity(identity, port)
+            } else {
+                registerMdnsForIdentity(identity, 0)
+            }
+            configureRelayFromSettings()
+            if (companionClient.isCompanionMode() &&
+                companionClient.state.value.status != CompanionConnectionStatus.PAIRING_PENDING_APPROVAL
+            ) {
+                companionClient.sendPresencePing()
+                companionClient.requestInitialOrCatchUpSync()
+            }
+        }
+    }
+
+    fun configureRelayFromSettings() {
+        val settings = settingsRepository.getSettings()
+        val peerId = _localIdentity.value?.peerId.orEmpty()
+        relayClient.configure(
+            enabled = settings.p2pRelayEnabled,
+            rawUrl = settings.p2pRelayUrl,
+            authToken = settings.p2pRelayToken,
+            localPeerId = peerId,
+        )
+    }
+
+    suspend fun pingPeer(peer: P2pPeerConfig): Result<Pair<String, Long>> {
+        val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+        return p2pClient.pingPeer(peer, identity).map { (health, latencyMs) ->
+            "${health.deviceName} (${health.status})" to latencyMs
+        }
+    }
+
+    private fun updateTypingState(
+        peerId: String,
+        isTyping: Boolean,
+    ) {
+        val now = System.currentTimeMillis()
+        typingExpiryJobs.remove(peerId)?.cancel()
+        if (isTyping) {
+            remoteTypingMap[peerId] = now + TYPING_STATE_TTL_MS
+            typingExpiryJobs[peerId] =
+                scope.launch {
+                    delay(TYPING_STATE_TTL_MS.milliseconds)
+                    val expireAt = remoteTypingMap[peerId]
+                    if (expireAt != null && System.currentTimeMillis() >= expireAt) {
+                        remoteTypingMap.remove(peerId)
+                        publishActiveTypingMap(System.currentTimeMillis())
+                    }
+                    typingExpiryJobs.remove(peerId)
+                }
+        } else {
+            remoteTypingMap.remove(peerId)
+        }
+        publishActiveTypingMap(now)
+    }
+
+    private fun publishActiveTypingMap(now: Long) {
+        _remoteTypingState.value =
+            remoteTypingMap.entries
+                .filter { it.value > now }
+                .associate { it.key to true }
+    }
+
+    suspend fun sendTypingSignal(
+        peer: P2pPeerConfig,
+        chatId: String,
+        isTyping: Boolean,
+    ): Result<Unit> {
+        if (companionClient.isCompanionMode()) {
+            return companionClient.sendCommand(
+                CompanionCommandPacket(
+                    commandType = CompanionCommandType.SET_TYPING,
+                    chatId = chatId,
+                    targetPeerId = peer.peerId,
+                    isTyping = isTyping,
+                ),
+            )
+        }
+        val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+        val json = TypingJson.encodeToString(P2pTypingSignalPayload(chatId = chatId, isTyping = isTyping))
+        val outcome =
+            p2pClient.sendMessage(
+                P2pMessageSendRequest(
+                    peer = peer,
+                    localIdentity = identity,
+                    topic = P2pConstants.TYPING_SIGNAL_TOPIC,
+                    body = json,
+                    messageId = UUID.randomUUID().toString(),
+                    requireVpn = false,
+                    timeoutSeconds = TYPING_SIGNAL_TIMEOUT_SECONDS,
+                ),
+            )
+        return if (outcome.isSuccess) {
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Failed to send typing signal" }))
+        }
+    }
+
+    fun mediaTargetFile(
+        mediaId: String,
+        preferredFileName: String = "",
+    ): File = resolveDesktopMediaTargetFile(mediaDir, mediaId, preferredFileName)
+
+    fun resolveMediaFile(
+        mediaId: String,
+        preferredFileName: String = "",
+    ): File? {
+        if (mediaId.isBlank()) return null
+        val safeId = mediaId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val candidates =
+            buildList {
+                if (preferredFileName.isNotBlank()) {
+                    add(mediaTargetFile(mediaId, preferredFileName))
+                }
+                add(File(mediaDir, safeId))
+            }
+        candidates.firstOrNull { it.exists() && it.isFile }?.let { return it }
+        return mediaDir.listFiles()?.firstOrNull { it.isFile && (it.name == safeId || it.name.startsWith("$safeId.")) }
+    }
+
+    fun saveMediaBytes(
+        mediaId: String,
+        fileName: String,
+        bytes: ByteArray,
+    ): File {
+        mediaDir.mkdirs()
+        val outFile = mediaTargetFile(mediaId, fileName)
+        outFile.writeBytes(bytes)
+        return outFile
+    }
+
+    private suspend fun handleInboundP2pMessage(msg: P2pInboundMessage): Int {
+        if (CompanionTopicHelper.isCompanionTopic(msg.topic)) {
+            return companionClient.handleInboundCompanionMessage(msg)
+        }
+        if (msg.topic == P2pConstants.CALL_SIGNAL_TOPIC) {
+            val packet = CallSignalCodec.decode(msg.body)
+            if (packet != null) {
+                callCoordinator.onInboundSignal(
+                    senderPeerId = msg.peerId,
+                    senderName = msg.peerName.ifBlank { msg.peerId.take(8) },
+                    envelopeTimestamp = msg.timestamp,
+                    packet = packet,
+                )
+            }
+            return 1
+        }
+        if (msg.topic.equals(P2pConstants.TYPING_SIGNAL_TOPIC, ignoreCase = true)) {
+            val typingPayload = runCatching { TypingJson.decodeFromString<P2pTypingSignalPayload>(msg.body) }.getOrNull()
+            val isTyping = typingPayload?.isTyping ?: true
+            updateTypingState(msg.peerId, isTyping)
+            return 0
+        }
+        if (msg.topic.equals(P2pConstants.PROFILE_SYNC_TOPIC, ignoreCase = true)) {
+            handleInboundProfileSync(msg)
+            return 0
+        }
+        if (locationManager.isLiveLocationTopic(msg.topic)) {
+            locationManager.handleInboundLocationSignal(msg.peerId, msg.topic, msg.body)
+            return 0
+        }
+
+        val decoded = ChatRichContentCodec.decodeWireBody(msg.body)
+        return when (decoded) {
+            is DecodedChatWire.Invalid -> 0
+            is DecodedChatWire.Reaction -> {
+                val target = chatRepository.getMessageById(decoded.targetMessageId)
+                if (target != null) {
+                    chatRepository.upsertReactionIfNewer(
+                        ChatReactionEntity(
+                            messageId = decoded.targetMessageId,
+                            chatId = target.chatId,
+                            reactorPeerId = msg.peerId,
+                            reactorName = msg.peerName.ifBlank { msg.peerId.take(8) },
+                            emoji = decoded.emoji,
+                            isRemoved = decoded.removed,
+                            updatedAt = decoded.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                            lastEventId = msg.messageId.ifBlank { UUID.randomUUID().toString() },
+                            targetPeerId = msg.peerId,
+                        ),
+                    )
+                }
+                0
+            }
+            is DecodedChatWire.Delete -> {
+                val target = chatRepository.getMessageById(decoded.targetMessageId)
+                if (target != null && target.direction == ChatDirection.INCOMING) {
+                    chatRepository.markMessageDeleted(
+                        messageId = decoded.targetMessageId,
+                        deletedAt = decoded.deletedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                        deletedBy = msg.peerId,
+                        pendingDeleteSync = false,
+                    )
+                }
+                0
+            }
+            is DecodedChatWire.Message -> {
+                if (msg.topic.equals(ChatRichLimits.REACTION_TOPIC, ignoreCase = true) ||
+                    msg.topic.equals(ChatRichLimits.DELETE_TOPIC, ignoreCase = true)
+                ) {
+                    return 0
+                }
+                updateTypingState(msg.peerId, false)
+                val payload = decoded.payload
+                if (payload != null && decoded.mediaBytes != null && decoded.mediaBytes!!.isNotEmpty() && payload.mediaId.isNotBlank()) {
+                    runCatching { saveMediaBytes(payload.mediaId, payload.fileName, decoded.mediaBytes!!) }
+                }
+                val chatId = peerChatId(msg.peerId)
+                val senderName = msg.peerName.ifBlank { msg.peerId.take(8) }
+                val payloadJson = ChatRichContentCodec.encodePayload(payload)
+                val msgId = msg.messageId.ifBlank { UUID.randomUUID().toString() }
+                chatRepository.saveMessage(
+                    ChatMessageEntity(
+                        id = msgId,
+                        chatId = chatId,
+                        chatTitle = senderName,
+                        sender = senderName,
+                        body = decoded.body,
+                        topic = msg.topic.ifBlank { P2pConstants.DIRECT_CHAT_TOPIC },
+                        sourceType = "P2P",
+                        direction = ChatDirection.INCOMING,
+                        targetPeerId = msg.peerId,
+                        messageType = decoded.messageType,
+                        payloadJson = payloadJson,
+                        replyToMessageId = decoded.replyTo?.messageId.orEmpty(),
+                        replyToSender = decoded.replyTo?.sender.orEmpty(),
+                        replyToPreview = decoded.replyTo?.preview.orEmpty(),
+                        replyToType = decoded.replyTo?.messageType.orEmpty(),
+                        deliveryStatus = ChatDeliveryStatus.DELIVERED,
+                        timestamp = System.currentTimeMillis(),
+                    ),
+                )
+                val preview = ChatRichContentFormatter.formatPreview(decoded.messageType, decoded.body, payloadJson)
+                notificationManager.notifyMessage(
+                    messageId = msgId,
+                    chatId = chatId,
+                    senderName = senderName,
+                    preview = preview.ifBlank { decoded.body },
+                )
+                onNotify(senderName, preview.ifBlank { decoded.body })
+                1
+            }
+        }
+    }
+
+    suspend fun sendChatMessage(
+        peer: P2pPeerConfig,
+        body: String,
+        replyTo: ChatMessageEntity? = null,
+        messageType: String = ChatMessageType.TEXT,
+        payloadJson: String = "",
+        mediaBytes: ByteArray? = null,
+    ): Result<Unit> {
+        val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+        val messageId = UUID.randomUUID().toString()
+        val chatId = peerChatId(peer.peerId)
+        val peerTitle = peer.name.ifBlank { peer.deviceName }.ifBlank { peer.peerId.take(8) }
+        val parsedPayload = ChatRichContentCodec.parsePayload(payloadJson)
+        if (parsedPayload != null && mediaBytes != null && mediaBytes.isNotEmpty() && parsedPayload.mediaId.isNotBlank()) {
+            runCatching { saveMediaBytes(parsedPayload.mediaId, parsedPayload.fileName, mediaBytes) }
+        }
+        val entity =
+            ChatMessageEntity(
+                id = messageId,
+                chatId = chatId,
+                chatTitle = peerTitle,
+                sender = identity.deviceName,
+                body = body,
+                topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                sourceType = "P2P",
+                direction = ChatDirection.OUTGOING,
+                targetPeerId = peer.peerId,
+                messageType = messageType,
+                payloadJson = payloadJson,
+                replyToMessageId = replyTo?.id.orEmpty(),
+                replyToSender = replyTo?.sender.orEmpty(),
+                replyToPreview = replyTo?.let { ChatRichContentFormatter.formatReplyPreview(it) }.orEmpty(),
+                replyToType = replyTo?.messageType.orEmpty(),
+                deliveryStatus = ChatDeliveryStatus.PENDING,
+                timestamp = System.currentTimeMillis(),
+            )
+        chatRepository.saveMessage(entity)
+        if (companionClient.isCompanionMode()) {
+            return sendCompanionChatMessageHybrid(
+                entity = entity,
+                peer = peer,
+                mediaBytes = mediaBytes,
+            )
+        }
+        val wireBytes =
+            mediaBytes?.takeIf { it.isNotEmpty() && it.size <= ChatRichLimits.MAX_INLINE_TRANSFER_BYTES }
+        val wireBody =
+            runCatching { ChatRichContentCodec.encodeOutgoingMessageWireBody(entity, wireBytes) }
+                .getOrElse { body }
+        val outcome =
+            p2pClient.sendMessage(
+                P2pMessageSendRequest(
+                    peer = peer,
+                    localIdentity = identity,
+                    topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                    body = wireBody,
+                    messageId = messageId,
+                ),
+            )
+        return if (outcome.isSuccess) {
+            chatRepository.updateDeliveryStatus(messageId, ChatDeliveryStatus.DELIVERED)
+            Result.success(Unit)
+        } else {
+            chatRepository.updateDeliveryStatus(messageId, ChatDeliveryStatus.FAILED, outcome.errorReason)
+            Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Failed to send P2P message" }))
+        }
+    }
+
+    suspend fun retryChatMessage(
+        peer: P2pPeerConfig,
+        message: ChatMessageEntity,
+    ): Result<Unit> {
+        val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+        val payload = ChatRichContentCodec.parsePayload(message.payloadJson)
+        val mediaBytes =
+            payload?.mediaId?.let { resolveMediaFile(it, payload.fileName) }
+                ?.takeIf { it.length() <= ChatRichLimits.MAX_INLINE_TRANSFER_BYTES }
+                ?.let { runCatching { it.readBytes() }.getOrNull() }
+        val wireBody =
+            runCatching { ChatRichContentCodec.encodeOutgoingMessageWireBody(message, mediaBytes) }
+                .getOrElse { message.body }
+        chatRepository.updateDeliveryStatus(message.id, ChatDeliveryStatus.PENDING)
+        if (companionClient.isCompanionMode()) {
+            return sendCompanionChatMessageHybrid(
+                entity = message,
+                peer = peer,
+                mediaBytes = mediaBytes,
+            )
+        }
+        val outcome =
+            p2pClient.sendMessage(
+                P2pMessageSendRequest(
+                    peer = peer,
+                    localIdentity = identity,
+                    topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                    body = wireBody,
+                    messageId = message.id,
+                ),
+            )
+        return if (outcome.isSuccess) {
+            chatRepository.updateDeliveryStatus(message.id, ChatDeliveryStatus.DELIVERED)
+            Result.success(Unit)
+        } else {
+            chatRepository.updateDeliveryStatus(message.id, ChatDeliveryStatus.FAILED, outcome.errorReason)
+            Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Failed to resend P2P message" }))
+        }
+    }
+
+    /**
+     * 3-tier hybrid Companion send:
+     * - Tier 1 (<= 700 KB): inline Base64 inside CompanionCommandPacket.
+     * - Tier 2 (> 700 KB, disk-bounded): direct pinned-TLS LAN/VPN binary stream to Android.
+     * - Tier 3a (> 700 KB off-LAN, up to 60 GiB ZMEDIA1 cap): encrypted self-hosted Blob Server upload.
+     * - Tier 3b (> 700 KB off-LAN, no Blob Server, <= 16 MB): chunked Base64 relay fallback.
+     */
+    private suspend fun sendCompanionChatMessageHybrid(
+        entity: ChatMessageEntity,
+        peer: P2pPeerConfig,
+        mediaBytes: ByteArray?,
+    ): Result<Unit> {
+        val baseCmd =
+            CompanionCommandPacket(
+                commandType = CompanionCommandType.SEND_MESSAGE,
+                chatId = entity.chatId,
+                targetPeerId = peer.peerId,
+                messageId = entity.id,
+                body = entity.body,
+                messageType = entity.messageType,
+                payloadJson = entity.payloadJson,
+                replyToMessageId = entity.replyToMessageId,
+                replyToSender = entity.replyToSender,
+                replyToPreview = entity.replyToPreview,
+                replyToType = entity.replyToType,
+                timestampMs = entity.timestamp,
+            )
+        val parsedPayload = ChatRichContentCodec.parsePayload(entity.payloadJson)
+        val localFile = parsedPayload?.mediaId?.takeIf { it.isNotBlank() }?.let { resolveMediaFile(it, parsedPayload.fileName) }
+        val fileSize = localFile?.length() ?: mediaBytes?.size?.toLong() ?: 0L
+
+        val sendRes =
+            when {
+                fileSize <= 0L -> companionClient.sendCommand(baseCmd)
+                fileSize <= ChatRichLimits.MAX_AUDIO_ATTACHMENT_BYTES -> {
+                    val bytes = mediaBytes ?: localFile?.let { runCatching { it.readBytes() }.getOrNull() }
+                    val b64 = bytes?.takeIf { it.isNotEmpty() }?.let { Base64.getEncoder().encodeToString(it) }.orEmpty()
+                    companionClient.sendCommand(baseCmd.copy(mediaBase64 = b64))
+                }
+                else ->
+                    sendLargeCompanionMedia(
+                        entity = entity,
+                        peer = peer,
+                        baseCmd = baseCmd,
+                        parsedPayload = parsedPayload,
+                        mediaBytes = mediaBytes,
+                    )
+            }
+        val status =
+            when {
+                sendRes.isSuccess -> ChatDeliveryStatus.SENT
+                fileSize > MAX_RELAY_CHUNKED_COMPANION_BYTES -> ChatDeliveryStatus.FAILED
+                else -> ChatDeliveryStatus.QUEUED
+            }
+        chatRepository.updateDeliveryStatus(entity.id, status, sendRes.exceptionOrNull()?.message.orEmpty())
+        return sendRes
+    }
+
+    private suspend fun sendLargeCompanionMedia(
+        entity: ChatMessageEntity,
+        peer: P2pPeerConfig,
+        baseCmd: CompanionCommandPacket,
+        parsedPayload: ChatRichPayload?,
+        mediaBytes: ByteArray?,
+    ): Result<Unit> {
+        val localFile = parsedPayload?.mediaId?.takeIf { it.isNotBlank() }?.let { resolveMediaFile(it, parsedPayload.fileName) }
+        val fileSize = localFile?.length() ?: mediaBytes?.size?.toLong() ?: 0L
+        val mediaId = parsedPayload?.mediaId.orEmpty()
+        val fileName = parsedPayload?.fileName.orEmpty().ifBlank { localFile?.name.orEmpty() }
+        val uploadedDirect =
+            localFile != null &&
+                localFile.exists() &&
+                mediaId.isNotBlank() &&
+                companionClient.uploadMediaDirectToPrimary(mediaId, fileName, localFile).isSuccess
+        val blobConfig =
+            if (!uploadedDirect && localFile != null && localFile.exists() && mediaId.isNotBlank()) {
+                val peerBlobUrl =
+                    peer.blobServerUrl.ifBlank {
+                        companionClient.syncedPeers.value
+                            .firstOrNull { it.peerId.equals(peer.peerId, ignoreCase = true) }
+                            ?.blobServerUrl
+                            .orEmpty()
+                    }
+                DesktopBlobTransferClient.resolveBlobConfig(credentialRepository, peerBlobUrl)
+            } else {
+                null
+            }
+        return when {
+            uploadedDirect -> companionClient.sendCommand(baseCmd)
+            blobConfig != null && localFile != null && parsedPayload != null && fileSize <= ChatRichLimits.MAX_ZMEDIA1_BLOB_BYTES ->
+                uploadViaBlobAndSendCommand(entity, baseCmd, parsedPayload, localFile, blobConfig)
+            fileSize <= MAX_RELAY_CHUNKED_COMPANION_BYTES -> {
+                val bytes = mediaBytes ?: localFile?.let { runCatching { it.readBytes() }.getOrNull() }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    companionClient.sendChunkedMediaCommand(baseCmd, bytes)
+                } else {
+                    Result.failure(IllegalStateException("Could not read attachment for relay upload."))
+                }
+            }
+            else ->
+                Result.failure(
+                    IllegalStateException(
+                        "File exceeds 16 MB relay limit. Connect on the same LAN/VPN or configure a Blob Server (BLOB_AUTH).",
+                    ),
+                )
+        }
+    }
+
+    private suspend fun uploadViaBlobAndSendCommand(
+        entity: ChatMessageEntity,
+        baseCmd: CompanionCommandPacket,
+        parsedPayload: ChatRichPayload,
+        localFile: File,
+        blobConfig: DesktopBlobServerConfig,
+    ): Result<Unit> {
+        val uploadRes =
+            DesktopBlobTransferClient.uploadEncryptedFile(
+                sourceFile = localFile,
+                mediaId = parsedPayload.mediaId,
+                config = blobConfig,
+                stagingDir = File(appDirRoot, "blob_tmp"),
+                existingTransferKeyBase64 = parsedPayload.blobEncryptionKey,
+            )
+        return uploadRes.fold(
+            onSuccess = { uploaded ->
+                val updatedPayloadJson =
+                    ChatRichContentCodec.encodePayload(
+                        parsedPayload.copy(
+                            blobId = uploaded.blobId,
+                            blobEncryptionKey = uploaded.encryptionKeyBase64,
+                            transferMode = "BLOB_SERVER",
+                            transferStatus = "COMPLETED",
+                        ),
+                    )
+                chatRepository.updateMessagePayloadJson(entity.id, updatedPayloadJson)
+                companionClient.sendCommand(baseCmd.copy(payloadJson = updatedPayloadJson))
+            },
+            onFailure = { err -> Result.failure(err) },
+        )
+    }
+
+    suspend fun toggleReaction(
+        message: ChatMessageEntity,
+        emoji: String,
+        peer: P2pPeerConfig? = null,
+    ) {
+        val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+        val existing = chatRepository.getReaction(message.id, identity.peerId)
+        val remove = existing != null && !existing.isRemoved && existing.emoji == emoji
+        val now = System.currentTimeMillis()
+        chatRepository.upsertReactionIfNewer(
+            ChatReactionEntity(
+                messageId = message.id,
+                chatId = message.chatId,
+                reactorPeerId = identity.peerId,
+                reactorName = identity.deviceName,
+                emoji = emoji,
+                isRemoved = remove,
+                updatedAt = now,
+                lastEventId = UUID.randomUUID().toString(),
+                targetPeerId = message.targetPeerId,
+            ),
+        )
+        if (companionClient.isCompanionMode()) {
+            scope.launch {
+                companionClient.sendCommand(
+                    CompanionCommandPacket(
+                        commandType = CompanionCommandType.TOGGLE_REACTION,
+                        chatId = message.chatId,
+                        targetPeerId = message.targetPeerId,
+                        messageId = message.id,
+                        emoji = emoji,
+                    ),
+                )
+            }
+            return
+        }
+        val targetPeer = peer ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, message.targetPeerId)
+        if (targetPeer != null) {
+            val wire =
+                ChatRichContentCodec.encodeReactionWireBody(
+                    targetMessageId = message.id,
+                    emoji = emoji,
+                    removed = remove,
+                    updatedAt = now,
+                )
+            p2pClient.sendMessage(
+                P2pMessageSendRequest(
+                    peer = targetPeer,
+                    localIdentity = identity,
+                    topic = ChatRichLimits.REACTION_TOPIC,
+                    body = wire,
+                    messageId = UUID.randomUUID().toString(),
+                    timeoutSeconds = 6L,
+                ),
+            )
+        }
+    }
+
+    suspend fun togglePinWithSync(message: ChatMessageEntity) {
+        chatRepository.togglePinnedStatus(message.id)
+        if (companionClient.isCompanionMode()) {
+            scope.launch {
+                companionClient.sendCommand(
+                    CompanionCommandPacket(
+                        commandType = CompanionCommandType.TOGGLE_PIN,
+                        chatId = message.chatId,
+                        targetPeerId = message.targetPeerId,
+                        messageId = message.id,
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun toggleStarWithSync(message: ChatMessageEntity) {
+        chatRepository.toggleStarredStatus(message.id)
+        if (companionClient.isCompanionMode()) {
+            scope.launch {
+                companionClient.sendCommand(
+                    CompanionCommandPacket(
+                        commandType = CompanionCommandType.TOGGLE_STAR,
+                        chatId = message.chatId,
+                        targetPeerId = message.targetPeerId,
+                        messageId = message.id,
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun markChatAsReadWithSync(chatId: String) {
+        if (chatId.isBlank()) return
+        chatRepository.markChatAsRead(chatId)
+        if (companionClient.isCompanionMode()) {
+            scope.launch {
+                companionClient.sendCommand(
+                    CompanionCommandPacket(
+                        commandType = CompanionCommandType.MARK_CHAT_READ,
+                        chatId = chatId,
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun deleteMessageWithSync(
+        message: ChatMessageEntity,
+        peer: P2pPeerConfig? = null,
+    ): Result<Unit> {
+        val now = System.currentTimeMillis()
+        chatRepository.markMessageDeleted(
+            messageId = message.id,
+            deletedAt = now,
+            deletedBy = ChatRichLimits.LOCAL_SELF_REACTOR_ID,
+            pendingDeleteSync = false,
+        )
+        if (companionClient.isCompanionMode()) {
+            return companionClient.sendCommand(
+                CompanionCommandPacket(
+                    commandType = CompanionCommandType.DELETE_MESSAGE,
+                    chatId = message.chatId,
+                    targetPeerId = message.targetPeerId,
+                    messageId = message.id,
+                ),
+            )
+        }
+        if (message.direction == ChatDirection.OUTGOING) {
+            val targetPeer = peer ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, message.targetPeerId)
+            if (targetPeer != null) {
+                val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                val wire =
+                    ChatRichContentCodec.encodeDeleteWireBody(
+                        targetMessageId = message.id,
+                        deletedAt = now,
+                    )
+                val outcome =
+                    p2pClient.sendMessage(
+                        P2pMessageSendRequest(
+                            peer = targetPeer,
+                            localIdentity = identity,
+                            topic = ChatRichLimits.DELETE_TOPIC,
+                            body = wire,
+                            messageId = "${ChatRichLimits.DELETE_EVENT_ID_PREFIX}${UUID.randomUUID()}",
+                            timeoutSeconds = 6L,
+                        ),
+                    )
+                if (!outcome.isSuccess) {
+                    return Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Delete sync failed" }))
+                }
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun runWorkflowManually(workflow: Workflow): WorkflowExecutionResult {
+        val result =
+            workflowEngine.executeWorkflow(
+                workflow = workflow,
+                context =
+                    ExecutionContext(
+                        mutableMapOf(
+                            "body" to "Triggered from ZopHop Desktop",
+                            "sender" to (_localIdentity.value?.deviceName ?: "Desktop"),
+                        ),
+                    ),
+                appContext = null,
+            )
+        val (status, logsText, errorReason) =
+            when (result) {
+                is WorkflowExecutionResult.Success ->
+                    Triple("SUCCESS", result.logs.joinToString("\n"), null)
+                is WorkflowExecutionResult.PreconditionFailed ->
+                    Triple("PRECONDITION_FAILED", result.logs.joinToString("\n"), result.reason)
+                is WorkflowExecutionResult.Failed ->
+                    Triple("FAILED", result.logs.joinToString("\n"), result.reason)
+                is WorkflowExecutionResult.Ignored ->
+                    Triple("IGNORED", "", result.reason)
+                is WorkflowExecutionResult.Cancelled ->
+                    Triple("CANCELLED", result.logs.joinToString("\n"), null)
+            }
+        workflowRepository.saveExecutionLog(
+            WorkflowExecutionLogEntity(
+                id = UUID.randomUUID().toString(),
+                workflowId = workflow.id,
+                status = status,
+                timestamp = System.currentTimeMillis(),
+                logs = logsText,
+                errorReason = errorReason,
+            ),
+        )
+        return result
+    }
+
+    private fun validatePairingToken(token: String): ActivePairingValidationResult {
+        val session = activePairingSession ?: return ActivePairingValidationResult(false, errorReason = "No active pairing session")
+        if (System.currentTimeMillis() > session.expiresAtMs) {
+            activePairingSession = null
+            return ActivePairingValidationResult(false, errorReason = "Pairing session expired")
+        }
+        return if (token.isNotBlank() && token == session.token) {
+            ActivePairingValidationResult(isValid = true, sharedSecret = session.sharedSecret)
+        } else {
+            ActivePairingValidationResult(false, errorReason = "Invalid pairing token")
+        }
+    }
+
+    suspend fun createPairingSession(): PairingSession {
+        val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+        _localIdentity.value = identity
+        if (!p2pServer.isServerRunning()) {
+            val settings = settingsRepository.getSettings()
+            val port = p2pServer.start(identity, settings.p2pListenPort)
+            _serverPort.value = port
+        }
+        val activePort = p2pServer.boundPort().takeIf { it > 0 } ?: identity.listenPort
+        val endpoints = P2pNetworkUtils.detectLocalEndpoints(activePort)
+        val token = P2pCrypto.generateNonce()
+        val sharedSecret = P2pCrypto.generateSharedSecret()
+        val qrUri =
+            P2pPairingPayload(
+                peerId = identity.peerId,
+                deviceName = identity.deviceName,
+                pinSha256 = identity.pinSha256,
+                vpnEndpoint = endpoints.vpnEndpoint,
+                lanEndpoint = endpoints.lanEndpoint,
+                port = activePort,
+                sharedSecret = sharedSecret,
+                pairingToken = token,
+                keyVersion = identity.keyVersion,
+                username = identity.username,
+            ).toQrUri()
+        return PairingSession(
+            token = token,
+            sharedSecret = sharedSecret,
+            expiresAtMs = System.currentTimeMillis() + 5 * 60_000L,
+            qrUri = qrUri,
+        ).also { activePairingSession = it }
+    }
+
+    suspend fun pairWithUri(rawUri: String): Result<P2pPeerConfig> =
+        runCatching {
+            val payload =
+                P2pPairingPayload.parse(rawUri.trim())
+                    ?: throw IllegalArgumentException("Invalid ZopHop pairing URI")
+            val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+            val activePort = p2pServer.boundPort().takeIf { it > 0 } ?: identity.listenPort
+            val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(activePort)
+            val targetEndpoint =
+                payload.vpnEndpoint.ifBlank { payload.lanEndpoint }
+                    .ifBlank { throw IllegalArgumentException("Pairing URI has no reachable endpoint") }
+            val proposedSecret = payload.sharedSecret.ifBlank { P2pCrypto.generateSharedSecret() }
+            val localPairProfile = buildProfileSyncPayload(identity)
+            val isCompanionPair = payload.isCompanionPairing
+            val handshake =
+                p2pClient.sendPairHandshake(
+                    targetEndpoint = targetEndpoint,
+                    targetPinSha256 = payload.pinSha256,
+                    hmacSecret = proposedSecret,
+                    pairingToken = payload.pairingToken,
+                    proposedSharedSecret = proposedSecret,
+                    localIdentity = identity,
+                    localVpnEndpoint = localEndpoints.vpnEndpoint,
+                    localLanEndpoint = localEndpoints.lanEndpoint,
+                    localAvatarBase64 = localPairProfile.avatarBase64,
+                    localCoverBase64 = localPairProfile.coverBase64,
+                    role = if (isCompanionPair) P2pConstants.PAIRING_ROLE_COMPANION else P2pConstants.PAIRING_ROLE_PEER,
+                    platform = if (isCompanionPair) DesktopCompanionClient.detectDesktopPlatform() else "",
+                ).getOrThrow()
+            val resolvedPeerId = handshake.peerId.ifBlank { payload.peerId }
+            val existing = P2pIdentityStore.findPeerByPeerId(credentialRepository, resolvedPeerId)
+            val latestDeviceName = handshake.deviceName.ifBlank { payload.deviceName }
+            val resolvedAvatarUri =
+                if (handshake.avatarBase64.isNotBlank()) {
+                    resolveInboundProfileImagePath(
+                        peerId = resolvedPeerId,
+                        existingPath = existing?.avatarUri.orEmpty(),
+                        encodedBase64 = handshake.avatarBase64,
+                        maxBytes = DesktopProfileImageStore.MAX_REMOTE_AVATAR_BYTES,
+                        isCover = false,
+                    )
+                } else {
+                    existing?.avatarUri.orEmpty()
+                }
+            val resolvedCoverUri =
+                if (handshake.coverBase64.isNotBlank()) {
+                    resolveInboundProfileImagePath(
+                        peerId = resolvedPeerId,
+                        existingPath = existing?.coverUri.orEmpty(),
+                        encodedBase64 = handshake.coverBase64,
+                        maxBytes = DesktopProfileImageStore.MAX_REMOTE_COVER_BYTES,
+                        isCover = true,
+                    )
+                } else {
+                    existing?.coverUri.orEmpty()
+                }
+            val (mergedPrimary, mergedFallback) =
+                P2pIdentityStore.mergeEndpoints(
+                    existingPrimary = existing?.primaryEndpoint.orEmpty(),
+                    existingFallback = existing?.fallbackEndpoint.orEmpty(),
+                    incomingVpn = handshake.vpnEndpoint.ifBlank { payload.vpnEndpoint }.ifBlank { targetEndpoint },
+                    incomingLan = handshake.lanEndpoint.ifBlank { payload.lanEndpoint },
+                )
+            val peer =
+                P2pPeerConfig(
+                    credentialId = existing?.credentialId.orEmpty(),
+                    name = P2pIdentityStore.resolveUpdatedPeerDisplayName(existing, latestDeviceName),
+                    peerId = resolvedPeerId,
+                    deviceName = latestDeviceName,
+                    username = handshake.username.ifBlank { payload.username }.ifBlank { existing?.username.orEmpty() },
+                    primaryEndpoint = mergedPrimary,
+                    fallbackEndpoint = mergedFallback,
+                    pinSha256 = handshake.pinSha256.ifBlank { payload.pinSha256 },
+                    previousPinSha256 = existing?.pinSha256?.takeIf { it != handshake.pinSha256.ifBlank { payload.pinSha256 } }.orEmpty(),
+                    sharedSecret = proposedSecret,
+                    previousSharedSecret = existing?.sharedSecret?.takeIf { it != proposedSecret }.orEmpty(),
+                    keyVersion = maxOf(existing?.keyVersion ?: 1, handshake.keyVersion),
+                    lastSeenAt = System.currentTimeMillis(),
+                    requireVpnOverride = existing?.requireVpnOverride,
+                    requireHealthCheckOverride = existing?.requireHealthCheckOverride,
+                    preconditionIds = existing?.preconditionIds.orEmpty(),
+                    maxAutoRetriesOverride = existing?.maxAutoRetriesOverride,
+                    avatarUri = resolvedAvatarUri,
+                    coverUri = resolvedCoverUri,
+                    remoteProfileUpdatedAt = maxOf(existing?.remoteProfileUpdatedAt ?: 0L, handshake.profileUpdatedAt),
+                    syncedLocalProfileUpdatedAt = maxOf(existing?.syncedLocalProfileUpdatedAt ?: 0L, localPairProfile.profileUpdatedAt),
+                )
+            if (isCompanionPair) {
+                val transition =
+                    PendingCompanionTransition(
+                        primaryPeer = peer,
+                        localIdentity = identity,
+                        sasCode = handshake.sasCode,
+                        avatarBase64 = handshake.avatarBase64,
+                        coverBase64 = handshake.coverBase64,
+                    )
+                val reloadCallback = onRequestStorageReload
+                if (reloadCallback != null) {
+                    val currentSettings = settingsRepository.getSettings()
+                    settingsRepository.saveSettings(
+                        DesktopCompanionClient.companionPendingSettings(
+                            settings = currentSettings,
+                            primaryPeerId = peer.peerId,
+                            primaryDeviceName = peer.name.ifBlank { peer.deviceName },
+                        ),
+                    )
+                    reloadCallback(true, transition)
+                } else {
+                    companionClient.markPendingApproval(
+                        primaryPeerId = peer.peerId,
+                        primaryDeviceName = peer.name.ifBlank { peer.deviceName },
+                        sasCode = handshake.sasCode,
+                    )
+                    runCatching {
+                        DesktopCompanionClient.seedCompanionStorage(
+                            appDirRoot = appDirRoot,
+                            localIdentity = identity,
+                            primaryPeer = peer,
+                            avatarBase64 = handshake.avatarBase64,
+                            coverBase64 = handshake.coverBase64,
+                        )
+                    }
+                }
+            } else {
+                P2pIdentityStore.upsertPeer(credentialRepository, peer, existing?.credentialId)
+            }
+            peer
+        }
+
+    suspend fun updateLocalProfile(
+        deviceName: String? = null,
+        username: String? = null,
+        avatarUri: String? = null,
+        coverUri: String? = null,
+    ): P2pIdentity {
+        if (avatarUri == "") DesktopProfileImageStore.clearPeerImages(profileDir, DesktopProfileImageStore.SELF_PROFILE_ID, isCover = false)
+        if (coverUri == "") DesktopProfileImageStore.clearPeerImages(profileDir, DesktopProfileImageStore.SELF_PROFILE_ID, isCover = true)
+        val updated =
+            P2pIdentityStore.updateLocalProfile(
+                credentialRepository = credentialRepository,
+                deviceName = deviceName,
+                username = username,
+                avatarUri = avatarUri,
+                coverUri = coverUri,
+            )
+        _localIdentity.value = updated
+        registerMdnsForIdentity(updated, _serverPort.value)
+        if (companionClient.isCompanionMode()) {
+            scope.launch {
+                val basePayload = buildProfileSyncPayload(updated)
+                val payload =
+                    basePayload.copy(
+                        avatarBase64 = if (avatarUri != null) basePayload.avatarBase64 else "",
+                        coverBase64 = if (coverUri != null) basePayload.coverBase64 else "",
+                    )
+                val clearFlags =
+                    buildList {
+                        if (avatarUri == "") add("clear_avatar")
+                        if (coverUri == "") add("clear_cover")
+                    }.joinToString(",")
+                companionClient.sendCommand(
+                    CompanionCommandPacket(
+                        commandType = CompanionCommandType.UPDATE_LOCAL_PROFILE,
+                        body = clearFlags,
+                        payloadJson = TypingJson.encodeToString(payload),
+                    ),
+                )
+            }
+        } else {
+            scope.launch { syncLocalProfileToAllPeers(updated) }
+        }
+        return updated
+    }
+
+    suspend fun applyCompanionLocalProfile(payload: P2pProfileSyncPayload) {
+        val current = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+        val nextAvatarPath =
+            resolveInboundProfileImagePath(
+                peerId = DesktopProfileImageStore.SELF_PROFILE_ID,
+                existingPath = current.avatarUri,
+                encodedBase64 = payload.avatarBase64,
+                maxBytes = DesktopProfileImageStore.MAX_REMOTE_AVATAR_BYTES,
+                isCover = false,
+            )
+        val nextCoverPath =
+            resolveInboundProfileImagePath(
+                peerId = DesktopProfileImageStore.SELF_PROFILE_ID,
+                existingPath = current.coverUri,
+                encodedBase64 = payload.coverBase64,
+                maxBytes = DesktopProfileImageStore.MAX_REMOTE_COVER_BYTES,
+                isCover = true,
+            )
+        val updated =
+            P2pIdentityStore.updateLocalProfile(
+                credentialRepository = credentialRepository,
+                deviceName = payload.deviceName.takeIf { it.isNotBlank() },
+                username = payload.username.takeIf { it.isNotBlank() },
+                avatarUri = nextAvatarPath,
+                coverUri = nextCoverPath,
+            )
+        _localIdentity.value = updated
+    }
+
+    suspend fun validateUsernameAvailable(raw: String): String? {
+        val normalized = P2pIdentityStore.normalizeUsername(raw)
+        if (!P2pIdentityStore.isValidUsername(normalized)) {
+            return "3–24 chars: lowercase letters, digits, underscores; must start with a letter"
+        }
+        val localConflict =
+            P2pIdentityStore.getAllPeers(credentialRepository).firstOrNull {
+                it.username.equals(normalized, ignoreCase = true)
+            }
+        if (localConflict != null) {
+            return "Already used by ${localConflict.deviceName.ifBlank { localConflict.name }}"
+        }
+        if (companionClient.isCompanionMode()) {
+            val syncedConflict =
+                companionClient.syncedPeers.value.firstOrNull {
+                    it.username.equals(normalized, ignoreCase = true)
+                }
+            if (syncedConflict != null) {
+                return "Already used by ${syncedConflict.deviceName.ifBlank { syncedConflict.name }}"
+            }
+        }
+        return null
+    }
+
+    private fun buildProfileSyncPayload(localIdentity: P2pIdentity): P2pProfileSyncPayload {
+        val avatarBytes =
+            DesktopProfileImageStore.readProfileImageBytes(
+                path = localIdentity.avatarUri,
+                maxBytes = DesktopProfileImageStore.MAX_AVATAR_BYTES,
+            )
+        val coverBytes =
+            DesktopProfileImageStore.readProfileImageBytes(
+                path = localIdentity.coverUri,
+                maxBytes = DesktopProfileImageStore.MAX_COVER_BYTES,
+            )
+        val encoder = Base64.getEncoder()
+        return P2pProfileSyncPayload(
+            profileUpdatedAt = localIdentity.profileUpdatedAt,
+            deviceName = localIdentity.deviceName,
+            username = localIdentity.username,
+            avatarBase64 = avatarBytes?.let { encoder.encodeToString(it) }.orEmpty(),
+            coverBase64 = coverBytes?.let { encoder.encodeToString(it) }.orEmpty(),
+        )
+    }
+
+    suspend fun syncLocalProfileToAllPeers(identity: P2pIdentity? = null) {
+        val localIdentity = identity ?: P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+        val payloadJson = TypingJson.encodeToString(buildProfileSyncPayload(localIdentity))
+        val messageId = "${P2pConstants.PROFILE_EVENT_ID_PREFIX}${localIdentity.profileUpdatedAt}"
+        val peers = P2pIdentityStore.getAllPeers(credentialRepository)
+        peers.forEach { peer ->
+            val outcome =
+                runCatching {
+                    p2pClient.sendMessage(
+                        P2pMessageSendRequest(
+                            peer = peer,
+                            localIdentity = localIdentity,
+                            topic = P2pConstants.PROFILE_SYNC_TOPIC,
+                            body = payloadJson,
+                            messageId = messageId,
+                            timeoutSeconds = 12L,
+                        ),
+                    )
+                }.getOrNull()
+            if (outcome?.isSuccess == true) {
+                P2pIdentityStore.markPeerLocalProfileSynced(credentialRepository, peer.peerId, localIdentity.profileUpdatedAt)
+            }
+        }
+    }
+
+    private suspend fun handleInboundProfileSync(inbound: P2pInboundMessage) {
+        val payload = runCatching { TypingJson.decodeFromString<P2pProfileSyncPayload>(inbound.body) }.getOrNull() ?: return
+        val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, inbound.peerId) ?: return
+        val incomingTs = payload.profileUpdatedAt
+        if (incomingTs <= 0L || incomingTs < peer.remoteProfileUpdatedAt) return
+
+        val nextAvatarPath =
+            resolveInboundProfileImagePath(
+                peerId = peer.peerId,
+                existingPath = peer.avatarUri,
+                encodedBase64 = payload.avatarBase64,
+                maxBytes = DesktopProfileImageStore.MAX_REMOTE_AVATAR_BYTES,
+                isCover = false,
+            )
+        val nextCoverPath =
+            resolveInboundProfileImagePath(
+                peerId = peer.peerId,
+                existingPath = peer.coverUri,
+                encodedBase64 = payload.coverBase64,
+                maxBytes = DesktopProfileImageStore.MAX_REMOTE_COVER_BYTES,
+                isCover = true,
+            )
+        P2pIdentityStore.updatePeerRemoteProfile(
+            credentialRepository = credentialRepository,
+            peerId = peer.peerId,
+            avatarUri = nextAvatarPath,
+            coverUri = nextCoverPath,
+            remoteProfileUpdatedAt = incomingTs,
+            deviceName = payload.deviceName,
+            username = payload.username,
+        )
+    }
+
+    private fun resolveInboundProfileImagePath(
+        peerId: String,
+        existingPath: String,
+        encodedBase64: String,
+        maxBytes: Int,
+        isCover: Boolean,
+    ): String {
+        val trimmed = encodedBase64.trim()
+        if (trimmed.isEmpty()) {
+            DesktopProfileImageStore.clearPeerImages(profileDir, peerId, isCover = isCover)
+            return ""
+        }
+        val estimatedBytes = (trimmed.length * 3L) / 4L
+        if (estimatedBytes > maxBytes) return existingPath
+        val decoded = runCatching { Base64.getDecoder().decode(trimmed) }.getOrNull() ?: return existingPath
+        if (decoded.isEmpty() || decoded.size > maxBytes) return existingPath
+        return DesktopProfileImageStore
+            .savePeerImageBytes(profileDir, peerId, decoded, isCover = isCover)
+            .ifBlank { existingPath }
+    }
+
+    internal fun registerMdnsForIdentity(
+        identity: P2pIdentity,
+        port: Int,
+    ) {
+        val endpoints = if (port > 0) P2pNetworkUtils.detectLocalEndpoints(port) else null
+        mdnsManager.start(
+            peerId = identity.peerId,
+            deviceName = identity.deviceName,
+            port = port,
+            pinSha256 = identity.pinSha256,
+            username = identity.username,
+            keyVersion = identity.keyVersion,
+            vpnEndpoint = endpoints?.vpnEndpoint.orEmpty(),
+            lanEndpoint = endpoints?.lanEndpoint.orEmpty(),
+        )
+    }
+
+    private fun stopResources() {
+        notificationManager.shutdown()
+        runCatching { locationManager.shutdown() }
+        runCatching { mdnsManager.stop() }
+        runCatching { relayClient.disconnect() }
+        runCatching { p2pServer.stop() }
+        runCatching { callMediaEngine.release() }
+        runCatching { database.close() }
+    }
+
+    fun shutdownAndAwait() {
+        if (!isShutdownStarted.compareAndSet(false, true)) return
+        stopResources()
+        scope.cancel()
+    }
+
+    fun shutdown() {
+        if (!isShutdownStarted.compareAndSet(false, true)) return
+        scope.launch {
+            stopResources()
+            scope.cancel()
+        }
+    }
+}

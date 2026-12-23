@@ -23,7 +23,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -332,13 +331,14 @@ internal fun ChatDetailBody(
             )
         }
 
-        BoxWithConstraints(
+        val windowWidthDp = with(density) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() }
+        val maxBubbleWidth = (windowWidthDp * 0.80f).coerceAtLeast(160.dp).coerceAtMost(310.dp)
+        Box(
             modifier =
                 Modifier
                     .weight(1f)
                     .fillMaxWidth(),
         ) {
-            val maxBubbleWidth = (maxWidth * 0.80f).coerceAtLeast(160.dp).coerceAtMost(310.dp)
             LazyColumn(
                 state = listState,
                 reverseLayout = true,

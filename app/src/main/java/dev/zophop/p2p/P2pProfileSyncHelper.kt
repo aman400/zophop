@@ -17,6 +17,7 @@ internal class P2pProfileSyncHelper(
     private val appContext: Context,
     private val credentialRepository: CredentialRepository,
     private val chatRepository: ChatRepository?,
+    private val onRemotePeerProfileUpdated: (suspend (peerId: String) -> Unit)? = null,
 ) {
     fun buildProfileSyncPayload(localIdentity: P2pIdentity): P2pProfileSyncPayload {
         val avatarBytes =
@@ -73,6 +74,7 @@ internal class P2pProfileSyncHelper(
             deviceName = payload.deviceName,
             username = payload.username,
         )
+        runCatching { onRemotePeerProfileUpdated?.invoke(peer.peerId) }
         val repo = chatRepository
         val updatedDeviceName = payload.deviceName.trim()
         if (repo != null && updatedDeviceName.isNotBlank()) {

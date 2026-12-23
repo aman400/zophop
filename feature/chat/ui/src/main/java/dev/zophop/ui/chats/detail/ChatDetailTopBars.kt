@@ -14,6 +14,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,32 +27,34 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
-import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -468,7 +471,7 @@ internal fun ChatSelectionTopBar(
                         modifier = compactIconButtonModifier,
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Refresh,
+                            imageVector = Icons.Outlined.Refresh,
                             contentDescription = "Retry message",
                             modifier = compactIconModifier,
                         )
@@ -492,7 +495,7 @@ internal fun ChatSelectionTopBar(
                         modifier = compactIconButtonModifier,
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Download,
+                            imageVector = Icons.Outlined.Download,
                             contentDescription = "Save to Downloads",
                             modifier = compactIconModifier,
                         )
@@ -527,7 +530,7 @@ internal fun ChatSelectionTopBar(
                     modifier = compactIconButtonModifier,
                 ) {
                     Icon(
-                        imageVector = Icons.Default.DeleteOutline,
+                        imageVector = Icons.Outlined.DeleteOutline,
                         contentDescription = "Delete message",
                         modifier = compactIconModifier,
                     )
@@ -537,7 +540,7 @@ internal fun ChatSelectionTopBar(
                     modifier = compactIconButtonModifier,
                 ) {
                     Icon(
-                        imageVector = Icons.Default.MoreVert,
+                        imageVector = Icons.Outlined.MoreVert,
                         contentDescription = "More message actions",
                         modifier = compactIconModifier,
                     )
@@ -577,39 +580,40 @@ private fun ChatSelectionOverflowMenu(
     onMessageInfo: () -> Unit,
     onCancelQueued: (() -> Unit)?,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val starredAmber = Color(0xFFEAB308)
+    val showCancel = singleMessage != null && singleMessage.isCancellableTransfer() && onCancelQueued != null
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
+        containerColor = cs.surfaceContainerHigh,
+        shadowElevation = 8.dp,
+        border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier.widthIn(min = 240.dp, max = 288.dp),
     ) {
+        ChatMenuSectionLabel("Message actions")
         if (singleMessage != null && !singleMessage.isDeleted) {
-            DropdownMenuItem(
-                text = { Text(if (singleMessage.isPinned) "Unpin message" else "Pin message") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.PushPin,
-                        contentDescription = null,
-                        tint =
-                            if (singleMessage.isPinned) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                    )
-                },
+            ChatOverflowMenuRow(
+                icon = Icons.Outlined.PushPin,
+                label = if (singleMessage.isPinned) "Unpin message" else "Pin message",
+                badgeContainer =
+                    if (singleMessage.isPinned) {
+                        cs.primaryContainer.copy(alpha = 0.7f)
+                    } else {
+                        cs.surfaceContainerHighest
+                    },
+                iconTint = if (singleMessage.isPinned) cs.primary else cs.onSurfaceVariant,
                 onClick = {
                     onDismiss()
                     onTogglePin(singleMessage.id)
                 },
             )
-            DropdownMenuItem(
-                text = { Text(if (singleMessage.isStarred) "Unstar message" else "Star message") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = if (singleMessage.isStarred) Icons.Default.Star else Icons.Default.StarBorder,
-                        contentDescription = null,
-                        tint = if (singleMessage.isStarred) Color(0xFFEAB308) else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
+            ChatOverflowMenuRow(
+                icon = if (singleMessage.isStarred) Icons.Default.Star else Icons.Outlined.StarOutline,
+                label = if (singleMessage.isStarred) "Unstar message" else "Star message",
+                badgeContainer = starredAmber.copy(alpha = 0.16f),
+                iconTint = starredAmber,
                 onClick = {
                     onDismiss()
                     onToggleStar(singleMessage.id)
@@ -617,15 +621,11 @@ private fun ChatSelectionOverflowMenu(
             )
         }
         if (allowCopyAndShare) {
-            DropdownMenuItem(
-                text = { Text("Share via external app") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
+            ChatOverflowMenuRow(
+                icon = Icons.Outlined.Share,
+                label = "Share via external app",
+                badgeContainer = cs.secondaryContainer.copy(alpha = 0.7f),
+                iconTint = cs.secondary,
                 onClick = {
                     onDismiss()
                     onShareExternally()
@@ -633,14 +633,11 @@ private fun ChatSelectionOverflowMenu(
             )
         }
         if (onSaveMedia != null) {
-            DropdownMenuItem(
-                text = { Text("Save to Downloads") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.Download,
-                        contentDescription = null,
-                    )
-                },
+            ChatOverflowMenuRow(
+                icon = Icons.Outlined.Download,
+                label = "Save to Downloads",
+                badgeContainer = cs.tertiaryContainer.copy(alpha = 0.7f),
+                iconTint = cs.tertiary,
                 onClick = {
                     onDismiss()
                     onSaveMedia()
@@ -648,43 +645,108 @@ private fun ChatSelectionOverflowMenu(
             )
         }
         if (singleMessage != null) {
-            DropdownMenuItem(
-                text = { Text("Message info") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = null,
-                    )
-                },
+            ChatOverflowMenuRow(
+                icon = Icons.Outlined.Info,
+                label = "Message info",
+                badgeContainer = cs.surfaceContainerHighest,
+                iconTint = cs.onSurfaceVariant,
                 onClick = {
                     onDismiss()
                     onMessageInfo()
                 },
             )
-            if (singleMessage.isCancellableTransfer() && onCancelQueued != null) {
-                val cancelLabel =
-                    if (singleMessage.direction == ChatDirection.OUTGOING &&
-                        singleMessage.deliveryStatus == ChatDeliveryStatus.QUEUED
-                    ) {
-                        "Stop auto-retry"
-                    } else {
-                        "Cancel transfer"
-                    }
-                DropdownMenuItem(
-                    text = { Text(cancelLabel) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = null,
-                        )
-                    },
-                    onClick = {
-                        onDismiss()
-                        onCancelQueued()
-                    },
-                )
-            }
         }
+        if (showCancel && singleMessage != null && onCancelQueued != null) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                color = cs.outlineVariant.copy(alpha = 0.55f),
+            )
+            val cancelLabel =
+                if (singleMessage.direction == ChatDirection.OUTGOING &&
+                    singleMessage.deliveryStatus == ChatDeliveryStatus.QUEUED
+                ) {
+                    "Stop auto-retry"
+                } else {
+                    "Cancel transfer"
+                }
+            ChatOverflowMenuRow(
+                icon = Icons.Outlined.Close,
+                label = cancelLabel,
+                badgeContainer = cs.errorContainer.copy(alpha = 0.75f),
+                iconTint = cs.error,
+                labelColor = cs.error,
+                onClick = {
+                    onDismiss()
+                    onCancelQueued()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatMenuSectionLabel(title: String) {
+    Text(
+        text = title.uppercase(),
+        style =
+            MaterialTheme.typography.labelSmall.copy(
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                letterSpacing = androidx.compose.ui.unit.TextUnit(0.7f, androidx.compose.ui.unit.TextUnitType.Sp),
+                fontSize = androidx.compose.ui.unit.TextUnit(10f, androidx.compose.ui.unit.TextUnitType.Sp),
+            ),
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+    )
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun ChatOverflowMenuRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    badgeContainer: Color,
+    iconTint: Color,
+    labelColor: Color = MaterialTheme.colorScheme.onSurface,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val contentAlpha = if (enabled) 1f else 0.5f
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 1.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(enabled = enabled, onClick = onClick)
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(badgeContainer.copy(alpha = badgeContainer.alpha * contentAlpha)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint.copy(alpha = iconTint.alpha * contentAlpha),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Text(
+            text = label,
+            style =
+                MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                ),
+            color = labelColor.copy(alpha = labelColor.alpha * contentAlpha),
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -961,47 +1023,86 @@ internal fun ChatDetailTopBar(
                 if (connectedDevice != null && onStartVideoCall != null) {
                     IconButton(onClick = onStartVideoCall) {
                         Icon(
-                            imageVector = Icons.Default.Videocam,
+                            imageVector = Icons.Outlined.Videocam,
                             contentDescription = "Video call",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
                 if (connectedDevice != null && onStartVoiceCall != null) {
                     IconButton(onClick = onStartVoiceCall) {
                         Icon(
-                            imageVector = Icons.Default.Call,
+                            imageVector = Icons.Outlined.Call,
                             contentDescription = "Voice call",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(21.dp),
                         )
                     }
                 }
                 Box {
-                    IconButton(onClick = { showOverflowMenu = true }) {
+                    val cs = MaterialTheme.colorScheme
+                    val starredAmber = Color(0xFFEAB308)
+                    val hasSettingsSection =
+                        (connectedDevice != null && onOpenDeliveryPolicy != null) ||
+                            onOpenPairingSettings != null ||
+                            onOpenChatSettings != null
+                    IconButton(
+                        onClick = { showOverflowMenu = true },
+                        modifier =
+                            Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (showOverflowMenu) {
+                                        cs.surfaceContainerHighest
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                ),
+                    ) {
                         Icon(
-                            imageVector = Icons.Default.MoreVert,
+                            imageVector = Icons.Outlined.MoreVert,
                             contentDescription = "Chat options",
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                     DropdownMenu(
                         expanded = showOverflowMenu,
                         onDismissRequest = { showOverflowMenu = false },
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = cs.surfaceContainerHigh,
+                        shadowElevation = 8.dp,
+                        border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.7f)),
+                        modifier = Modifier.widthIn(min = 248.dp, max = 296.dp),
                     ) {
+                        ChatMenuSectionLabel("Conversation")
+                        ChatOverflowMenuRow(
+                            icon = Icons.Outlined.Search,
+                            label = "Search in chat",
+                            badgeContainer = cs.surfaceContainerHighest,
+                            iconTint = cs.onSurfaceVariant,
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenSearch()
+                            },
+                        )
+                        ChatOverflowMenuRow(
+                            icon = Icons.Outlined.StarOutline,
+                            label = "Starred messages",
+                            badgeContainer = starredAmber.copy(alpha = 0.16f),
+                            iconTint = starredAmber,
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenStarredSheet()
+                            },
+                        )
                         if (connectedDevice != null && onRefreshDeviceStatus != null) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (effectiveIsRefreshing) {
-                                            "Refreshing…"
-                                        } else {
-                                            "Refresh"
-                                        },
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = null,
-                                    )
-                                },
+                            ChatOverflowMenuRow(
+                                icon = Icons.Outlined.Refresh,
+                                label = if (effectiveIsRefreshing) "Refreshing…" else "Refresh",
+                                badgeContainer = cs.secondaryContainer.copy(alpha = 0.7f),
+                                iconTint = cs.secondary,
                                 enabled = !effectiveIsRefreshing,
                                 onClick = {
                                     showOverflowMenu = false
@@ -1009,91 +1110,58 @@ internal fun ChatDetailTopBar(
                                 },
                             )
                         }
-                        DropdownMenuItem(
-                            text = { Text("Search in chat") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Search,
-                                    contentDescription = null,
-                                )
-                            },
-                            onClick = {
-                                showOverflowMenu = false
-                                onOpenSearch()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Starred messages") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Star,
-                                    contentDescription = null,
-                                    tint = Color(0xFFEAB308),
-                                )
-                            },
-                            onClick = {
-                                showOverflowMenu = false
-                                onOpenStarredSheet()
-                            },
-                        )
-                        if (connectedDevice != null && onOpenDeliveryPolicy != null) {
-                            DropdownMenuItem(
-                                text = { Text("Queue & precondition rules") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Tune,
-                                        contentDescription = null,
-                                    )
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onOpenDeliveryPolicy()
-                                },
+                        if (hasSettingsSection) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                color = cs.outlineVariant.copy(alpha = 0.55f),
                             )
+                            ChatMenuSectionLabel("Settings")
+                            if (connectedDevice != null && onOpenDeliveryPolicy != null) {
+                                ChatOverflowMenuRow(
+                                    icon = Icons.Outlined.Tune,
+                                    label = "Queue & precondition rules",
+                                    badgeContainer = cs.primaryContainer.copy(alpha = 0.65f),
+                                    iconTint = cs.primary,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenDeliveryPolicy()
+                                    },
+                                )
+                            }
+                            if (onOpenPairingSettings != null) {
+                                ChatOverflowMenuRow(
+                                    icon = Icons.Outlined.Settings,
+                                    label = "Pairing settings",
+                                    badgeContainer = cs.surfaceContainerHighest,
+                                    iconTint = cs.onSurfaceVariant,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenPairingSettings()
+                                    },
+                                )
+                            } else if (onOpenChatSettings != null) {
+                                ChatOverflowMenuRow(
+                                    icon = Icons.Outlined.Settings,
+                                    label = "Chat settings",
+                                    badgeContainer = cs.surfaceContainerHighest,
+                                    iconTint = cs.onSurfaceVariant,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenChatSettings()
+                                    },
+                                )
+                            }
                         }
-                        if (onOpenPairingSettings != null) {
-                            DropdownMenuItem(
-                                text = { Text("Pairing settings") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Settings,
-                                        contentDescription = null,
-                                    )
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onOpenPairingSettings()
-                                },
-                            )
-                        } else if (onOpenChatSettings != null) {
-                            DropdownMenuItem(
-                                text = { Text("Chat settings") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Settings,
-                                        contentDescription = null,
-                                    )
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onOpenChatSettings()
-                                },
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Delete conversation",
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                )
-                            },
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            color = cs.outlineVariant.copy(alpha = 0.55f),
+                        )
+                        ChatOverflowMenuRow(
+                            icon = Icons.Outlined.DeleteOutline,
+                            label = "Delete conversation",
+                            badgeContainer = cs.errorContainer.copy(alpha = 0.72f),
+                            iconTint = cs.error,
+                            labelColor = cs.error,
                             onClick = {
                                 showOverflowMenu = false
                                 onDeleteClick()

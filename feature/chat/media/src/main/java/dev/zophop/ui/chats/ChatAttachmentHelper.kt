@@ -518,9 +518,10 @@ object ChatAttachmentHelper {
             runCatching {
                 val resolver = context.contentResolver
                 val (displayName, reportedSize) = queryDisplayNameAndSize(context, uri)
-                if (reportedSize > ChatRichLimits.MAX_ATTACHMENT_BYTES) {
+                val freeSpace = context.filesDir.usableSpace
+                if (reportedSize > 0L && freeSpace in 1L until (reportedSize + ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES)) {
                     return@withContext AttachmentPrepResult.Failure(
-                        "File exceeds size limit (${ChatRichContentFormatter.formatByteSize(reportedSize)})",
+                        "Not enough free storage space for this file (${ChatRichContentFormatter.formatByteSize(reportedSize)})",
                     )
                 }
 
@@ -632,9 +633,10 @@ object ChatAttachmentHelper {
             runCatching {
                 val resolver = context.contentResolver
                 val (displayName, reportedSize) = queryDisplayNameAndSize(context, uri)
-                if (reportedSize > ChatRichLimits.MAX_ATTACHMENT_BYTES) {
+                val freeSpace = context.filesDir.usableSpace
+                if (reportedSize > 0L && freeSpace in 1L until (reportedSize + ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES)) {
                     return@withContext AttachmentPrepResult.Failure(
-                        "Video exceeds size limit (${ChatRichContentFormatter.formatByteSize(reportedSize)})",
+                        "Not enough free storage space for this video (${ChatRichContentFormatter.formatByteSize(reportedSize)})",
                     )
                 }
 
@@ -648,8 +650,11 @@ object ChatAttachmentHelper {
 
                 val saveResult =
                     resolver.openInputStream(uri)?.use { input ->
-                        ChatMediaStore.saveEncryptedMediaFromStream(context, mediaId, input)
+                        ChatMediaStore.saveEncryptedMediaFromStream(context, mediaId, input, expectedBytes = reportedSize)
                     } ?: return@withContext AttachmentPrepResult.Failure("Unable to read selected video")
+                if (saveResult.insufficientStorage) {
+                    return@withContext AttachmentPrepResult.Failure("Not enough free storage space to save video")
+                }
                 if (saveResult.sizeExceeded) {
                     return@withContext AttachmentPrepResult.Failure("Video exceeds size limit")
                 }
@@ -1574,7 +1579,7 @@ object ChatAttachmentHelper {
             val out = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
             val bytes = out.toByteArray()
-            if (bytes.size <= ChatRichLimits.MAX_ATTACHMENT_BYTES) return bytes
+            if (bytes.size <= ChatRichLimits.MAX_IN_MEMORY_ATTACHMENT_BYTES) return bytes
         }
         return null
     }

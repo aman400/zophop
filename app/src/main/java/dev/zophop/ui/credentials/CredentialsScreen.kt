@@ -85,6 +85,7 @@ import dev.zophop.p2p.P2pServerStatus
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.MainViewModel
+import dev.zophop.ui.p2p.LinkedCompanionsCard
 import dev.zophop.ui.p2p.P2pMeshDevicesCard
 import dev.zophop.ui.p2p.P2pMeshDevicesSummary
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
@@ -317,6 +318,9 @@ fun CredentialsScreen(
                                 }
                             },
                         )
+                    }
+                    item {
+                        LinkedCompanionsCard()
                     }
                 }
 

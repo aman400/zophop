@@ -26,10 +26,18 @@ class CallNotificationHelperTest {
     @Test
     fun ensureChannels_createsIncomingOngoingAndMissedChannels() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            android.app.NotificationChannel("zophop_calls_incoming", "Legacy Incoming", NotificationManager.IMPORTANCE_HIGH),
+        )
+
         CallNotificationHelper.ensureChannels(context)
 
-        val manager = context.getSystemService(NotificationManager::class.java)
-        assertNotNull(manager.getNotificationChannel(CallNotificationHelper.CHANNEL_INCOMING_CALLS))
+        val incomingChannel = manager.getNotificationChannel(CallNotificationHelper.CHANNEL_INCOMING_CALLS)
+        assertNotNull(incomingChannel)
+        assertEquals(null, incomingChannel?.sound)
+        assertFalse(incomingChannel?.shouldVibrate() ?: true)
+        assertEquals(null, manager.getNotificationChannel("zophop_calls_incoming"))
         assertNotNull(manager.getNotificationChannel(CallNotificationHelper.CHANNEL_ONGOING_CALLS))
         assertNotNull(manager.getNotificationChannel(CallNotificationHelper.CHANNEL_MISSED_CALLS))
     }

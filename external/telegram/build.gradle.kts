@@ -87,6 +87,7 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":external:telegram-kmp"))
     implementation(project(":core:plugin-api"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.okhttp)

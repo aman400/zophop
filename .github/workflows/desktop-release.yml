@@ -1,0 +1,205 @@
+name: Build & Publish Desktop Installers (DMG, MSI, DEB)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-version:
+    name: Validate Release Tag Version
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Verify Tag Matches ZOPHOP_VERSION
+        run: |
+          APP_VERSION=$(grep -E '^ZOPHOP_VERSION=' gradle.properties | head -n 1 | cut -d'=' -f2- | tr -d '[:space:]')
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$TAG_VERSION" != "$APP_VERSION" ]; then
+            echo "::error::Tag version (${TAG_VERSION}) does not match ZOPHOP_VERSION (${APP_VERSION}) in gradle.properties. Bump ZOPHOP_VERSION and run ./gradlew syncVersion before tagging."
+            exit 1
+          fi
+
+  build-macos-dmg:
+    name: Build macOS DMG (arm64)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant Execute Permission for Gradlew
+        run: chmod +x gradlew
+
+      - name: Build macOS DMG
+        run: ./gradlew :desktopApp:packageDmg --stacktrace
+
+      - name: Stage macOS DMG
+        run: |
+          mkdir -p desktop-assets
+          cp desktopApp/build/compose/binaries/main/dmg/*.dmg desktop-assets/
+          ls -lh desktop-assets/
+
+      - name: Upload macOS DMG Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZopHop-Desktop-macOS-arm64
+          path: desktop-assets/*.dmg
+
+  build-windows-msi:
+    name: Build Windows MSI (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure WiX Toolset v3 is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+            choco install wixtoolset --yes --no-progress
+            $wixBin = Get-ChildItem "C:\Program Files (x86)\WiX Toolset*" -Directory -ErrorAction SilentlyContinue |
+              Sort-Object Name -Descending |
+              Select-Object -First 1 |
+              ForEach-Object { Join-Path $_.FullName "bin" }
+            if ($wixBin -and (Test-Path $wixBin)) {
+              echo $wixBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            } else {
+              Write-Error "WiX Toolset bin directory not found after installation."
+              exit 1
+            }
+          }
+
+      - name: Build Windows MSI
+        run: .\gradlew.bat :desktopApp:packageMsi --stacktrace
+
+      - name: Stage Windows MSI
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path desktop-assets | Out-Null
+          Copy-Item "desktopApp\build\compose\binaries\main\msi\*.msi" desktop-assets\
+          Get-ChildItem desktop-assets\
+
+      - name: Upload Windows MSI Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZopHop-Desktop-Windows-x64
+          path: desktop-assets/*.msi
+
+  build-linux-deb:
+    name: Build Linux DEB (x64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Packaging Tools (fakeroot) Are Installed
+        run: |
+          if ! command -v fakeroot >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends fakeroot
+          fi
+
+      - name: Grant Execute Permission for Gradlew
+        run: chmod +x gradlew
+
+      - name: Build Linux DEB
+        run: ./gradlew :desktopApp:packageDeb --stacktrace
+
+      - name: Stage Linux DEB
+        run: |
+          mkdir -p desktop-assets
+          cp desktopApp/build/compose/binaries/main/deb/*.deb desktop-assets/
+          ls -lh desktop-assets/
+
+      - name: Upload Linux DEB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZopHop-Desktop-Linux-x64
+          path: desktop-assets/*.deb
+
+  publish-release:
+    name: Attach Desktop Installers to GitHub Release
+    needs: [validate-version, build-macos-dmg, build-windows-msi, build-linux-deb]
+    if: |
+      always() &&
+      needs.build-macos-dmg.result == 'success' &&
+      needs.build-windows-msi.result == 'success' &&
+      needs.build-linux-deb.result == 'success' &&
+      (needs.validate-version.result == 'success' || needs.validate-version.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Desktop Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: desktop-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 Checksums
+        run: |
+          cd desktop-assets
+          sha256sum *.dmg *.msi *.deb > SHA256SUMS-desktop.txt
+          cat SHA256SUMS-desktop.txt
+          ls -lh
+
+      - name: Upload Desktop Checksums Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZopHop-Desktop-Checksums
+          path: desktop-assets/SHA256SUMS-desktop.txt
+
+      - name: Attach Installers to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          PRERELEASE_FLAG=""
+          LATEST_FLAG="--latest"
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+            LATEST_FLAG="--latest=false"
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes $PRERELEASE_FLAG $LATEST_FLAG || \
+              gh release view "$TAG" >/dev/null 2>&1
+          fi
+          gh release upload "$TAG" desktop-assets/*.dmg desktop-assets/*.msi desktop-assets/*.deb desktop-assets/SHA256SUMS-desktop.txt --clobber

@@ -8,8 +8,12 @@ import javax.inject.Inject
 plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
+    alias(libs.plugins.android.kotlin.multiplatform.library) apply false
     alias(libs.plugins.kotlin.android) apply false
+    alias(libs.plugins.kotlin.multiplatform) apply false
+    alias(libs.plugins.kotlin.parcelize) apply false
     alias(libs.plugins.kotlin.compose) apply false
+    alias(libs.plugins.compose.multiplatform) apply false
     alias(libs.plugins.kotlin.serialization) apply false
     alias(libs.plugins.ksp) apply false
     alias(libs.plugins.hilt) apply false
@@ -26,16 +30,23 @@ abstract class SyncVersionTask @Inject constructor(
 
     @TaskAction
     fun sync() {
-        val versionName = appVersion.get().trim().ifBlank { "1.0.0" }
+        val versionName = appVersion.get().trim().removePrefix("v").ifBlank { "1.0.0" }
+        val desktopVersion = versionName.substringBefore('-')
         val semverPattern = """[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[A-Za-z0-9.]+)?"""
 
         logger.lifecycle("Syncing ZOPHOP_VERSION '$versionName' across docs/version.js and markdown documentation...")
 
         fun replaceVersionTokens(content: String): String =
             content
+                .replace(Regex("""ZopHop-(arm64-v8a|armeabi-v7a|x86_64|x86|<abi>)-v$semverPattern\.apk""")) { match ->
+                    "ZopHop-${match.groupValues[1]}-v$versionName.apk"
+                }
                 .replace(Regex("""ZopHop-v$semverPattern\.apk"""), "ZopHop-v$versionName.apk")
                 .replace(Regex("""ZopHop-Telegram-Plugin-v$semverPattern\.apk"""), "ZopHop-Telegram-Plugin-v$versionName.apk")
                 .replace(Regex("""ZopHop-SMTP-Plugin-v$semverPattern\.apk"""), "ZopHop-SMTP-Plugin-v$versionName.apk")
+                .replace(Regex("""ZopHop-$semverPattern\.dmg"""), "ZopHop-$desktopVersion.dmg")
+                .replace(Regex("""ZopHop-$semverPattern\.msi"""), "ZopHop-$desktopVersion.msi")
+                .replace(Regex("""zophop_$semverPattern\_amd64\.deb"""), "zophop_${desktopVersion}_amd64.deb")
                 .replace(Regex("""zophop-plugin-api-v$semverPattern\.aar"""), "zophop-plugin-api-v$versionName.aar")
                 .replace(Regex("""zophop-core-model-v$semverPattern\.aar"""), "zophop-core-model-v$versionName.aar")
                 .replace(Regex("""com\.github\.aman400\.zophop:plugin-api:v$semverPattern"""), "com.github.aman400.zophop:plugin-api:v$versionName")

@@ -351,7 +351,7 @@ class ChatAudioRecorder(
         return when {
             bytes == null || bytes.isEmpty() ->
                 AttachmentPrepResult.Failure("Recorded audio was empty")
-            bytes.size > ChatRichLimits.MAX_ATTACHMENT_BYTES ->
+            bytes.size > ChatRichLimits.MAX_IN_MEMORY_ATTACHMENT_BYTES ->
                 AttachmentPrepResult.Failure("Voice message exceeds maximum transfer limit")
             else -> {
                 val measuredDuration = probeAudioDurationMs(file)

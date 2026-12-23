@@ -3,226 +3,250 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ZopHop Plugin SDK — AIDL Bridges, Security Helpers &amp; Slack Plugin Guide</title>
-  <meta name="description" content="Build external ZopHop workflow plugins using com.github.aman400.zophop:plugin-api (via JitPack). Complete reference for INodePluginService.aidl, NodePluginModule, NodeExecutor, HttpCredentialAdapter, NodePluginManifest, Vault injection, UrlSecurityValidator, RegexSafety, and a full Slack Notification Plugin example.">
+  <title>ZopHop Plugin SDK — Build Custom Android Workflow Nodes</title>
+  <meta name="description" content="Build custom Triggers, Parsers, Logic Checks, and Actions for ZopHop Android using com.github.aman400.zophop:plugin-api via JitPack or local AARs.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700;900&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="assets/app-icon.svg">
   <link rel="stylesheet" href="styles.css">
   <script src="version.js" defer></script>
   <script src="docs.js" defer></script>
 </head>
 <body>
+  <div class="ambient-glow" aria-hidden="true"></div>
 
   <header class="site-header">
     <div class="container nav-bar">
       <a href="index.html" class="logo">
-        <img src="assets/app-icon.svg" alt="ZopHop Logo" class="logo-img">
+        <img src="assets/app-icon.svg" alt="ZopHop" class="logo-img">
         <span class="logo-title">ZopHop</span>
-        <span class="logo-ver app-version-v">v1.0.0</span>
+        <span class="logo-ver app-version-v">v4.0.0</span>
       </a>
-
-      <nav class="nav-pages" aria-label="Documentation Pages">
-        <a href="index.html" class="nav-pill">Overview</a>
-        <a href="manual.html" class="nav-pill">User Manual</a>
-        <a href="plugins.html" class="nav-pill active">Plugin SDK</a>
-        <a href="releases.html" class="nav-pill">Releases</a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="index.html" class="nav-link">Overview</a>
+        <a href="desktop.html" class="nav-link">Desktop</a>
+        <a href="manual.html" class="nav-link">Manual</a>
+        <a href="plugins.html" class="nav-link active">Plugin SDK</a>
+        <a href="releases.html" class="nav-link">Downloads</a>
       </nav>
-
       <div class="nav-actions">
-        <button id="sidebarToggle" class="icon-btn mobile-menu-btn" type="button" title="Toggle Table of Contents">☰</button>
-        <button id="themeToggle" class="icon-btn" type="button" title="Toggle Dark/Light Theme">☀️</button>
-        <a href="https://github.com/aman400/zophop" target="_blank" class="btn btn-secondary btn-sm">GitHub</a>
+        <button id="sidebarToggle" class="icon-btn mobile-menu-btn" type="button" title="Menu">☰</button>
+        <button id="themeToggle" class="icon-btn" type="button" title="Switch theme">☀️</button>
+        <a href="https://github.com/aman400/zophop" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">GitHub</a>
       </div>
     </div>
   </header>
 
   <div class="container">
-    <div class="docs-shell">
+    <div class="docs-layout">
       <aside class="docs-sidebar" id="docsSidebar">
         <input type="search" id="sidebarSearch" class="sidebar-search" placeholder="Search SDK docs...">
 
-        <div class="sidebar-group-title">SDK Architecture</div>
+        <div class="sidebar-group">Plugin SDK</div>
         <ul class="sidebar-nav">
-          <li><a href="#sdk-intro" class="sidebar-link active" data-keywords="overview sdk plugin api">SDK Overview</a></li>
-          <li><a href="#architecture" class="sidebar-link" data-keywords="unified registry external spi aidl discovery">1. Architecture &amp; Lifecycle</a></li>
-          <li><a href="#dependencies" class="sidebar-link" data-keywords="gradle maven jitpack aar">2. Dependencies (JitPack / AAR)</a></li>
+          <li><a href="#sdk-top" class="sidebar-link active" data-keywords="overview sdk intro">Overview</a></li>
+          <li><a href="#how-it-works" class="sidebar-link" data-keywords="architecture discovery aidl spi lifecycle">How Plugins Work</a></li>
+          <li><a href="#dependencies" class="sidebar-link" data-keywords="gradle maven jitpack aar setup">Add the Dependency</a></li>
         </ul>
 
-        <div class="sidebar-group-title">Bridges &amp; Contracts</div>
+        <div class="sidebar-group">Contracts &amp; Safety</div>
         <ul class="sidebar-nav">
-          <li><a href="#bridges" class="sidebar-link" data-keywords="aidl inodepluginservice nodepluginmodule nodeexecutor nodepluginexecutor httpcredentialadapter">3. Interfaces &amp; AIDL Bridges</a></li>
-          <li><a href="#models" class="sidebar-link" data-keywords="manifest configfieldspec credentialspec category serialization">4. SDK Data Models</a></li>
-          <li><a href="#context-logs" class="sidebar-link" data-keywords="_cred_ vault executioncontext interpolate executionlogformatter redact">5. Vault Injection &amp; Logs</a></li>
-          <li><a href="#security" class="sidebar-link" data-keywords="binder callinguid signature permission exported plugin_ipc urlsecurityvalidator regexsafety redos ssrf">6. Security, SSRF &amp; ReDoS Guards</a></li>
+          <li><a href="#contracts" class="sidebar-link" data-keywords="aidl inodepluginservice nodepluginmodule nodeexecutor httpcredentialadapter">Interfaces &amp; AIDL</a></li>
+          <li><a href="#models" class="sidebar-link" data-keywords="manifest configfieldspec credentialspec category">Forms &amp; Data Models</a></li>
+          <li><a href="#vault-logs" class="sidebar-link" data-keywords="_cred_ vault executioncontext interpolate log redaction">Vault Secrets &amp; Logs</a></li>
+          <li><a href="#security" class="sidebar-link" data-keywords="caller verification binder uid ssrf urlsecurityvalidator regexsafety redos">Security Guards</a></li>
         </ul>
 
-        <div class="sidebar-group-title">Guides &amp; Reference</div>
+        <div class="sidebar-group">Build &amp; Test</div>
         <ul class="sidebar-nav">
-          <li><a href="#slack-example" class="sidebar-link" data-keywords="slack webhook bot api example tutorial">7. Slack Plugin Tutorial</a></li>
-          <li><a href="#official-plugins" class="sidebar-link" data-keywords="telegram smtp official external apk">8. Official External Plugins</a></li>
-          <li><a href="#testing-plugins" class="sidebar-link" data-keywords="logcat mockwebserver debug test">9. Testing &amp; Debugging</a></li>
+          <li><a href="#slack-example" class="sidebar-link" data-keywords="slack webhook bot api example tutorial code">Slack Plugin Example</a></li>
+          <li><a href="#official-plugins" class="sidebar-link" data-keywords="telegram smtp official apk reference">Official Plugins</a></li>
+          <li><a href="#testing" class="sidebar-link" data-keywords="test logcat mockwebserver debug">Testing &amp; Debugging</a></li>
         </ul>
       </aside>
 
-      <main class="docs-content">
-        <div class="doc-hero" id="sdk-intro">
-          <span class="section-tag">Developer SDK Reference</span>
-          <h1 class="section-title">ZopHop Node Plugin SDK</h1>
-          <p class="section-subtitle" style="margin-bottom: 18px;">
-            Extend ZopHop with custom <strong>Triggers</strong>, <strong>Parsers</strong>, <strong>Logic Checks</strong>, or <strong>Delivery Actions</strong> without recompiling the main app. Distribute plugins as standalone APKs over <strong>AIDL IPC</strong> or bundle them in-process via Java <code>ServiceLoader</code>.
-          </p>
-          <div style="display:flex; gap:10px; flex-wrap:wrap;">
-            <span class="pill">JitPack: com.github.aman400.zophop:plugin-api:<span class="app-version-v">v1.0.0</span></span>
-            <span class="pill amber">Offline .aar Assets</span>
+      <main class="docs-main">
+        <div class="doc-hero" id="sdk-top">
+          <span class="eyebrow">Developer SDK &bull; Android</span>
+          <h1>Build custom workflow nodes without rebuilding ZopHop</h1>
+          <p>Add new <strong>Triggers</strong>, <strong>Parsers</strong>, <strong>Checks</strong>, or <strong>Actions</strong> as standalone plugin APKs over AIDL—or bundle them inside the app with Java <code>ServiceLoader</code>. Your plugins automatically get dynamic forms, encrypted Vault secrets, and redacted execution logs.</p>
+          <div style="margin-top:18px; display:flex; gap:8px; flex-wrap:wrap;">
+            <span class="pill">JitPack: com.github.aman400.zophop:plugin-api:<span class="app-version-v">v4.0.0</span></span>
+            <span class="pill amber">Offline .aar Available</span>
             <span class="pill sky">AIDL API v1</span>
           </div>
         </div>
 
-        <!-- Section 1: Architecture -->
-        <section class="doc-section" id="architecture">
-          <h2>1. Architecture &amp; Discovery Lifecycle</h2>
-          <p><code>UnifiedPluginRegistry</code> merges built-in SPI modules (<code>BuiltInPluginRegistry</code>) and external APK services (<code>ExternalPluginRegistry</code>), deduplicating by <code>typeId</code> or <code>(displayName + category)</code>.</p>
+        <!-- How Plugins Work -->
+        <section class="doc-section" id="how-it-works">
+          <h2>How Plugins Work</h2>
+          <p><code>UnifiedPluginRegistry</code> combines built-in modules and installed external plugin APKs into one catalog. When two nodes share a <code>typeId</code> or <code>(displayName + category)</code>, duplicates are filtered automatically.</p>
 
-          <div class="arch-card" style="margin:18px 0;">
-            <div class="arch-svg-container">
-              <svg viewBox="0 0 1000 250" width="100%" height="250" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect x="240" y="14" width="520" height="58" rx="12" fill="#111827" stroke="#10b981" stroke-width="2"/>
-                <text x="500" y="38" text-anchor="middle" fill="#d1fae5" font-family="Roboto, sans-serif" font-weight="700" font-size="14">UnifiedPluginRegistry (Host App)</text>
-                <text x="500" y="58" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="12">Merges Built-In + External &bull; Feeds Node Catalog &amp; CredentialSpecRegistry</text>
+          <div class="card" style="margin:18px 0; padding:18px;">
+            <svg viewBox="0 0 920 220" width="100%" style="height:auto; display:block;" role="img" aria-label="UnifiedPluginRegistry architecture diagram">
+              <rect x="210" y="10" width="500" height="58" rx="14" fill="rgba(16,185,129,0.12)" stroke="#10b981" stroke-width="2"/>
+              <text x="460" y="34" text-anchor="middle" fill="currentColor" font-family="Inter, sans-serif" font-weight="700" font-size="14">UnifiedPluginRegistry (ZopHop Android)</text>
+              <text x="460" y="54" text-anchor="middle" fill="#94a3b8" font-family="Inter, sans-serif" font-size="12">Merges built-in &amp; external nodes • Feeds Node Catalog &amp; Vault forms</text>
 
-                <path d="M 380 72 L 235 122" stroke="#10b981" stroke-width="2.5"/>
-                <path d="M 620 72 L 765 122" stroke="#38bdf8" stroke-width="2.5"/>
+              <line x1="350" y1="68" x2="220" y2="112" stroke="#10b981" stroke-width="2.5"/>
+              <line x1="570" y1="68" x2="700" y2="112" stroke="#38bdf8" stroke-width="2.5"/>
 
-                <rect x="35" y="122" width="400" height="108" rx="14" fill="#111827" stroke="#10b981" stroke-width="2"/>
-                <text x="235" y="150" text-anchor="middle" fill="#34d399" font-family="Roboto, sans-serif" font-weight="700" font-size="13">BuiltInPluginRegistry (In-Process SPI)</text>
-                <text x="235" y="176" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="12">ServiceLoader / META-INF/services NodePluginModule</text>
-                <text x="235" y="200" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="12">createExecutor() &bull; getHttpCredentialAdapters()</text>
+              <rect x="20" y="112" width="400" height="96" rx="14" fill="rgba(16,185,129,0.06)" stroke="rgba(16,185,129,0.55)" stroke-width="1.8"/>
+              <text x="220" y="139" text-anchor="middle" fill="#10b981" font-family="Inter, sans-serif" font-weight="700" font-size="13">Built-In Plugins (In-Process SPI)</text>
+              <text x="220" y="164" text-anchor="middle" fill="#94a3b8" font-family="Inter, sans-serif" font-size="12">ServiceLoader • NodePluginModule</text>
+              <text x="220" y="186" text-anchor="middle" fill="#94a3b8" font-family="Inter, sans-serif" font-size="12">createExecutor() • getHttpCredentialAdapters()</text>
 
-                <rect x="565" y="122" width="400" height="108" rx="14" fill="#111827" stroke="#38bdf8" stroke-width="2"/>
-                <text x="765" y="150" text-anchor="middle" fill="#7dd3fc" font-family="Roboto, sans-serif" font-weight="700" font-size="13">ExternalPluginRegistry &amp; Executor (AIDL IPC)</text>
-                <text x="765" y="176" text-anchor="middle" fill="#9ca3af" font-family="Roboto, sans-serif" font-size="12">Queries ACTION_NODE_SERVICE (5s discovery, 15s exec)</text>
-                <text x="765" y="200" text-anchor="middle" fill="#fbbf24" font-family="Roboto, sans-serif" font-size="12">Injects _cred_* from Vault &bull; Merges outputDataMap</text>
-              </svg>
+              <rect x="500" y="112" width="400" height="96" rx="14" fill="rgba(56,189,248,0.06)" stroke="rgba(56,189,248,0.55)" stroke-width="1.8"/>
+              <text x="700" y="139" text-anchor="middle" fill="#38bdf8" font-family="Inter, sans-serif" font-weight="700" font-size="13">External APKs (AIDL IPC)</text>
+              <text x="700" y="164" text-anchor="middle" fill="#94a3b8" font-family="Inter, sans-serif" font-size="12">ACTION_NODE_SERVICE (5s discovery, 15s run)</text>
+              <text x="700" y="186" text-anchor="middle" fill="#94a3b8" font-family="Inter, sans-serif" font-size="12">Injects _cred_* from Vault • Returns outputDataMap</text>
+            </svg>
+          </div>
+
+          <div class="steps">
+            <div class="step">
+              <span class="step-num">1</span>
+              <div>
+                <strong>Discovery</strong>
+                <p>ZopHop scans installed apps for services advertising <code>dev.zophop.plugin.ACTION_NODE_SERVICE</code>, skipping itself and any plugin the user disabled.</p>
+              </div>
+            </div>
+            <div class="step">
+              <span class="step-num">2</span>
+              <div>
+                <strong>Manifest exchange (5s timeout)</strong>
+                <p>ZopHop calls <code>getPluginApiVersion()</code> and <code>getManifests()</code> to learn your node names, config fields, outputs, and optional Vault secret form.</p>
+              </div>
+            </div>
+            <div class="step">
+              <span class="step-num">3</span>
+              <div>
+                <strong>Safe execution (15s timeout)</strong>
+                <p>Before calling <code>executeNode(...)</code>, ZopHop strips any untrusted <code>_cred_*</code> keys, injects the selected Vault secret fields as <code>_cred_&lt;key&gt;</code>, redacts secrets in logs, and passes your <code>outputDataMap</code> to the next node.</p>
+              </div>
             </div>
           </div>
-
-          <ol>
-            <li><strong>Intent Query</strong>: ZopHop queries <code>PackageManager</code> for <code>dev.zophop.plugin.ACTION_NODE_SERVICE</code>, skipping itself and user-disabled plugin packages.</li>
-            <li><strong>Manifest Exchange (5s timeout)</strong>: ZopHop calls <code>getPluginApiVersion()</code> and <code>getManifests()</code> returning <code>Parcelable</code> <code>NodePluginManifest</code> descriptors.</li>
-            <li><strong>Credential Registration</strong>: <code>CredentialSpecRegistry</code> indexes any attached <code>credentialSpec</code> so users can create secrets in ZopHop's Encrypted Vault.</li>
-            <li><strong>Execution &amp; Output Propagation (15s timeout)</strong>: <code>ExternalPluginExecutor</code> strips any incoming <code>_cred_*</code> keys from context, injects scoped Vault fields as <code>_cred_&lt;key&gt;</code> into <code>inputContextJson</code>, invokes <code>executeNode(...)</code>, redacts sensitive secrets from logs/errors, and writes returned <code>outputDataMap</code> keys back into <code>ExecutionContext</code>.</li>
-          </ol>
         </section>
 
-        <!-- Section 2: Dependencies -->
-        <section class="doc-section" id="dependencies" data-tab-group="sdk-deps">
-          <h2>2. Adding Plugin SDK Dependencies</h2>
-          <p>Use <strong>JitPack</strong> for zero-token public Maven resolution, or offline <code>.aar</code> files from <a href="https://github.com/aman400/zophop/releases" target="_blank">GitHub Releases</a>.</p>
+        <!-- Dependencies -->
+        <section class="doc-section" id="dependencies">
+          <h2>Add the Dependency</h2>
+          <p>Use <strong>JitPack</strong> with no token required, or grab the offline <code>.aar</code> files from <a href="releases.html#selfhost">Downloads</a>.</p>
 
-          <div class="tab-nav">
-            <button class="tab-btn active" data-tab="dep-jitpack" type="button">Option A: JitPack (Public, No Token)</button>
-            <button class="tab-btn" data-tab="dep-aar" type="button">Option B: Local .aar Files (Offline)</button>
-          </div>
-
-          <div class="tab-panel active" id="dep-jitpack">
-            <div class="code-box"><span class="code-label">settings.gradle.kts</span>dependencyResolutionManagement {
+          <div class="tabs" data-tabs="sdk-deps">
+            <div class="tab-bar">
+              <button type="button" class="tab-btn active" data-tab="jitpack">JitPack (Recommended)</button>
+              <button type="button" class="tab-btn" data-tab="aar">Local .aar (Offline)</button>
+            </div>
+            <div class="tab-panel active" data-panel="jitpack">
+              <div class="code-wrap">
+                <div class="code-head"><span>settings.gradle.kts</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre>dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
         mavenCentral()
         maven { url = uri("https://jitpack.io") }
     }
-}</div>
-            <div class="code-box"><span class="code-label">app/build.gradle.kts</span>dependencies {
-    implementation("com.github.aman400.zophop:plugin-api:<span class="app-version-v">v1.0.0</span>")
-    // core-model is pulled transitively via plugin-api
+}</pre>
+              </div>
+              <div class="code-wrap">
+                <div class="code-head"><span>app/build.gradle.kts</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre>dependencies {
+    implementation("com.github.aman400.zophop:plugin-api:<span class="app-version-v">v4.0.0</span>")
+    // core-model is included transitively
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-}</div>
-            <div class="alert alert-note">
-              <span>🌐</span>
-              <div><strong>No authentication required</strong>: JitPack serves public artifacts built directly from ZopHop release tags via <code>jitpack.yml</code>.</div>
+}</pre>
+              </div>
             </div>
-          </div>
-
-          <div class="tab-panel" id="dep-aar">
-            <p>Place <code class="app-plugin-api-aar">zophop-plugin-api-v1.0.0.aar</code> and <code class="app-core-model-aar">zophop-core-model-v1.0.0.aar</code> inside <code>app/libs/</code>:</p>
-            <div class="code-box"><span class="code-label">app/build.gradle.kts</span>dependencies {
-    implementation(files("libs/<span class="app-plugin-api-aar">zophop-plugin-api-v1.0.0.aar</span>"))
-    implementation(files("libs/<span class="app-core-model-aar">zophop-core-model-v1.0.0.aar</span>"))
+            <div class="tab-panel" data-panel="aar">
+              <p>Copy <a class="app-plugin-api-link" href="#"><code class="app-plugin-api-aar">zophop-plugin-api-v4.0.0.aar</code></a> and <a class="app-core-model-link" href="#"><code class="app-core-model-aar">zophop-core-model-v4.0.0.aar</code></a> into <code>app/libs/</code>:</p>
+              <div class="code-wrap">
+                <div class="code-head"><span>app/build.gradle.kts</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre>dependencies {
+    implementation(files("libs/<span class="app-plugin-api-aar">zophop-plugin-api-v4.0.0.aar</span>"))
+    implementation(files("libs/<span class="app-core-model-aar">zophop-core-model-v4.0.0.aar</span>"))
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-}</div>
+}</pre>
+              </div>
+            </div>
           </div>
         </section>
 
-        <!-- Section 3: Bridges & AIDL Contracts -->
-        <section class="doc-section" id="bridges" data-tab-group="sdk-bridges">
-          <h2>3. Core Interfaces, Bridges &amp; AIDL Contracts</h2>
+        <!-- Interfaces & AIDL -->
+        <section class="doc-section" id="contracts">
+          <h2>Interfaces &amp; AIDL Contracts</h2>
+          <p>Choose the contract that matches how you package your plugin.</p>
 
-          <div class="tab-nav">
-            <button class="tab-btn active" data-tab="br-aidl" type="button">INodePluginService.aidl</button>
-            <button class="tab-btn" data-tab="br-module" type="button">NodePluginModule</button>
-            <button class="tab-btn" data-tab="br-executor" type="button">NodeExecutor &amp; Result</button>
-            <button class="tab-btn" data-tab="br-http" type="button">HttpCredentialAdapter</button>
-          </div>
+          <div class="tabs" data-tabs="sdk-contracts">
+            <div class="tab-bar">
+              <button type="button" class="tab-btn active" data-tab="aidl">INodePluginService.aidl</button>
+              <button type="button" class="tab-btn" data-tab="module">NodePluginModule</button>
+              <button type="button" class="tab-btn" data-tab="executor">NodeExecutor</button>
+              <button type="button" class="tab-btn" data-tab="http">HttpCredentialAdapter</button>
+            </div>
 
-          <div class="tab-panel active" id="br-aidl">
-            <p>The cross-process Binder IPC contract implemented by every external plugin <code>Service</code>:</p>
-            <div class="code-box"><span class="code-label">INodePluginService.aidl</span>package dev.zophop.plugin.api;
+            <div class="tab-panel active" data-panel="aidl">
+              <p>Cross-process contract implemented by every standalone plugin <code>Service</code>:</p>
+              <div class="code-wrap">
+                <div class="code-head"><span>INodePluginService.aidl</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre>package dev.zophop.plugin.api;
 import dev.zophop.plugin.api.NodePluginManifest;
 
 interface INodePluginService {
     int getPluginApiVersion();
     List&lt;NodePluginManifest&gt; getManifests();
     String executeNode(String nodeId, String configJson, String inputContextJson);
-}</div>
-            <h4><code>executeNode</code> JSON Return Contract</h4>
-            <div class="table-container">
-              <table>
-                <thead><tr><th>Field</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
-                <tbody>
-                  <tr><td><code>isSuccess</code></td><td><code>Boolean</code></td><td>Yes</td><td><code>true</code> if execution succeeded; <code>false</code> if failed or ignored.</td></tr>
-                  <tr><td><code>isIgnored</code></td><td><code>Boolean</code></td><td>Optional</td><td>Set <code>true</code> (with <code>isSuccess = false</code>) when a Trigger filters out an event cleanly.</td></tr>
-                  <tr><td><code>outputPort</code></td><td><code>String</code></td><td>Optional</td><td>Branch port (<code>"main"</code>, <code>"true"</code>, or <code>"false"</code>). Defaults to <code>"main"</code>.</td></tr>
-                  <tr><td><code>logMessage</code></td><td><code>String</code></td><td>Recommended</td><td>Human-readable or <code>ExecutionLogFormatter</code> log shown in ZopHop UI.</td></tr>
-                  <tr><td><code>errorReason</code></td><td><code>String</code></td><td>On failure</td><td>Diagnostic reason shown in error/ignored states.</td></tr>
-                  <tr><td><code>outputDataMap</code></td><td><code>JsonObject</code></td><td>Optional</td><td>Key-value outputs merged back into <code>ExecutionContext</code> for downstream nodes.</td></tr>
-                </tbody>
-              </table>
+}</pre>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Return Field</th><th>Type</th><th>Notes</th></tr></thead>
+                  <tbody>
+                    <tr><td><code>isSuccess</code></td><td><code>Boolean</code></td><td>Required. <code>true</code> when the node succeeded.</td></tr>
+                    <tr><td><code>isIgnored</code></td><td><code>Boolean</code></td><td>Optional. Set <code>true</code> with <code>isSuccess = false</code> when a trigger filters out an event cleanly.</td></tr>
+                    <tr><td><code>outputPort</code></td><td><code>String</code></td><td>Optional branch port (<code>"main"</code>, <code>"true"</code>, or <code>"false"</code>).</td></tr>
+                    <tr><td><code>logMessage</code></td><td><code>String</code></td><td>Shown in Execution Logs (use <code>ExecutionLogFormatter</code> to redact secrets).</td></tr>
+                    <tr><td><code>errorReason</code></td><td><code>String</code></td><td>Shown when failed or ignored.</td></tr>
+                    <tr><td><code>outputDataMap</code></td><td><code>JsonObject</code></td><td>Values written back into <code>ExecutionContext</code> for later nodes.</td></tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
 
-          <div class="tab-panel" id="br-module">
-            <p>SPI module interface used directly by bundled plugins via <code>META-INF/services/dev.zophop.plugin.api.NodePluginModule</code> and as an organizational pattern in external APKs:</p>
-            <div class="code-box"><span class="code-label">NodePluginModule.kt</span>interface NodePluginModule {
+            <div class="tab-panel" data-panel="module">
+              <p>Used by built-in SPI modules via <code>META-INF/services/dev.zophop.plugin.api.NodePluginModule</code> (and handy for organizing external plugins too):</p>
+              <div class="code-wrap">
+                <div class="code-head"><span>NodePluginModule.kt</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre>interface NodePluginModule {
     val moduleId: String
-
     fun createExecutor(
         typeId: String,
         okHttpClient: OkHttpClient,
         credentialRepository: Any?,
     ): NodeExecutor? = null
-
     fun getManifests(): List&lt;NodePluginManifest&gt;
     fun getCredentialSpecs(): List&lt;CredentialSpec&gt; = emptyList()
     fun validateConfig(typeId: String, configJson: String): String? = null
     fun getHttpCredentialAdapters(): List&lt;HttpCredentialAdapter&gt; = emptyList()
-}</div>
-          </div>
+}</pre>
+              </div>
+            </div>
 
-          <div class="tab-panel" id="br-executor">
-            <p>Clean coroutine interfaces sharing logic across unit tests, bundled SPI modules, and AIDL services:</p>
-            <div class="code-box"><span class="code-label">NodeExecutionResult.kt / NodePluginExecutor.kt</span>sealed class NodeExecutionResult {
+            <div class="tab-panel" data-panel="executor">
+              <p>Reusable coroutine interface for running node logic in both tests and production:</p>
+              <div class="code-wrap">
+                <div class="code-head"><span>NodeExecutor &amp; NodeExecutionResult</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre>sealed class NodeExecutionResult {
     data class Success(
         val outputPort: String = "main",
         val logMessage: String = "Node executed successfully",
     ) : NodeExecutionResult()
-
     data class Failed(val reason: String) : NodeExecutionResult()
     data class Ignored(val reason: String = "Event filtered out by trigger rules") : NodeExecutionResult()
 }
@@ -233,153 +257,120 @@ interface NodeExecutor {
         context: ExecutionContext,
         appContext: Context?,
     ): NodeExecutionResult
-}
+}</pre>
+              </div>
+            </div>
 
-// Lightweight standalone interface (also in core:plugin-api)
-interface NodePluginExecutor {
-    val manifest: NodePluginManifest
-    suspend fun execute(
-        nodeId: String,
-        configJson: String,
-        inputDataMap: Map&lt;String, String&gt;,
-    ): PluginExecutionResult
-}</div>
-          </div>
-
-          <div class="tab-panel" id="br-http">
-            <p>Allows bundled plugin credential types to integrate directly inside ZopHop's built-in <strong>HTTP Webhook Action</strong> using <code>HttpHeaderConfigHelper.ensureHeaderPresent(...)</code>:</p>
-            <div class="code-box"><span class="code-label">HttpCredentialAdapter.kt</span>interface HttpCredentialAdapter {
+            <div class="tab-panel" data-panel="http">
+              <p>Let a built-in credential type plug straight into ZopHop's HTTP Webhook action:</p>
+              <div class="code-wrap">
+                <div class="code-head"><span>HttpCredentialAdapter.kt</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre>interface HttpCredentialAdapter {
     val supportedCredentialType: String
     fun getSecretHeaderName(dataMap: Map&lt;String, String&gt;): String? = null
     fun configureHttpNode(dataMap: Map&lt;String, String&gt;, currentConfig: Map&lt;String, String&gt;): Map&lt;String, String&gt;
     fun fillMissingHttpNodeConfig(dataMap: Map&lt;String, String&gt;, currentConfig: Map&lt;String, String&gt;): Map&lt;String, String&gt;
     fun applyToRequest(builder: Request.Builder, dataMap: Map&lt;String, String&gt;, context: ExecutionContext)
-}</div>
+}</pre>
+              </div>
+            </div>
           </div>
         </section>
 
-        <!-- Section 4: Data Models -->
+        <!-- Data Models -->
         <section class="doc-section" id="models">
-          <h2>4. SDK Data Models Reference</h2>
-
-          <h3><code>NodePluginManifest</code> &amp; <code>NodeCategory</code></h3>
-          <p><code>NodeCategory</code> values: <code>TRIGGER</code>, <code>EXTRACTION</code>, <code>LOGIC</code>, <code>ACTION</code>.</p>
-          <div class="table-container">
+          <h2>Forms &amp; Data Models</h2>
+          <p><code>NodePluginManifest</code> tells ZopHop how to render your node in the Node Catalog and editor without writing any UI code.</p>
+          <div class="table-wrap">
             <table>
               <thead><tr><th>Property</th><th>Type</th><th>Purpose</th></tr></thead>
               <tbody>
-                <tr><td><code>typeId</code></td><td><code>String</code></td><td>Unique reverse-DNS node ID (e.g., <code>"dev.zophop.plugin.slack.SLACK_ACTION"</code>).</td></tr>
-                <tr><td><code>displayName</code> / <code>description</code></td><td><code>String</code></td><td>Title and subtitle displayed in ZopHop's Step Picker &amp; Pipeline Builder.</td></tr>
+                <tr><td><code>typeId</code></td><td><code>String</code></td><td>Unique ID such as <code>"dev.zophop.plugin.slack.SLACK_ACTION"</code>.</td></tr>
+                <tr><td><code>displayName</code> / <code>description</code></td><td><code>String</code></td><td>Title and summary shown in the Step Picker.</td></tr>
                 <tr><td><code>category</code></td><td><code>NodeCategory</code></td><td><code>TRIGGER</code>, <code>EXTRACTION</code>, <code>LOGIC</code>, or <code>ACTION</code>.</td></tr>
-                <tr><td><code>apiVersion</code></td><td><code>Int</code></td><td>Set to <code>NodePluginManifest.CURRENT_API_VERSION</code> (<code>1</code>).</td></tr>
-                <tr><td><code>requiredPermissions</code></td><td><code>List&lt;String&gt;</code></td><td>Android permissions needed by your node.</td></tr>
-                <tr><td><code>requiredCredentialType</code> / <code>credentialSpec</code></td><td><code>String?</code> / <code>CredentialSpec?</code></td><td>Auto-registers a custom Vault credential type and links it to this node.</td></tr>
-                <tr><td><code>supportsCredentials</code></td><td><code>Boolean</code></td><td>Displays the Vault credential selector in the Node Editor.</td></tr>
-                <tr><td><code>configSchema</code></td><td><code>List&lt;ConfigFieldSpec&gt;</code></td><td>Declarative UI form fields rendered automatically by ZopHop.</td></tr>
-                <tr><td><code>outputVariables</code></td><td><code>List&lt;String&gt;</code></td><td>Keys written to context — exposed as clickable <code>${var}</code> chips in downstream nodes.</td></tr>
-                <tr><td><code>defaultConfigJson</code></td><td><code>String?</code></td><td>Default JSON configuration populated on node creation.</td></tr>
+                <tr><td><code>apiVersion</code></td><td><code>Int</code></td><td>Use <code>NodePluginManifest.CURRENT_API_VERSION</code> (<code>1</code>).</td></tr>
+                <tr><td><code>requiredPermissions</code></td><td><code>List&lt;String&gt;</code></td><td>Android permissions your node needs.</td></tr>
+                <tr><td><code>requiredCredentialType</code> / <code>credentialSpec</code></td><td><code>String?</code> / <code>CredentialSpec?</code></td><td>Auto-registers a custom Vault form and links it to this node.</td></tr>
+                <tr><td><code>supportsCredentials</code></td><td><code>Boolean</code></td><td>Shows the Vault secret picker in the editor.</td></tr>
+                <tr><td><code>configSchema</code></td><td><code>List&lt;ConfigFieldSpec&gt;</code></td><td>Declarative fields: <code>TextField</code> (with <code>isSecret</code>), <code>DropdownField</code>, and <code>CodeTemplateField</code> (with <code>${var}</code> chips).</td></tr>
+                <tr><td><code>outputVariables</code></td><td><code>List&lt;String&gt;</code></td><td>Exposed as clickable variable chips in downstream nodes.</td></tr>
               </tbody>
             </table>
           </div>
-
-          <h3><code>ConfigFieldSpec</code> UI Primitives &amp; <code>CredentialSpec</code></h3>
-          <ul>
-            <li><code>ConfigFieldSpec.TextField(key, label, tooltip, placeholder, singleLine, minLines, isTestField, isSecret)</code> — Set <code>isSecret = true</code> to mask sensitive fields.</li>
-            <li><code>ConfigFieldSpec.DropdownField(key, label, tooltip, options: List&lt;Pair&lt;String, String&gt;&gt;)</code> — Dropdown selector storing option keys.</li>
-            <li><code>ConfigFieldSpec.CodeTemplateField(key, label, tooltip, minLines, singleLine, maxLength)</code> — Multi-line template editor with automatic <code>${variable}</code> quick-insert chips.</li>
-            <li><code>CredentialSpec(typeId, displayName, description, fields)</code> — Registers custom Vault forms. <code>CredentialType.isCompatibleWith(...)</code> also permits generic <code>BEARER_TOKEN</code> as a fallback for custom auth types.</li>
-            <li><code>core:model</code> helpers: <code>WorkflowNode</code>, <code>WorkflowConnection</code>, <code>AppJson</code>, <code>parseJsonObjectSafe(...)</code>, and null-safe <code>optString</code> / <code>optBoolean</code> / <code>optInt</code> extensions.</li>
-          </ul>
+          <p><code>core:model</code> also includes <code>WorkflowNode</code>, <code>WorkflowConnection</code>, <code>AppJson</code>, <code>parseJsonObjectSafe(...)</code>, and null-safe <code>optString</code> / <code>optBoolean</code> / <code>optInt</code> helpers. Generic <code>BEARER_TOKEN</code> credentials work as a fallback when compatible.</p>
         </section>
 
-        <!-- Section 5: Vault Injection & Logs -->
-        <section class="doc-section" id="context-logs">
-          <h2>5. Credential Injection, Context &amp; Structured Logs</h2>
-          <ol>
-            <li><strong>Vault Injection (<code>_cred_*</code>)</strong>: When a user attaches a Vault credential to your node, <code>ExternalPluginExecutor</code> copies every key-value pair in <code>credential.dataMap</code> into <code>inputContextJson</code> prefixed with <code>_cred_</code> (e.g., <code>botToken</code> → <code>_cred_botToken</code>, generic Bearer → <code>_cred_token</code>).</li>
-            <li><strong>Context Interpolation</strong>: Reconstruct <code>ExecutionContext</code> from <code>inputContextJson</code> and call <code>context.interpolate(template)</code> to expand <code>${var}</code> and <code>{var}</code> placeholders.</li>
-            <li><strong>Redacted Logs</strong>: Use <code>ExecutionLogFormatter.formatHeadersBlock(...)</code>, <code>redactUrl(...)</code>, and <code>buildStructuredLog(...)</code> so ZopHop's Complete Execution Log modal displays collapsible sections with <code>Authorization</code>, tokens, query secrets, Telegram bot tokens, and cookies automatically masked.</li>
-          </ol>
-          <div class="code-box"><span class="code-label">Context &amp; Logging</span>val inputMap = mutableMapOf&lt;String, Any&gt;()
+        <!-- Vault Secrets & Logs -->
+        <section class="doc-section" id="vault-logs">
+          <h2>Vault Secrets &amp; Structured Logs</h2>
+          <p>When a user attaches a Vault secret to your node, every field in <code>credential.dataMap</code> is passed into <code>inputContextJson</code> with a <code>_cred_</code> prefix (for example, <code>botToken</code> becomes <code>_cred_botToken</code>; a generic Bearer token becomes <code>_cred_token</code>).</p>
+          <div class="code-wrap">
+            <div class="code-head"><span>Interpolating templates &amp; formatting safe logs</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>val inputMap = mutableMapOf&lt;String, Any&gt;()
 for ((k, v) in parseJsonObjectSafe(inputContextJson)) inputMap[k] = v.optString()
 val context = ExecutionContext(inputMap)
 
-val rendered = context.interpolate(template)
+val message = context.interpolate(template)
 val log = ExecutionLogFormatter.buildStructuredLog(
-    summary = "Slack notification delivered (${resp.code})",
+    summary = "Slack notification sent (${resp.code})",
     sections = listOf("Request" to reqLog, "Response" to respLog),
-)</div>
+)</pre>
+          </div>
+          <p><code>ExecutionLogFormatter</code> automatically masks <code>Authorization</code>, tokens, cookies, Telegram bot tokens, and secret query parameters inside ZopHop's log viewer.</p>
         </section>
 
-        <!-- Section 6: Security, SSRF & ReDoS Guards -->
+        <!-- Security Guards -->
         <section class="doc-section" id="security">
-          <h2>6. Security, Caller Verification, SSRF &amp; ReDoS Guards</h2>
-          <p><code>core:plugin-api</code> ships hardened security primitives alongside IPC caller verification:</p>
-
+          <h2>Security Guards</h2>
           <div class="grid-2" style="margin:14px 0;">
-            <div class="subcard">
-              <h4 style="margin-top:0;"><code>UrlSecurityValidator</code> (SSRF Protection)</h4>
-              <ul class="card-list">
-                <li><strong>Strict URL Validation</strong>: <code>isValidUrl(url, allowInsecurePrivateHttp)</code> enforces HTTPS by default and rejects embedded <code>user:pass@host</code> credentials, metadata/link-local IPs (<code>169.254.0.0/16</code>, <code>fe80::/10</code>), multicast, unspecified addresses, and obfuscated integer/octal/hex hosts.</li>
-                <li><strong>DNS Rebinding Protection</strong>: Attach <code>UrlSecurityValidator.createSsrfDns()</code> to your <code>OkHttpClient.Builder</code> for dynamic webhook URLs.</li>
-              </ul>
+            <div class="card">
+              <h3><code>UrlSecurityValidator</code></h3>
+              <p>Blocks SSRF and unsafe URLs: enforces HTTPS by default, rejects embedded <code>user:pass@host</code>, metadata/link-local IPs (<code>169.254.0.0/16</code>, <code>fe80::/10</code>), and obfuscated hosts. Attach <code>createSsrfDns()</code> to OkHttp for DNS-rebinding defense.</p>
             </div>
-            <div class="subcard">
-              <h4 style="margin-top:0;"><code>RegexSafety</code> (ReDoS Protection)</h4>
-              <ul class="card-list">
-                <li><strong>Structural Hazard Checks</strong>: <code>validatePattern(pattern)</code> and <code>safeCompile(pattern)</code> reject oversized patterns (&gt;512 chars), backreferences, and nested quantifiers like <code>(a+)+</code>.</li>
-                <li><strong>Bounded Execution</strong>: Wrap inputs in <code>BoundedCharSequence(input)</code> to cap character reads (default 200,000) and raise <code>RegexTimeoutException</code> instead of hanging threads.</li>
-              </ul>
+            <div class="card">
+              <h3><code>RegexSafety</code></h3>
+              <p>Protects against ReDoS hangs: rejects patterns longer than 512 characters, backreferences, and nested quantifiers like <code>(a+)+</code>. Wrap input text in <code>BoundedCharSequence</code> to cap reads and raise <code>RegexTimeoutException</code>.</p>
             </div>
           </div>
 
-          <h3>IPC Caller Verification Patterns</h3>
-          <p>Because your plugin <code>Service</code> uses <code>android:exported="true"</code>, verify the caller UID &amp; signature inside <code>getPluginApiVersion()</code>, <code>getManifests()</code>, and <code>executeNode(...)</code>:</p>
-          <div class="code-box"><span class="code-label">Caller Verification</span>// Option 1: Official / co-signed plugins (declare signature permission dev.zophop.permission.PLUGIN_IPC)
+          <h3>Verify the Caller Inside Your Service</h3>
+          <p>Because plugin services set <code>android:exported="true"</code>, check the caller UID in <code>getPluginApiVersion()</code>, <code>getManifests()</code>, and <code>executeNode(...)</code>:</p>
+          <div class="code-wrap">
+            <div class="code-head"><span>Caller verification</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>// Co-signed / official plugins (signature permission dev.zophop.permission.PLUGIN_IPC)
 private fun isTrustedCoSignedCaller(): Boolean {
     val callingUid = Binder.getCallingUid()
-    val myUid = Process.myUid()
-    if (callingUid == myUid) return true
-    return packageManager.checkSignatures(myUid, callingUid) == PackageManager.SIGNATURE_MATCH
+    if (callingUid == Process.myUid()) return true
+    return packageManager.checkSignatures(Process.myUid(), callingUid) == PackageManager.SIGNATURE_MATCH
 }
 
-// Option 2: Third-party community APKs (verify package name AND signing certificate SHA-256)
+// Community third-party APKs (also verify signing certificate SHA-256 in production!)
 private fun isTrustedZopHopCaller(): Boolean {
     val callingUid = Binder.getCallingUid()
     if (callingUid == Process.myUid()) return true
-    val packages = packageManager.getPackagesForUid(callingUid) ?: return false
-    return packages.any { it == "dev.zophop" || it == "dev.zophop.debug" }
-    // Production recommendation: also verify PackageManager.GET_SIGNING_CERTIFICATES SHA-256!
-}</div>
+    val pkgs = packageManager.getPackagesForUid(callingUid) ?: return false
+    return pkgs.any { it == "dev.zophop" || it == "dev.zophop.debug" }
+}</pre>
+          </div>
         </section>
 
-        <!-- Section 7: Complete Slack Plugin Tutorial (Tabbed Files) -->
-        <section class="doc-section" id="slack-example" data-tab-group="slack-files">
-          <h2>7. Complete Example: Slack Notification Plugin</h2>
-          <p>A production-ready standalone plugin APK (<code>dev.zophop.plugin.slack</code>) supporting both <strong>Slack Incoming Webhooks</strong> and <strong>Slack Bot API (<code>chat.postMessage</code>)</strong>, complete with Vault credentials, dynamic config fields, <code>slack_ts</code> / <code>slack_channel</code> outputs, and redacted structured logs.</p>
+        <!-- Slack Example -->
+        <section class="doc-section" id="slack-example">
+          <h2>Example: Slack Notification Plugin</h2>
+          <p>A complete standalone plugin APK supporting both <strong>Incoming Webhooks</strong> and the <strong>Slack Bot API (<code>chat.postMessage</code>)</strong>, with dynamic Vault credentials, <code>slack_ts</code> / <code>slack_channel</code> outputs, and redacted logs.</p>
 
-          <div class="tab-nav">
-            <button class="tab-btn active" data-tab="sl-gradle" type="button">Gradle Setup</button>
-            <button class="tab-btn" data-tab="sl-manifest" type="button">AndroidManifest.xml</button>
-            <button class="tab-btn" data-tab="sl-service" type="button">SlackNodePluginService.kt</button>
-            <button class="tab-btn" data-tab="sl-spi" type="button">META-INF/services</button>
-          </div>
+          <div class="tabs" data-tabs="slack-files">
+            <div class="tab-bar">
+              <button type="button" class="tab-btn active" data-tab="sl-gradle">build.gradle.kts</button>
+              <button type="button" class="tab-btn" data-tab="sl-manifest">AndroidManifest.xml</button>
+              <button type="button" class="tab-btn" data-tab="sl-service">SlackNodePluginService.kt</button>
+              <button type="button" class="tab-btn" data-tab="sl-spi">META-INF/services</button>
+            </div>
 
-          <div class="tab-panel active" id="sl-gradle">
-            <div class="code-box"><span class="code-label">settings.gradle.kts</span>pluginManagement {
-    repositories { google(); mavenCentral(); gradlePluginPortal() }
-}
-dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories {
-        google()
-        mavenCentral()
-        maven { url = uri("https://jitpack.io") }
-    }
-}
-rootProject.name = "ZopHopSlackPlugin"
-include(":app")</div>
-            <div class="code-box"><span class="code-label">app/build.gradle.kts</span>plugins {
+            <div class="tab-panel active" data-panel="sl-gradle">
+              <div class="code-wrap">
+                <div class="code-head"><span>app/build.gradle.kts</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre>plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
@@ -390,29 +381,30 @@ android {
         applicationId = "dev.zophop.plugin.slack"
         minSdk = 26; targetSdk = 36; versionCode = 1; versionName = "1.0.0"
     }
-    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
     kotlinOptions { jvmTarget = "17" }
     packaging {
         resources { merges += "META-INF/services/dev.zophop.plugin.api.NodePluginModule" }
     }
 }
 dependencies {
-    implementation("com.github.aman400.zophop:plugin-api:<span class="app-version-v">v1.0.0</span>")
+    implementation("com.github.aman400.zophop:plugin-api:<span class="app-version-v">v4.0.0</span>")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-}</div>
-          </div>
+}</pre>
+              </div>
+            </div>
 
-          <div class="tab-panel" id="sl-manifest">
-            <div class="code-box"><span class="code-label">app/src/main/AndroidManifest.xml</span>&lt;?xml version="1.0" encoding="utf-8"?&gt;
-&lt;manifest xmlns:android="http://schemas.android.com/apk/res/android"&gt;
+            <div class="tab-panel" data-panel="sl-manifest">
+              <div class="code-wrap">
+                <div class="code-head"><span>app/src/main/AndroidManifest.xml</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre>&lt;manifest xmlns:android="http://schemas.android.com/apk/res/android"&gt;
     &lt;uses-permission android:name="android.permission.INTERNET" /&gt;
-
-    &lt;application
-        android:label="ZopHop Slack Plugin"
-        android:icon="@android:drawable/ic_menu_send"&gt;
-
+    &lt;application android:label="ZopHop Slack Plugin"&gt;
         &lt;service
             android:name=".SlackNodePluginService"
             android:exported="true"&gt;
@@ -421,11 +413,14 @@ dependencies {
             &lt;/intent-filter&gt;
         &lt;/service&gt;
     &lt;/application&gt;
-&lt;/manifest&gt;</div>
-          </div>
+&lt;/manifest&gt;</pre>
+              </div>
+            </div>
 
-          <div class="tab-panel" id="sl-service">
-            <div class="code-box"><span class="code-label">SlackNodePluginService.kt</span>package dev.zophop.plugin.slack
+            <div class="tab-panel" data-panel="sl-service">
+              <div class="code-wrap">
+                <div class="code-head"><span>SlackNodePluginService.kt</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre>package dev.zophop.plugin.slack
 
 import android.app.Service
 import android.content.Context
@@ -461,8 +456,7 @@ class SlackActionExecutor(
     override suspend fun execute(node: WorkflowNode, context: ExecutionContext, appContext: Context?): NodeExecutionResult {
         val config = parseJsonObjectSafe(node.configJson)
         val deliveryMode = config.optString("deliveryMode", "WEBHOOK").uppercase().trim()
-        val template = config.optString("messageTemplate", "\${body}").ifBlank { "\${body}" }
-        val message = context.interpolate(template)
+        val message = context.interpolate(config.optString("messageTemplate", "\${body}").ifBlank { "\${body}" })
         val username = context.interpolate(config.optString("username", "")).trim()
         val channel = context.interpolate(config.optString("channel", "")).trim()
 
@@ -484,12 +478,10 @@ class SlackActionExecutor(
             if (username.isNotBlank()) put("username", username)
             if (channel.isNotBlank()) put("channel", channel)
         }.toString()
-
         val request = Request.Builder()
             .url(webhookUrl)
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
-
         return executeHttpCall(request, "https://hooks.slack.com/services/***", payload, context, channel.ifBlank { "webhook-default" })
     }
 
@@ -504,13 +496,11 @@ class SlackActionExecutor(
             put("text", message)
             if (username.isNotBlank()) put("username", username)
         }.toString()
-
         val request = Request.Builder()
             .url("https://slack.com/api/chat.postMessage")
             .addHeader("Authorization", "Bearer $botToken")
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
-
         return executeHttpCall(request, "https://slack.com/api/chat.postMessage", payload, context, channel, isBotApi = true, secretToRedact = botToken)
     }
 
@@ -634,58 +624,63 @@ class SlackNodePluginService : Service() {
 
     private fun failJson(reason: String) = buildJsonObject { put("isSuccess", false); put("errorReason", reason) }.toString()
     override fun onBind(intent: Intent?): IBinder = binder
-}</div>
-          </div>
+}</pre>
+              </div>
+            </div>
 
-          <div class="tab-panel" id="sl-spi">
-            <p>Optional for bundled in-process usage — create <code>app/src/main/resources/META-INF/services/dev.zophop.plugin.api.NodePluginModule</code>:</p>
-            <div class="code-box"><span class="code-label">META-INF/services</span>dev.zophop.plugin.slack.SlackPluginModule</div>
+            <div class="tab-panel" data-panel="sl-spi">
+              <p>Optional when bundling a module inside ZopHop directly. Create <code>app/src/main/resources/META-INF/services/dev.zophop.plugin.api.NodePluginModule</code>:</p>
+              <div class="code-wrap">
+                <div class="code-head"><span>META-INF/services</span><button type="button" class="copy-btn">Copy</button></div>
+                <pre>dev.zophop.plugin.slack.SlackPluginModule</pre>
+              </div>
+            </div>
           </div>
         </section>
 
-        <!-- Section 8: Official External Plugins -->
+        <!-- Official Plugins -->
         <section class="doc-section" id="official-plugins">
-          <h2>8. Official Reference Plugins in This Repository</h2>
-          <p>Study the two official external AIDL plugin modules included in ZopHop for production-hardened patterns (such as <code>dev.zophop.permission.PLUGIN_IPC</code> signature protection, custom <code>CredentialSpec</code> forms, and network error handling):</p>
-          <div class="table-container">
+          <h2>Official Reference Plugins</h2>
+          <p>Browse both official plugin modules in this repository to see signature protection (<code>dev.zophop.permission.PLUGIN_IPC</code>), custom Vault forms, and error handling in action:</p>
+          <div class="table-wrap">
             <table>
-              <thead><tr><th>Plugin Module</th><th>Release APK</th><th>Node <code>typeId</code> &amp; Vault Type</th></tr></thead>
+              <thead><tr><th>Module</th><th>APK</th><th>Node ID &amp; Vault Type</th></tr></thead>
               <tbody>
-                <tr><td><code>:external:telegram</code></td><td><code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</code></td><td><code>dev.zophop.plugin.telegram.TELEGRAM_ACTION</code> &bull; <code>TELEGRAM_AUTH</code></td></tr>
-                <tr><td><code>:external:smtp</code></td><td><code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</code></td><td><code>dev.zophop.plugin.smtp.SMTP_ACTION</code> &bull; <code>SMTP_AUTH</code> (STARTTLS / SMTPS / Plain)</td></tr>
+                <tr><td><code>:external:telegram</code></td><td><a class="app-telegram-apk-link" href="#"><code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v4.0.0.apk</code></a></td><td><code>dev.zophop.plugin.telegram.TELEGRAM_ACTION</code> &bull; <code>TELEGRAM_AUTH</code></td></tr>
+                <tr><td><code>:external:smtp</code></td><td><a class="app-smtp-apk-link" href="#"><code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v4.0.0.apk</code></a></td><td><code>dev.zophop.plugin.smtp.SMTP_ACTION</code> &bull; <code>SMTP_AUTH</code> (STARTTLS / SMTPS / Plain)</td></tr>
               </tbody>
             </table>
           </div>
         </section>
 
-        <!-- Section 9: Testing & Debugging -->
-        <section class="doc-section" id="testing-plugins">
-          <h2>9. Testing &amp; Debugging Your Plugin</h2>
+        <!-- Testing -->
+        <section class="doc-section" id="testing">
+          <h2>Testing &amp; Debugging</h2>
           <ol>
-            <li>Install both APKs (<code>./gradlew assembleDebug &amp;&amp; adb install -r app/build/outputs/apk/debug/app-debug.apk</code>).</li>
-            <li>Open ZopHop → <strong>Settings &amp; Permissions → Installed Node Plugins</strong> to confirm your plugin is discovered, and open <strong>Vault → Add Credential</strong> to confirm <code>SLACK_AUTH</code> appears.</li>
-            <li>Run a <strong>Test Run</strong> inside Pipeline Builder and inspect <strong>View Full Log</strong> to verify <code>Authorization: Bearer ***</code> redaction and <code>slack_ts</code> / <code>slack_channel</code> outputs.</li>
-            <li>Unit test <code>SlackActionExecutor(mockClient)</code> using OkHttp <code>MockWebServer</code> on JVM without needing an emulator.</li>
+            <li>Install ZopHop and your plugin APK on the same phone or emulator.</li>
+            <li>Open <strong>Settings &amp; Permissions → Installed Node Plugins</strong> to verify discovery, and <strong>Vault → Add Credential</strong> to confirm your custom secret form shows up.</li>
+            <li>Run a <strong>Test Run</strong> inside Pipeline Builder and inspect the log viewer to confirm tokens are masked and outputs pass downstream.</li>
+            <li>For fast JVM unit tests, pass an OkHttp <code>MockWebServer</code> client straight into your <code>NodeExecutor</code>.</li>
           </ol>
-          <div class="code-box"><span class="code-label">Logcat Debug</span># Monitor plugin binding, Parcelable mismatches &amp; security rejections
-adb logcat -s ExternalPluginRegistry:W ExternalPluginExecutor:W</div>
+          <div class="code-wrap">
+            <div class="code-head"><span>Logcat</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>adb logcat -s ExternalPluginRegistry:W ExternalPluginExecutor:W</pre>
+          </div>
         </section>
       </main>
     </div>
   </div>
 
   <footer class="site-footer">
-    <div class="container footer-content">
-      <div>
-        <p><strong>ZopHop Automation Engine <span class="app-version-v">v1.0.0</span></strong> — Android 8.0+ (API 26–37)</p>
-        <p style="margin-top: 4px;">Open-source software released under the MIT License.</p>
-      </div>
+    <div class="container footer-inner">
+      <div>ZopHop <span class="app-version-v">v4.0.0</span> &bull; Open source under MIT License</div>
       <div class="footer-links">
         <a href="index.html">Overview</a>
-        <a href="manual.html">User Manual</a>
+        <a href="desktop.html">Desktop</a>
+        <a href="manual.html">Manual</a>
         <a href="plugins.html">Plugin SDK</a>
-        <a href="releases.html">Releases</a>
-        <a href="https://github.com/aman400/zophop" target="_blank">GitHub</a>
+        <a href="releases.html">Downloads</a>
+        <a href="https://github.com/aman400/zophop" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
   </footer>

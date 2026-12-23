@@ -32,6 +32,7 @@ import dev.zophop.data.RoomWorkflowRepository
 import dev.zophop.data.SettingsRepository
 import dev.zophop.data.WorkflowExecutionLogEntity
 import dev.zophop.data.WorkflowRepository
+import dev.zophop.data.getInstance
 import dev.zophop.data.toDomain
 import dev.zophop.domain.engine.ActiveExecutionTracker
 import dev.zophop.domain.engine.ActiveWorkflowExecution

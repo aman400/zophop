@@ -124,7 +124,7 @@ class CallActivity : ComponentActivity() {
             LaunchedEffect(sessionState.phase, sessionState.isVideoCall, isInPictureInPictureModeState) {
                 if (sessionState.phase == CallPhase.IDLE) {
                     releaseProximityLock()
-                    finish()
+                    finishWithFade()
                 } else if (sessionState.isCallInProgress && sessionState.phase != CallPhase.INCOMING_RINGING) {
                     if (sessionState.isVideoCall || isInPictureInPictureModeState) {
                         releaseProximityLock()
@@ -164,6 +164,10 @@ class CallActivity : ComponentActivity() {
                     },
                     onDecline = { callCoordinator.rejectIncomingCall() },
                     onEndCall = { callCoordinator.endCall() },
+                    onDismissEnded = {
+                        callCoordinator.dismissEndedCall()
+                        finishWithFade()
+                    },
                     onToggleMute = { callCoordinator.toggleMute() },
                     onSelectAudioRoute = { route -> callCoordinator.selectAudioRoute(route) },
                     onMinimize = {
@@ -486,6 +490,16 @@ class CallActivity : ComponentActivity() {
             if (km != null && km.isKeyguardLocked) {
                 km.requestDismissKeyguard(this, null)
             }
+        }
+    }
+
+    private fun finishWithFade() {
+        finish()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, android.R.anim.fade_out)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, android.R.anim.fade_out)
         }
     }
 

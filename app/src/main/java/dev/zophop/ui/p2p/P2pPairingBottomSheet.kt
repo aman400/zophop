@@ -92,6 +92,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -2316,106 +2317,38 @@ internal fun PairingSuccessContent(
                 if (path.isNotBlank()) PeerProfileImageStore.loadBitmap(context, path, maxDimPx = 720)?.asImageBitmap() else null
             }
     }
+    val cs = MaterialTheme.colorScheme
+
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
+    val pairedAtLabel =
+        remember(peer.lastSeenAt) {
+            if (peer.lastSeenAt > 0L) {
+                java.text.SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(java.util.Date(peer.lastSeenAt))
+            } else {
+                "Just now"
+            }
+        }
+    val hasCustomAlias =
+        peer.name.isNotBlank() &&
+            peer.deviceName.isNotBlank() &&
+            !peer.name.equals(peer.deviceName, ignoreCase = true)
+
     Column(
         modifier = modifier.testTag("pairing_success_view"),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
     ) {
-        val currentCover = coverBitmap
-        val currentAvatar = avatarBitmap
-        if (currentCover != null || currentAvatar != null) {
-            OutlinedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    if (currentCover != null) {
-                        Image(
-                            bitmap = currentCover,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(96.dp),
-                        )
-                    } else {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(56.dp)
-                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
-                        )
-                    }
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(top = if (currentCover != null) 60.dp else 20.dp, start = 14.dp, end = 14.dp, bottom = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface),
-                            modifier = Modifier.size(56.dp),
-                        ) {
-                            if (currentAvatar != null) {
-                                Image(
-                                    bitmap = currentAvatar,
-                                    contentDescription = displayName,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            } else {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = displayName.take(2).uppercase(Locale.ROOT),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    )
-                                }
-                            }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = displayName,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (peer.username.isNotBlank()) {
-                                Text(
-                                    text = "@${peer.username}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = CircleShape,
-                modifier = Modifier.size(72.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(42.dp),
-                    )
-                }
-            }
-        }
+        PairingSuccessHeroCard(
+            displayName = displayName,
+            deviceName = if (hasCustomAlias) peer.deviceName else "",
+            username = peer.username,
+            isRepair = isRepair,
+            keyVersion = peer.keyVersion,
+            avatarBitmap = avatarBitmap,
+            coverBitmap = coverBitmap,
+        )
+
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -2425,69 +2358,123 @@ internal fun PairingSuccessContent(
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
             )
-            if (currentCover == null && currentAvatar == null && peer.username.isNotBlank()) {
-                Text(
-                    text = "@${peer.username}",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
             Text(
                 text = "$displayName is now verified with SPKI-pinned TLS.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = cs.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
         }
+
         OutlinedCard(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.outlinedCardColors(containerColor = cs.surfaceContainerLow),
+            border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.7f)),
         ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = "Peer ID: ${peer.peerId}",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
+            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                PairingDetailRow(
+                    label = "Peer ID",
+                    value = peer.peerId,
+                    monospace = true,
+                    onCopy = {
+                        clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(peer.peerId))
+                        android.widget.Toast.makeText(context, "Peer ID copied", android.widget.Toast.LENGTH_SHORT).show()
+                    },
                 )
-                Text(
-                    text = "Primary Endpoint: ${peer.primaryEndpoint.ifBlank { "Pending discovery" }}",
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = cs.outlineVariant.copy(alpha = 0.45f),
+                )
+                PairingDetailRow(
+                    label = "Primary Endpoint",
+                    value = peer.primaryEndpoint.ifBlank { "Pending discovery" },
+                    badgeLabel = classifyPairingEndpoint(peer.primaryEndpoint),
                 )
                 if (peer.fallbackEndpoint.isNotBlank()) {
-                    Text(
-                        text = "Fallback Endpoint: ${peer.fallbackEndpoint}",
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        color = cs.outlineVariant.copy(alpha = 0.45f),
+                    )
+                    PairingDetailRow(
+                        label = "Fallback Endpoint",
+                        value = peer.fallbackEndpoint,
+                        badgeLabel = classifyPairingEndpoint(peer.fallbackEndpoint),
                     )
                 }
-                Text(
-                    text = "TLS Pin: ${peer.pinSha256.take(32)}...",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
+                if (peer.blobServerUrl.isNotBlank()) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        color = cs.outlineVariant.copy(alpha = 0.45f),
+                    )
+                    PairingDetailRow(
+                        label = "Blob Server",
+                        value = peer.blobServerUrl,
+                    )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = cs.outlineVariant.copy(alpha = 0.45f),
                 )
+                PairingDetailRow(
+                    label = "TLS Pin (SHA-256)",
+                    value = if (peer.pinSha256.length > 28) "${peer.pinSha256.take(28)}…" else peer.pinSha256.ifBlank { "Pending" },
+                    monospace = true,
+                    onCopy =
+                        peer.pinSha256.takeIf { it.isNotBlank() }?.let { fullPin ->
+                            {
+                                clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(fullPin))
+                                android.widget.Toast.makeText(context, "TLS pin copied", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = cs.outlineVariant.copy(alpha = 0.45f),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = "Security",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "E2EE • SPKI mTLS • Key v${peer.keyVersion}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = cs.onSurface,
+                        )
+                    }
+                    Text(
+                        text = pairedAtLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
             }
         }
+
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Button(
                 onClick = onDone,
-                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
             ) {
-                Text("Done")
+                Text("Done", fontWeight = FontWeight.SemiBold)
             }
             if (!isRepair) {
                 OutlinedButton(
                     onClick = onPairAnother,
-                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
                 ) {
                     Text("Pair Another Device")
                 }
@@ -2495,6 +2482,264 @@ internal fun PairingSuccessContent(
         }
     }
 }
+
+@Suppress("LongParameterList")
+@Composable
+private fun PairingSuccessHeroCard(
+    displayName: String,
+    deviceName: String,
+    username: String,
+    isRepair: Boolean,
+    keyVersion: Int,
+    avatarBitmap: ImageBitmap?,
+    coverBitmap: ImageBitmap?,
+) {
+    val cs = MaterialTheme.colorScheme
+    val bannerHeight = if (coverBitmap != null) 112.dp else 72.dp
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.7f)),
+        colors = CardDefaults.outlinedCardColors(containerColor = cs.surface),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(bannerHeight),
+            ) {
+                if (coverBitmap != null) {
+                    Image(
+                        bitmap = coverBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors =
+                                            listOf(
+                                                Color.Black.copy(alpha = 0.18f),
+                                                Color.Transparent,
+                                                Color.Black.copy(alpha = 0.35f),
+                                            ),
+                                    ),
+                                ),
+                    )
+                } else {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.linearGradient(
+                                        colors =
+                                            listOf(
+                                                cs.primaryContainer.copy(alpha = 0.85f),
+                                                cs.secondaryContainer.copy(alpha = 0.65f),
+                                            ),
+                                    ),
+                                ),
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Black.copy(alpha = 0.56f),
+                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.25f)),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VerifiedUser,
+                            contentDescription = null,
+                            tint = Color(0xFF4ADE80),
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = if (isRepair) "Re-paired • v$keyVersion" else "Verified • v$keyVersion",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
+            // Solid surface profile section strictly below the cover image for guaranteed text contrast
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .background(cs.surface)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = cs.primaryContainer,
+                    border = BorderStroke(2.5.dp, cs.surface),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.size(62.dp),
+                ) {
+                    if (avatarBitmap != null) {
+                        Image(
+                            bitmap = avatarBitmap,
+                            contentDescription = displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = displayName.take(2).uppercase(Locale.ROOT).ifBlank { "ZP" },
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.onPrimaryContainer,
+                            )
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (username.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = cs.primaryContainer.copy(alpha = 0.6f),
+                        ) {
+                            Text(
+                                text = "@$username",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    if (deviceName.isNotBlank()) {
+                        Text(
+                            text = "Device: $deviceName",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = cs.primaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = cs.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PairingDetailRow(
+    label: String,
+    value: String,
+    monospace: Boolean = false,
+    badgeLabel: String = "",
+    onCopy: (() -> Unit)? = null,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = if (onCopy != null) 4.dp else 14.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                )
+                if (badgeLabel.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color =
+                            if (badgeLabel == "VPN") {
+                                cs.primaryContainer.copy(alpha = 0.7f)
+                            } else {
+                                cs.secondaryContainer.copy(alpha = 0.7f)
+                            },
+                    ) {
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (badgeLabel == "VPN") cs.primary else cs.secondary,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+                color = cs.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (onCopy != null) {
+            IconButton(
+                onClick = onCopy,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ContentCopy,
+                    contentDescription = "Copy $label",
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun classifyPairingEndpoint(endpoint: String): String =
+    when {
+        endpoint.isBlank() -> ""
+        dev.zophop.plugin.p2p.P2pNetworkUtils
+            .isVpnEndpointUrl(endpoint) -> "VPN"
+        else -> "LAN"
+    }
 
 @Composable
 internal fun AutoRenewPairingSessionEffect(

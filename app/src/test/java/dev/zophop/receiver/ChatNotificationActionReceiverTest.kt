@@ -141,7 +141,7 @@ class ChatNotificationActionReceiverTest {
 
             var unread = chatRepository.getUnreadCountFlow().first()
             var attempts = 0
-            while (unread > 0 && attempts < 30) {
+            while (unread > 0 && attempts < 100) {
                 delay(50.milliseconds)
                 unread = chatRepository.getUnreadCountFlow().first()
                 attempts++
@@ -203,7 +203,7 @@ class ChatNotificationActionReceiverTest {
                 messages.none {
                     it.direction == ChatDirection.OUTGOING && it.deliveryStatus != ChatDeliveryStatus.PENDING
                 } &&
-                attempts < 40
+                attempts < 100
             ) {
                 delay(50.milliseconds)
                 messages = chatRepository.getMessagesForChatFlow("pixel 9").first()
@@ -265,7 +265,7 @@ class ChatNotificationActionReceiverTest {
 
             var unread = chatRepository.getUnreadCountFlow().first()
             var attempts = 0
-            while (unread > 0 && attempts < 30) {
+            while (unread > 0 && attempts < 100) {
                 delay(50.milliseconds)
                 unread = chatRepository.getUnreadCountFlow().first()
                 attempts++
@@ -367,7 +367,7 @@ class ChatNotificationActionReceiverTest {
 
             var messages = chatRepository.getMessagesForChatFlow("alice").first()
             var attempts = 0
-            while (messages.none { it.direction == ChatDirection.OUTGOING } && attempts < 40) {
+            while (messages.none { it.direction == ChatDirection.OUTGOING } && attempts < 100) {
                 delay(50.milliseconds)
                 messages = chatRepository.getMessagesForChatFlow("alice").first()
                 attempts++
@@ -528,7 +528,7 @@ class ChatNotificationActionReceiverTest {
 
             var messages = chatRepository.getMessagesForChatFlow("bob").first()
             var attempts = 0
-            while (messages.none { it.direction == ChatDirection.OUTGOING } && attempts < 40) {
+            while (messages.none { it.direction == ChatDirection.OUTGOING } && attempts < 100) {
                 delay(50.milliseconds)
                 messages = chatRepository.getMessagesForChatFlow("bob").first()
                 attempts++

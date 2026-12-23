@@ -9,7 +9,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -29,28 +32,29 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -84,6 +88,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -1645,120 +1650,106 @@ private fun MainTopBarOverflowMenu(
     onOpenMyProfile: () -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
+    val cs = MaterialTheme.colorScheme
+    val isChatsTab = selectedTab == AppTab.CHATS
 
     Box {
-        IconButton(onClick = { showMenu = true }) {
+        IconButton(
+            onClick = { showMenu = true },
+            modifier =
+                Modifier
+                    .padding(end = 2.dp)
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(if (showMenu) cs.surfaceContainerHighest else Color.Transparent),
+        ) {
             Icon(
-                imageVector = Icons.Default.MoreVert,
-                contentDescription = if (selectedTab == AppTab.CHATS) "More options" else "Backup and Data Options",
+                imageVector = Icons.Outlined.MoreVert,
+                contentDescription = if (isChatsTab) "More options" else "Backup and Data Options",
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
             )
         }
         DropdownMenu(
             expanded = showMenu,
             onDismissRequest = { showMenu = false },
+            shape = RoundedCornerShape(16.dp),
+            containerColor = cs.surfaceContainerHigh,
+            shadowElevation = 8.dp,
+            border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.7f)),
+            modifier = Modifier.widthIn(min = 248.dp, max = 296.dp),
         ) {
-            if (selectedTab == AppTab.CHATS) {
-                DropdownMenuItem(
-                    text = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text("My Profile")
-                        }
-                    },
+            if (isChatsTab) {
+                MainMenuSectionLabel("Chats")
+                MainOverflowMenuRow(
+                    icon = Icons.Outlined.AccountCircle,
+                    label = "My Profile",
+                    badgeContainer = cs.primaryContainer.copy(alpha = 0.65f),
+                    iconTint = cs.primary,
                     onClick = {
                         showMenu = false
                         onOpenMyProfile()
                     },
                 )
-                DropdownMenuItem(
-                    text = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text("Chat settings")
-                        }
-                    },
+                MainOverflowMenuRow(
+                    icon = Icons.Outlined.Settings,
+                    label = "Chat settings",
+                    badgeContainer = cs.surfaceContainerHighest,
+                    iconTint = cs.onSurfaceVariant,
                     onClick = {
                         showMenu = false
                         onOpenChatSettings()
                     },
                 )
-            }
-            if (selectedTab == AppTab.CHATS && unreadChatCount > 0) {
-                DropdownMenuItem(
-                    text = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.DoneAll,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text("Mark all read")
-                        }
-                    },
-                    onClick = {
-                        showMenu = false
-                        onMarkAllChatsRead()
-                    },
+                if (unreadChatCount > 0) {
+                    MainOverflowMenuRow(
+                        icon = Icons.Outlined.DoneAll,
+                        label = "Mark all read",
+                        badgeContainer = cs.secondaryContainer.copy(alpha = 0.7f),
+                        iconTint = cs.secondary,
+                        onClick = {
+                            showMenu = false
+                            onMarkAllChatsRead()
+                        },
+                    )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    color = cs.outlineVariant.copy(alpha = 0.55f),
                 )
             }
-            DropdownMenuItem(
-                text = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text("Export Backup")
-                    }
-                },
+            MainMenuSectionLabel("Data & Backup")
+            MainOverflowMenuRow(
+                icon = Icons.Outlined.Upload,
+                label = "Export Backup",
+                badgeContainer = cs.surfaceContainerHighest,
+                iconTint = cs.onSurfaceVariant,
                 onClick = {
                     showMenu = false
                     onExportBackup()
                 },
             )
-            DropdownMenuItem(
-                text = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text("Import Backup")
-                    }
-                },
+            MainOverflowMenuRow(
+                icon = Icons.Outlined.Download,
+                label = "Import Backup",
+                badgeContainer = cs.surfaceContainerHighest,
+                iconTint = cs.onSurfaceVariant,
                 onClick = {
                     showMenu = false
                     onImportBackup()
                 },
             )
-            if (selectedTab == AppTab.CHATS && hasAnyChats) {
-                DropdownMenuItem(
-                    text = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.DeleteSweep,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "Clear all chats",
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    },
+            if (isChatsTab && hasAnyChats) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    color = cs.outlineVariant.copy(alpha = 0.55f),
+                )
+                MainOverflowMenuRow(
+                    icon = Icons.Outlined.DeleteSweep,
+                    label = "Clear all chats",
+                    badgeContainer = cs.errorContainer.copy(alpha = 0.72f),
+                    iconTint = cs.error,
+                    labelColor = cs.error,
                     onClick = {
                         showMenu = false
                         onRequestClearAllChats()
@@ -1766,6 +1757,67 @@ private fun MainTopBarOverflowMenu(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun MainMenuSectionLabel(title: String) {
+    Text(
+        text = title.uppercase(),
+        style =
+            MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.7.sp,
+                fontSize = 10.sp,
+            ),
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+    )
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun MainOverflowMenuRow(
+    icon: ImageVector,
+    label: String,
+    badgeContainer: Color,
+    iconTint: Color,
+    labelColor: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 1.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(badgeContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = labelColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
