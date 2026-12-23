@@ -3,192 +3,224 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ZopHop Release Guide — APKs, Telegram &amp; SMTP Plugins, GHCR Docker &amp; JitPack SDK</title>
-  <meta name="description" content="Download or build signed ZopHop release APKs, Telegram &amp; SMTP external plugin APKs, Plugin SDK AARs, multi-arch GHCR Docker images (wss-relay &amp; blob-server), and JitPack Maven coordinates.">
+  <title>Downloads &amp; Releases — ZopHop</title>
+  <meta name="description" content="Download ZopHop for Android (APK splits &amp; universal), macOS (.dmg), Windows (.msi), Linux (.deb), official plugins, SDK AARs, and self-hosted Docker images.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700;900&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="assets/app-icon.svg">
   <link rel="stylesheet" href="styles.css">
   <script src="version.js" defer></script>
   <script src="docs.js" defer></script>
 </head>
 <body>
+  <div class="ambient-glow" aria-hidden="true"></div>
 
   <header class="site-header">
     <div class="container nav-bar">
       <a href="index.html" class="logo">
-        <img src="assets/app-icon.svg" alt="ZopHop Logo" class="logo-img">
+        <img src="assets/app-icon.svg" alt="ZopHop" class="logo-img">
         <span class="logo-title">ZopHop</span>
-        <span class="logo-ver app-version-v">v1.0.0</span>
+        <span class="logo-ver app-version-v">v4.0.0</span>
       </a>
-
-      <nav class="nav-pages" aria-label="Documentation Pages">
-        <a href="index.html" class="nav-pill">Overview</a>
-        <a href="manual.html" class="nav-pill">User Manual</a>
-        <a href="plugins.html" class="nav-pill">Plugin SDK</a>
-        <a href="releases.html" class="nav-pill active">Releases</a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="index.html" class="nav-link">Overview</a>
+        <a href="desktop.html" class="nav-link">Desktop</a>
+        <a href="manual.html" class="nav-link">Manual</a>
+        <a href="plugins.html" class="nav-link">Plugin SDK</a>
+        <a href="releases.html" class="nav-link active">Downloads</a>
       </nav>
-
       <div class="nav-actions">
-        <button id="sidebarToggle" class="icon-btn mobile-menu-btn" type="button" title="Toggle Table of Contents">☰</button>
-        <button id="themeToggle" class="icon-btn" type="button" title="Toggle Dark/Light Theme">☀️</button>
-        <a href="https://github.com/aman400/zophop/releases" target="_blank" class="btn btn-primary btn-sm">GitHub Releases</a>
+        <button id="sidebarToggle" class="icon-btn mobile-menu-btn" type="button" title="Menu">☰</button>
+        <button id="themeToggle" class="icon-btn" type="button" title="Switch theme">☀️</button>
+        <a href="https://github.com/aman400/zophop" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">GitHub</a>
       </div>
     </div>
   </header>
 
   <div class="container">
-    <div class="docs-shell">
+    <div class="docs-layout">
       <aside class="docs-sidebar" id="docsSidebar">
-        <input type="search" id="sidebarSearch" class="sidebar-search" placeholder="Filter release guide...">
-        <div class="sidebar-group-title">Publishing Pipeline</div>
+        <input type="search" id="sidebarSearch" class="sidebar-search" placeholder="Search downloads...">
+        <div class="sidebar-group">Downloads</div>
         <ul class="sidebar-nav">
-          <li><a href="#artifacts" class="sidebar-link active" data-keywords="apk aar maven download ghcr docker">Release Artifacts</a></li>
-          <li><a href="#local-build" class="sidebar-link" data-keywords="keystore keytool assembleRelease local">1. Local Signed Build</a></li>
-          <li><a href="#github-actions" class="sidebar-link" data-keywords="ci workflow tag secrets github_token">2. Automated GitHub Release</a></li>
-          <li><a href="#docker-ghcr" class="sidebar-link" data-keywords="docker ghcr blob-server wss-relay coturn caddy ntfy compose">3. GHCR Docker Images &amp; Compose</a></li>
-          <li><a href="#jitpack" class="sidebar-link" data-keywords="jitpack maven sdk publish">4. JitPack SDK Distribution</a></li>
+          <li><a href="#artifacts" class="sidebar-link active" data-keywords="download release apk">Latest Release</a></li>
+          <li><a href="#android" class="sidebar-link" data-keywords="android apk arm64 universal plugin">Android APKs</a></li>
+          <li><a href="#desktop" class="sidebar-link" data-keywords="desktop dmg msi deb sha256">Desktop Installers</a></li>
+          <li><a href="#selfhost" class="sidebar-link" data-keywords="docker ghcr relay blob server">Self-Hosted Images</a></li>
+          <li><a href="#build" class="sidebar-link" data-keywords="build gradle tag release">Build From Source</a></li>
         </ul>
       </aside>
 
-      <main class="docs-content">
+      <main class="docs-main">
         <div class="doc-hero" id="artifacts">
-          <span class="section-tag">CI/CD &amp; Distribution</span>
-          <h1 class="section-title">Signed Releases, Docker Images &amp; JitPack SDK</h1>
-          <p class="section-subtitle" style="margin-bottom: 18px;">
-            Every release tag triggers <code>.github/workflows/release.yml</code>, <code>desktop-release.yml</code>, <code>wss-relay-release.yml</code>, and <code>blob-server-release.yml</code> to test, sign APKs/AARs, build desktop installers, attach them to GitHub Releases, and publish multi-arch container images to GitHub Packages (GHCR). Public Maven artifacts are served automatically via JitPack.
-          </p>
-
-          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom: 10px;">
-            <a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-v1.0.0.apk" target="_blank" class="btn btn-primary btn-sm app-smart-apk-link">Download <span class="app-smart-apk-name">ZopHop-v1.0.0.apk</span></a>
-            <a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-v1.0.0.apk" target="_blank" class="btn btn-secondary btn-sm app-apk-link">Universal APK (<span class="app-apk-name">ZopHop-v1.0.0.apk</span>)</a>
-            <a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-Telegram-Plugin-v1.0.0.apk" target="_blank" class="btn btn-secondary btn-sm app-telegram-apk-link">Telegram Plugin APK</a>
-            <a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-SMTP-Plugin-v1.0.0.apk" target="_blank" class="btn btn-secondary btn-sm app-smtp-apk-link">SMTP Plugin APK</a>
+          <span class="eyebrow">Release <span class="app-version-v">v4.0.0</span></span>
+          <h1>Downloads &amp; Releases</h1>
+          <p>Every tagged release automatically builds signed Android APKs, open-source Desktop installers, plugin SDK libraries, and multi-arch Docker images via GitHub Actions.</p>
+          <div style="margin-top:20px; display:flex; gap:10px; flex-wrap:wrap;">
+            <a href="https://github.com/aman400/zophop/releases/latest" target="_blank" rel="noopener" class="btn btn-primary app-smart-apk-link">
+              ↓ Android: <span class="app-smart-apk-name">ZopHop-v4.0.0.apk</span>
+            </a>
+            <a href="desktop.html#install" class="btn btn-secondary app-smart-desktop-link" target="_blank" rel="noopener">
+              ↓ <span class="app-smart-desktop-label">Download for macOS (.dmg)</span>
+            </a>
+            <a href="https://github.com/aman400/zophop/releases" target="_blank" rel="noopener" class="btn btn-ghost">All GitHub Releases</a>
           </div>
-          <div class="app-smart-apk-badge" style="margin-bottom: 16px; font-size: 0.85rem; opacity: 0.82;">Universal APK (all ABIs)</div>
+          <p style="margin-top:10px; font-size:0.84rem; color:var(--text-soft);" class="app-smart-apk-badge">Universal APK (works on all Android phones)</p>
+        </div>
 
-          <div class="table-container" style="margin-bottom:0;">
+        <section class="doc-section" id="android">
+          <h2>Android APKs &amp; Plugins</h2>
+          <p>Not sure which APK to pick? Choose the <strong>Universal APK</strong>—it works on every Android phone. Use <code>arm64-v8a</code> for a smaller download on modern phones.</p>
+          <div class="table-wrap">
             <table>
-              <thead><tr><th>Artifact</th><th>Output File / Image / Coordinate</th><th>Purpose</th></tr></thead>
+              <thead><tr><th>Download</th><th>File</th><th>Best for</th></tr></thead>
               <tbody>
-                <tr data-abi="arm64-v8a"><td><strong>Main App APK (arm64-v8a)</strong> <span class="pill green abi-recommended-pill" style="display:none;">Recommended</span></td><td><a href="#" target="_blank" class="app-apk-arm64-link"><code class="app-apk-arm64-name">ZopHop-arm64-v8a-v1.0.0.apk</code></a></td><td>Slim 64-bit ARM APK for modern Android phones &amp; tablets</td></tr>
-                <tr data-abi="armeabi-v7a"><td><strong>Main App APK (armeabi-v7a)</strong> <span class="pill green abi-recommended-pill" style="display:none;">Recommended</span></td><td><a href="#" target="_blank" class="app-apk-armv7-link"><code class="app-apk-armv7-name">ZopHop-armeabi-v7a-v1.0.0.apk</code></a></td><td>Slim 32-bit ARM APK for older Android devices</td></tr>
-                <tr data-abi="x86_64"><td><strong>Main App APK (x86_64)</strong> <span class="pill green abi-recommended-pill" style="display:none;">Recommended</span></td><td><a href="#" target="_blank" class="app-apk-x86_64-link"><code class="app-apk-x86_64-name">ZopHop-x86_64-v1.0.0.apk</code></a></td><td>Slim 64-bit x86 APK for emulators &amp; Chromebooks</td></tr>
-                <tr data-abi="x86"><td><strong>Main App APK (x86)</strong> <span class="pill green abi-recommended-pill" style="display:none;">Recommended</span></td><td><a href="#" target="_blank" class="app-apk-x86-link"><code class="app-apk-x86-name">ZopHop-x86-v1.0.0.apk</code></a></td><td>Slim 32-bit x86 APK for legacy x86 devices/emulators</td></tr>
-                <tr data-abi="universal"><td><strong>Main App APK (Universal)</strong> <span class="pill green abi-recommended-pill" style="display:none;">Recommended</span></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-v1.0.0.apk" target="_blank" class="app-apk-link"><code class="app-apk-name">ZopHop-v1.0.0.apk</code></a></td><td>All-ABI universal APK (works on any Android architecture)</td></tr>
-                <tr><td><strong>Telegram Plugin APK</strong></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-Telegram-Plugin-v1.0.0.apk" target="_blank" class="app-telegram-apk-link"><code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</code></a></td><td>Official external AIDL plugin for Telegram Bot notifications</td></tr>
-                <tr><td><strong>SMTP Email Plugin APK</strong></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/ZopHop-SMTP-Plugin-v1.0.0.apk" target="_blank" class="app-smtp-apk-link"><code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</code></a></td><td>Official external AIDL plugin for STARTTLS/SMTPS/Plain email delivery</td></tr>
-                <tr><td><strong>Plugin API AAR</strong></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/zophop-plugin-api-v1.0.0.aar" target="_blank" class="app-plugin-api-link"><code class="app-plugin-api-aar">zophop-plugin-api-v1.0.0.aar</code></a></td><td>AIDL contracts, manifests, adapters, SSRF/ReDoS guards &amp; log formatters</td></tr>
-                <tr><td><strong>Core Model AAR</strong></td><td><a href="https://github.com/aman400/zophop/releases/download/v1.0.0/zophop-core-model-v1.0.0.aar" target="_blank" class="app-core-model-link"><code class="app-core-model-aar">zophop-core-model-v1.0.0.aar</code></a></td><td>Domain models &amp; safe JSON helpers</td></tr>
-                <tr><td><strong>Desktop Installer (macOS arm64)</strong> <span class="pill green">Desktop</span></td><td><a href="#" target="_blank" class="app-desktop-dmg-link"><code class="app-desktop-dmg-name">ZopHop-1.0.0.dmg</code></a></td><td>Unsigned/ad-hoc Apple Silicon installer (run <code>xattr -cr</code> once on first launch)</td></tr>
-                <tr><td><strong>Desktop Installer (Windows x64)</strong> <span class="pill green">Desktop</span></td><td><a href="#" target="_blank" class="app-desktop-msi-link"><code class="app-desktop-msi-name">ZopHop-1.0.0.msi</code></a></td><td>Unsigned Windows installer built with WiX v3</td></tr>
-                <tr><td><strong>Desktop Installer (Linux x64)</strong> <span class="pill green">Desktop</span></td><td><a href="#" target="_blank" class="app-desktop-deb-link"><code class="app-desktop-deb-name">zophop_1.0.0_amd64.deb</code></a></td><td>Debian/Ubuntu package</td></tr>
-                <tr><td><strong>Desktop SHA-256 Checksums</strong></td><td><a href="#" target="_blank" class="app-desktop-sums-link"><code>SHA256SUMS-desktop.txt</code></a></td><td>SHA-256 verification hashes for all desktop installers</td></tr>
-                <tr><td><strong>Blob Server Image</strong> <span class="pill sky">GHCR</span></td><td><code>ghcr.io/aman400/blob-server:latest</code></td><td>Multi-arch (<code>amd64</code>/<code>arm64</code>) resumable encrypted blob server for &gt;1.5 MiB fallback transfers</td></tr>
-                <tr><td><strong>WSS Relay Image</strong> <span class="pill sky">GHCR</span></td><td><code>ghcr.io/aman400/wss-relay:latest</code></td><td>Multi-arch (<code>amd64</code>/<code>arm64</code>) zero-knowledge WebSocket signaling relay (<code>/p2p/v1/relay</code>)</td></tr>
-                <tr><td><strong>JitPack (Public, No Token)</strong></td><td><code>com.github.aman400.zophop:plugin-api:<span class="app-version-v">v1.0.0</span></code> &amp; <code>core-model</code></td><td>Zero-auth public Maven consumption via <code>https://jitpack.io</code></td></tr>
+                <tr data-abi="arm64-v8a">
+                  <td><strong>Main App (arm64-v8a)</strong> <span class="pill abi-rec" style="display:none;">Recommended</span></td>
+                  <td><a class="app-apk-arm64-link" href="#"><code class="app-apk-arm64-name">ZopHop-arm64-v8a-v4.0.0.apk</code></a></td>
+                  <td>Most modern Android phones &amp; tablets</td>
+                </tr>
+                <tr data-abi="armeabi-v7a">
+                  <td><strong>Main App (armeabi-v7a)</strong> <span class="pill abi-rec" style="display:none;">Recommended</span></td>
+                  <td><a class="app-apk-armv7-link" href="#"><code class="app-apk-armv7-name">ZopHop-armeabi-v7a-v4.0.0.apk</code></a></td>
+                  <td>Older 32-bit Android phones</td>
+                </tr>
+                <tr data-abi="x86_64">
+                  <td><strong>Main App (x86_64)</strong> <span class="pill abi-rec" style="display:none;">Recommended</span></td>
+                  <td><a class="app-apk-x86_64-link" href="#"><code class="app-apk-x86_64-name">ZopHop-x86_64-v4.0.0.apk</code></a></td>
+                  <td>Chromebooks &amp; 64-bit emulators</td>
+                </tr>
+                <tr data-abi="x86">
+                  <td><strong>Main App (x86)</strong> <span class="pill abi-rec" style="display:none;">Recommended</span></td>
+                  <td><a class="app-apk-x86-link" href="#"><code class="app-apk-x86-name">ZopHop-x86-v4.0.0.apk</code></a></td>
+                  <td>Legacy 32-bit x86 devices</td>
+                </tr>
+                <tr data-abi="universal">
+                  <td><strong>Main App (Universal)</strong> <span class="pill abi-rec" style="display:none;">Recommended</span></td>
+                  <td><a class="app-apk-link" href="#"><code class="app-apk-name">ZopHop-v4.0.0.apk</code></a></td>
+                  <td>Works on every Android device</td>
+                </tr>
+                <tr>
+                  <td><strong>Telegram Plugin</strong> <span class="pill sky">Optional</span></td>
+                  <td><a class="app-telegram-apk-link" href="#"><code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v4.0.0.apk</code></a></td>
+                  <td>Send workflow alerts to Telegram</td>
+                </tr>
+                <tr>
+                  <td><strong>SMTP Email Plugin</strong> <span class="pill sky">Optional</span></td>
+                  <td><a class="app-smtp-apk-link" href="#"><code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v4.0.0.apk</code></a></td>
+                  <td>Send workflow emails via SMTP</td>
+                </tr>
               </tbody>
             </table>
           </div>
-        </div>
-
-        <section class="doc-section" id="local-build">
-          <h2>1. Local Signed Build Generation</h2>
-          <h3>Step A: Generate a Keystore (One-Time Setup)</h3>
-          <div class="code-box"><span class="code-label">Shell</span>keytool -genkey -v -keystore release.keystore \
-  -alias zophop_key \
-  -keyalg RSA \
-  -keysize 2048 \
-  -validity 10000</div>
-
-          <h3>Step B: Build Release APKs &amp; Plugin SDK AARs</h3>
-          <div class="code-box"><span class="code-label">Gradle</span>KEYSTORE_FILE=release.keystore \
-KEYSTORE_PASSWORD=your_password \
-KEY_ALIAS=zophop_key \
-KEY_PASSWORD=your_password \
-./gradlew assembleRelease :core:plugin-api:assembleRelease :core:model:assembleRelease</div>
-
-          <p>Generated outputs:</p>
-          <div class="code-box"><span class="code-label">Build Outputs</span>app/build/outputs/apk/release/<span class="app-apk-arm64-name">ZopHop-arm64-v8a-v1.0.0.apk</span>
-app/build/outputs/apk/release/<span class="app-apk-armv7-name">ZopHop-armeabi-v7a-v1.0.0.apk</span>
-app/build/outputs/apk/release/<span class="app-apk-x86_64-name">ZopHop-x86_64-v1.0.0.apk</span>
-app/build/outputs/apk/release/<span class="app-apk-x86-name">ZopHop-x86-v1.0.0.apk</span>
-app/build/outputs/apk/release/<span class="app-apk-name">ZopHop-v1.0.0.apk</span> (Universal)
-external/telegram/build/outputs/apk/release/<span class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</span>
-external/smtp/build/outputs/apk/release/<span class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</span>
-core/plugin-api/build/outputs/aar/<span class="app-plugin-api-aar">zophop-plugin-api-v1.0.0.aar</span>
-core/model/build/outputs/aar/<span class="app-core-model-aar">zophop-core-model-v1.0.0.aar</span></div>
-        </section>
-
-        <section class="doc-section" id="github-actions">
-          <h2>2. Automated GitHub Release &amp; Signing Secrets</h2>
-          <h3>Step A: Required Signing Secrets</h3>
-          <p>GitHub Actions requires production keystore secrets to sign <code class="app-apk-name">ZopHop-v1.0.0.apk</code>, <code class="app-telegram-apk-name">ZopHop-Telegram-Plugin-v1.0.0.apk</code>, and <code class="app-smtp-apk-name">ZopHop-SMTP-Plugin-v1.0.0.apk</code> (the workflow fails rather than publishing unsigned APKs if required secrets are missing). Base64-encode <code>release.keystore</code> and add these Repository Secrets under <strong>Settings → Secrets and variables → Actions</strong>:</p>
-          <div class="code-box"><span class="code-label">Shell</span>base64 -i release.keystore -o keystore_base64.txt</div>
-          <ul>
-            <li><code>KEYSTORE_BASE64</code> — Contents of <code>keystore_base64.txt</code></li>
-            <li><code>KEYSTORE_PASSWORD</code> — Keystore password</li>
-            <li><code>KEY_ALIAS</code> — Keystore alias (e.g., <code>zophop_key</code>)</li>
-            <li><code>KEY_PASSWORD</code> — Key password (optional; defaults to <code>KEYSTORE_PASSWORD</code> if omitted)</li>
-          </ul>
-          <div class="alert alert-note">
-            <span>ℹ️</span>
-            <div>No extra tokens are needed for GitHub Releases or GHCR packages — the workflows automatically use the built-in <code>GITHUB_TOKEN</code> (<code>contents: write</code> and <code>packages: write</code>).</div>
+          <div class="callout amber">
+            <p><strong>Android 14–16 tip:</strong> For sideloaded apps, Android may turn off full-screen call &amp; alarm alerts by default. Turn them back on in <strong>Settings → App Permissions → Full-Screen Call Alerts</strong>.</p>
           </div>
-
-          <h3>Step B: Sync Docs &amp; Push Release Tag</h3>
-          <div class="code-box"><span class="code-label">Git Tag</span>./gradlew syncVersion
-VERSION=$(grep -E '^ZOPHOP_VERSION=' gradle.properties | head -n 1 | cut -d'=' -f2- | tr -d '[:space:]')
-VERSION="${VERSION:-1.0.0}"
-
-git tag -a "v$VERSION" -m "ZopHop v$VERSION Release"
-git push origin "v$VERSION"</div>
-          <p>Tag pushes automatically trigger:</p>
-          <ul>
-            <li><code>.github/workflows/release.yml</code> — Runs <code>./gradlew ktlintCheck detekt test</code>, builds &amp; signs all APKs/AARs, and creates the GitHub Release.</li>
-            <li><code>.github/workflows/wss-relay-release.yml</code> — Runs <code>go test -v -race ./...</code> and pushes multi-arch <code>ghcr.io/aman400/wss-relay</code> tags.</li>
-            <li><code>.github/workflows/blob-server-release.yml</code> — Runs <code>go test -v -race ./...</code> and pushes multi-arch <code>ghcr.io/aman400/blob-server</code> tags.</li>
-          </ul>
         </section>
 
-        <section class="doc-section" id="docker-ghcr">
-          <h2>3. Multi-Arch GHCR Docker Images &amp; Self-Hosted Stack</h2>
-          <p><code>deploy/turn-relay/docker-compose.yml</code> pulls prebuilt <code>linux/amd64</code> &amp; <code>linux/arm64</code> images for <code>wss-relay</code> and <code>blob-server</code> directly from GitHub Container Registry alongside <code>caddy</code>, <code>cert-sync</code>, <code>coturn</code>, and <code>ntfy</code> — tuned for a <strong>1 GB RAM / 1 vCPU</strong> VPS.</p>
-          <div class="code-box"><span class="code-label">deploy/turn-relay</span>cd deploy/turn-relay
-cp .env.example .env
-cp turnserver.conf.example turnserver.conf
-# Configure TURN_DOMAIN, NTFY_DOMAIN, BLOB_DOMAIN, RELAY_AUTH_TOKEN, and BLOB_AUTH_TOKEN in .env
-docker compose pull
-docker compose up -d</div>
-          <p>See <code>deploy/turn-relay/README.md</code> or <a href="manual.html#setup">User Manual §10</a> for firewall ports, Let's Encrypt TLS automation, and configuring <code>BLOB_AUTH</code> in ZopHop's Vault.</p>
+        <section class="doc-section" id="desktop">
+          <h2>Desktop Installers</h2>
+          <p>See the <a href="desktop.html#install">Desktop install guide</a> for quick first-launch tips on unsigned macOS and Windows builds.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Platform</th><th>File</th><th>Notes</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td><strong>macOS (Apple Silicon)</strong></td>
+                  <td><a class="app-desktop-dmg-link" href="#"><code class="app-desktop-dmg-name">ZopHop-4.0.0.dmg</code></a></td>
+                  <td>Run <code>xattr -cr /Applications/ZopHop.app</code> once after copying</td>
+                </tr>
+                <tr>
+                  <td><strong>Windows (64-bit)</strong></td>
+                  <td><a class="app-desktop-msi-link" href="#"><code class="app-desktop-msi-name">ZopHop-4.0.0.msi</code></a></td>
+                  <td>Click <em>More info → Run anyway</em> on SmartScreen</td>
+                </tr>
+                <tr>
+                  <td><strong>Linux (Debian/Ubuntu)</strong></td>
+                  <td><a class="app-desktop-deb-link" href="#"><code class="app-desktop-deb-name">zophop_4.0.0_amd64.deb</code></a></td>
+                  <td>Install with <code>sudo apt install ./zophop_*.deb</code></td>
+                </tr>
+                <tr>
+                  <td><strong>SHA-256 Checksums</strong></td>
+                  <td><a class="app-desktop-sums-link" href="#"><code>SHA256SUMS-desktop.txt</code></a></td>
+                  <td>Verify installer integrity after download</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
-        <section class="doc-section" id="jitpack">
-          <h2>4. Public SDK Distribution via JitPack</h2>
-          <p><code>jitpack.yml</code> automatically builds and publishes <code>:core:model</code> and <code>:core:plugin-api</code> whenever a tag is requested on <code>https://jitpack.io</code>. To verify the JitPack publication locally in <code>~/.m2</code>:</p>
-          <div class="code-box"><span class="code-label">Local JitPack Verification</span>./gradlew -Pjitpack=true \
-  :core:model:publishReleasePublicationToMavenLocal \
-  :core:plugin-api:publishReleasePublicationToMavenLocal \
-  --stacktrace</div>
-          <p>External plugin authors can depend publicly without any authentication token (<code>implementation("com.github.aman400.zophop:plugin-api:<span class="app-version-v">v1.0.0</span>")</code>) or use offline <code>.aar</code> assets from GitHub Releases — see the <a href="plugins.html"><strong>Plugin SDK Guide</strong></a>.</p>
+        <section class="doc-section" id="selfhost">
+          <h2>SDK Libraries &amp; Self-Hosted Images</h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Component</th><th>Artifact / Image</th><th>Purpose</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td><strong>Plugin API AAR</strong></td>
+                  <td><a class="app-plugin-api-link" href="#"><code class="app-plugin-api-aar">zophop-plugin-api-v4.0.0.aar</code></a></td>
+                  <td>Build custom Android plugin APKs</td>
+                </tr>
+                <tr>
+                  <td><strong>Core Model AAR</strong></td>
+                  <td><a class="app-core-model-link" href="#"><code class="app-core-model-aar">zophop-core-model-v4.0.0.aar</code></a></td>
+                  <td>Shared data models &amp; JSON helpers</td>
+                </tr>
+                <tr>
+                  <td><strong>JitPack (Public)</strong></td>
+                  <td><code>com.github.aman400.zophop:plugin-api:<span class="app-version-v">v4.0.0</span></code></td>
+                  <td>Zero-token Gradle dependency via <code>jitpack.io</code></td>
+                </tr>
+                <tr>
+                  <td><strong>WSS Relay</strong> <span class="pill sky">GHCR</span></td>
+                  <td><code>ghcr.io/aman400/wss-relay:latest</code></td>
+                  <td>Optional relay for calls &amp; chats outside your LAN/VPN</td>
+                </tr>
+                <tr>
+                  <td><strong>Blob Server</strong> <span class="pill sky">GHCR</span></td>
+                  <td><code>ghcr.io/aman400/blob-server:latest</code></td>
+                  <td>Optional encrypted storage for offline large file transfers</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="doc-section" id="build">
+          <h2>Build From Source &amp; Publish a Release</h2>
+          <div class="code-wrap">
+            <div class="code-head"><span>Android &amp; Plugins</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>./gradlew assembleRelease :core:plugin-api:assembleRelease :core:model:assembleRelease</pre>
+          </div>
+          <div class="code-wrap">
+            <div class="code-head"><span>Desktop Installers</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>./gradlew :desktopApp:packageDmg    # macOS
+.\gradlew.bat :desktopApp:packageMsi # Windows (WiX v3)
+./gradlew :desktopApp:packageDeb    # Linux</pre>
+          </div>
+          <div class="code-wrap">
+            <div class="code-head"><span>Sync Docs &amp; Push a Release Tag</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>./gradlew syncVersion
+git tag -a v4.0.0 -m "ZopHop v4.0.0"
+git push origin v4.0.0</pre>
+          </div>
+          <p>See <code>RELEASE_GUIDE.md</code> in the repository for signing keystore setup and GitHub Actions secret names.</p>
         </section>
       </main>
     </div>
   </div>
 
   <footer class="site-footer">
-    <div class="container footer-content">
-      <div>
-        <p><strong>ZopHop Automation Engine <span class="app-version-v">v1.0.0</span></strong> — Android 8.0+ (API 26–37)</p>
-        <p style="margin-top: 4px;">Open-source software released under the MIT License.</p>
-      </div>
+    <div class="container footer-inner">
+      <div>ZopHop <span class="app-version-v">v4.0.0</span> &bull; Open source under MIT License</div>
       <div class="footer-links">
         <a href="index.html">Overview</a>
-        <a href="manual.html">User Manual</a>
+        <a href="desktop.html">Desktop</a>
+        <a href="manual.html">Manual</a>
         <a href="plugins.html">Plugin SDK</a>
-        <a href="releases.html">Releases</a>
-        <a href="https://github.com/aman400/zophop" target="_blank">GitHub</a>
+        <a href="releases.html">Downloads</a>
+        <a href="https://github.com/aman400/zophop" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
   </footer>
