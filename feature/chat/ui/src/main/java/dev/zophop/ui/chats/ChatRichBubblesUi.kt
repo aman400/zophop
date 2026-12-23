@@ -948,7 +948,7 @@ private fun ChatVideoBubbleContent(
         ) {
             val file = videoFile
             val canRenderVideoView = isMediaReady && isPlaying && file != null
-            if (canRenderVideoView && file.exists()) {
+            if (canRenderVideoView) {
                 AndroidView(
                     factory = { ctx ->
                         android.widget.VideoView(ctx).apply {

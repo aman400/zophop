@@ -38,9 +38,12 @@ object ChatRichLimits {
     const val WIRE_PREFIX = "zophop-chat:v1:"
     const val WIRE_KIND_REACTION = "REACTION"
     const val WIRE_KIND_DELETE = "DELETE"
+    const val WIRE_KIND_EDIT = "EDIT"
     const val REACTION_TOPIC = "chat_reaction"
     const val DELETE_TOPIC = "chat_delete"
+    const val EDIT_TOPIC = "chat_edit"
     const val DELETE_EVENT_ID_PREFIX = "del_"
+    const val EDIT_EVENT_ID_PREFIX = "edit_"
     const val LOCAL_SELF_REACTOR_ID = "__self__"
 }
 
@@ -126,6 +129,8 @@ data class ChatWirePacket(
     val reactionUpdatedAt: Long = 0L,
     val deleteTargetMessageId: String = "",
     val deletedAt: Long = 0L,
+    val editTargetMessageId: String = "",
+    val editedAt: Long = 0L,
 )
 
 sealed interface DecodedChatWire {
@@ -147,6 +152,12 @@ sealed interface DecodedChatWire {
     data class Delete(
         val targetMessageId: String,
         val deletedAt: Long,
+    ) : DecodedChatWire
+
+    data class Edit(
+        val targetMessageId: String,
+        val newBody: String,
+        val editedAt: Long,
     ) : DecodedChatWire
 
     data class Invalid(
@@ -269,6 +280,22 @@ object ChatRichContentCodec {
         return ChatRichLimits.WIRE_PREFIX + AppJson.encodeToString(packet)
     }
 
+    fun encodeEditWireBody(
+        targetMessageId: String,
+        newBody: String,
+        editedAt: Long,
+    ): String {
+        val packet =
+            ChatWirePacket(
+                v = 1,
+                kind = ChatRichLimits.WIRE_KIND_EDIT,
+                text = newBody.take(ChatRichLimits.MAX_CAPTION_LENGTH),
+                editTargetMessageId = targetMessageId.trim(),
+                editedAt = editedAt,
+            )
+        return ChatRichLimits.WIRE_PREFIX + AppJson.encodeToString(packet)
+    }
+
     fun decodeWireBody(rawBody: String): DecodedChatWire {
         val decoded: DecodedChatWire =
             if (!rawBody.startsWith(ChatRichLimits.WIRE_PREFIX)) {
@@ -289,6 +316,7 @@ object ChatRichContentCodec {
                     when (kind) {
                         ChatRichLimits.WIRE_KIND_REACTION -> decodeReactionPacket(packet)
                         ChatRichLimits.WIRE_KIND_DELETE -> decodeDeletePacket(packet)
+                        ChatRichLimits.WIRE_KIND_EDIT -> decodeEditPacket(packet)
                         else -> decodeMessagePacket(kind, packet)
                     }
                 }
@@ -304,6 +332,19 @@ object ChatRichContentCodec {
         return DecodedChatWire.Delete(
             targetMessageId = targetId,
             deletedAt = packet.deletedAt,
+        )
+    }
+
+    private fun decodeEditPacket(packet: ChatWirePacket): DecodedChatWire {
+        val targetId = packet.editTargetMessageId.trim()
+        val newBody = packet.text.take(ChatRichLimits.MAX_CAPTION_LENGTH)
+        if (targetId.isBlank() || newBody.isBlank()) {
+            return DecodedChatWire.Invalid("Edit missing targetMessageId or text")
+        }
+        return DecodedChatWire.Edit(
+            targetMessageId = targetId,
+            newBody = newBody,
+            editedAt = packet.editedAt,
         )
     }
 
@@ -605,7 +646,7 @@ object ChatRichContentFormatter {
         payloadJson: String,
     ): String {
         val normalizedType = messageType.trim().uppercase()
-        val trimmedBody = body.trim()
+        val trimmedBody = ChatMarkdownParser.stripToPlainPreview(body.trim())
         val payload = ChatRichContentCodec.parsePayload(payloadJson)
         return when (normalizedType) {
             ChatMessageType.PHOTO ->

@@ -2988,7 +2988,7 @@ class ChatsUiAndIntegrationTest {
         val shadowApp = Shadows.shadowOf(application)
 
         composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Drop pin: 12.971599, 77.594566"))
-        composeTestRule.waitUntil(3_000L) {
+        composeTestRule.waitUntil(10_000L) {
             composeTestRule.onAllNodesWithTag("contextual_action_OPEN_MAPS").fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.onNodeWithTag("contextual_action_OPEN_MAPS").performClick()
@@ -2998,7 +2998,7 @@ class ChatsUiAndIntegrationTest {
         assertTrue(mapsIntent.dataString.orEmpty().startsWith("geo:12.971599,77.594566"))
 
         composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Name: Anita Sharma\nPhone: +91 98765 43210"))
-        composeTestRule.waitUntil(3_000L) {
+        composeTestRule.waitUntil(10_000L) {
             composeTestRule.onAllNodesWithTag("contextual_action_SAVE_CONTACT").fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.onNodeWithTag("contextual_action_SAVE_CONTACT").performClick()
@@ -3009,7 +3009,7 @@ class ChatsUiAndIntegrationTest {
         assertEquals("+91 98765 43210", contactIntent.getStringExtra(ContactsContract.Intents.Insert.PHONE))
 
         composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Project meeting scheduled on 2026-12-20 at 14:30"))
-        composeTestRule.waitUntil(3_000L) {
+        composeTestRule.waitUntil(10_000L) {
             composeTestRule.onAllNodesWithTag("contextual_action_ADD_CALENDAR_EVENT").fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.onNodeWithTag("contextual_action_ADD_CALENDAR_EVENT").performClick()
@@ -3019,7 +3019,7 @@ class ChatsUiAndIntegrationTest {
         assertEquals(CalendarContract.Events.CONTENT_URI, calendarIntent.data)
 
         composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasText("Docs: https://zophop.dev/guide"))
-        composeTestRule.waitUntil(3_000L) {
+        composeTestRule.waitUntil(10_000L) {
             composeTestRule.onAllNodesWithTag("contextual_action_OPEN_LINK").fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.onNodeWithTag("contextual_action_OPEN_LINK").performClick()

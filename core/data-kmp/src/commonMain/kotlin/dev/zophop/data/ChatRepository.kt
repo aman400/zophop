@@ -151,6 +151,19 @@ interface ChatRepository {
 
     suspend fun markDeletesSynced(messageIds: List<String>): Int = 0
 
+    suspend fun markMessageEdited(
+        messageId: String,
+        newBody: String,
+        editedAt: Long,
+        pendingEditSync: Boolean,
+    ): Int = 0
+
+    suspend fun getPendingEditMessagesForPeer(peerId: String): List<ChatMessageEntity> = emptyList()
+
+    suspend fun getAllPendingEditMessages(): List<ChatMessageEntity> = emptyList()
+
+    suspend fun markEditsSynced(messageIds: List<String>): Int = 0
+
     suspend fun deleteChatThread(chatId: String)
 
     suspend fun clearAllChats()
@@ -489,6 +502,37 @@ class RoomChatRepository(
         if (cleanIds.isEmpty()) return 0
         return cleanIds.chunked(SQLITE_IN_CHUNK_SIZE).sumOf { chunk ->
             chatDao.markDeletesSynced(chunk)
+        }
+    }
+
+    override suspend fun markMessageEdited(
+        messageId: String,
+        newBody: String,
+        editedAt: Long,
+        pendingEditSync: Boolean,
+    ): Int =
+        chatDao.markMessageEdited(
+            messageId = messageId,
+            newBody = encryptField(newBody),
+            editedAt = editedAt,
+            pendingEditSync = pendingEditSync,
+        )
+
+    override suspend fun getPendingEditMessagesForPeer(peerId: String): List<ChatMessageEntity> =
+        if (peerId.isBlank()) {
+            emptyList()
+        } else {
+            chatDao.getPendingEditMessagesForPeer(peerId).map { it.decryptedForDomain() }
+        }
+
+    override suspend fun getAllPendingEditMessages(): List<ChatMessageEntity> =
+        chatDao.getAllPendingEditMessages().map { it.decryptedForDomain() }
+
+    override suspend fun markEditsSynced(messageIds: List<String>): Int {
+        val cleanIds = messageIds.asSequence().map { it.trim() }.filter { it.isNotBlank() }.distinct().toList()
+        if (cleanIds.isEmpty()) return 0
+        return cleanIds.chunked(SQLITE_IN_CHUNK_SIZE).sumOf { chunk ->
+            chatDao.markEditsSynced(chunk)
         }
     }
 

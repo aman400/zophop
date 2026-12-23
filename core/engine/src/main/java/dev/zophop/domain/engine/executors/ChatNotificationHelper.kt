@@ -1023,10 +1023,11 @@ object ChatNotificationHelper {
                     payloadJson = message.payloadJson,
                 )
             } else {
-                message.body
+                dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(message.body)
             }
         return if (message.replyToMessageId.isNotBlank() && message.replyToPreview.isNotBlank()) {
-            "↩ ${message.replyToPreview.take(40)}: $formatted"
+            val cleanReply = dev.zophop.data.ChatMarkdownParser.stripToPlainPreview(message.replyToPreview)
+            "↩ ${cleanReply.take(40)}: $formatted"
         } else {
             formatted
         }

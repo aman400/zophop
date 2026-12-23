@@ -54,8 +54,9 @@ class RoomMigrationTest {
         assertNotNull(MIGRATION_10_11)
         assertNotNull(MIGRATION_11_12)
         assertNotNull(MIGRATION_12_13)
+        assertNotNull(MIGRATION_13_14)
 
-        assertEquals(9, ALL_MIGRATIONS.size)
+        assertEquals(10, ALL_MIGRATIONS.size)
         assertEquals(4, MIGRATION_4_5.startVersion)
         assertEquals(5, MIGRATION_4_5.endVersion)
         assertEquals(5, MIGRATION_5_6.startVersion)
@@ -74,6 +75,8 @@ class RoomMigrationTest {
         assertEquals(12, MIGRATION_11_12.endVersion)
         assertEquals(12, MIGRATION_12_13.startVersion)
         assertEquals(13, MIGRATION_12_13.endVersion)
+        assertEquals(13, MIGRATION_13_14.startVersion)
+        assertEquals(14, MIGRATION_13_14.endVersion)
     }
 
     @Test
@@ -198,6 +201,13 @@ class RoomMigrationTest {
             assertTrue("sharedSecret" in devCols)
             assertTrue("capabilitiesJson" in devCols)
             assertTrue("isRevoked" in devCols)
+
+            MIGRATION_13_14.migrate(conn)
+            MIGRATION_13_14.migrate(conn)
+            val cols14 = queryColumns(conn, "chat_messages")
+            assertTrue("isEdited" in cols14)
+            assertTrue("editedAt" in cols14)
+            assertTrue("pendingEditSync" in cols14)
         } finally {
             conn.close()
         }

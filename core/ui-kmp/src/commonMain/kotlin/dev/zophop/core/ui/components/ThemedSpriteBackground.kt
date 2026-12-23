@@ -17,7 +17,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.PointMode
@@ -26,7 +25,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import dev.zophop.core.ui.LocalAppIsDark
 import kotlin.random.Random
@@ -87,7 +85,7 @@ fun ZopHopSpriteBackdrop(
             showDotGrid = showDotGrid,
             spriteAlphaScale = spriteAlphaScale,
         )
-        Box(modifier = Modifier.fillMaxSize().graphicsLayer()) {
+        Box(modifier = Modifier.fillMaxSize()) {
             content()
         }
     }
@@ -118,7 +116,6 @@ fun ThemedSpriteCanvas(
     Box(
         modifier =
             modifier
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithCache {
                     val w = size.width
                     val h = size.height

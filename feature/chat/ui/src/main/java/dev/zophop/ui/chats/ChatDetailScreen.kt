@@ -205,6 +205,7 @@ fun ChatDetailScreen(
     onMarkAsRead: () -> Unit,
     onDeleteMessage: (String) -> Unit,
     onDeleteMessageForEveryone: ((String) -> Unit)? = null,
+    onEditMessage: ((messageId: String, newBody: String) -> Unit)? = null,
     onDeleteChat: () -> Unit,
     liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
     peerLocationPolicies: Map<String, PeerLocationSharePolicy> = emptyMap(),
@@ -309,6 +310,7 @@ fun ChatDetailScreen(
     var isEmojiKeyboardOpen by rememberSaveable(chatId) { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
     var replyTargetMessage by remember(chatId) { mutableStateOf<ChatMessageEntity?>(null) }
+    var editingTargetMessage by remember(chatId) { mutableStateOf<ChatMessageEntity?>(null) }
     val lastQuickBarMessageHolder = remember(chatId) { RefHolder<ChatMessageEntity?>(null) }
     var showEmojiPickerForMessage by remember { mutableStateOf<ChatMessageEntity?>(null) }
     var reactionDetailsForMessage by remember { mutableStateOf<ChatMessageEntity?>(null) }
@@ -1048,6 +1050,16 @@ fun ChatDetailScreen(
                             },
                         onTogglePin = handleTogglePin,
                         onToggleStar = handleToggleStar,
+                        onEditMessage =
+                            if (canSendAnyMessage && onEditMessage != null) {
+                                { msg ->
+                                    replyTargetMessage = null
+                                    editingTargetMessage = msg
+                                    selectedMessageIds = emptySet()
+                                }
+                            } else {
+                                null
+                            },
                         onBack = onBack,
                         onDeleteChatClick = { showDeleteChatDialog = true },
                         onClearTextSelection = { textSelectionMessageId = null },
@@ -1055,6 +1067,7 @@ fun ChatDetailScreen(
                         onReplyMessage =
                             if (canSendAnyMessage) {
                                 { msg ->
+                                    editingTargetMessage = null
                                     replyTargetMessage = msg
                                     selectedMessageIds = emptySet()
                                 }
@@ -1125,6 +1138,7 @@ fun ChatDetailScreen(
                             palette = palette,
                             isDark = isDark,
                             replyTargetMessage = replyTargetMessage,
+                            editingTargetMessage = editingTargetMessage,
                             isEmojiKeyboardOpen = isEmojiKeyboardOpen,
                             voiceRecordMode = voiceRecordMode,
                             canSendRichMessage = onSendRichMessage != null,
@@ -1135,6 +1149,10 @@ fun ChatDetailScreen(
                             keyboardController = keyboardController,
                             onSendTypingSignal = onSendTypingSignal,
                             onDismissReply = { replyTargetMessage = null },
+                            onDismissEdit = { editingTargetMessage = null },
+                            onConfirmEdit = { editingMsg, newBody ->
+                                onEditMessage?.invoke(editingMsg.id, newBody)
+                            },
                             onEmojiKeyboardOpenChange = { isEmojiKeyboardOpen = it },
                             onOpenAttachmentPicker = { showAttachmentPicker = true },
                             onOpenQuickCamera = { permissionController.requestCamera() },

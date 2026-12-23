@@ -101,6 +101,7 @@ import javax.inject.Inject
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val PRECONDITION_TEST_CANCELLED_REASON = "Precondition test cancelled by user"
+private const val PLUGIN_DISCOVERY_DEBOUNCE_NANOS = 1_500_000_000L
 
 typealias ActiveExecutionState = ActiveWorkflowExecution
 
@@ -238,6 +239,11 @@ class MainViewModel @Inject constructor(
     private val _discoveredPlugins = MutableStateFlow<List<dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo>>(emptyList())
     val discoveredPlugins: StateFlow<List<dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo>> = _discoveredPlugins.asStateFlow()
 
+    private val isPluginDiscoveryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    @Volatile
+    private var lastPluginDiscoveryNanos: Long = 0L
+
     init {
         discoverInstalledPlugins()
         observeAndReconcilePeerChatThreads()
@@ -270,14 +276,22 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    fun discoverInstalledPlugins() {
+    fun discoverInstalledPlugins(force: Boolean = false) {
+        val nowNanos = System.nanoTime()
+        if (!force && lastPluginDiscoveryNanos > 0L && nowNanos - lastPluginDiscoveryNanos < PLUGIN_DISCOVERY_DEBOUNCE_NANOS) {
+            return
+        }
+        if (!isPluginDiscoveryInFlight.compareAndSet(false, true)) return
         viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {
             try {
                 val plugins = externalPluginRegistry.discoverPlugins()
                 _discoveredPlugins.value = plugins
+                lastPluginDiscoveryNanos = System.nanoTime()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+            } finally {
+                isPluginDiscoveryInFlight.set(false)
             }
         }
     }
@@ -1167,8 +1181,8 @@ class MainViewModel @Inject constructor(
     fun deleteExecutionLog(logId: String) {
         persistentMutationScope.launch {
             withContext(NonCancellable) {
-                workflowRepository.deleteExecutionLogById(logId)
                 dev.zophop.worker.PendingExecutionContextStore(getApplication()).remove(logId)
+                workflowRepository.deleteExecutionLogById(logId)
             }
         }
     }
