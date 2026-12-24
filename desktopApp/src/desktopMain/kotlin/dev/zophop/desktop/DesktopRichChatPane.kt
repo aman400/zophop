@@ -99,8 +99,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -142,6 +144,7 @@ import dev.zophop.core.ui.formatWithCachedPattern
 import dev.zophop.core.ui.rememberUse24HourTime
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
+import dev.zophop.data.ChatMarkdownParser
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatReactionEntity
@@ -174,6 +177,8 @@ import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 
 private val QUICK_EMOJIS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
+private val WHITESPACE_REGEX = Regex("\\s+")
+private val LocalDesktopListScrolling = compositionLocalOf { false }
 private val EXTRA_REACTION_EMOJIS =
     listOf("🔥", "🎉", "👏", "💯", "😍", "🤔", "👀", "🥳", "✅", "❌", "🚀", "🤝")
 private const val INITIAL_MESSAGE_LIMIT = 50
@@ -556,12 +561,24 @@ fun DesktopChatsPane(
             }
     }
 
-    val unreadThreadCount = remember(allChatItems) { allChatItems.count { it.unreadCount > 0 } }
+    val canReadChats = companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_READ)
+    val canReadWorkflowSinks = companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.WORKFLOW_SINK_READ)
+    val unreadThreadCount = remember(allChatItems, canReadChats, canReadWorkflowSinks) {
+        if (!canReadChats) {
+            0
+        } else {
+            allChatItems.count {
+                it.unreadCount > 0 && (canReadWorkflowSinks || it !is DesktopChatListItem.SinkItem)
+            }
+        }
+    }
     val filteredChatItems =
-        remember(allChatItems, searchQuery, chatFilter, chatSort) {
+        remember(allChatItems, searchQuery, chatFilter, chatSort, canReadChats, canReadWorkflowSinks) {
+            if (!canReadChats) return@remember emptyList()
             val q = searchQuery.trim().lowercase()
             val matched =
                 allChatItems.filter { item ->
+                    if (!canReadWorkflowSinks && item is DesktopChatListItem.SinkItem) return@filter false
                     val matchesFilter =
                         when (chatFilter) {
                             DesktopChatFilter.ALL, DesktopChatFilter.STARRED -> true
@@ -941,6 +958,30 @@ fun DesktopChatsPane(
                             }
                         }
                     }
+                } else if (!canReadChats) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(32.dp),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Chat access is disabled",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Enable Chat Read permission on your linked phone to view conversations.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 } else if (filteredChatItems.isEmpty()) {
                     Column(
                         modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -1191,7 +1232,42 @@ fun DesktopChatsPane(
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
             val item = activeItem
             val peer = selectedPeer
-            if (item == null) {
+            val isHiddenSink = item is DesktopChatListItem.SinkItem && !canReadWorkflowSinks
+            if (!canReadChats) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(44.dp),
+                        )
+                        Text("Chat reading disabled", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Enable Chat Read permission on your linked phone to view messages.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else if (isHiddenSink) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(44.dp),
+                        )
+                        Text("Workflow feeds disabled", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Enable Workflow Sink Read permission on your linked phone to view this feed.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else if (item == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(
@@ -1212,8 +1288,9 @@ fun DesktopChatsPane(
                 val peerName = item.title
                 val chatId = item.chatId
                 val isNearby = peer != null && mdnsPeers.any { it.peerId == peer.peerId }
+                val canViewLocation = companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.LOCATION_VIEW)
                 val activeLiveForChat =
-                    if (peer != null) {
+                    if (peer != null && canViewLocation) {
                         liveSessions.values.firstOrNull {
                             (it.chatId == chatId || it.peerId.equals(peer.peerId, ignoreCase = true)) && it.isEffectivelyActive()
                         }
@@ -1361,7 +1438,17 @@ fun DesktopChatsPane(
                                     }
                                 val activeUnreadCount = activeItem.unreadCount
                                 if (peer != null) {
+                                    val canCallMedia =
+                                        companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_CONTROL) &&
+                                            companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_MEDIA)
+                                    val callTint =
+                                        if (canCallMedia) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                        }
                                     IconButton(
+                                        enabled = canCallMedia,
                                         onClick = {
                                             container.callCoordinator.startOutgoingCall(
                                                 peerId = peer.peerId,
@@ -1374,12 +1461,13 @@ fun DesktopChatsPane(
                                     ) {
                                         Icon(
                                             Icons.Outlined.Videocam,
-                                            contentDescription = "Video Call",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            contentDescription = if (canCallMedia) "Video Call" else "Video Call (disabled by phone)",
+                                            tint = callTint,
                                             modifier = Modifier.size(20.dp),
                                         )
                                     }
                                     IconButton(
+                                        enabled = canCallMedia,
                                         onClick = {
                                             container.callCoordinator.startOutgoingCall(
                                                 peerId = peer.peerId,
@@ -1392,8 +1480,8 @@ fun DesktopChatsPane(
                                     ) {
                                         Icon(
                                             Icons.Outlined.Call,
-                                            contentDescription = "Audio Call",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            contentDescription = if (canCallMedia) "Audio Call" else "Audio Call (disabled by phone)",
+                                            tint = callTint,
                                             modifier = Modifier.size(20.dp),
                                         )
                                     }
@@ -1533,7 +1621,11 @@ fun DesktopChatsPane(
                                                     },
                                                 onOpenSharedMedia = { showSharedMediaDialog = true },
                                                 onOpenLiveLocation =
-                                                    activeIncomingLiveForChat?.let { live -> { openLiveSessionMap(live) } },
+                                                    if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.LOCATION_VIEW)) {
+                                                        activeIncomingLiveForChat?.let { live -> { openLiveSessionMap(live) } }
+                                                    } else {
+                                                        null
+                                                    },
                                                 onToggleFindMyPhone =
                                                     if (isCompanionMode) {
                                                         {
@@ -1823,299 +1915,362 @@ fun DesktopChatsPane(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    LazyColumn(
-                        state = listState,
-                        reverseLayout = true,
-                        modifier = Modifier.fillMaxSize().graphicsLayer().padding(horizontal = 24.dp),
-                        contentPadding = PaddingValues(vertical = 14.dp),
-                    ) {
-                        if (isPeerTyping) {
-                            item(
-                                key = "peer_typing_bubble",
-                                contentType = "typing_bubble",
-                            ) {
-                                DesktopTypingIndicatorBubble(
-                                    palette = palette,
-                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
-                                )
-                            }
-                        }
-                        itemsIndexed(
-                            items = reversedTimelineItems,
-                            key = { _, item -> item.stableKey },
-                            contentType = { _, item ->
-                                when (item) {
-                                    is DesktopTimelineItem.UnreadDivider -> "unread_divider"
-                                    is DesktopTimelineItem.PhotoAlbum -> "album_${item.items.size.coerceAtMost(4)}"
-                                    is DesktopTimelineItem.Single -> {
-                                        val msg = item.message
-                                        when {
-                                            msg.isDeleted -> "deleted"
-                                            isDesktopWorkflowMessage(msg) -> "workflow"
-                                            else -> "msg_${msg.messageType}_${msg.direction}"
-                                        }
-                                    }
-                                }
-                            },
-                        ) { idx, item ->
-                            when (item) {
-                                is DesktopTimelineItem.UnreadDivider ->
-                                    DesktopUnreadDividerBanner(palette = palette)
-                                is DesktopTimelineItem.PhotoAlbum -> {
-                                    val olderItem = reversedTimelineItems.getOrNull(idx + 1)
-                                    val olderMsg = olderItem?.anchorMessage
-                                    val leadMsg = item.leadMessage
-                                    val showDateHeader =
-                                        olderMsg == null || !isSameDesktopCalendarDay(olderMsg.timestamp, leadMsg.timestamp)
-                                    val isFirstInGroup =
-                                        showDateHeader ||
-                                            olderMsg.direction != leadMsg.direction ||
-                                            !olderMsg.sender.equals(leadMsg.sender, ignoreCase = true)
-                                    val albumReactions =
-                                        item.messageIds.flatMap { reactionsByMessageId[it].orEmpty() }
-                                    Column {
-                                        if (showDateHeader) {
-                                            DesktopDateSeparator(timestamp = leadMsg.timestamp, palette = palette)
-                                        } else {
-                                            Spacer(Modifier.height(if (isFirstInGroup) 8.dp else 2.dp))
-                                        }
-                                        DesktopPhotoAlbumBubble(
-                                            container = container,
-                                            album = item,
-                                            reactions = albumReactions,
-                                            messagesById = messagesById,
-                                            palette = palette,
-                                            isDark = isDark,
-                                            isFirstInGroup = isFirstInGroup,
-                                            isHighlighted = item.messageIds.any { it == highlightedMessageId },
-                                            use24Hour = use24Hour,
-                                            onTileClick = { tileIndex -> viewerState = item.items to tileIndex },
-                                            onScrollToQuotedMessage = scrollToMessage,
-                                            onReply = { replyTarget = item.anchorMessage },
-                                            onCopy = {
-                                                val text =
-                                                    item.items.joinToString("\n\n") { (m, _) ->
-                                                        ChatRichContentFormatter.formatPreview(m.messageType, m.body, m.payloadJson)
-                                                    }
-                                                clipboard.setText(AnnotatedString(text))
-                                                copyNotice = "Album details copied"
-                                            },
-                                            onReact = { emoji ->
-                                                scope.launch { container.toggleReaction(item.anchorMessage, emoji, peer) }
-                                            },
-                                            onTogglePin = {
-                                                scope.launch { container.togglePinWithSync(item.anchorMessage) }
-                                            },
-                                            onToggleStar = {
-                                                scope.launch { container.toggleStarWithSync(item.anchorMessage) }
-                                            },
-                                            onForward = {
-                                                forwardTarget = item.anchorMessage
-                                            },
-                                            onShowInfo = {
-                                                messageInfoTarget = item.anchorMessage
-                                            },
-                                            onDelete = {
-                                                pendingDeleteMessages = item.items.map { it.first } to peer
-                                            },
-                                            onRetry = { msgToRetry ->
-                                                if (peer != null) {
-                                                    scope.launch {
-                                                        val res = container.retryChatMessage(peer, msgToRetry)
-                                                        statusMessage = res.exceptionOrNull()?.message
-                                                    }
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
-                                is DesktopTimelineItem.Single -> {
-                                    val msg = item.message
-                                    val olderItem = reversedTimelineItems.getOrNull(idx + 1)
-                                    val olderMsg = olderItem?.anchorMessage
-                                    val showDateHeader =
-                                        olderMsg == null || !isSameDesktopCalendarDay(olderMsg.timestamp, msg.timestamp)
-                                    val isFirstInGroup =
-                                        showDateHeader ||
-                                            olderMsg.direction != msg.direction ||
-                                            !olderMsg.sender.equals(msg.sender, ignoreCase = true)
-                                    val msgReactions = reactionsByMessageId[msg.id].orEmpty()
-                                    val parsedPayload =
-                                        if (msg.payloadJson.isBlank()) null else ChatRichContentCodec.parsePayload(msg.payloadJson)
-                                    Column {
-                                        if (showDateHeader) {
-                                            DesktopDateSeparator(timestamp = msg.timestamp, palette = palette)
-                                        } else {
-                                            Spacer(Modifier.height(if (isFirstInGroup) 8.dp else 2.dp))
-                                        }
-                                        DesktopMessageBubble(
-                                            container = container,
-                                            msg = msg,
-                                            parsedPayload = parsedPayload,
-                                            liveSession =
-                                                parsedPayload
-                                                    ?.liveSessionId
-                                                    ?.takeIf { it.isNotBlank() }
-                                                    ?.let { liveSessions[it] },
-                                            markerTitle =
-                                                if (msg.direction == ChatDirection.OUTGOING) {
-                                                    localIdentity?.deviceName.orEmpty().ifBlank { "You" }
-                                                } else {
-                                                    peerName
-                                                },
-                                            markerAvatarUri =
-                                                if (msg.direction == ChatDirection.OUTGOING) {
-                                                    localIdentity?.avatarUri.orEmpty()
-                                                } else {
-                                                    peer?.avatarUri.orEmpty()
-                                                },
-                                            reactions = msgReactions,
-                                            messagesById = messagesById,
-                                            palette = palette,
-                                            isDark = isDark,
-                                            isFirstInGroup = isFirstInGroup,
-                                            isHighlighted = msg.id == highlightedMessageId,
-                                            highlightQuery = if (showMessageSearch) messageSearchQuery else "",
-                                            use24Hour = use24Hour,
-                                            enableSmartChatActions = enableSmartChatActions,
-                                            onOpenPhotoViewer = {
-                                                if (parsedPayload != null) {
-                                                    viewerState = listOf(msg to parsedPayload) to 0
-                                                }
-                                            },
-                                            onOpenLocationMap = {
-                                                if (parsedPayload != null) {
-                                                    activeLocationMap = msg to parsedPayload
-                                                }
-                                            },
-                                            onStopLiveSharing = {
-                                                parsedPayload?.liveSessionId?.takeIf { it.isNotBlank() }?.let { sessionId ->
-                                                    scope.launch { container.locationManager.stopLiveLocationShare(sessionId) }
-                                                }
-                                            },
-                                            onCallBack = { isVideo ->
-                                                if (peer != null) {
-                                                    container.callCoordinator.startOutgoingCall(
-                                                        peerId = peer.peerId,
-                                                        peerName = peerName,
-                                                        chatId = chatId,
-                                                        mediaType = if (isVideo) P2pCallMediaType.VIDEO else P2pCallMediaType.AUDIO,
-                                                    )
-                                                }
-                                            },
-                                            onNotice = { copyNotice = it },
-                                            onScrollToQuotedMessage = scrollToMessage,
-                                            onReply = {
-                                                editTarget = null
-                                                replyTarget = msg
-                                            },
-                                            onEdit =
-                                                if (peer != null &&
-                                                    msg.direction == ChatDirection.OUTGOING &&
-                                                    !msg.isDeleted &&
-                                                    msg.messageType.equals(ChatMessageType.TEXT, ignoreCase = true) &&
-                                                    !isDesktopWorkflowMessage(msg)
-                                                ) {
-                                                    {
-                                                        replyTarget = null
-                                                        editTarget = msg
-                                                        draft = msg.body
-                                                    }
-                                                } else {
-                                                    null
-                                                },
-                                            onCopy = {
-                                                val text = formatDesktopMessagePreview(msg)
-                                                clipboard.setText(AnnotatedString(text))
-                                                copyNotice = "Message copied"
-                                            },
-                                            onReact = { emoji ->
-                                                scope.launch { container.toggleReaction(msg, emoji, peer) }
-                                            },
-                                            onTogglePin = {
-                                                scope.launch { container.togglePinWithSync(msg) }
-                                            },
-                                            onToggleStar = {
-                                                scope.launch { container.toggleStarWithSync(msg) }
-                                            },
-                                            onForward = {
-                                                forwardTarget = msg
-                                            },
-                                            onShowInfo = {
-                                                messageInfoTarget = msg
-                                            },
-                                            onDelete = {
-                                                pendingDeleteMessages = listOf(msg) to peer
-                                            },
-                                            onRetry = {
-                                                if (peer != null) {
-                                                    scope.launch {
-                                                        val res = container.retryChatMessage(peer, msg)
-                                                        statusMessage = res.exceptionOrNull()?.message
-                                                    }
-                                                }
-                                            },
-                                        )
-                                    }
+                    val isListScrolling by remember(listState) { derivedStateOf { listState.isScrollInProgress } }
+                    CompositionLocalProvider(LocalDesktopListScrolling provides isListScrolling) {
+                        LazyColumn(
+                            state = listState,
+                            reverseLayout = true,
+                            modifier = Modifier.fillMaxSize().graphicsLayer().padding(horizontal = 24.dp),
+                            contentPadding = PaddingValues(vertical = 14.dp),
+                        ) {
+                            if (isPeerTyping) {
+                                item(
+                                    key = "peer_typing_bubble",
+                                    contentType = "typing_bubble",
+                                ) {
+                                    DesktopTypingIndicatorBubble(
+                                        palette = palette,
+                                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                                    )
                                 }
                             }
-                        }
-                        if (hasMoreHistory || canShowLess) {
-                            item(key = "history_controls", contentType = "history_controls") {
-                                DesktopHistoryControlsRow(
-                                    hasMoreHistory = hasMoreHistory,
-                                    canShowLess = canShowLess,
-                                    remainingOlderCount = remainingOlderCount,
-                                    isLoadingFromPhone = companionIsLoadingOlder,
-                                    onShowMore = {
-                                        if (remainingOlderCount > 0) {
-                                            messageLimitFlow.value += MESSAGE_PAGE_INCREMENT
-                                        } else if (isCompanionMode && companionHasMoreOlder) {
-                                            val oldestTs = rawMessages.minOfOrNull { it.timestamp } ?: 0L
-                                            messageLimitFlow.value += MESSAGE_PAGE_INCREMENT
-                                            scope.launch {
-                                                container.companionClient.requestOlderMessages(activeChatId, oldestTs)
+                            itemsIndexed(
+                                items = reversedTimelineItems,
+                                key = { _, item -> item.stableKey },
+                                contentType = { _, item ->
+                                    when (item) {
+                                        is DesktopTimelineItem.UnreadDivider -> "unread_divider"
+                                        is DesktopTimelineItem.PhotoAlbum -> "album_${item.items.size.coerceAtMost(4)}"
+                                        is DesktopTimelineItem.Single -> {
+                                            val msg = item.message
+                                            when {
+                                                msg.isDeleted -> "deleted"
+                                                isDesktopWorkflowMessage(msg) -> "workflow"
+                                                else -> "msg_${msg.messageType}_${msg.direction}"
                                             }
                                         }
-                                    },
-                                    onShowLess = {
-                                        messageLimitFlow.value = INITIAL_MESSAGE_LIMIT
-                                        scope.launch {
-                                            listState.scrollToItem(0)
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                        item(key = "e2e_notice") {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            if (peer != null) Icons.Default.Lock else Icons.Default.AccountTree,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(12.dp),
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                        Text(
-                                            if (peer != null) {
-                                                "Messages and calls are end-to-end mTLS encrypted."
+                                    }
+                                },
+                            ) { idx, item ->
+                                when (item) {
+                                    is DesktopTimelineItem.UnreadDivider ->
+                                        DesktopUnreadDividerBanner(palette = palette)
+                                    is DesktopTimelineItem.PhotoAlbum -> {
+                                        val olderItem = reversedTimelineItems.getOrNull(idx + 1)
+                                        val olderMsg = olderItem?.anchorMessage
+                                        val leadMsg = item.leadMessage
+                                        val showDateHeader =
+                                            olderMsg == null || !isSameDesktopCalendarDay(olderMsg.timestamp, leadMsg.timestamp)
+                                        val isFirstInGroup =
+                                            showDateHeader ||
+                                                olderMsg.direction != leadMsg.direction ||
+                                                !olderMsg.sender.equals(leadMsg.sender, ignoreCase = true)
+                                        val albumReactions =
+                                            item.messageIds.flatMap { reactionsByMessageId[it].orEmpty() }
+                                        Column {
+                                            if (showDateHeader) {
+                                                DesktopDateSeparator(timestamp = leadMsg.timestamp, palette = palette)
                                             } else {
-                                                "Saved locally by Message Sink workflow."
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                                Spacer(Modifier.height(if (isFirstInGroup) 8.dp else 2.dp))
+                                            }
+                                            DesktopPhotoAlbumBubble(
+                                                container = container,
+                                                album = item,
+                                                reactions = albumReactions,
+                                                messagesById = messagesById,
+                                                palette = palette,
+                                                isDark = isDark,
+                                                isFirstInGroup = isFirstInGroup,
+                                                isHighlighted = item.messageIds.any { it == highlightedMessageId },
+                                                use24Hour = use24Hour,
+                                                onTileClick = { tileIndex -> viewerState = item.items to tileIndex },
+                                                onScrollToQuotedMessage = scrollToMessage,
+                                                onReply = { replyTarget = item.anchorMessage },
+                                                onCopy = {
+                                                    val text =
+                                                        item.items.joinToString("\n\n") { (m, _) ->
+                                                            ChatRichContentFormatter.formatPreview(m.messageType, m.body, m.payloadJson)
+                                                        }
+                                                    clipboard.setText(AnnotatedString(text))
+                                                    copyNotice = "Album details copied"
+                                                },
+                                                onReact = { emoji ->
+                                                    if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND)) {
+                                                        scope.launch { container.toggleReaction(item.anchorMessage, emoji, peer) }
+                                                    } else {
+                                                        copyNotice = "Read-only companion • Reactions disabled on linked phone"
+                                                    }
+                                                },
+                                                onTogglePin = {
+                                                    if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND)) {
+                                                        scope.launch { container.togglePinWithSync(item.anchorMessage) }
+                                                    } else {
+                                                        copyNotice = "Read-only companion • Pinning disabled on linked phone"
+                                                    }
+                                                },
+                                                onToggleStar = {
+                                                    if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND)) {
+                                                        scope.launch { container.toggleStarWithSync(item.anchorMessage) }
+                                                    } else {
+                                                        copyNotice = "Read-only companion • Starring disabled on linked phone"
+                                                    }
+                                                },
+                                                onForward = {
+                                                    forwardTarget = item.anchorMessage
+                                                },
+                                                onShowInfo = {
+                                                    messageInfoTarget = item.anchorMessage
+                                                },
+                                                onDelete = {
+                                                    if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND)) {
+                                                        pendingDeleteMessages = item.items.map { it.first } to peer
+                                                    } else {
+                                                        copyNotice = "Read-only companion • Deleting disabled on linked phone"
+                                                    }
+                                                },
+                                                onRetry = { msgToRetry ->
+                                                    if (peer != null) {
+                                                        scope.launch {
+                                                            val res = container.retryChatMessage(peer, msgToRetry)
+                                                            statusMessage = res.exceptionOrNull()?.message
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                    is DesktopTimelineItem.Single -> {
+                                        val msg = item.message
+                                        val olderItem = reversedTimelineItems.getOrNull(idx + 1)
+                                        val olderMsg = olderItem?.anchorMessage
+                                        val showDateHeader =
+                                            olderMsg == null || !isSameDesktopCalendarDay(olderMsg.timestamp, msg.timestamp)
+                                        val isFirstInGroup =
+                                            showDateHeader ||
+                                                olderMsg.direction != msg.direction ||
+                                                !olderMsg.sender.equals(msg.sender, ignoreCase = true)
+                                        val msgReactions = reactionsByMessageId[msg.id].orEmpty()
+                                        val parsedPayload =
+                                            if (msg.payloadJson.isBlank()) null else ChatRichContentCodec.parsePayload(msg.payloadJson)
+                                        Column {
+                                            if (showDateHeader) {
+                                                DesktopDateSeparator(timestamp = msg.timestamp, palette = palette)
+                                            } else {
+                                                Spacer(Modifier.height(if (isFirstInGroup) 8.dp else 2.dp))
+                                            }
+                                            DesktopMessageBubble(
+                                                container = container,
+                                                msg = msg,
+                                                parsedPayload = parsedPayload,
+                                                liveSession =
+                                                    parsedPayload
+                                                        ?.liveSessionId
+                                                        ?.takeIf { it.isNotBlank() }
+                                                        ?.let { liveSessions[it] },
+                                                markerTitle =
+                                                    if (msg.direction == ChatDirection.OUTGOING) {
+                                                        localIdentity?.deviceName.orEmpty().ifBlank { "You" }
+                                                    } else {
+                                                        peerName
+                                                    },
+                                                markerAvatarUri =
+                                                    if (msg.direction == ChatDirection.OUTGOING) {
+                                                        localIdentity?.avatarUri.orEmpty()
+                                                    } else {
+                                                        peer?.avatarUri.orEmpty()
+                                                    },
+                                                reactions = msgReactions,
+                                                messagesById = messagesById,
+                                                palette = palette,
+                                                isDark = isDark,
+                                                isFirstInGroup = isFirstInGroup,
+                                                isHighlighted = msg.id == highlightedMessageId,
+                                                highlightQuery = if (showMessageSearch) messageSearchQuery else "",
+                                                use24Hour = use24Hour,
+                                                enableSmartChatActions = enableSmartChatActions,
+                                                onOpenPhotoViewer = {
+                                                    if (parsedPayload != null) {
+                                                        viewerState = listOf(msg to parsedPayload) to 0
+                                                    }
+                                                },
+                                                onOpenLocationMap = {
+                                                    if (!companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.LOCATION_VIEW)) {
+                                                        copyNotice = "Location viewing is disabled on your linked phone"
+                                                    } else if (parsedPayload != null) {
+                                                        activeLocationMap = msg to parsedPayload
+                                                    }
+                                                },
+                                                onStopLiveSharing = {
+                                                    parsedPayload?.liveSessionId?.takeIf { it.isNotBlank() }?.let { sessionId ->
+                                                        scope.launch { container.locationManager.stopLiveLocationShare(sessionId) }
+                                                    }
+                                                },
+                                                onCallBack = { isVideo ->
+                                                    val canCallMedia =
+                                                        companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_CONTROL) &&
+                                                            companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_MEDIA)
+                                                    if (!canCallMedia) {
+                                                        copyNotice = "Calls are disabled on your linked phone"
+                                                    } else if (peer != null) {
+                                                        container.callCoordinator.startOutgoingCall(
+                                                            peerId = peer.peerId,
+                                                            peerName = peerName,
+                                                            chatId = chatId,
+                                                            mediaType = if (isVideo) P2pCallMediaType.VIDEO else P2pCallMediaType.AUDIO,
+                                                        )
+                                                    }
+                                                },
+                                                onNotice = { copyNotice = it },
+                                                onScrollToQuotedMessage = scrollToMessage,
+                                                onReply = {
+                                                    editTarget = null
+                                                    replyTarget = msg
+                                                },
+                                                onEdit =
+                                                    if (peer != null &&
+                                                        companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND) &&
+                                                        msg.direction == ChatDirection.OUTGOING &&
+                                                        !msg.isDeleted &&
+                                                        msg.messageType.equals(ChatMessageType.TEXT, ignoreCase = true) &&
+                                                        !isDesktopWorkflowMessage(msg)
+                                                    ) {
+                                                        {
+                                                            replyTarget = null
+                                                            editTarget = msg
+                                                            draft = msg.body
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                onToggleChecklistItem =
+                                                    if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND) &&
+                                                        !msg.isDeleted &&
+                                                        msg.messageType.equals(ChatMessageType.TEXT, ignoreCase = true) &&
+                                                        !isDesktopWorkflowMessage(msg)
+                                                    ) {
+                                                        { targetMsg, lineIdx ->
+                                                            scope.launch(Dispatchers.IO) {
+                                                                val toggled = ChatMarkdownParser.toggleChecklistItem(targetMsg.body, lineIdx)
+                                                                if (toggled != null && toggled != targetMsg.body) {
+                                                                    val res = container.editMessageWithSync(targetMsg, toggled, peer)
+                                                                    res.onFailure { err ->
+                                                                        copyNotice = err.message ?: "Could not update checklist item"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                onCopy = {
+                                                    val text = formatDesktopMessagePreview(msg)
+                                                    clipboard.setText(AnnotatedString(text))
+                                                    copyNotice = "Message copied"
+                                                },
+                                                onReact = { emoji ->
+                                                    if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND)) {
+                                                        scope.launch { container.toggleReaction(msg, emoji, peer) }
+                                                    } else {
+                                                        copyNotice = "Read-only companion • Reactions disabled on linked phone"
+                                                    }
+                                                },
+                                                onTogglePin = {
+                                                    if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND)) {
+                                                        scope.launch { container.togglePinWithSync(msg) }
+                                                    } else {
+                                                        copyNotice = "Read-only companion • Pinning disabled on linked phone"
+                                                    }
+                                                },
+                                                onToggleStar = {
+                                                    if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND)) {
+                                                        scope.launch { container.toggleStarWithSync(msg) }
+                                                    } else {
+                                                        copyNotice = "Read-only companion • Starring disabled on linked phone"
+                                                    }
+                                                },
+                                                onForward = {
+                                                    forwardTarget = msg
+                                                },
+                                                onShowInfo = {
+                                                    messageInfoTarget = msg
+                                                },
+                                                onDelete = {
+                                                    if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND)) {
+                                                        pendingDeleteMessages = listOf(msg) to peer
+                                                    } else {
+                                                        copyNotice = "Read-only companion • Deleting disabled on linked phone"
+                                                    }
+                                                },
+                                                onRetry = {
+                                                    if (peer != null) {
+                                                        scope.launch {
+                                                            val res = container.retryChatMessage(peer, msg)
+                                                            statusMessage = res.exceptionOrNull()?.message
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (hasMoreHistory || canShowLess) {
+                                item(key = "history_controls", contentType = "history_controls") {
+                                    DesktopHistoryControlsRow(
+                                        hasMoreHistory = hasMoreHistory,
+                                        canShowLess = canShowLess,
+                                        remainingOlderCount = remainingOlderCount,
+                                        isLoadingFromPhone = companionIsLoadingOlder,
+                                        onShowMore = {
+                                            if (remainingOlderCount > 0) {
+                                                messageLimitFlow.value += MESSAGE_PAGE_INCREMENT
+                                            } else if (isCompanionMode && companionHasMoreOlder) {
+                                                val oldestTs = rawMessages.minOfOrNull { it.timestamp } ?: 0L
+                                                messageLimitFlow.value += MESSAGE_PAGE_INCREMENT
+                                                scope.launch {
+                                                    container.companionClient.requestOlderMessages(activeChatId, oldestTs)
+                                                }
+                                            }
+                                        },
+                                        onShowLess = {
+                                            messageLimitFlow.value = INITIAL_MESSAGE_LIMIT
+                                            scope.launch {
+                                                listState.scrollToItem(0)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            item(key = "e2e_notice") {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                if (peer != null) Icons.Default.Lock else Icons.Default.AccountTree,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(12.dp),
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                            Text(
+                                                if (peer != null) {
+                                                    "Messages and calls are end-to-end mTLS encrypted."
+                                                } else {
+                                                    "Saved locally by Message Sink workflow."
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2317,6 +2472,23 @@ fun DesktopChatsPane(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = "Workflow feed • New messages arrive automatically via Message Sink",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else if (!companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = "Read-only companion • Sending messages is disabled on your linked phone",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -2540,21 +2712,35 @@ fun DesktopChatsPane(
                     isNearby = targetIsNearby,
                     onAudioCall = {
                         peerProfileToShow = null
-                        container.callCoordinator.startOutgoingCall(
-                            peerId = targetPeer.peerId,
-                            peerName = peerName,
-                            chatId = targetChatId,
-                            mediaType = P2pCallMediaType.AUDIO,
-                        )
+                        val canCallMedia =
+                            companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_CONTROL) &&
+                                companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_MEDIA)
+                        if (canCallMedia) {
+                            container.callCoordinator.startOutgoingCall(
+                                peerId = targetPeer.peerId,
+                                peerName = peerName,
+                                chatId = targetChatId,
+                                mediaType = P2pCallMediaType.AUDIO,
+                            )
+                        } else {
+                            statusMessage = "Calls are disabled on your linked phone"
+                        }
                     },
                     onVideoCall = {
                         peerProfileToShow = null
-                        container.callCoordinator.startOutgoingCall(
-                            peerId = targetPeer.peerId,
-                            peerName = peerName,
-                            chatId = targetChatId,
-                            mediaType = P2pCallMediaType.VIDEO,
-                        )
+                        val canCallMedia =
+                            companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_CONTROL) &&
+                                companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_MEDIA)
+                        if (canCallMedia) {
+                            container.callCoordinator.startOutgoingCall(
+                                peerId = targetPeer.peerId,
+                                peerName = peerName,
+                                chatId = targetChatId,
+                                mediaType = P2pCallMediaType.VIDEO,
+                            )
+                        } else {
+                            statusMessage = "Calls are disabled on your linked phone"
+                        }
                     },
                     onClose = { peerProfileToShow = null },
                 )
@@ -2782,7 +2968,7 @@ private fun DesktopPhotoAlbumBubble(
     val isHovered by interactionSource.collectIsHoveredAsState()
     var showActionsMenu by remember { mutableStateOf(false) }
     var showReactionPicker by remember { mutableStateOf(false) }
-    val showHoverControls = isHovered || showActionsMenu || showReactionPicker
+    val showHoverControls = !LocalDesktopListScrolling.current && (isHovered || showActionsMenu || showReactionPicker)
     val bubbleColor = if (isOut) palette.outgoingBubbleBg else palette.incomingBubbleBg
     val bubbleBorder = BorderStroke(0.5.dp, if (isOut) palette.outgoingBorder else palette.incomingBorder)
     val textColor = if (isOut) palette.outgoingText else palette.incomingText
@@ -2899,7 +3085,7 @@ private fun DesktopPhotoAlbumBubble(
                             }
                         }
                     }
-                    if (isHovered || showActionsMenu) {
+                    if (!LocalDesktopListScrolling.current && (isHovered || showActionsMenu)) {
                         DesktopBubbleChevronAnchor(
                             bubbleColor = bubbleColor,
                             isPinned = anchor.isPinned,
@@ -2973,6 +3159,7 @@ private fun DesktopMessageBubble(
     onScrollToQuotedMessage: (String) -> Unit,
     onReply: () -> Unit,
     onEdit: (() -> Unit)? = null,
+    onToggleChecklistItem: ((ChatMessageEntity, Int) -> Unit)? = null,
     onCopy: () -> Unit,
     onReact: (String) -> Unit,
     onTogglePin: () -> Unit,
@@ -2987,7 +3174,7 @@ private fun DesktopMessageBubble(
     val isHovered by interactionSource.collectIsHoveredAsState()
     var showActionsMenu by remember { mutableStateOf(false) }
     var showReactionPicker by remember { mutableStateOf(false) }
-    val showHoverControls = isHovered || showActionsMenu || showReactionPicker
+    val showHoverControls = !LocalDesktopListScrolling.current && (isHovered || showActionsMenu || showReactionPicker)
     val bubbleColor = if (isOut) palette.outgoingBubbleBg else palette.incomingBubbleBg
     val bubbleBorder = BorderStroke(0.5.dp, if (isOut) palette.outgoingBorder else palette.incomingBorder)
     val textColor = if (isOut) palette.outgoingText else palette.incomingText
@@ -3125,10 +3312,17 @@ private fun DesktopMessageBubble(
                                         textColor = textColor,
                                         linkColor = linkColor,
                                         highlightQuery = highlightQuery,
+                                        messageKey = msg.id,
                                         onCopyText = { text, notice ->
                                             bubbleClipboard.setText(AnnotatedString(text))
                                             onNotice(notice)
                                         },
+                                        onChecklistToggle =
+                                            if (onToggleChecklistItem != null) {
+                                                { lineIdx -> onToggleChecklistItem(msg, lineIdx) }
+                                            } else {
+                                                null
+                                            },
                                     )
                                 }
                             }
@@ -3194,7 +3388,7 @@ private fun DesktopMessageBubble(
                         }
                     }
 
-                    if ((isHovered || showActionsMenu) && !msg.isDeleted) {
+                    if (!LocalDesktopListScrolling.current && (isHovered || showActionsMenu) && !msg.isDeleted) {
                         DesktopBubbleChevronAnchor(
                             bubbleColor = bubbleColor,
                             isPinned = msg.isPinned,
@@ -3571,13 +3765,15 @@ fun PeerAvatar(
                 }
         }
     val initials =
-        name
-            .trim()
-            .split(Regex("\\s+"))
-            .filter { it.isNotBlank() }
-            .take(2)
-            .joinToString("") { it.first().uppercase() }
-            .ifBlank { "?" }
+        remember(name) {
+            name
+                .trim()
+                .split(WHITESPACE_REGEX)
+                .filter { it.isNotBlank() }
+                .take(2)
+                .joinToString("") { it.first().uppercase() }
+                .ifBlank { "?" }
+        }
     Box(
         modifier =
             Modifier

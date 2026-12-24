@@ -16,6 +16,7 @@ import dev.zophop.feature.calls.domain.CallSignalCodec
 import dev.zophop.feature.calls.domain.P2pCallSignalPacket
 import dev.zophop.plugin.p2p.CompanionCallEventPacket
 import dev.zophop.plugin.p2p.CompanionCallEventType
+import dev.zophop.plugin.p2p.CompanionCapability
 import dev.zophop.plugin.p2p.CompanionCommandAck
 import dev.zophop.plugin.p2p.CompanionCommandPacket
 import dev.zophop.plugin.p2p.CompanionCommandType
@@ -42,6 +43,7 @@ import dev.zophop.plugin.p2p.P2pInboundMessage
 import dev.zophop.plugin.p2p.P2pMessageSendRequest
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.plugin.p2p.P2pProfileSyncPayload
+import dev.zophop.ui.chats.peerChatId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -80,7 +82,13 @@ data class DesktopCompanionState(
     val capabilities: Set<String> = emptySet(),
     val lastError: String = "",
     val findMyDeviceRinging: Boolean = false,
-)
+) {
+    fun hasCapability(capability: String): Boolean {
+        if (operatingMode != AppSettings.DESKTOP_MODE_COMPANION) return true
+        if (capabilities.isEmpty() && !snapshotDone) return true
+        return capability in capabilities
+    }
+}
 
 data class PendingCompanionTransition(
     val primaryPeer: P2pPeerConfig,
@@ -108,6 +116,9 @@ class DesktopCompanionClient(
 
     @Volatile
     private var mirrorCallAutoClearJob: Job? = null
+
+    @Volatile
+    private var consecutiveAuthRejections = 0
     private val endedMirrorCallIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val _hasMoreOlderByChat = MutableStateFlow<Map<String, Boolean>>(emptyMap())
@@ -131,7 +142,11 @@ class DesktopCompanionClient(
 
     fun isCompanionMode(): Boolean = _state.value.operatingMode == AppSettings.DESKTOP_MODE_COMPANION
 
+    fun hasCapability(capability: String): Boolean = _state.value.hasCapability(capability)
+
     private fun peersCacheFile(): File = File(container.activeStorageDir, "companion_peers.json")
+
+    private fun capabilitiesCacheFile(): File = File(container.activeStorageDir, "companion_capabilities.json")
 
     private fun loadPersistedPeers(): List<CompanionPeerSummary> {
         val file = peersCacheFile()
@@ -145,6 +160,21 @@ class DesktopCompanionClient(
         runCatching {
             container.activeStorageDir.mkdirs()
             peersCacheFile().writeText(AppJson.encodeToString(peers))
+        }
+    }
+
+    private fun loadPersistedCapabilities(): Set<String> {
+        val file = capabilitiesCacheFile()
+        if (!file.exists()) return emptySet()
+        return runCatching {
+            AppJson.decodeFromString<List<String>>(file.readText()).filter(CompanionCapability::isValid).toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    private fun persistCapabilities(capabilities: Set<String>) {
+        runCatching {
+            container.activeStorageDir.mkdirs()
+            capabilitiesCacheFile().writeText(AppJson.encodeToString(capabilities.sorted()))
         }
     }
 
@@ -172,9 +202,13 @@ class DesktopCompanionClient(
 
     fun loadInitialState(settings: AppSettings) {
         val isCompanion = settings.desktopOperatingMode == AppSettings.DESKTOP_MODE_COMPANION
-        if (isCompanion) {
-            _syncedPeers.value = loadPersistedPeers()
-        }
+        val cachedCaps =
+            if (isCompanion) {
+                _syncedPeers.value = loadPersistedPeers()
+                loadPersistedCapabilities()
+            } else {
+                emptySet()
+            }
         _state.value =
             DesktopCompanionState(
                 operatingMode = settings.desktopOperatingMode,
@@ -189,6 +223,7 @@ class DesktopCompanionClient(
                 epochId = settings.companionEpochId,
                 lastSyncedSeq = settings.companionLastSyncedSeq,
                 snapshotDone = settings.companionSnapshotDone,
+                capabilities = cachedCaps,
             )
     }
 
@@ -261,7 +296,7 @@ class DesktopCompanionClient(
                 epochId = st.epochId,
                 sinceSeq = st.lastSyncedSeq,
                 limitPerChat = P2pConstants.COMPANION_INITIAL_MESSAGES_PER_CHAT,
-                includeWorkflowSinks = true,
+                includeWorkflowSinks = hasCapability(CompanionCapability.WORKFLOW_SINK_READ),
             )
         sendToPrimary(P2pConstants.COMPANION_SYNC_REQ_TOPIC, AppJson.encodeToString(req))
         if (scopeMode == CompanionSyncScope.INCREMENTAL && !profileSyncRequestedThisSession) {
@@ -298,7 +333,7 @@ class DesktopCompanionClient(
                 chatId = chatId,
                 beforeTimestamp = beforeTimestamp,
                 limitPerChat = limit,
-                includeWorkflowSinks = true,
+                includeWorkflowSinks = hasCapability(CompanionCapability.WORKFLOW_SINK_READ),
             )
         val res = sendToPrimary(P2pConstants.COMPANION_SYNC_REQ_TOPIC, AppJson.encodeToString(req))
         if (res.isFailure) {
@@ -317,6 +352,7 @@ class DesktopCompanionClient(
         targetPeerId: String = "",
     ) {
         if (!isCompanionMode() || mediaId.isBlank()) return
+        if (!hasCapability(CompanionCapability.MEDIA_SYNC)) return
         val targetFile = container.mediaTargetFile(mediaId, fileName)
         val primaryId = _state.value.primaryPeerId
         if (primaryId.isNotBlank()) {
@@ -468,12 +504,14 @@ class DesktopCompanionClient(
                 val confirm = runCatching { AppJson.decodeFromString<CompanionPairConfirmPacket>(msg.body) }.getOrNull() ?: return 0
                 if (confirm.status.equals("APPROVED", ignoreCase = true)) {
                     persistSyncCursor(confirm.epochId, 0L, snapshotDone = false)
+                    val approvedCaps = confirm.capabilities.toSet()
+                    persistCapabilities(approvedCaps)
                     _state.value =
                         _state.value.copy(
                             status = CompanionConnectionStatus.SYNCING,
                             pendingSasCode = "",
                             epochId = confirm.epochId,
-                            capabilities = confirm.capabilities.toSet(),
+                            capabilities = approvedCaps,
                             lastError = "",
                         )
                     onNotify("Companion Approved", "Syncing with ${_state.value.primaryDeviceName}...")
@@ -585,7 +623,7 @@ class DesktopCompanionClient(
                 _state.value.status != CompanionConnectionStatus.REVOKED &&
                 !currentPrimaryId.equals(excludingPeerId, ignoreCase = true)
         if (!shouldNotify) return
-        withTimeoutOrNull(UNLINK_NOTIFY_TIMEOUT_MS) {
+        withTimeoutOrNull(UNLINK_NOTIFY_TIMEOUT_MS.milliseconds) {
             runCatching {
                 sendCommand(CompanionCommandPacket(commandType = CompanionCommandType.UNLINK_COMPANION))
             }
@@ -653,7 +691,7 @@ class DesktopCompanionClient(
         _state.value = DesktopCompanionState(operatingMode = AppSettings.DESKTOP_MODE_INDEPENDENT)
     }
 
-    private suspend fun applySyncBatch(
+    internal suspend fun applySyncBatch(
         batch: CompanionSyncBatch,
         viaRelay: Boolean,
     ) {
@@ -675,7 +713,8 @@ class DesktopCompanionClient(
                 container.applyCompanionLocalProfile(lp)
             }
         }
-        if (batch.peers.isNotEmpty()) {
+        if (batch.scope == CompanionSyncScope.FULL_SNAPSHOT || batch.peers.isNotEmpty()) {
+            val previousPeerIds = _syncedPeers.value.map { it.peerId }
             val existingById = _syncedPeers.value.associateBy { it.peerId.lowercase() }
             val merged =
                 batch.peers.map { incoming ->
@@ -688,6 +727,14 @@ class DesktopCompanionClient(
                 }
             _syncedPeers.value = merged
             persistSyncedPeers(merged)
+            if (batch.scope == CompanionSyncScope.FULL_SNAPSHOT) {
+                val incomingIdsLower = batch.peers.map { it.peerId.lowercase() }.toSet()
+                val removedIds =
+                    previousPeerIds.filter { it.lowercase() !in incomingIdsLower }
+                removedIds.forEach { removedId ->
+                    removeSyncedPeerAndChats(removedId)
+                }
+            }
         }
         if (batch.messages.isNotEmpty()) {
             batch.messages.forEach(::ensurePeerFromMessage)
@@ -754,7 +801,7 @@ class DesktopCompanionClient(
             )
     }
 
-    private suspend fun applyEvent(
+    internal suspend fun applyEvent(
         ev: CompanionEventPacket,
         viaRelay: Boolean,
     ) {
@@ -792,7 +839,10 @@ class DesktopCompanionClient(
                 }
             }
             CompanionEventType.LIVE_LOCATION_UPDATE -> {
-                if (ev.targetPeerId.isNotBlank() && ev.payloadJson.isNotBlank()) {
+                if (hasCapability(CompanionCapability.LOCATION_VIEW) &&
+                    ev.targetPeerId.isNotBlank() &&
+                    ev.payloadJson.isNotBlank()
+                ) {
                     container.locationManager.handleInboundLocationSignal(
                         peerId = ev.targetPeerId,
                         topic = P2pConstants.LIVE_LOCATION_UPDATE_TOPIC,
@@ -801,7 +851,10 @@ class DesktopCompanionClient(
                 }
             }
             CompanionEventType.LIVE_LOCATION_STOP -> {
-                if (ev.targetPeerId.isNotBlank() && ev.payloadJson.isNotBlank()) {
+                if (hasCapability(CompanionCapability.LOCATION_VIEW) &&
+                    ev.targetPeerId.isNotBlank() &&
+                    ev.payloadJson.isNotBlank()
+                ) {
                     container.locationManager.handleInboundLocationSignal(
                         peerId = ev.targetPeerId,
                         topic = P2pConstants.LIVE_LOCATION_STOP_TOPIC,
@@ -812,8 +865,7 @@ class DesktopCompanionClient(
             CompanionEventType.PEER_REMOVED -> {
                 val removedId = ev.entityId.ifBlank { ev.targetPeerId }
                 if (removedId.isNotBlank()) {
-                    DesktopProfileImageStore.clearPeerImages(container.profileDir, removedId, isCover = false)
-                    DesktopProfileImageStore.clearPeerImages(container.profileDir, removedId, isCover = true)
+                    removeSyncedPeerAndChats(removedId)
                     val updated = _syncedPeers.value.filterNot { it.peerId.equals(removedId, ignoreCase = true) }
                     _syncedPeers.value = updated
                     persistSyncedPeers(updated)
@@ -906,10 +958,12 @@ class DesktopCompanionClient(
                 mapLibreStyleUrl = config.mapLibreStyleUrl.ifBlank { current.mapLibreStyleUrl },
             ),
         )
+        val syncedCaps = config.capabilities.toSet()
+        persistCapabilities(syncedCaps)
         _state.value =
             _state.value.copy(
                 primaryDeviceName = config.primaryDeviceName.ifBlank { _state.value.primaryDeviceName },
-                capabilities = config.capabilities.toSet(),
+                capabilities = syncedCaps,
             )
         val safeBlobUrl = DesktopBlobTransferClient.normalizeAndValidateBlobUrl(config.blobServerUrl)
         val blobToken = config.blobServerToken.trim()
@@ -972,6 +1026,14 @@ class DesktopCompanionClient(
                 runCatching { container.saveMediaBytes(resp.mediaId, resp.fileName, assembled) }
             }
         }
+    }
+
+    private suspend fun removeSyncedPeerAndChats(peerId: String) {
+        if (peerId.isBlank()) return
+        DesktopProfileImageStore.clearPeerImages(container.profileDir, peerId, isCover = false)
+        DesktopProfileImageStore.clearPeerImages(container.profileDir, peerId, isCover = true)
+        container.chatRepository.deleteMessagesForPeer(peerId)
+        container.chatRepository.deleteChatThread(peerChatId(peerId))
     }
 
     private fun savePeerProfileImages(
@@ -1048,11 +1110,44 @@ class DesktopCompanionClient(
                 ),
             )
         return if (outcome.isSuccess) {
+            consecutiveAuthRejections = 0
             Result.success(Unit)
         } else {
+            val isAuthRejection = isCompanionAuthRejectionError(outcome.errorReason)
+            if (isAuthRejection) {
+                consecutiveAuthRejections++
+                if (consecutiveAuthRejections >= MAX_CONSECUTIVE_AUTH_REJECTIONS) {
+                    val wasRevoked = _state.value.status == CompanionConnectionStatus.REVOKED
+                    _state.value =
+                        _state.value.copy(
+                            status = CompanionConnectionStatus.REVOKED,
+                            lastError = "This computer appears to be unlinked or rejected by your phone.",
+                        )
+                    if (!wasRevoked) {
+                        onNotify("Companion Unlinked", "Your phone rejected this computer. Re-pair or unlink to continue.")
+                    }
+                    return Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Companion rejected by phone" }))
+                }
+            }
             _state.value = _state.value.copy(status = CompanionConnectionStatus.OFFLINE, lastError = outcome.errorReason)
             Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Phone unreachable" }))
         }
+    }
+
+    private fun isCompanionAuthRejectionError(reason: String): Boolean {
+        val lower = reason.lowercase()
+        return lower.contains("401") ||
+            lower.contains("403") ||
+            lower.contains("unauthor") ||
+            lower.contains("forbidden") ||
+            lower.contains("untrusted") ||
+            lower.contains("not trusted") ||
+            lower.contains("unknown peer") ||
+            lower.contains("revoked") ||
+            lower.contains("pin mismatch") ||
+            lower.contains("invalid pin") ||
+            lower.contains("hmac") ||
+            lower.contains("signature")
     }
 
     private fun persistSyncCursor(
@@ -1119,6 +1214,7 @@ class DesktopCompanionClient(
         )
 
     companion object {
+        private const val MAX_CONSECUTIVE_AUTH_REJECTIONS = 3
         private const val RECENT_NOTIFY_WINDOW_MS = 120_000L
         private const val OUTGOING_CHUNK_RAW_BYTES = 450_000
         private const val MAX_INBOUND_MEDIA_CHUNKS = 64

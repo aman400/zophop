@@ -50,6 +50,25 @@
     public dev.zophop.plugin.api.NodeExecutor createExecutor(java.lang.String);
 }
 
+# Keep ExternalPluginRegistry constructor loaded via Class.forName in PlatformEngine.android.kt
+-keep class dev.zophop.domain.engine.plugin.ExternalPluginRegistry {
+    public <init>(android.content.Context);
+}
+
+# Keep ChatNotificationHelper method invoked via reflection from PlatformEngine.android.kt
+-keep class dev.zophop.domain.engine.executors.ChatNotificationHelper {
+    public static final ** INSTANCE;
+    public ** dispatchChatNotification(android.content.Context, dev.zophop.domain.engine.ChatNotifyMode, java.lang.String, java.lang.String, dev.zophop.data.ChatMessageEntity, java.util.List, java.lang.String);
+}
+
+# Keep ChatMediaStore methods accessed via reflection from PlatformTransfer.android.kt
+-keep class dev.zophop.data.ChatMediaStore {
+    public static final ** INSTANCE;
+    public java.io.File getMediaFile(android.content.Context, java.lang.String);
+    public kotlin.Pair getPartFiles(android.content.Context, java.lang.String);
+    public boolean commitPartFile(java.io.File, java.io.File, java.io.File);
+}
+
 # Preserve AIDL / Plugin API interfaces, parcelables, and reflection helpers
 -keep class dev.zophop.plugin.api.INodePluginService { *; }
 -keep class dev.zophop.plugin.api.INodePluginService$** { *; }
@@ -81,6 +100,7 @@
 }
 -keepclassmembers class dev.zophop.domain.model.Credential {
     public java.util.Map getDataMap();
+    public java.lang.String getConfigJson();
 }
 -keep @kotlinx.serialization.Serializable class dev.zophop.** { *; }
 -keepclassmembers @kotlinx.serialization.Serializable class dev.zophop.** {

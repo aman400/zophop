@@ -10,19 +10,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.awt.AlphaComposite
 import java.awt.BasicStroke
 import java.awt.Color
-import java.awt.GradientPaint
-import java.awt.LinearGradientPaint
 import java.awt.MenuItem
 import java.awt.PopupMenu
-import java.awt.RadialGradientPaint
 import java.awt.RenderingHints
 import java.awt.SystemTray
 import java.awt.Taskbar
 import java.awt.TrayIcon
+import java.awt.geom.Ellipse2D
 import java.awt.geom.Path2D
-import java.awt.geom.Point2D
 import java.awt.image.BufferedImage
 import java.util.Collections
 import java.util.LinkedHashMap
@@ -113,6 +111,48 @@ class DesktopNotificationManager(
     @Volatile
     private var trayIcon: TrayIcon? = null
 
+    @Volatile
+    private var trayPopupMenu: PopupMenu? = null
+
+    @Volatile
+    private var findMyPhoneVisible: Boolean = false
+
+    fun setFindMyPhoneVisible(visible: Boolean) {
+        if (findMyPhoneVisible == visible && trayPopupMenu != null) return
+        findMyPhoneVisible = visible
+        runCatching {
+            val menu = trayPopupMenu ?: return
+            rebuildTrayMenu(menu)
+        }
+    }
+
+    private fun rebuildTrayMenu(menu: PopupMenu) {
+        menu.removeAll()
+        menu.add(
+            MenuItem("Open ZopHop").apply {
+                addActionListener { activateWindowHandler() }
+            },
+        )
+        menu.add(
+            MenuItem("Toggle Sounds").apply {
+                addActionListener { toggleSoundHandler?.invoke() }
+            },
+        )
+        if (findMyPhoneVisible) {
+            menu.add(
+                MenuItem("Find My Phone (Ring)").apply {
+                    addActionListener { ringPhoneHandler?.invoke() }
+                },
+            )
+        }
+        menu.addSeparator()
+        menu.add(
+            MenuItem("Quit ZopHop").apply {
+                addActionListener { quitAppHandler() }
+            },
+        )
+    }
+
     fun ensureTrayIcon() {
         if (!SystemTray.isSupported()) return
         runCatching {
@@ -120,34 +160,18 @@ class DesktopNotificationManager(
             val existing = tray.trayIcons.firstOrNull { it.toolTip?.startsWith("ZopHop") == true }
             if (existing != null) {
                 trayIcon = existing
+                val menu = existing.popupMenu
+                if (menu != null) {
+                    trayPopupMenu = menu
+                    rebuildTrayMenu(menu)
+                }
                 return
             }
-            val menu =
-                PopupMenu().apply {
-                    add(
-                        MenuItem("Open ZopHop").apply {
-                            addActionListener { activateWindowHandler() }
-                        },
-                    )
-                    add(
-                        MenuItem("Toggle Sounds").apply {
-                            addActionListener { toggleSoundHandler?.invoke() }
-                        },
-                    )
-                    add(
-                        MenuItem("Find My Phone (Ring)").apply {
-                            addActionListener { ringPhoneHandler?.invoke() }
-                        },
-                    )
-                    addSeparator()
-                    add(
-                        MenuItem("Quit ZopHop").apply {
-                            addActionListener { quitAppHandler() }
-                        },
-                    )
-                }
+            val menu = PopupMenu().also { rebuildTrayMenu(it) }
+            trayPopupMenu = menu
+            val trayImage = createThemeAwareTrayImage()
             val icon =
-                TrayIcon(renderZopHopTrayImage(32), "ZopHop", menu).apply {
+                TrayIcon(trayImage, "ZopHop", menu).apply {
                     isImageAutoSize = true
                     addActionListener { activateWindowHandler() }
                 }
@@ -574,49 +598,78 @@ class DesktopNotificationManager(
         private const val MAX_BODY_LEN = 220
         private const val TOAST_AUTO_DISMISS_MS = 4_500L
 
-        fun renderZopHopTrayImage(size: Int): BufferedImage {
+        fun createThemeAwareTrayImage(): BufferedImage {
+            val os = System.getProperty("os.name").orEmpty().lowercase()
+            return when {
+                os.contains("mac") -> {
+                    System.setProperty("apple.awt.enableTemplateImages", "true")
+                    // macOS treats pure black + alpha template images as adaptive menu bar icons
+                    renderZopHopTrayImage(size = 44, tint = Color.BLACK)
+                }
+                os.contains("win") -> {
+                    val lightTaskbar = isWindowsLightTaskbar()
+                    renderZopHopTrayImage(size = 32, tint = if (lightTaskbar) Color(0x11, 0x18, 0x27) else Color.WHITE)
+                }
+                else -> renderZopHopTrayImage(size = 32, tint = Color.WHITE)
+            }
+        }
+
+        private fun isWindowsLightTaskbar(): Boolean =
+            runCatching {
+                val proc =
+                    ProcessBuilder(
+                        "reg",
+                        "query",
+                        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        "/v",
+                        "SystemUsesLightTheme",
+                    ).redirectErrorStream(true).start()
+                val output = proc.inputStream.bufferedReader().use { it.readText() }
+                proc.waitFor()
+                output.contains("0x1")
+            }.getOrDefault(false)
+
+        /**
+         * Renders the monochrome ZopHop mark matching app/src/main/res/drawable/ic_notification.xml:
+         * filled circle in [tint] with the bolt path and two end-ring nodes cut out as transparent.
+         */
+        fun renderZopHopTrayImage(
+            size: Int,
+            tint: Color = Color.WHITE,
+        ): BufferedImage {
             val img = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
             val g = img.createGraphics()
             try {
                 g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                val sx = size / 108f
-                val sy = size / 108f
-                val sr = minOf(sx, sy)
-                val corner = (24f * sr).toInt()
+                g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
+                val s = size / 24f
 
-                g.paint = GradientPaint(0f, 0f, Color(0x11, 0x18, 0x27), size.toFloat(), size.toFloat(), Color(0x09, 0x0D, 0x16))
-                g.fillRoundRect(0, 0, size, size, corner, corner)
+                // Outer filled circle (viewport 24x24, radius 11)
+                g.composite = AlphaComposite.SrcOver
+                g.color = tint
+                g.fill(Ellipse2D.Float(1f * s, 1f * s, 22f * s, 22f * s))
 
-                g.paint =
-                    RadialGradientPaint(
-                        Point2D.Float(22f * sx, 16f * sy),
-                        82f * sr,
-                        floatArrayOf(0f, 0.6f, 1f),
-                        arrayOf(Color(0x10, 0xB9, 0x81, 0x8C), Color(0x06, 0x4E, 0x3B, 0x40), Color(0x06, 0x4E, 0x3B, 0)),
-                    )
-                g.fillRoundRect(0, 0, size, size, corner, corner)
-
+                // Cut out the bolt path and outer node rings as transparent (matching ic_notification.xml)
+                g.composite = AlphaComposite.Clear
                 val bolt =
                     Path2D.Float().apply {
-                        moveTo(64.07 * sx, 31.23 * sy)
-                        lineTo(46.9 * sx, 54.99 * sy)
-                        lineTo(62.09 * sx, 54.99 * sy)
-                        lineTo(43.94 * sx, 76.77 * sy)
+                        moveTo(14.81f * s, 5.65f * s)
+                        lineTo(10.05f * s, 12.28f * s)
+                        lineTo(14.25f * s, 12.28f * s)
+                        lineTo(9.19f * s, 18.35f * s)
                     }
-                g.paint =
-                    LinearGradientPaint(
-                        Point2D.Float(0f, 27f * sy),
-                        Point2D.Float(0f, 82f * sy),
-                        floatArrayOf(0f, 1f),
-                        arrayOf(Color(0x6E, 0xE7, 0xB7), Color(0x10, 0xB9, 0x81)),
-                    )
-                g.stroke = BasicStroke(7.6f * sr, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                g.stroke = BasicStroke(2.12f * s, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
                 g.draw(bolt)
 
-                g.color = Color(0xD1, 0xFA, 0xE5)
-                g.fillOval(((64.07f - 6.93f) * sx).toInt(), ((31.23f - 6.93f) * sy).toInt(), (13.86f * sr).toInt(), (13.86f * sr).toInt())
-                g.color = Color(0xFB, 0xBF, 0x24)
-                g.fillOval(((43.94f - 6.93f) * sx).toInt(), ((76.77f - 6.93f) * sy).toInt(), (13.86f * sr).toInt(), (13.86f * sr).toInt())
+                // Top-right and bottom-left outer node cutouts (radius 2.2)
+                g.fill(Ellipse2D.Float((14.81f - 2.2f) * s, (5.65f - 2.2f) * s, 4.4f * s, 4.4f * s))
+                g.fill(Ellipse2D.Float((9.19f - 2.2f) * s, (18.35f - 2.2f) * s, 4.4f * s, 4.4f * s))
+
+                // Restore inner node dots (radius 0.85) in tint to preserve the hollow ring mark
+                g.composite = AlphaComposite.SrcOver
+                g.color = tint
+                g.fill(Ellipse2D.Float((14.81f - 0.85f) * s, (5.65f - 0.85f) * s, 1.7f * s, 1.7f * s))
+                g.fill(Ellipse2D.Float((9.19f - 0.85f) * s, (18.35f - 0.85f) * s, 1.7f * s, 1.7f * s))
             } finally {
                 g.dispose()
             }

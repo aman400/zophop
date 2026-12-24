@@ -3,6 +3,7 @@ package dev.zophop.desktop
 import dev.zophop.data.AppDatabase
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
+import dev.zophop.data.ChatMarkdownParser
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatReactionEntity
@@ -77,6 +78,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Base64
@@ -779,9 +781,15 @@ class DesktopAppContainer(
                 val peerMatches =
                     target != null &&
                         (target.targetPeerId.isBlank() || target.targetPeerId.equals(msg.peerId, ignoreCase = true))
+                val allowByDirection =
+                    target != null &&
+                        (
+                            target.direction == ChatDirection.INCOMING ||
+                                ChatMarkdownParser.isChecklistOnlyToggle(target.body, decoded.newBody)
+                        )
                 if (target != null &&
                     peerMatches &&
-                    target.direction == ChatDirection.INCOMING &&
+                    allowByDirection &&
                     !target.isDeleted &&
                     target.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)
                 ) {
@@ -1254,71 +1262,75 @@ class DesktopAppContainer(
         message: ChatMessageEntity,
         newBody: String,
         peer: P2pPeerConfig? = null,
-    ): Result<Unit> {
-        val trimmed = newBody.trim().take(ChatRichLimits.MAX_CAPTION_LENGTH)
-        if (trimmed.isBlank()) return Result.failure(IllegalArgumentException("Message cannot be empty"))
-        if (message.direction != ChatDirection.OUTGOING ||
-            message.isDeleted ||
-            !message.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)
-        ) {
-            return Result.failure(IllegalStateException("Message cannot be edited"))
-        }
-        if (trimmed == message.body) return Result.success(Unit)
-        val wasUnsentLocally =
-            message.deliveryStatus == ChatDeliveryStatus.PENDING ||
-                message.deliveryStatus == ChatDeliveryStatus.QUEUED ||
-                message.deliveryStatus == ChatDeliveryStatus.FAILED
-        val shouldSyncToPeer =
-            !companionClient.isCompanionMode() && !wasUnsentLocally && message.targetPeerId.isNotBlank()
-        val now = System.currentTimeMillis()
-        chatRepository.markMessageEdited(
-            messageId = message.id,
-            newBody = trimmed,
-            editedAt = now,
-            pendingEditSync = shouldSyncToPeer,
-        )
-        if (companionClient.isCompanionMode()) {
-            return companionClient.sendCommand(
-                CompanionCommandPacket(
-                    commandType = CompanionCommandType.EDIT_MESSAGE,
-                    chatId = message.chatId,
-                    targetPeerId = message.targetPeerId,
-                    messageId = message.id,
-                    body = trimmed,
-                ),
+    ): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val trimmed = newBody.trim().take(ChatRichLimits.MAX_CAPTION_LENGTH)
+            if (trimmed.isBlank()) return@withContext Result.failure(IllegalArgumentException("Message cannot be empty"))
+            val allowByDirection =
+                message.direction == ChatDirection.OUTGOING ||
+                    ChatMarkdownParser.isChecklistOnlyToggle(message.body, trimmed)
+            if (!allowByDirection ||
+                message.isDeleted ||
+                !message.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)
+            ) {
+                return@withContext Result.failure(IllegalStateException("Message cannot be edited"))
+            }
+            if (trimmed == message.body) return@withContext Result.success(Unit)
+            val wasUnsentLocally =
+                message.deliveryStatus == ChatDeliveryStatus.PENDING ||
+                    message.deliveryStatus == ChatDeliveryStatus.QUEUED ||
+                    message.deliveryStatus == ChatDeliveryStatus.FAILED
+            val shouldSyncToPeer =
+                !companionClient.isCompanionMode() && !wasUnsentLocally && message.targetPeerId.isNotBlank()
+            val now = System.currentTimeMillis()
+            chatRepository.markMessageEdited(
+                messageId = message.id,
+                newBody = trimmed,
+                editedAt = now,
+                pendingEditSync = shouldSyncToPeer,
             )
-        }
-        if (!shouldSyncToPeer) {
-            return Result.success(Unit)
-        }
-        val targetPeer = peer ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, message.targetPeerId)
-        if (targetPeer != null) {
-            val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-            val wire =
-                ChatRichContentCodec.encodeEditWireBody(
-                    targetMessageId = message.id,
-                    newBody = trimmed,
-                    editedAt = now,
-                )
-            val outcome =
-                p2pClient.sendMessage(
-                    P2pMessageSendRequest(
-                        peer = targetPeer,
-                        localIdentity = identity,
-                        topic = ChatRichLimits.EDIT_TOPIC,
-                        body = wire,
-                        messageId = "${ChatRichLimits.EDIT_EVENT_ID_PREFIX}${message.id}_$now",
-                        timeoutSeconds = 6L,
+            if (companionClient.isCompanionMode()) {
+                return@withContext companionClient.sendCommand(
+                    CompanionCommandPacket(
+                        commandType = CompanionCommandType.EDIT_MESSAGE,
+                        chatId = message.chatId,
+                        targetPeerId = message.targetPeerId,
+                        messageId = message.id,
+                        body = trimmed,
                     ),
                 )
-            if (outcome.isSuccess) {
-                chatRepository.markEditsSynced(listOf(message.id))
-            } else {
-                return Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Edit sync failed" }))
             }
+            if (!shouldSyncToPeer) {
+                return@withContext Result.success(Unit)
+            }
+            val targetPeer = peer ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, message.targetPeerId)
+            if (targetPeer != null) {
+                val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                val wire =
+                    ChatRichContentCodec.encodeEditWireBody(
+                        targetMessageId = message.id,
+                        newBody = trimmed,
+                        editedAt = now,
+                    )
+                val outcome =
+                    p2pClient.sendMessage(
+                        P2pMessageSendRequest(
+                            peer = targetPeer,
+                            localIdentity = identity,
+                            topic = ChatRichLimits.EDIT_TOPIC,
+                            body = wire,
+                            messageId = "${ChatRichLimits.EDIT_EVENT_ID_PREFIX}${message.id}_$now",
+                            timeoutSeconds = 6L,
+                        ),
+                    )
+                if (outcome.isSuccess) {
+                    chatRepository.markEditsSynced(listOf(message.id))
+                } else {
+                    return@withContext Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Edit sync failed" }))
+                }
+            }
+            Result.success(Unit)
         }
-        return Result.success(Unit)
-    }
 
     suspend fun syncPendingEdits(targetPeerId: String? = null) {
         if (companionClient.isCompanionMode()) return

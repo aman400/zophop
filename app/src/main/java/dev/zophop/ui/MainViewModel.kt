@@ -289,7 +289,10 @@ class MainViewModel @Inject constructor(
                 lastPluginDiscoveryNanos = System.nanoTime()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: SecurityException) {
+                Log.w("MainViewModel", "Failed to discover external plugins", e)
+            } catch (e: IllegalStateException) {
+                Log.w("MainViewModel", "Failed to discover external plugins", e)
             } finally {
                 isPluginDiscoveryInFlight.set(false)
             }
@@ -2091,7 +2094,10 @@ class MainViewModel @Inject constructor(
                     .build()
 
             nm.notify(workflowName.hashCode(), notification)
-        } catch (_: Exception) {
+        } catch (e: SecurityException) {
+            Log.w("MainViewModel", "Failed to post workflow paused notification for $workflowName", e)
+        } catch (e: IllegalStateException) {
+            Log.w("MainViewModel", "Failed to post workflow paused notification for $workflowName", e)
         }
     }
 

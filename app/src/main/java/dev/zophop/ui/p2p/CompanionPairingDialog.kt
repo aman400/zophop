@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -393,20 +394,34 @@ private fun CompanionConnectTabContent(
                     onError(null)
                 },
                 enabled = !isWorking,
-                modifier = Modifier.weight(1f).height(46.dp),
+                shape = RoundedCornerShape(12.dp),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 1.dp, pressedElevation = 0.dp),
+                modifier = Modifier.weight(1f).height(48.dp),
             ) {
                 Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (showScanner) "Hide Scanner" else "Scan QR Code", maxLines = 1)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (showScanner) "Hide Scanner" else "Scan QR Code",
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = pasteFromClipboard,
                 enabled = !isWorking,
-                modifier = Modifier.weight(1f).height(46.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+                modifier = Modifier.weight(1f).height(48.dp),
             ) {
                 Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Paste Link", maxLines = 1)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Paste Link",
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
@@ -488,6 +503,7 @@ private fun CompanionConnectTabContent(
         Button(
             onClick = { onSubmit(manualUri, desktopAlias) },
             enabled = validation is CompanionUriValidation.Ready && !isWorking,
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth().height(48.dp),
         ) {
             if (isWorking) {

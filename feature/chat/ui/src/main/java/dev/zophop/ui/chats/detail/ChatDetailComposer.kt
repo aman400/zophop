@@ -72,6 +72,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DataObject
@@ -956,6 +957,12 @@ private fun ChatComposerMarkdownBar(
                 palette,
                 onFormat,
             )
+            ChatMarkdownIconButton(
+                ChatMarkdownFormat.CHECKLIST,
+                ChatMarkdownFormat.CHECKLIST in activeFormats,
+                palette,
+                onFormat,
+            )
         }
         if (canPreview) {
             ComposerToolbarDivider(palette.incomingBorder)
@@ -1008,6 +1015,7 @@ private fun ChatMarkdownIconButton(
             ChatMarkdownFormat.QUOTE -> Icons.Default.FormatQuote
             ChatMarkdownFormat.BULLET_LIST -> Icons.Default.FormatListBulleted
             ChatMarkdownFormat.NUMBERED_LIST -> Icons.Default.FormatListNumbered
+            ChatMarkdownFormat.CHECKLIST -> Icons.Default.CheckBox
         }
     val description =
         if (format.shortcutHint.isNotBlank()) "${format.tooltip} (${format.shortcutHint})" else format.tooltip
@@ -1125,6 +1133,7 @@ private fun resolveMarkdownShortcut(event: KeyEvent): ChatMarkdownFormat? {
         event.isShiftPressed && event.key == Key.Period -> ChatMarkdownFormat.QUOTE
         event.isShiftPressed && event.key == Key.Eight -> ChatMarkdownFormat.BULLET_LIST
         event.isShiftPressed && event.key == Key.Seven -> ChatMarkdownFormat.NUMBERED_LIST
+        event.isShiftPressed && event.key == Key.Nine -> ChatMarkdownFormat.CHECKLIST
         !event.isShiftPressed && event.key == Key.B -> ChatMarkdownFormat.BOLD
         !event.isShiftPressed && event.key == Key.I -> ChatMarkdownFormat.ITALIC
         !event.isShiftPressed && event.key == Key.E -> ChatMarkdownFormat.INLINE_CODE

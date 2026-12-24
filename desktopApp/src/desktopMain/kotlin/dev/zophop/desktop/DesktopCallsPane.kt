@@ -156,6 +156,9 @@ fun DesktopCallsPane(
     var showMissedOnly by remember { mutableStateOf(false) }
     var callHistory by remember { mutableStateOf<List<ChatMessageEntity>>(emptyList()) }
     val threads by container.chatRepository.getChatThreadsFlow().collectAsState(emptyList())
+    val canCallMedia =
+        companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_CONTROL) &&
+            companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_MEDIA)
     val use24Hour = rememberUse24HourTime()
 
     LaunchedEffect(threads) {
@@ -384,18 +387,26 @@ fun DesktopCallsPane(
                                             )
                                         }
                                     }
-                                    IconButton(onClick = {
-                                        container.callCoordinator.startOutgoingCall(
-                                            peerId = peerId,
-                                            peerName = displayName,
-                                            chatId = peerChatId(peerId),
-                                            mediaType = if (isVideo) P2pCallMediaType.VIDEO else P2pCallMediaType.AUDIO,
-                                        )
-                                    }) {
+                                    IconButton(
+                                        enabled = canCallMedia,
+                                        onClick = {
+                                            container.callCoordinator.startOutgoingCall(
+                                                peerId = peerId,
+                                                peerName = displayName,
+                                                chatId = peerChatId(peerId),
+                                                mediaType = if (isVideo) P2pCallMediaType.VIDEO else P2pCallMediaType.AUDIO,
+                                            )
+                                        },
+                                    ) {
                                         Icon(
                                             if (isVideo) Icons.Default.Videocam else Icons.Default.Call,
                                             contentDescription = if (isVideo) "Video Call" else "Audio Call",
-                                            tint = MaterialTheme.colorScheme.primary,
+                                            tint =
+                                                if (canCallMedia) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                                },
                                         )
                                     }
                                 }
@@ -460,32 +471,48 @@ fun DesktopCallsPane(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    IconButton(onClick = {
-                                        container.callCoordinator.startOutgoingCall(
-                                            peerId = peer.peerId,
-                                            peerName = peerName,
-                                            chatId = chatId,
-                                            mediaType = P2pCallMediaType.AUDIO,
-                                        )
-                                    }) {
+                                    IconButton(
+                                        enabled = canCallMedia,
+                                        onClick = {
+                                            container.callCoordinator.startOutgoingCall(
+                                                peerId = peer.peerId,
+                                                peerName = peerName,
+                                                chatId = chatId,
+                                                mediaType = P2pCallMediaType.AUDIO,
+                                            )
+                                        },
+                                    ) {
                                         Icon(
                                             Icons.Default.Call,
                                             contentDescription = "Audio Call",
-                                            tint = MaterialTheme.colorScheme.primary,
+                                            tint =
+                                                if (canCallMedia) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                                },
                                         )
                                     }
-                                    IconButton(onClick = {
-                                        container.callCoordinator.startOutgoingCall(
-                                            peerId = peer.peerId,
-                                            peerName = peerName,
-                                            chatId = chatId,
-                                            mediaType = P2pCallMediaType.VIDEO,
-                                        )
-                                    }) {
+                                    IconButton(
+                                        enabled = canCallMedia,
+                                        onClick = {
+                                            container.callCoordinator.startOutgoingCall(
+                                                peerId = peer.peerId,
+                                                peerName = peerName,
+                                                chatId = chatId,
+                                                mediaType = P2pCallMediaType.VIDEO,
+                                            )
+                                        },
+                                    ) {
                                         Icon(
                                             Icons.Default.Videocam,
                                             contentDescription = "Video Call",
-                                            tint = MaterialTheme.colorScheme.primary,
+                                            tint =
+                                                if (canCallMedia) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                                },
                                         )
                                     }
                                 }
@@ -514,20 +541,24 @@ fun DesktopCallsPane(
                         peer = selectedPeer,
                         isNearby = isNearby,
                         onAudioCall = {
-                            container.callCoordinator.startOutgoingCall(
-                                peerId = selectedPeer.peerId,
-                                peerName = peerName,
-                                chatId = chatId,
-                                mediaType = P2pCallMediaType.AUDIO,
-                            )
+                            if (canCallMedia) {
+                                container.callCoordinator.startOutgoingCall(
+                                    peerId = selectedPeer.peerId,
+                                    peerName = peerName,
+                                    chatId = chatId,
+                                    mediaType = P2pCallMediaType.AUDIO,
+                                )
+                            }
                         },
                         onVideoCall = {
-                            container.callCoordinator.startOutgoingCall(
-                                peerId = selectedPeer.peerId,
-                                peerName = peerName,
-                                chatId = chatId,
-                                mediaType = P2pCallMediaType.VIDEO,
-                            )
+                            if (canCallMedia) {
+                                container.callCoordinator.startOutgoingCall(
+                                    peerId = selectedPeer.peerId,
+                                    peerName = peerName,
+                                    chatId = chatId,
+                                    mediaType = P2pCallMediaType.VIDEO,
+                                )
+                            }
                         },
                         onClose = { selectedPeerId = null },
                     )

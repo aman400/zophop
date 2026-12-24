@@ -1068,6 +1068,18 @@ class FileTransferCoordinator
                 }
                 is TransferSessionOutcome.Failed -> {
                     ChatMediaStore.deleteMedia(appContext, holder.mediaId)
+                    runCatching {
+                        bridge.sendTransferSignal(
+                            holder.peerId,
+                            TransferSignalPacket(
+                                transferId = holder.transferId,
+                                mediaId = holder.mediaId,
+                                messageId = holder.messageId,
+                                kind = TransferSignalKind.CANCEL,
+                                reason = outcome.reason,
+                            ),
+                        )
+                    }
                     bridge.updateTransferState(
                         TransferUiStateUpdate(
                             messageId = holder.messageId,

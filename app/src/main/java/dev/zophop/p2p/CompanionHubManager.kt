@@ -623,13 +623,14 @@ class CompanionHubManager
                         }
                     }
 
-                    else -> handleIncrementalSync(device, req, latestSeq)
+                    else -> handleIncrementalSync(device, caps, req, latestSeq)
                 }
             }
         }
 
         private suspend fun handleIncrementalSync(
             device: CompanionDeviceEntity,
+            caps: Set<String>,
             req: CompanionSyncRequest,
             latestSeq: Long,
         ) {
@@ -645,6 +646,7 @@ class CompanionHubManager
                         epochId = epochId,
                         status = "RESYNC_REQUIRED",
                         latestSeq = latestSeq,
+                        config = buildConfigSyncPayload(caps.toList()),
                     ),
                 )
             } else {
@@ -672,6 +674,7 @@ class CompanionHubManager
                         status = "OK",
                         latestSeq = latestSeq,
                         hasMore = lastSeqInPage < latestSeq,
+                        config = buildConfigSyncPayload(caps.toList()),
                         events = events,
                     ),
                 )
@@ -1477,6 +1480,8 @@ class CompanionHubManager
                 )
             val encoded = AppJson.encodeToString(packet)
             companionRepository.getActiveDevices().forEach { dev ->
+                val caps = parseCapabilities(dev.capabilitiesJson)
+                if (CompanionCapability.CHAT_READ !in caps) return@forEach
                 scope.launch {
                     sendToCompanion(dev.desktopPeerId, P2pConstants.COMPANION_EVENT_TOPIC, encoded)
                 }
@@ -1576,23 +1581,18 @@ class CompanionHubManager
         }
 
         suspend fun broadcastPeerRemoved(peerId: String) {
-            if (!hasActiveCompanions() || peerId.isBlank() || isCompanionDevicePeerId(peerId)) return
-            val event =
-                CompanionEventPacket(
-                    seq = 0L,
-                    epochId = epochId,
-                    eventType = CompanionEventType.PEER_REMOVED,
-                    entityId = peerId,
-                    targetPeerId = peerId,
-                )
-            val encoded = AppJson.encodeToString(event)
-            companionRepository.getActiveDevices().forEach { dev ->
-                val caps = parseCapabilities(dev.capabilitiesJson)
-                if (CompanionCapability.CHAT_READ !in caps) return@forEach
-                scope.launch {
-                    sendToCompanion(dev.desktopPeerId, P2pConstants.COMPANION_EVENT_TOPIC, encoded)
-                }
+            if (peerId.isBlank()) return
+            val isCompanion = companionRepository.getDeviceByPeerId(peerId) != null || isCompanionDevicePeerId(peerId)
+            if (isCompanion) {
+                removeCompanionDevice(peerId, notifyDesktop = true)
+                return
             }
+            if (!hasActiveCompanions()) return
+            recordAndBroadcastEvent(
+                eventType = CompanionEventType.PEER_REMOVED,
+                entityId = peerId,
+                targetPeerId = peerId,
+            )
         }
 
         suspend fun broadcastLocalProfile() {

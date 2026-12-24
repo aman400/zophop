@@ -8,6 +8,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.zophop.data.AppSettings
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
+import dev.zophop.data.ChatMarkdownParser
 import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
@@ -3985,23 +3986,37 @@ class P2pServiceManager
             inbound: P2pInboundMessage,
             edit: DecodedChatWire.Edit,
         ) {
-            val repo = chatRepository ?: return
-            val targetMessage = repo.getMessageById(edit.targetMessageId) ?: return
-            if (targetMessage.direction != ChatDirection.INCOMING) return
-            if (targetMessage.targetPeerId.isNotBlank() &&
-                !targetMessage.targetPeerId.equals(inbound.peerId, ignoreCase = true)
-            ) {
-                return
-            }
-            if (targetMessage.isDeleted || !targetMessage.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)) return
+            val repo = chatRepository
+            val targetMessage = repo?.getMessageById(edit.targetMessageId)
+            val peerMatches =
+                targetMessage != null &&
+                    (
+                        targetMessage.targetPeerId.isBlank() ||
+                            targetMessage.targetPeerId.equals(inbound.peerId, ignoreCase = true)
+                    )
+            val allowByDirection =
+                targetMessage != null &&
+                    (
+                        targetMessage.direction == ChatDirection.INCOMING ||
+                            ChatMarkdownParser.isChecklistOnlyToggle(targetMessage.body, edit.newBody)
+                    )
             val editedAt = sanitizeInboundTimestamp(edit.editedAt.takeIf { it > 0L } ?: inbound.timestamp)
-            if (targetMessage.isEdited && editedAt < targetMessage.editedAt) return
-            repo.markMessageEdited(
-                messageId = targetMessage.id,
-                newBody = edit.newBody,
-                editedAt = editedAt,
-                pendingEditSync = false,
-            )
+            val canApply =
+                repo != null &&
+                    targetMessage != null &&
+                    peerMatches &&
+                    allowByDirection &&
+                    !targetMessage.isDeleted &&
+                    targetMessage.messageType.equals(ChatMessageType.TEXT, ignoreCase = true) &&
+                    (!targetMessage.isEdited || editedAt >= targetMessage.editedAt)
+            if (canApply) {
+                repo.markMessageEdited(
+                    messageId = targetMessage.id,
+                    newBody = edit.newBody,
+                    editedAt = editedAt,
+                    pendingEditSync = false,
+                )
+            }
         }
 
         suspend fun editMessage(
@@ -4013,7 +4028,10 @@ class P2pServiceManager
             val msg = if (repo != null && trimmed.isNotBlank()) repo.getMessageById(messageId) else null
             val isEditable =
                 msg != null &&
-                    msg.direction == ChatDirection.OUTGOING &&
+                    (
+                        msg.direction == ChatDirection.OUTGOING ||
+                            ChatMarkdownParser.isChecklistOnlyToggle(msg.body, trimmed)
+                    ) &&
                     !msg.isDeleted &&
                     msg.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)
             return when {

@@ -87,6 +87,7 @@ import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.Workflow
 import dev.zophop.plugin.api.ConfigFieldSpec
 import dev.zophop.plugin.p2p.P2pIdentityStore
+import dev.zophop.ui.chats.peerChatId
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -523,12 +524,37 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
     }
 
     pendingDelete?.let { cred ->
+        val isPeerCred = cred.type.equals(CredentialType.P2P_PEER, ignoreCase = true)
+        val deleteMessage =
+            if (isPeerCred) {
+                "Are you sure you want to delete '${cred.name}'? Its chat history and local profile cache will also be removed."
+            } else {
+                "Are you sure you want to delete '${cred.name}'? Workflows using it will fail until updated."
+            }
         AutomationDeleteConfirmDialog(
             title = "Delete Credential?",
-            message = "Are you sure you want to delete '${cred.name}'? Workflows using it will fail until updated.",
+            message = deleteMessage,
             onConfirm = {
                 scope.launch {
+                    val peerId =
+                        if (isPeerCred) {
+                            P2pIdentityStore.credentialToPeer(cred).peerId
+                        } else {
+                            ""
+                        }
                     container.credentialRepository.deleteCredential(cred.id)
+                    if (peerId.isNotBlank()) {
+                        DesktopProfileImageStore.clearPeerImages(container.profileDir, peerId, isCover = false)
+                        DesktopProfileImageStore.clearPeerImages(container.profileDir, peerId, isCover = true)
+                        container.chatRepository.deleteMessagesForPeer(peerId)
+                        container.chatRepository.deleteChatThread(peerChatId(peerId))
+                        val companionState = container.companionClient.state.value
+                        if (container.companionClient.isCompanionMode() &&
+                            companionState.primaryPeerId.equals(peerId, ignoreCase = true)
+                        ) {
+                            container.companionClient.unlinkAndSwitchToIndependentMode(wipeCompanionData = true)
+                        }
+                    }
                     if (selectedCredentialId == cred.id) selectedCredentialId = null
                     pendingDelete = null
                 }

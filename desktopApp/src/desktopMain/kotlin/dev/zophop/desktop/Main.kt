@@ -46,6 +46,7 @@ fun main() {
     if (isMacOs) {
         System.setProperty("apple.awt.application.name", "ZopHop")
         System.setProperty("apple.awt.application.appearance", "system")
+        System.setProperty("apple.awt.enableTemplateImages", "true")
     }
     val appDir = File(System.getProperty("user.home"), ".zophop")
     val reloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -196,15 +197,17 @@ fun main() {
                                 },
                         )
                     }
-                } else {
-                    active.notificationManager.notifySystem(
-                        title = "Find My Phone",
-                        body = "Link this computer in Companion Mode to ring your phone.",
-                    )
                 }
             }
             active.notificationManager.quitAppHandler = {
                 java.awt.EventQueue.invokeLater { performQuit() }
+            }
+            active.companionClient.state.collect { companionState ->
+                val isLinkedCompanion =
+                    companionState.operatingMode == dev.zophop.data.AppSettings.DESKTOP_MODE_COMPANION &&
+                        companionState.primaryPeerId.isNotBlank() &&
+                        companionState.status != CompanionConnectionStatus.REVOKED
+                active.notificationManager.setFindMyPhoneVisible(isLinkedCompanion)
             }
         }
 
