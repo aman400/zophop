@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities
 import dev.zophop.data.DeliveryNode
 import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.domain.engine.HttpHeaderUtils
+import dev.zophop.domain.engine.PreconditionEvaluator
 import dev.zophop.plugin.api.ExecutionLogFormatter
 import dev.zophop.plugin.api.UrlSecurityValidator
 import kotlinx.coroutines.Dispatchers
@@ -50,7 +51,6 @@ open class PreCheckManager(
             .readTimeout(5, TimeUnit.SECONDS)
             .build(),
 ) {
-    private val vpnKeywords = listOf("tun", "ppp", "tailscale", "wireguard", "utun")
 
     fun evaluate(node: DeliveryNode): PreCheckResult {
         if (!node.isEnabled) return PreCheckResult.Passed
@@ -82,19 +82,27 @@ open class PreCheckManager(
         return checkNetworkInterfacesVpn()
     }
 
+    @Suppress("DEPRECATION")
     private fun checkNetworkCapabilitiesVpn(ctx: Context): Boolean {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-        val activeNetwork = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        return runCatching {
+            val networks = (listOfNotNull(cm.activeNetwork) + cm.allNetworks.toList()).distinct()
+            networks.any { network ->
+                runCatching {
+                    cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+                }.getOrDefault(false)
+            }
+        }.getOrDefault(false)
     }
 
     private fun checkNetworkInterfacesVpn(): Boolean = try {
         val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
         interfaces.any { iface ->
-            iface.isUp && vpnKeywords.any { iface.name.lowercase().contains(it) }
+            iface.isUp && !iface.isLoopback && PreconditionEvaluator.isVpnInterfaceName(iface.name)
         }
     } catch (_: SocketException) {
+        false
+    } catch (_: SecurityException) {
         false
     }
 

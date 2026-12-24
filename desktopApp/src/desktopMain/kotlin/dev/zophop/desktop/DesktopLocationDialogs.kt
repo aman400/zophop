@@ -20,9 +20,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -820,18 +822,20 @@ fun DesktopLiveLocationMapDialog(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
             tonalElevation = 4.dp,
             shadowElevation = 16.dp,
-            modifier = Modifier.width(880.dp).padding(24.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 880.dp)
+                    .heightIn(max = 720.dp)
+                    .padding(16.dp),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Header matching mobile FullScreenLiveMapViewer TopAppBar
+                // Header matching mobile FullScreenLiveMapViewer TopAppBar with clear top-right Close button
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close map")
-                    }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(
                             displayTitle,
@@ -848,6 +852,15 @@ fun DesktopLiveLocationMapDialog(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Close")
+                    }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -856,7 +869,8 @@ fun DesktopLiveLocationMapDialog(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .height(520.dp)
+                            .weight(1f, fill = false)
+                            .height(480.dp)
                             .background(Color(0xFFE6EDF2))
                             .graphicsLayer()
                             .onSizeChanged { viewportSize = it }

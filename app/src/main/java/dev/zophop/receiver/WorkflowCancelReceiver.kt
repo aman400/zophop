@@ -97,7 +97,8 @@ class WorkflowCancelReceiver : BroadcastReceiver() {
                             reason = "Execution cancelled from notification by user",
                         )
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w("WorkflowCancelReceiver", "Failed to cancel workflow $workflowId from notification", e)
                 } finally {
                     pendingResult?.finish()
                 }

@@ -355,6 +355,51 @@ class CompanionHubManager
                 Result.success(entity)
             }
 
+        suspend fun linkScannedCompanion(
+            peer: dev.zophop.plugin.p2p.P2pPeerConfig,
+            platform: String = "",
+            capabilities: Set<String> = CompanionCapability.DEFAULT_CAPABILITIES,
+        ): Result<CompanionDeviceEntity> =
+            hubMutex.withLock {
+                val activeCount = companionRepository.countActiveDevices()
+                val existing = companionRepository.getDeviceByPeerId(peer.peerId)
+                if ((existing == null || existing.isRevoked) && activeCount >= P2pConstants.MAX_ACTIVE_COMPANION_DEVICES) {
+                    return@withLock Result.failure(
+                        IllegalStateException("Maximum of ${P2pConstants.MAX_ACTIVE_COMPANION_DEVICES} linked desktops reached"),
+                    )
+                }
+
+                val now = System.currentTimeMillis()
+                val entity =
+                    CompanionDeviceEntity(
+                        desktopPeerId = peer.peerId,
+                        deviceName = peer.name.ifBlank { peer.deviceName }.ifBlank { "Desktop Device" },
+                        platform = platform.ifBlank { existing?.platform.orEmpty() }.ifBlank { "DESKTOP" },
+                        pinSha256 = peer.pinSha256,
+                        sharedSecret = peer.sharedSecret,
+                        capabilitiesJson = AppJson.encodeToString(capabilities.toList()),
+                        linkedAtMs = now,
+                        lastSeenAtMs = now,
+                        lastAckedSeq = companionRepository.getLatestSeq(),
+                        isRevoked = false,
+                        revokedAtMs = 0L,
+                    )
+                companionRepository.upsertDevice(entity)
+                knownCompanionIds.add(entity.desktopPeerId.lowercase())
+
+                val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                val confirm =
+                    CompanionPairConfirmPacket(
+                        primaryPeerId = identity.peerId,
+                        companionPeerId = entity.desktopPeerId,
+                        status = "APPROVED",
+                        capabilities = capabilities.toList(),
+                        epochId = epochId,
+                    )
+                sendToCompanion(entity.desktopPeerId, P2pConstants.COMPANION_PAIR_CONFIRM_TOPIC, AppJson.encodeToString(confirm))
+                Result.success(entity)
+            }
+
         suspend fun rejectPendingCompanion() {
             val pending = _pendingApproval.value ?: return
             _pendingApproval.value = null
@@ -373,24 +418,32 @@ class CompanionHubManager
             }
         }
 
-        suspend fun revokeCompanionDevice(desktopPeerId: String) {
+        suspend fun revokeCompanionDevice(
+            desktopPeerId: String,
+            notifyDesktop: Boolean = true,
+        ) {
             companionRepository.revokeDevice(desktopPeerId)
             knownCompanionIds.remove(desktopPeerId.lowercase())
             _onlinePeerIds.value = _onlinePeerIds.value - desktopPeerId
             activeProxiedCalls.entries.removeIf { it.value.equals(desktopPeerId, ignoreCase = true) }
 
-            val revokedEvent =
-                CompanionEventPacket(
-                    seq = 0L,
-                    epochId = epochId,
-                    eventType = CompanionEventType.COMPANION_REVOKED,
-                    entityId = desktopPeerId,
-                )
-            sendToCompanion(desktopPeerId, P2pConstants.COMPANION_EVENT_TOPIC, AppJson.encodeToString(revokedEvent))
+            if (notifyDesktop) {
+                val revokedEvent =
+                    CompanionEventPacket(
+                        seq = 0L,
+                        epochId = epochId,
+                        eventType = CompanionEventType.COMPANION_REVOKED,
+                        entityId = desktopPeerId,
+                    )
+                sendToCompanion(desktopPeerId, P2pConstants.COMPANION_EVENT_TOPIC, AppJson.encodeToString(revokedEvent))
+            }
         }
 
-        suspend fun removeCompanionDevice(desktopPeerId: String) {
-            revokeCompanionDevice(desktopPeerId)
+        suspend fun removeCompanionDevice(
+            desktopPeerId: String,
+            notifyDesktop: Boolean = true,
+        ) {
+            revokeCompanionDevice(desktopPeerId, notifyDesktop = notifyDesktop)
             companionRepository.deleteDevice(desktopPeerId)
             P2pIdentityStore.findPeerByPeerId(credentialRepository, desktopPeerId)?.let { peer ->
                 credentialRepository.deleteCredential(peer.credentialId)
@@ -419,6 +472,18 @@ class CompanionHubManager
             val handled =
                 if (device == null || device.isRevoked) {
                     Log.w(TAG, "Ignoring companion message on ${inbound.topic} from unapproved/revoked peer ${inbound.peerId}")
+                    if (device != null && device.isRevoked) {
+                        val revokedEvent =
+                            CompanionEventPacket(
+                                seq = 0L,
+                                epochId = epochId,
+                                eventType = CompanionEventType.COMPANION_REVOKED,
+                                entityId = device.desktopPeerId,
+                            )
+                        scope.launch {
+                            sendToCompanion(device.desktopPeerId, P2pConstants.COMPANION_EVENT_TOPIC, AppJson.encodeToString(revokedEvent))
+                        }
+                    }
                     false
                 } else {
                     companionRepository.updateLastSeen(inbound.peerId)
@@ -558,13 +623,14 @@ class CompanionHubManager
                         }
                     }
 
-                    else -> handleIncrementalSync(device, req, latestSeq)
+                    else -> handleIncrementalSync(device, caps, req, latestSeq)
                 }
             }
         }
 
         private suspend fun handleIncrementalSync(
             device: CompanionDeviceEntity,
+            caps: Set<String>,
             req: CompanionSyncRequest,
             latestSeq: Long,
         ) {
@@ -580,6 +646,7 @@ class CompanionHubManager
                         epochId = epochId,
                         status = "RESYNC_REQUIRED",
                         latestSeq = latestSeq,
+                        config = buildConfigSyncPayload(caps.toList()),
                     ),
                 )
             } else {
@@ -607,6 +674,7 @@ class CompanionHubManager
                         status = "OK",
                         latestSeq = latestSeq,
                         hasMore = lastSeqInPage < latestSeq,
+                        config = buildConfigSyncPayload(caps.toList()),
                         events = events,
                     ),
                 )
@@ -619,6 +687,10 @@ class CompanionHubManager
             caps: Set<String>,
             cmd: CompanionCommandPacket,
         ) {
+            if (cmd.commandType == CompanionCommandType.UNLINK_COMPANION) {
+                removeCompanionDevice(device.desktopPeerId, notifyDesktop = false)
+                return
+            }
             val ack =
                 try {
                     dispatchCommand(device, caps, cmd)
@@ -1408,6 +1480,8 @@ class CompanionHubManager
                 )
             val encoded = AppJson.encodeToString(packet)
             companionRepository.getActiveDevices().forEach { dev ->
+                val caps = parseCapabilities(dev.capabilitiesJson)
+                if (CompanionCapability.CHAT_READ !in caps) return@forEach
                 scope.launch {
                     sendToCompanion(dev.desktopPeerId, P2pConstants.COMPANION_EVENT_TOPIC, encoded)
                 }
@@ -1504,6 +1578,21 @@ class CompanionHubManager
                     sendToCompanion(dev.desktopPeerId, P2pConstants.COMPANION_EVENT_TOPIC, encoded)
                 }
             }
+        }
+
+        suspend fun broadcastPeerRemoved(peerId: String) {
+            if (peerId.isBlank()) return
+            val isCompanion = companionRepository.getDeviceByPeerId(peerId) != null || isCompanionDevicePeerId(peerId)
+            if (isCompanion) {
+                removeCompanionDevice(peerId, notifyDesktop = true)
+                return
+            }
+            if (!hasActiveCompanions()) return
+            recordAndBroadcastEvent(
+                eventType = CompanionEventType.PEER_REMOVED,
+                entityId = peerId,
+                targetPeerId = peerId,
+            )
         }
 
         suspend fun broadcastLocalProfile() {

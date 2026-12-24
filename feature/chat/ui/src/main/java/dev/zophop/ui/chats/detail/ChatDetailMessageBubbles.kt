@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,7 +34,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
@@ -44,10 +50,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -66,6 +74,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedback
@@ -80,6 +89,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -88,8 +99,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.zophop.core.ui.rememberUse24HourTime
+import dev.zophop.data.ChatChecklistBlock
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
+import dev.zophop.data.ChatMarkdownParser
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatReactionEntity
@@ -115,6 +128,7 @@ import dev.zophop.ui.chats.ChatReactionChipsRow
 import dev.zophop.ui.chats.ChatRichBubbleContent
 import dev.zophop.ui.chats.ChatWindowPalette
 import dev.zophop.ui.chats.EmojiOnlyStyle
+import dev.zophop.ui.chats.LocalChatChecklistToggleHandler
 import dev.zophop.ui.chats.LocalChatMentionConfig
 import dev.zophop.ui.chats.WorkflowSourceVisual
 import dev.zophop.ui.chats.analyzeEmojiOnlyMessage
@@ -1725,32 +1739,7 @@ private fun MessageBubbleBodyText(
     onEntityClick: (ChatDetectedEntity) -> Unit,
 ) {
     val mentionConfig = LocalChatMentionConfig.current
-    val styledBody =
-        remember(
-            body,
-            detectedEntities,
-            highlightQuery,
-            linkColor,
-            highlightColor,
-            isTextSelectionActive,
-            mentionConfig,
-        ) {
-            buildChatMessageAnnotatedText(
-                body = body,
-                entities = detectedEntities,
-                highlightQuery = highlightQuery,
-                linkColor = linkColor,
-                enableLinkClicks = !isTextSelectionActive,
-                highlightColor = highlightColor,
-                highlightBackground = highlightColor.copy(alpha = 0.22f),
-                knownUsernames = mentionConfig.knownUsernames,
-                mentionDisplayNames = mentionConfig.mentionDisplayNames,
-                selfUsername = mentionConfig.selfUsername,
-                onMentionClick = mentionConfig.onMentionClick,
-                onEntityClick = onEntityClick,
-            )
-        }
-
+    val checklistToggleHandler = LocalChatChecklistToggleHandler.current
     val baseStyle =
         MaterialTheme.typography.bodyMedium.copy(
             fontSize = 15.sp,
@@ -1769,86 +1758,140 @@ private fun MessageBubbleBodyText(
             }
         }
 
-    val stateKey = remember(messageId, body) { messageId.ifBlank { body.hashCode().toString() } }
-    val isHeart = remember(body) { isSingleHeartEmoji(body) }
-    if (isHeart) {
-        Column(horizontalAlignment = Alignment.End) {
-            HeartbeatPulseText(
-                messageKey = stateKey,
+    val isChecklist = remember(body) { ChatMarkdownParser.containsChecklist(body) }
+    if (isChecklist) {
+        ChatChecklistBubbleContent(
+            messageId = messageId,
+            rawBody = body,
+            highlightQuery = highlightQuery,
+            textStyle = textStyle,
+            textColor = textColor,
+            linkColor = linkColor,
+            highlightColor = highlightColor,
+            isTextSelectionActive = isTextSelectionActive,
+            mentionConfig = mentionConfig,
+            checklistToggleHandler = checklistToggleHandler,
+            onEntityClick = onEntityClick,
+            inlineFooter = inlineFooter,
+        )
+    } else {
+        val styledBody =
+            remember(
+                messageId,
+                body,
+                detectedEntities,
+                highlightQuery,
+                linkColor,
+                highlightColor,
+                isTextSelectionActive,
+                mentionConfig,
+                checklistToggleHandler,
+            ) {
+                val onChecklistToggle: ((Int) -> Unit)? =
+                    if (checklistToggleHandler != null && messageId.isNotBlank()) {
+                        { lineIdx ->
+                            val toggled = ChatMarkdownParser.toggleChecklistItem(body, lineIdx)
+                            if (toggled != null && toggled != body) {
+                                checklistToggleHandler(messageId, toggled)
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                buildChatMessageAnnotatedText(
+                    body = body,
+                    entities = detectedEntities,
+                    highlightQuery = highlightQuery,
+                    linkColor = linkColor,
+                    enableLinkClicks = !isTextSelectionActive,
+                    highlightColor = highlightColor,
+                    highlightBackground = highlightColor.copy(alpha = 0.22f),
+                    knownUsernames = mentionConfig.knownUsernames,
+                    mentionDisplayNames = mentionConfig.mentionDisplayNames,
+                    selfUsername = mentionConfig.selfUsername,
+                    onMentionClick = mentionConfig.onMentionClick,
+                    onChecklistToggle = onChecklistToggle,
+                    onEntityClick = onEntityClick,
+                )
+            }
+
+        val stateKey = remember(messageId, body) { messageId.ifBlank { body.hashCode().toString() } }
+        val isHeart = remember(body) { isSingleHeartEmoji(body) }
+        val isLongText =
+            remember(body, emojiOnlyStyle) {
+                emojiOnlyStyle == null && (body.length > 280 || hasAtLeastSixLineBreaks(body))
+            }
+        var isExpanded by rememberSaveable(stateKey) { mutableStateOf(false) }
+        val maxLinesToDisplay = if (isExpanded || emojiOnlyStyle != null || !isLongText) Int.MAX_VALUE else 7
+
+        if (isHeart) {
+            Column(horizontalAlignment = Alignment.End) {
+                HeartbeatPulseText(
+                    messageKey = stateKey,
+                    styledBody = styledBody,
+                    textStyle = textStyle,
+                    textColor = textColor,
+                    isTextSelectionActive = isTextSelectionActive,
+                )
+                inlineFooter?.invoke()
+            }
+        } else if (inlineFooter != null && emojiOnlyStyle == null && !isLongText) {
+            InlineFooterText(
                 styledBody = styledBody,
                 textStyle = textStyle,
                 textColor = textColor,
                 isTextSelectionActive = isTextSelectionActive,
+                footer = inlineFooter,
             )
-            inlineFooter?.invoke()
-        }
-        return
-    }
+        } else {
+            val renderContent: @Composable (Modifier) -> Unit = { containerModifier ->
+                Column(modifier = containerModifier) {
+                    if (isTextSelectionActive) {
+                        SelectionContainer {
+                            Text(
+                                text = styledBody,
+                                style = textStyle,
+                                color = textColor,
+                                maxLines = maxLinesToDisplay,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = styledBody,
+                            style = textStyle,
+                            color = textColor,
+                            maxLines = maxLinesToDisplay,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
 
-    val isLongText =
-        remember(body, emojiOnlyStyle) {
-            emojiOnlyStyle == null && (body.length > 280 || hasAtLeastSixLineBreaks(body))
-        }
-    var isExpanded by rememberSaveable(stateKey) { mutableStateOf(false) }
-    val maxLinesToDisplay = if (isExpanded || emojiOnlyStyle != null || !isLongText) Int.MAX_VALUE else 7
-
-    if (inlineFooter != null && emojiOnlyStyle == null && !isLongText) {
-        InlineFooterText(
-            styledBody = styledBody,
-            textStyle = textStyle,
-            textColor = textColor,
-            isTextSelectionActive = isTextSelectionActive,
-            footer = inlineFooter,
-        )
-        return
-    }
-
-    val renderContent: @Composable (Modifier) -> Unit = { containerModifier ->
-        Column(modifier = containerModifier) {
-            if (isTextSelectionActive) {
-                SelectionContainer {
-                    Text(
-                        text = styledBody,
-                        style = textStyle,
-                        color = textColor,
-                        maxLines = maxLinesToDisplay,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (isLongText) {
+                        Text(
+                            text = if (isExpanded) "Read less ▲" else "Read more ▼",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = linkColor,
+                            modifier =
+                                Modifier
+                                    .padding(top = 4.dp, bottom = 2.dp)
+                                    .clickable { isExpanded = !isExpanded },
+                        )
+                    }
+                    if (inlineFooter != null) {
+                        Box(modifier = Modifier.align(Alignment.End)) {
+                            inlineFooter()
+                        }
+                    }
                 }
+            }
+
+            if (emojiOnlyStyle != null) {
+                EmojiPopScaledColumn(messageKey = stateKey, content = renderContent)
             } else {
-                Text(
-                    text = styledBody,
-                    style = textStyle,
-                    color = textColor,
-                    maxLines = maxLinesToDisplay,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            if (isLongText) {
-                Text(
-                    text = if (isExpanded) "Read less ▲" else "Read more ▼",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = linkColor,
-                    modifier =
-                        Modifier
-                            .padding(top = 4.dp, bottom = 2.dp)
-                            .clickable { isExpanded = !isExpanded },
-                )
-            }
-            if (inlineFooter != null) {
-                Box(modifier = Modifier.align(Alignment.End)) {
-                    inlineFooter()
-                }
+                renderContent(Modifier)
             }
         }
-    }
-
-    if (emojiOnlyStyle != null) {
-        EmojiPopScaledColumn(messageKey = stateKey, content = renderContent)
-    } else {
-        renderContent(Modifier)
     }
 }
 
@@ -2015,6 +2058,442 @@ private fun PausedTransferStatusRow(
                 modifier = Modifier.padding(horizontal = 6.dp),
             )
         }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun ChatChecklistBubbleContent(
+    messageId: String,
+    rawBody: String,
+    highlightQuery: String,
+    textStyle: TextStyle,
+    textColor: Color,
+    linkColor: Color,
+    highlightColor: Color,
+    isTextSelectionActive: Boolean,
+    mentionConfig: dev.zophop.ui.chats.ChatMentionConfig,
+    checklistToggleHandler: ((messageId: String, newBody: String) -> Unit)?,
+    onEntityClick: (ChatDetectedEntity) -> Unit,
+    inlineFooter: (@Composable () -> Unit)?,
+) {
+    val parsedBlocks = remember(rawBody) { ChatMarkdownParser.splitChecklistBlocks(rawBody) }
+    var pendingToggles by remember(messageId) { mutableStateOf<Map<Int, Boolean>>(emptyMap()) }
+    var lastCommittedOverrides by remember(messageId) { mutableStateOf<Map<Int, Boolean>>(emptyMap()) }
+    val latestRawBody by rememberUpdatedState(rawBody)
+    val latestParsedBlocks by rememberUpdatedState(parsedBlocks)
+    val latestPendingToggles by rememberUpdatedState(pendingToggles)
+    val latestToggleHandler by rememberUpdatedState(checklistToggleHandler)
+
+    val confirmedKeys =
+        remember(parsedBlocks, pendingToggles) {
+            if (pendingToggles.isEmpty()) {
+                emptySet()
+            } else {
+                pendingToggles.filter { (lineIdx, desired) ->
+                    parsedBlocks.any { it is ChatChecklistBlock.Item && it.lineIndex == lineIdx && it.checked == desired }
+                }.keys
+            }
+        }
+    LaunchedEffect(confirmedKeys) {
+        if (confirmedKeys.isNotEmpty()) {
+            pendingToggles = pendingToggles - confirmedKeys
+            lastCommittedOverrides = lastCommittedOverrides - confirmedKeys
+        }
+    }
+
+    LaunchedEffect(messageId, pendingToggles) {
+        if (pendingToggles.isEmpty() || pendingToggles == lastCommittedOverrides) return@LaunchedEffect
+        delay(280L)
+        flushPendingChecklistToggles(
+            messageId = messageId,
+            rawBody = latestRawBody,
+            parsedBlocks = latestParsedBlocks,
+            overrides = latestPendingToggles,
+            committed = lastCommittedOverrides,
+            onCommit = { lastCommittedOverrides = it },
+            handler = latestToggleHandler,
+        )
+    }
+
+    DisposableEffect(messageId) {
+        onDispose {
+            flushPendingChecklistToggles(
+                messageId = messageId,
+                rawBody = latestRawBody,
+                parsedBlocks = latestParsedBlocks,
+                overrides = latestPendingToggles,
+                committed = lastCommittedOverrides,
+                onCommit = {},
+                handler = latestToggleHandler,
+            )
+        }
+    }
+    val blocks =
+        remember(parsedBlocks, pendingToggles) {
+            if (pendingToggles.isEmpty()) {
+                parsedBlocks
+            } else {
+                parsedBlocks.map { block ->
+                    if (block is ChatChecklistBlock.Item) {
+                        pendingToggles[block.lineIndex]?.let { override -> block.copy(checked = override) } ?: block
+                    } else {
+                        block
+                    }
+                }
+            }
+        }
+    val items = remember(blocks) { blocks.filterIsInstance<ChatChecklistBlock.Item>() }
+    val totalCount = items.size
+    val checkedCount = items.count { it.checked }
+    val allDone = totalCount > 0 && checkedCount == totalCount
+    val animatedProgress by animateFloatAsState(
+        targetValue = if (totalCount > 0) checkedCount.toFloat() / totalCount.toFloat() else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+        label = "checklist_progress",
+    )
+    val accentDoneColor by animateColorAsState(
+        targetValue = if (allDone) Color(0xFF16A34A) else linkColor,
+        animationSpec = tween(durationMillis = 180),
+        label = "checklist_accent",
+    )
+    val canToggle = !isTextSelectionActive && checklistToggleHandler != null && messageId.isNotBlank()
+    val stateKey = remember(messageId) { messageId.ifBlank { "checklist_default" } }
+    var isExpanded by rememberSaveable(stateKey) { mutableStateOf(false) }
+    val hiddenItemCount = (totalCount - ChatMarkdownParser.DEFAULT_COLLAPSED_CHECKLIST_ITEMS).coerceAtLeast(0)
+    val visibleBlocks =
+        remember(blocks, isExpanded, totalCount) {
+            if (isExpanded || hiddenItemCount == 0) {
+                blocks
+            } else {
+                ChatMarkdownParser.takeChecklistBlocks(blocks, ChatMarkdownParser.DEFAULT_COLLAPSED_CHECKLIST_ITEMS)
+            }
+        }
+
+    Column(
+        modifier = Modifier.widthIn(min = 216.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        if (totalCount >= 2) {
+            ChecklistProgressHeader(
+                checkedCount = checkedCount,
+                totalCount = totalCount,
+                progressProvider = { animatedProgress },
+                allDone = allDone,
+                accentColor = accentDoneColor,
+                textColor = textColor,
+            )
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = textColor.copy(alpha = 0.08f),
+                modifier = Modifier.padding(top = 4.dp, bottom = 3.dp),
+            )
+        }
+        visibleBlocks.forEachIndexed { idx, block ->
+            val itemKey =
+                when (block) {
+                    is ChatChecklistBlock.TextBlock -> "txt_$idx"
+                    is ChatChecklistBlock.Item -> "item_${block.lineIndex}"
+                }
+            key(itemKey) {
+                val blockText =
+                    when (block) {
+                        is ChatChecklistBlock.TextBlock -> block.text
+                        is ChatChecklistBlock.Item -> block.text
+                    }
+                val annotated =
+                    remember(blockText, highlightQuery, linkColor, highlightColor, isTextSelectionActive, mentionConfig) {
+                        buildChatMessageAnnotatedText(
+                            body = blockText,
+                            entities = getCachedChatEntities(blockText).orEmpty(),
+                            highlightQuery = highlightQuery,
+                            linkColor = linkColor,
+                            enableLinkClicks = !isTextSelectionActive,
+                            highlightColor = highlightColor,
+                            highlightBackground = highlightColor.copy(alpha = 0.22f),
+                            knownUsernames = mentionConfig.knownUsernames,
+                            mentionDisplayNames = mentionConfig.mentionDisplayNames,
+                            selfUsername = mentionConfig.selfUsername,
+                            onMentionClick = mentionConfig.onMentionClick,
+                            onEntityClick = onEntityClick,
+                        )
+                    }
+                when (block) {
+                    is ChatChecklistBlock.TextBlock ->
+                        Text(
+                            text = annotated,
+                            style = textStyle,
+                            color = textColor,
+                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
+                        )
+                    is ChatChecklistBlock.Item ->
+                        ChecklistBubbleItemRow(
+                            checked = block.checked,
+                            annotatedText = annotated,
+                            textStyle = textStyle,
+                            textColor = textColor,
+                            uncheckedBorderColor = linkColor.copy(alpha = 0.65f),
+                            accentDoneColor = accentDoneColor,
+                            canToggle = canToggle,
+                            onToggle = {
+                                val nextChecked = !block.checked
+                                pendingToggles = pendingToggles + (block.lineIndex to nextChecked)
+                            },
+                        )
+                }
+            }
+        }
+        if (hiddenItemCount > 0) {
+            ChecklistExpandToggleRow(
+                isExpanded = isExpanded,
+                hiddenItemCount = hiddenItemCount,
+                linkColor = linkColor,
+                onClick = { isExpanded = !isExpanded },
+            )
+        }
+        if (inlineFooter != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                inlineFooter()
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChecklistExpandToggleRow(
+    isExpanded: Boolean,
+    hiddenItemCount: Int,
+    linkColor: Color,
+    onClick: () -> Unit,
+) {
+    val label =
+        when {
+            isExpanded -> "Show less"
+            hiddenItemCount == 1 -> "Show 1 more item"
+            else -> "Show $hiddenItemCount more items"
+        }
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 4.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+            contentDescription = null,
+            tint = linkColor,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = linkColor,
+        )
+    }
+}
+
+@Suppress("LongParameterList")
+private fun flushPendingChecklistToggles(
+    messageId: String,
+    rawBody: String,
+    parsedBlocks: List<ChatChecklistBlock>,
+    overrides: Map<Int, Boolean>,
+    committed: Map<Int, Boolean>,
+    onCommit: (Map<Int, Boolean>) -> Unit,
+    handler: ((messageId: String, newBody: String) -> Unit)?,
+) {
+    if (overrides.isEmpty() || overrides == committed) return
+    val toggled = applyChecklistOverrides(rawBody, parsedBlocks, overrides)
+    onCommit(overrides)
+    if (toggled != null && toggled != rawBody) {
+        handler?.invoke(messageId, toggled)
+    }
+}
+
+private fun applyChecklistOverrides(
+    rawBody: String,
+    parsedBlocks: List<ChatChecklistBlock>,
+    overrides: Map<Int, Boolean>,
+): String? {
+    var result: String? = rawBody
+    for ((lineIdx, desiredChecked) in overrides) {
+        val current = parsedBlocks.firstOrNull { it is ChatChecklistBlock.Item && it.lineIndex == lineIdx } as? ChatChecklistBlock.Item
+        if (current != null && current.checked != desiredChecked) {
+            val next = result?.let { ChatMarkdownParser.toggleChecklistItem(it, lineIdx) }
+            if (next != null) {
+                result = next
+            }
+        }
+    }
+    return result
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun ChecklistProgressHeader(
+    checkedCount: Int,
+    totalCount: Int,
+    progressProvider: () -> Float,
+    allDone: Boolean,
+    accentColor: Color,
+    textColor: Color,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = if (allDone) Icons.Default.CheckCircle else Icons.Default.Checklist,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = if (allDone) "All done" else "Checklist",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (allDone) accentColor else textColor.copy(alpha = 0.88f),
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = accentColor.copy(alpha = if (allDone) 0.16f else 0.10f),
+            ) {
+                Text(
+                    text = "$checkedCount/$totalCount",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                    color = accentColor,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(min = 40.dp).padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+        }
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(textColor.copy(alpha = 0.10f)),
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            scaleX = progressProvider().coerceIn(0f, 1f)
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                        }.background(accentColor),
+            )
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun ChecklistBubbleItemRow(
+    checked: Boolean,
+    annotatedText: AnnotatedString,
+    textStyle: TextStyle,
+    textColor: Color,
+    uncheckedBorderColor: Color,
+    accentDoneColor: Color,
+    canToggle: Boolean,
+    onToggle: () -> Unit,
+) {
+    val boxFill by animateColorAsState(
+        targetValue = if (checked) accentDoneColor else Color.Transparent,
+        animationSpec = tween(durationMillis = 140),
+        label = "check_fill",
+    )
+    val boxBorder by animateColorAsState(
+        targetValue = if (checked) accentDoneColor else uncheckedBorderColor,
+        animationSpec = tween(durationMillis = 140),
+        label = "check_border",
+    )
+    val checkScale by animateFloatAsState(
+        targetValue = if (checked) 1f else 0.5f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium, dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "check_scale",
+    )
+    val checkAlpha by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = tween(durationMillis = 110),
+        label = "check_alpha",
+    )
+    val rowBg by animateColorAsState(
+        targetValue = if (checked) textColor.copy(alpha = 0.045f) else Color.Transparent,
+        animationSpec = tween(durationMillis = 140),
+        label = "check_row_bg",
+    )
+    val itemTextColor by animateColorAsState(
+        targetValue = if (checked) textColor.copy(alpha = 0.52f) else textColor,
+        animationSpec = tween(durationMillis = 140),
+        label = "check_text_color",
+    )
+    val checkedTextStyle =
+        remember(textStyle) {
+            textStyle.copy(textDecoration = TextDecoration.LineThrough)
+        }
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 32.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(rowBg)
+                .then(if (canToggle) Modifier.clickable(onClick = onToggle) else Modifier)
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = boxFill,
+            border = BorderStroke(1.5.dp, boxBorder),
+            modifier = Modifier.size(19.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = if (checked) "Checked" else null,
+                    tint = Color.White,
+                    modifier =
+                        Modifier
+                            .size(13.dp)
+                            .graphicsLayer {
+                                alpha = checkAlpha
+                                scaleX = checkScale
+                                scaleY = checkScale
+                            },
+                )
+            }
+        }
+        Text(
+            text = annotatedText,
+            style = if (checked) checkedTextStyle else textStyle,
+            color = itemTextColor,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 

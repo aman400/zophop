@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.Delete
@@ -910,6 +911,12 @@ private fun DesktopMarkdownFormatBar(
                 palette,
                 onFormat,
             )
+            DesktopMarkdownIconButton(
+                ChatMarkdownFormat.CHECKLIST,
+                ChatMarkdownFormat.CHECKLIST in activeFormats,
+                palette,
+                onFormat,
+            )
         }
         if (canPreview) {
             DesktopToolbarDivider(palette.incomingBorder)
@@ -984,6 +991,7 @@ private fun DesktopMarkdownIconButton(
             ChatMarkdownFormat.QUOTE -> Icons.Default.FormatQuote
             ChatMarkdownFormat.BULLET_LIST -> Icons.Default.FormatListBulleted
             ChatMarkdownFormat.NUMBERED_LIST -> Icons.Default.FormatListNumbered
+            ChatMarkdownFormat.CHECKLIST -> Icons.Default.CheckBox
         }
     val tooltipText =
         if (format.shortcutHint.isNotBlank()) "${format.tooltip}  •  ${format.shortcutHint}" else format.tooltip
@@ -1034,6 +1042,15 @@ private fun DesktopMarkdownInlinePreviewContent(
                             ChatMarkdownStyle.QUOTE -> SpanStyle(fontStyle = FontStyle.Italic)
                             ChatMarkdownStyle.LIST_MARKER ->
                                 SpanStyle(color = palette.accent, fontWeight = FontWeight.Bold)
+                            ChatMarkdownStyle.CHECKLIST_UNCHECKED ->
+                                SpanStyle(color = palette.accent, fontWeight = FontWeight.Bold)
+                            ChatMarkdownStyle.CHECKLIST_CHECKED ->
+                                SpanStyle(color = palette.accent.copy(alpha = 0.85f), fontWeight = FontWeight.Bold)
+                            ChatMarkdownStyle.CHECKLIST_TEXT_CHECKED ->
+                                SpanStyle(
+                                    textDecoration = TextDecoration.LineThrough,
+                                    color = palette.incomingText.copy(alpha = 0.56f),
+                                )
                         }
                     addStyle(style, start = s, end = e)
                 }
@@ -1096,6 +1113,7 @@ private fun resolveDesktopMarkdownShortcut(event: androidx.compose.ui.input.key.
         event.isShiftPressed && event.key == Key.Period -> ChatMarkdownFormat.QUOTE
         event.isShiftPressed && event.key == Key.Eight -> ChatMarkdownFormat.BULLET_LIST
         event.isShiftPressed && event.key == Key.Seven -> ChatMarkdownFormat.NUMBERED_LIST
+        event.isShiftPressed && event.key == Key.Nine -> ChatMarkdownFormat.CHECKLIST
         !event.isShiftPressed && event.key == Key.B -> ChatMarkdownFormat.BOLD
         !event.isShiftPressed && event.key == Key.I -> ChatMarkdownFormat.ITALIC
         !event.isShiftPressed && event.key == Key.E -> ChatMarkdownFormat.INLINE_CODE

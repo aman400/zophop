@@ -8,6 +8,9 @@ enum class ChatMarkdownStyle {
     CODE_BLOCK,
     QUOTE,
     LIST_MARKER,
+    CHECKLIST_UNCHECKED,
+    CHECKLIST_CHECKED,
+    CHECKLIST_TEXT_CHECKED,
 }
 
 enum class ChatMarkdownEditorRole {
@@ -34,13 +37,32 @@ enum class ChatMarkdownFormat(
     QUOTE("❝", "Quote (> text)", "⌘/Ctrl+Shift+."),
     BULLET_LIST("•", "Bullet list (- item)", "⌘/Ctrl+Shift+8"),
     NUMBERED_LIST("1.", "Numbered list (1. item)", "⌘/Ctrl+Shift+7"),
+    CHECKLIST("☑", "Checklist (- [ ] item)", "⌘/Ctrl+Shift+9"),
 }
 
 data class ChatMarkdownSpan(
     val start: Int,
     val end: Int,
     val style: ChatMarkdownStyle,
+    val checklistLineIndex: Int = -1,
 )
+
+data class ChecklistPrefixMatch(
+    val prefixLen: Int,
+    val checked: Boolean,
+)
+
+sealed interface ChatChecklistBlock {
+    data class TextBlock(
+        val text: String,
+    ) : ChatChecklistBlock
+
+    data class Item(
+        val lineIndex: Int,
+        val checked: Boolean,
+        val text: String,
+    ) : ChatChecklistBlock
+}
 
 data class ChatMarkdownEditorSpan(
     val start: Int,
@@ -241,6 +263,167 @@ object ChatMarkdownParser {
         return close + 3
     }
 
+    /**
+     * Fast zero-allocation check for whether [raw] contains at least one checklist line
+     * (`- [ ] `, `- [x] `, `* [ ] `, `* [x] `).
+     */
+    fun containsChecklist(raw: String): Boolean {
+        if (raw.length < 6 || !raw.contains('[')) return false
+        var lineStart = 0
+        var inCodeFence = false
+        while (lineStart < raw.length) {
+            val lineEnd = raw.indexOf('\n', lineStart).let { if (it == -1) raw.length else it }
+            if (raw.startsWith("```", lineStart)) {
+                inCodeFence = !inCodeFence
+            } else if (!inCodeFence && matchChecklistPrefix(raw, lineStart, lineEnd) != null) {
+                return true
+            }
+            lineStart = if (lineEnd < raw.length) lineEnd + 1 else raw.length
+        }
+        return false
+    }
+
+    /**
+     * Splits [raw] into ordered prose blocks and interactive checklist items while preserving
+     * original 0-based line indices for [toggleChecklistItem]. Code-fenced blocks stay as prose.
+     */
+    const val DEFAULT_COLLAPSED_CHECKLIST_ITEMS = 6
+
+    fun takeChecklistBlocks(
+        blocks: List<ChatChecklistBlock>,
+        maxItems: Int = DEFAULT_COLLAPSED_CHECKLIST_ITEMS,
+    ): List<ChatChecklistBlock> {
+        if (maxItems <= 0) return blocks
+        val result = mutableListOf<ChatChecklistBlock>()
+        var itemCount = 0
+        for (block in blocks) {
+            if (block is ChatChecklistBlock.Item) {
+                if (itemCount >= maxItems) break
+                itemCount++
+            }
+            result.add(block)
+        }
+        return result
+    }
+
+    fun splitChecklistBlocks(raw: String): List<ChatChecklistBlock> {
+        if (raw.isEmpty()) return emptyList()
+        val lines = raw.split('\n')
+        val blocks = mutableListOf<ChatChecklistBlock>()
+        val textBuf = mutableListOf<String>()
+        var inCodeFence = false
+
+        fun flushText() {
+            if (textBuf.isNotEmpty()) {
+                val joined = textBuf.joinToString("\n")
+                if (joined.isNotBlank()) {
+                    blocks.add(ChatChecklistBlock.TextBlock(joined))
+                }
+                textBuf.clear()
+            }
+        }
+
+        lines.forEachIndexed { idx, line ->
+            if (line.startsWith("```")) {
+                inCodeFence = !inCodeFence
+                textBuf.add(line)
+                return@forEachIndexed
+            }
+            val match = if (!inCodeFence) matchChecklistPrefix(line, 0, line.length) else null
+            if (match != null) {
+                flushText()
+                blocks.add(
+                    ChatChecklistBlock.Item(
+                        lineIndex = idx,
+                        checked = match.checked,
+                        text = line.substring(match.prefixLen),
+                    ),
+                )
+            } else {
+                textBuf.add(line)
+            }
+        }
+        flushText()
+        return blocks
+    }
+
+    internal fun matchChecklistPrefix(
+        raw: String,
+        start: Int,
+        lineEnd: Int,
+    ): ChecklistPrefixMatch? {
+        if (start + 6 > lineEnd) return null
+        val marker = raw[start]
+        if (marker != '-' && marker != '*') return null
+        if (raw[start + 1] != ' ' || raw[start + 2] != '[' || raw[start + 4] != ']' || raw[start + 5] != ' ') {
+            return null
+        }
+        val stateChar = raw[start + 3]
+        return when (stateChar) {
+            ' ' -> ChecklistPrefixMatch(prefixLen = 6, checked = false)
+            'x', 'X' -> ChecklistPrefixMatch(prefixLen = 6, checked = true)
+            else -> null
+        }
+    }
+
+    /**
+     * Toggles the `[ ]` <-> `[x]` state of the checklist item at [lineIndex] (0-based line index).
+     * Returns null if [lineIndex] is out of bounds or not a valid checklist line.
+     */
+    fun toggleChecklistItem(
+        raw: String,
+        lineIndex: Int,
+    ): String? {
+        if (lineIndex < 0) return null
+        val lines = raw.split('\n').toMutableList()
+        if (lineIndex >= lines.size) return null
+        val line = lines[lineIndex]
+        val match = matchChecklistPrefix(line, 0, line.length) ?: return null
+        val nextChar = if (match.checked) ' ' else 'x'
+        lines[lineIndex] = line.substring(0, 3) + nextChar + line.substring(4)
+        return lines.joinToString("\n")
+    }
+
+    /**
+     * Returns true iff [newBody] differs from [oldBody] solely by toggling one or more
+     * checklist checkboxes (`[ ]` <-> `[x]`/`[X]`). All other characters and line structure
+     * must be identical.
+     */
+    fun isChecklistOnlyToggle(
+        oldBody: String,
+        newBody: String,
+    ): Boolean {
+        if (oldBody == newBody) return false
+        val oldLines = oldBody.split('\n')
+        val newLines = newBody.split('\n')
+        if (oldLines.size != newLines.size) return false
+        var toggleCount = 0
+        for (i in oldLines.indices) {
+            val oldLine = oldLines[i]
+            val newLine = newLines[i]
+            if (oldLine == newLine) continue
+            val oldMatch = matchChecklistPrefix(oldLine, 0, oldLine.length) ?: return false
+            val newMatch = matchChecklistPrefix(newLine, 0, newLine.length) ?: return false
+            if (oldLine.substring(0, 2) != newLine.substring(0, 2)) return false
+            if (oldLine.substring(oldMatch.prefixLen) != newLine.substring(newMatch.prefixLen)) return false
+            if (oldMatch.checked == newMatch.checked) return false
+            toggleCount++
+        }
+        return toggleCount > 0
+    }
+
+    private fun countLineBreaksBefore(
+        raw: String,
+        index: Int,
+    ): Int {
+        var count = 0
+        val limit = index.coerceIn(0, raw.length)
+        for (i in 0 until limit) {
+            if (raw[i] == '\n') count++
+        }
+        return count
+    }
+
     private fun parseLinePrefixBlock(
         raw: String,
         start: Int,
@@ -249,15 +432,34 @@ object ChatMarkdownParser {
         spans: MutableList<ChatMarkdownSpan>,
         origToDisplay: IntArray,
     ): Int? {
+        val checklistMatch = matchChecklistPrefix(raw, start, lineEnd)
         val numPrefixLen = matchNumberedListPrefix(raw, start, lineEnd)
         val kind =
             when {
+                checklistMatch != null && lineEnd > start + checklistMatch.prefixLen -> LinePrefixKind.CHECKLIST
                 raw.startsWith("> ", start) && lineEnd > start + 2 -> LinePrefixKind.QUOTE
                 (raw.startsWith("- ", start) || raw.startsWith("* ", start)) && lineEnd > start + 2 -> LinePrefixKind.BULLET
                 numPrefixLen > 0 && lineEnd > start + numPrefixLen -> LinePrefixKind.NUMBERED
                 else -> return null
             }
         when (kind) {
+            LinePrefixKind.CHECKLIST -> {
+                val match = checklistMatch!!
+                for (k in start until start + match.prefixLen) {
+                    origToDisplay[k] = out.length
+                }
+                val markerStart = out.length
+                val lineIndex = countLineBreaksBefore(raw, start)
+                out.append(if (match.checked) "☑ " else "☐ ")
+                val markerStyle =
+                    if (match.checked) ChatMarkdownStyle.CHECKLIST_CHECKED else ChatMarkdownStyle.CHECKLIST_UNCHECKED
+                spans.add(ChatMarkdownSpan(markerStart, out.length, markerStyle, checklistLineIndex = lineIndex))
+                val textStart = out.length
+                parseInlineRange(raw, start + match.prefixLen, lineEnd, out, spans, origToDisplay, 0)
+                if (match.checked && out.length > textStart) {
+                    spans.add(ChatMarkdownSpan(textStart, out.length, ChatMarkdownStyle.CHECKLIST_TEXT_CHECKED))
+                }
+            }
             LinePrefixKind.QUOTE -> {
                 origToDisplay[start] = out.length
                 origToDisplay[start + 1] = out.length
@@ -297,7 +499,7 @@ object ChatMarkdownParser {
         }
     }
 
-    private enum class LinePrefixKind { QUOTE, BULLET, NUMBERED }
+    private enum class LinePrefixKind { CHECKLIST, QUOTE, BULLET, NUMBERED }
 
     private fun parseEditorLinePrefix(
         raw: String,
@@ -305,10 +507,15 @@ object ChatMarkdownParser {
         lineEnd: Int,
         spans: MutableList<ChatMarkdownEditorSpan>,
     ): Int? {
+        val checklistMatch = matchChecklistPrefix(raw, start, lineEnd)
         val numPrefixLen = matchNumberedListPrefix(raw, start, lineEnd)
         val prefixLen: Int
         val isQuote: Boolean
         when {
+            checklistMatch != null -> {
+                prefixLen = checklistMatch.prefixLen
+                isQuote = false
+            }
             raw.startsWith("> ", start) -> {
                 prefixLen = 2
                 isQuote = true
@@ -549,6 +756,7 @@ object ChatMarkdownFormatter {
             ChatMarkdownFormat.QUOTE -> toggleLinePrefix(text, start, end, "> ")
             ChatMarkdownFormat.BULLET_LIST -> toggleLinePrefix(text, start, end, "- ")
             ChatMarkdownFormat.NUMBERED_LIST -> toggleNumberedList(text, start, end)
+            ChatMarkdownFormat.CHECKLIST -> toggleChecklistPrefix(text, start, end)
         }
     }
 
@@ -574,7 +782,12 @@ object ChatMarkdownFormatter {
             val lines = selectedLines(text, start, end)
             val effectiveLines = lines.filter { it.isNotBlank() }.ifEmpty { lines }
             if (effectiveLines.all { it.startsWith("> ") }) add(ChatMarkdownFormat.QUOTE)
-            if (effectiveLines.all { it.startsWith("- ") || it.startsWith("* ") }) add(ChatMarkdownFormat.BULLET_LIST)
+            val allChecklist = effectiveLines.all { ChatMarkdownParser.matchChecklistPrefix(it, 0, it.length) != null }
+            if (allChecklist) {
+                add(ChatMarkdownFormat.CHECKLIST)
+            } else if (effectiveLines.all { it.startsWith("- ") || it.startsWith("* ") }) {
+                add(ChatMarkdownFormat.BULLET_LIST)
+            }
             if (effectiveLines.all { ChatMarkdownParser.matchNumberedListPrefix(it, 0, it.length) > 0 }) {
                 add(ChatMarkdownFormat.NUMBERED_LIST)
             }
@@ -582,7 +795,7 @@ object ChatMarkdownFormatter {
     }
 
     /**
-     * Handles Enter inside bullet lists, numbered lists, and quotes by continuing the prefix
+     * Handles Enter inside bullet lists, numbered lists, checklists, and quotes by continuing the prefix
      * (or exiting the list/quote when pressing Enter on an empty prefix line).
      * Returns null for normal lines so default Enter behavior runs untouched.
      */
@@ -596,9 +809,11 @@ object ChatMarkdownFormatter {
         if (start != end) return null
         val lineStart = findLineStart(text, start)
         val lineBeforeCursor = text.substring(lineStart, start)
+        val checklistMatch = ChatMarkdownParser.matchChecklistPrefix(lineBeforeCursor, 0, lineBeforeCursor.length)
         val numPrefixLen = ChatMarkdownParser.matchNumberedListPrefix(lineBeforeCursor, 0, lineBeforeCursor.length)
         val currentPrefix =
             when {
+                checklistMatch != null -> lineBeforeCursor.substring(0, checklistMatch.prefixLen)
                 lineBeforeCursor.startsWith("> ") -> "> "
                 lineBeforeCursor.startsWith("- ") -> "- "
                 lineBeforeCursor.startsWith("* ") -> "* "
@@ -617,11 +832,13 @@ object ChatMarkdownFormatter {
             }
         }
         val nextPrefix =
-            if (numPrefixLen > 0) {
-                val currentNum = currentPrefix.trim().removeSuffix(".").toIntOrNull() ?: 1
-                "${currentNum + 1}. "
-            } else {
-                currentPrefix
+            when {
+                checklistMatch != null -> "- [ ] "
+                numPrefixLen > 0 -> {
+                    val currentNum = currentPrefix.trim().removeSuffix(".").toIntOrNull() ?: 1
+                    "${currentNum + 1}. "
+                }
+                else -> currentPrefix
             }
         val insertion = "\n$nextPrefix"
         val updated = text.replaceRange(start, end, insertion)
@@ -746,6 +963,45 @@ object ChatMarkdownFormatter {
                         hasNonBlank && line.isBlank() -> line
                         line.startsWith(prefix) -> line
                         else -> "$prefix$line"
+                    }
+                }
+            }
+        val updated = text.replaceRange(lineStart, lineEnd, transformed)
+        val delta = transformed.length - block.length
+        return if (start == end) {
+            val cursor = (end + delta).coerceIn(lineStart, updated.length)
+            FormattedTextEdit(updated, cursor, cursor)
+        } else {
+            FormattedTextEdit(updated, lineStart, lineStart + transformed.length)
+        }
+    }
+
+    private fun toggleChecklistPrefix(
+        text: String,
+        start: Int,
+        end: Int,
+    ): FormattedTextEdit {
+        val lineStart = findLineStart(text, start)
+        val lineEnd = text.indexOf('\n', end).let { if (it == -1) text.length else it }
+        val block = text.substring(lineStart, lineEnd)
+        val lines = block.split('\n')
+        val hasNonBlank = lines.any { it.isNotBlank() }
+        val effectiveLines = if (hasNonBlank) lines.filter { it.isNotBlank() } else lines
+        val allChecklist =
+            effectiveLines.all { ChatMarkdownParser.matchChecklistPrefix(it, 0, it.length) != null }
+        val transformed =
+            if (allChecklist) {
+                lines.joinToString("\n") { line ->
+                    val match = ChatMarkdownParser.matchChecklistPrefix(line, 0, line.length)
+                    if (match != null) line.substring(match.prefixLen) else line
+                }
+            } else {
+                lines.joinToString("\n") { line ->
+                    when {
+                        hasNonBlank && line.isBlank() -> line
+                        ChatMarkdownParser.matchChecklistPrefix(line, 0, line.length) != null -> line
+                        line.startsWith("- ") || line.startsWith("* ") -> "- [ ] ${line.substring(2)}"
+                        else -> "- [ ] $line"
                     }
                 }
             }

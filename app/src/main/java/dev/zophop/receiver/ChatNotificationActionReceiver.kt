@@ -142,7 +142,8 @@ class ChatNotificationActionReceiver : BroadcastReceiver() {
                 } else {
                     p2pServiceManager.sendReadReceiptsForChat(chatId)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("ChatNotificationAction", "Notification action failed for chat $chatId", e)
             } finally {
                 pendingResult?.finish()
             }

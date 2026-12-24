@@ -289,7 +289,10 @@ class MainViewModel @Inject constructor(
                 lastPluginDiscoveryNanos = System.nanoTime()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: SecurityException) {
+                Log.w("MainViewModel", "Failed to discover external plugins", e)
+            } catch (e: IllegalStateException) {
+                Log.w("MainViewModel", "Failed to discover external plugins", e)
             } finally {
                 isPluginDiscoveryInFlight.set(false)
             }
@@ -1298,33 +1301,31 @@ class MainViewModel @Inject constructor(
     ) {
         persistentMutationScope.launch {
             withContext(NonCancellable) {
-                val existing =
-                    if (deletePeerChatHistory) {
-                        credentialRepository.getCredentialById(id)
-                    } else {
-                        null
-                    }
+                val existing = credentialRepository.getCredentialById(id)
                 credentialRepository.deleteCredential(id)
                 if (existing != null && existing.type.equals(CredentialType.P2P_PEER, ignoreCase = true)) {
                     val peer = P2pIdentityStore.credentialToPeer(existing)
                     if (peer.peerId.isNotBlank()) {
-                        val peerChatIds = chatRepository.getDistinctChatIdsForPeer(peer.peerId)
-                        chatRepository.deleteMessagesForPeer(peer.peerId)
-                        val aliases =
-                            (
-                                peerChatIds +
-                                    listOf(peer.name, peer.deviceName, peer.peerId, existing.name)
-                                        .filter { it.isNotBlank() }
-                                        .map(ChatNotificationHelper::normalizeChatKey)
-                            ).filter { it.isNotBlank() }
-                                .distinct()
-                        if (aliases.isNotEmpty()) {
-                            ChatNotificationHelper.cancelChatNotifications(getApplication(), aliases)
-                            aliases.forEach { alias ->
-                                ChatNotificationHelper.removeConversationShortcut(getApplication(), alias)
+                        p2pServiceManager.notifyCompanionPeerRemoved(peer.peerId)
+                        if (deletePeerChatHistory) {
+                            val peerChatIds = chatRepository.getDistinctChatIdsForPeer(peer.peerId)
+                            chatRepository.deleteMessagesForPeer(peer.peerId)
+                            val aliases =
+                                (
+                                    peerChatIds +
+                                        listOf(peer.name, peer.deviceName, peer.peerId, existing.name)
+                                            .filter { it.isNotBlank() }
+                                            .map(ChatNotificationHelper::normalizeChatKey)
+                                ).filter { it.isNotBlank() }
+                                    .distinct()
+                            if (aliases.isNotEmpty()) {
+                                ChatNotificationHelper.cancelChatNotifications(getApplication(), aliases)
+                                aliases.forEach { alias ->
+                                    ChatNotificationHelper.removeConversationShortcut(getApplication(), alias)
+                                }
                             }
+                            ChatNotificationHelper.removeConversationShortcut(getApplication(), peer.peerId)
                         }
-                        ChatNotificationHelper.removeConversationShortcut(getApplication(), peer.peerId)
                     }
                 }
             }
@@ -2093,7 +2094,10 @@ class MainViewModel @Inject constructor(
                     .build()
 
             nm.notify(workflowName.hashCode(), notification)
-        } catch (_: Exception) {
+        } catch (e: SecurityException) {
+            Log.w("MainViewModel", "Failed to post workflow paused notification for $workflowName", e)
+        } catch (e: IllegalStateException) {
+            Log.w("MainViewModel", "Failed to post workflow paused notification for $workflowName", e)
         }
     }
 

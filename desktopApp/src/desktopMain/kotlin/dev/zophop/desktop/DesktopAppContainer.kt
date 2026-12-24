@@ -3,6 +3,7 @@ package dev.zophop.desktop
 import dev.zophop.data.AppDatabase
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
+import dev.zophop.data.ChatMarkdownParser
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatReactionEntity
@@ -27,6 +28,7 @@ import dev.zophop.domain.engine.PreconditionEvaluator
 import dev.zophop.domain.engine.WorkflowEngine
 import dev.zophop.domain.engine.WorkflowExecutionResult
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
+import dev.zophop.domain.model.AppJson
 import dev.zophop.domain.model.Workflow
 import dev.zophop.feature.calls.domain.CallCoordinator
 import dev.zophop.feature.calls.domain.CallEndReason
@@ -44,8 +46,10 @@ import dev.zophop.plugin.ntfy.NtfyPluginModule
 import dev.zophop.plugin.p2p.ActivePairingValidationResult
 import dev.zophop.plugin.p2p.CompanionCallEventPacket
 import dev.zophop.plugin.p2p.CompanionCallEventType
+import dev.zophop.plugin.p2p.CompanionCapability
 import dev.zophop.plugin.p2p.CompanionCommandPacket
 import dev.zophop.plugin.p2p.CompanionCommandType
+import dev.zophop.plugin.p2p.CompanionPairConfirmPacket
 import dev.zophop.plugin.p2p.CompanionTopicHelper
 import dev.zophop.plugin.p2p.P2pClient
 import dev.zophop.plugin.p2p.P2pConstants
@@ -55,6 +59,7 @@ import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pInboundMessage
 import dev.zophop.plugin.p2p.P2pMessageSendRequest
 import dev.zophop.plugin.p2p.P2pNetworkUtils
+import dev.zophop.plugin.p2p.P2pPairResponse
 import dev.zophop.plugin.p2p.P2pPairingPayload
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.plugin.p2p.P2pPluginModule
@@ -73,6 +78,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Base64
@@ -147,6 +153,9 @@ class DesktopAppContainer(
 
     @Volatile
     private var activePairingSession: PairingSession? = null
+
+    @Volatile
+    private var pendingInboundCompanionTransition: PendingCompanionTransition? = null
 
     data class PairingSession(
         val token: String,
@@ -423,6 +432,53 @@ class DesktopAppContainer(
                     savedAvatar to savedCover
                 },
                 onBuildLocalPairProfile = { identity -> buildProfileSyncPayload(identity) },
+                onCompanionPairRequest = { req, finalSharedSecret, normalizedPin, primaryEndpoint, fallbackEndpoint, _ ->
+                    val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                    val localPairProfile = buildProfileSyncPayload(identity)
+                    val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
+                    val primaryPeer =
+                        P2pPeerConfig(
+                            credentialId = "",
+                            name = req.senderDeviceName.ifBlank { req.senderPeerId },
+                            peerId = req.senderPeerId,
+                            deviceName = req.senderDeviceName,
+                            username = req.senderUsername,
+                            primaryEndpoint = primaryEndpoint,
+                            fallbackEndpoint = fallbackEndpoint,
+                            pinSha256 = normalizedPin,
+                            sharedSecret = finalSharedSecret,
+                            keyVersion = req.keyVersion,
+                            lastSeenAt = System.currentTimeMillis(),
+                            remoteProfileUpdatedAt = req.senderProfileUpdatedAt,
+                            syncedLocalProfileUpdatedAt = localPairProfile.profileUpdatedAt,
+                        )
+                    pendingInboundCompanionTransition =
+                        PendingCompanionTransition(
+                            primaryPeer = primaryPeer,
+                            localIdentity = identity,
+                            sasCode = "",
+                            avatarBase64 = req.senderAvatarBase64,
+                            coverBase64 = req.senderCoverBase64,
+                        )
+                    P2pPairResponse(
+                        status = "PENDING_APPROVAL",
+                        peerId = identity.peerId,
+                        deviceName = identity.deviceName,
+                        pinSha256 = identity.pinSha256,
+                        vpnEndpoint = localEndpoints.vpnEndpoint,
+                        lanEndpoint = localEndpoints.lanEndpoint,
+                        keyVersion = identity.keyVersion,
+                        sharedSecretRotated = req.proposedSharedSecret.isNotBlank(),
+                        username = identity.username,
+                        profileUpdatedAt = localPairProfile.profileUpdatedAt,
+                        avatarBase64 = localPairProfile.avatarBase64,
+                        coverBase64 = localPairProfile.coverBase64,
+                        role = P2pConstants.PAIRING_ROLE_COMPANION,
+                        platform = DesktopCompanionClient.detectDesktopPlatform(),
+                        approvalRequired = false,
+                        capabilities = CompanionCapability.DEFAULT_CAPABILITIES.toList(),
+                    )
+                },
             )
         mdnsManager = DesktopMdnsManager()
         locationManager = DesktopLocationManager(container = this, scope = scope)
@@ -604,6 +660,58 @@ class DesktopAppContainer(
     }
 
     private suspend fun handleInboundP2pMessage(msg: P2pInboundMessage): Int {
+        if (msg.topic.equals(P2pConstants.COMPANION_PAIR_CONFIRM_TOPIC, ignoreCase = true)) {
+            val staged = pendingInboundCompanionTransition
+            if (staged != null && staged.primaryPeer.peerId.equals(msg.peerId, ignoreCase = true)) {
+                pendingInboundCompanionTransition = null
+                val confirm = runCatching { AppJson.decodeFromString<CompanionPairConfirmPacket>(msg.body) }.getOrNull()
+                if (confirm != null && confirm.status.equals("APPROVED", ignoreCase = true)) {
+                    val approvedTransition =
+                        staged.copy(
+                            approvedEpochId = confirm.epochId,
+                            approvedCapabilities = confirm.capabilities.toSet().ifEmpty { CompanionCapability.DEFAULT_CAPABILITIES },
+                        )
+                    companionClient.sendUnlinkBestEffort(excludingPeerId = approvedTransition.primaryPeer.peerId)
+                    val reloadCallback = onRequestStorageReload
+                    if (reloadCallback != null) {
+                        val currentSettings = settingsRepository.getSettings()
+                        settingsRepository.saveSettings(
+                            DesktopCompanionClient.companionPendingSettings(
+                                settings = currentSettings,
+                                primaryPeerId = approvedTransition.primaryPeer.peerId,
+                                primaryDeviceName =
+                                    approvedTransition.primaryPeer.name.ifBlank { approvedTransition.primaryPeer.deviceName },
+                            ),
+                        )
+                        reloadCallback(true, approvedTransition)
+                        return 1
+                    } else {
+                        runCatching {
+                            DesktopCompanionClient.seedCompanionStorage(
+                                appDirRoot = appDirRoot,
+                                localIdentity = approvedTransition.localIdentity,
+                                primaryPeer = approvedTransition.primaryPeer,
+                                avatarBase64 = approvedTransition.avatarBase64,
+                                coverBase64 = approvedTransition.coverBase64,
+                            )
+                        }
+                        companionClient.restoreApprovedState(
+                            primaryPeerId = approvedTransition.primaryPeer.peerId,
+                            primaryDeviceName =
+                                approvedTransition.primaryPeer.name.ifBlank { approvedTransition.primaryPeer.deviceName },
+                            epochId = approvedTransition.approvedEpochId,
+                            capabilities = approvedTransition.approvedCapabilities,
+                        )
+                        onNotify(
+                            "Companion Linked",
+                            "Syncing with ${approvedTransition.primaryPeer.name.ifBlank { approvedTransition.primaryPeer.deviceName }}...",
+                        )
+                        scope.launch { companionClient.requestInitialOrCatchUpSync() }
+                        return 1
+                    }
+                }
+            }
+        }
         if (CompanionTopicHelper.isCompanionTopic(msg.topic)) {
             return companionClient.handleInboundCompanionMessage(msg)
         }
@@ -673,9 +781,15 @@ class DesktopAppContainer(
                 val peerMatches =
                     target != null &&
                         (target.targetPeerId.isBlank() || target.targetPeerId.equals(msg.peerId, ignoreCase = true))
+                val allowByDirection =
+                    target != null &&
+                        (
+                            target.direction == ChatDirection.INCOMING ||
+                                ChatMarkdownParser.isChecklistOnlyToggle(target.body, decoded.newBody)
+                        )
                 if (target != null &&
                     peerMatches &&
-                    target.direction == ChatDirection.INCOMING &&
+                    allowByDirection &&
                     !target.isDeleted &&
                     target.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)
                 ) {
@@ -1148,71 +1262,75 @@ class DesktopAppContainer(
         message: ChatMessageEntity,
         newBody: String,
         peer: P2pPeerConfig? = null,
-    ): Result<Unit> {
-        val trimmed = newBody.trim().take(ChatRichLimits.MAX_CAPTION_LENGTH)
-        if (trimmed.isBlank()) return Result.failure(IllegalArgumentException("Message cannot be empty"))
-        if (message.direction != ChatDirection.OUTGOING ||
-            message.isDeleted ||
-            !message.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)
-        ) {
-            return Result.failure(IllegalStateException("Message cannot be edited"))
-        }
-        if (trimmed == message.body) return Result.success(Unit)
-        val wasUnsentLocally =
-            message.deliveryStatus == ChatDeliveryStatus.PENDING ||
-                message.deliveryStatus == ChatDeliveryStatus.QUEUED ||
-                message.deliveryStatus == ChatDeliveryStatus.FAILED
-        val shouldSyncToPeer =
-            !companionClient.isCompanionMode() && !wasUnsentLocally && message.targetPeerId.isNotBlank()
-        val now = System.currentTimeMillis()
-        chatRepository.markMessageEdited(
-            messageId = message.id,
-            newBody = trimmed,
-            editedAt = now,
-            pendingEditSync = shouldSyncToPeer,
-        )
-        if (companionClient.isCompanionMode()) {
-            return companionClient.sendCommand(
-                CompanionCommandPacket(
-                    commandType = CompanionCommandType.EDIT_MESSAGE,
-                    chatId = message.chatId,
-                    targetPeerId = message.targetPeerId,
-                    messageId = message.id,
-                    body = trimmed,
-                ),
+    ): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val trimmed = newBody.trim().take(ChatRichLimits.MAX_CAPTION_LENGTH)
+            if (trimmed.isBlank()) return@withContext Result.failure(IllegalArgumentException("Message cannot be empty"))
+            val allowByDirection =
+                message.direction == ChatDirection.OUTGOING ||
+                    ChatMarkdownParser.isChecklistOnlyToggle(message.body, trimmed)
+            if (!allowByDirection ||
+                message.isDeleted ||
+                !message.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)
+            ) {
+                return@withContext Result.failure(IllegalStateException("Message cannot be edited"))
+            }
+            if (trimmed == message.body) return@withContext Result.success(Unit)
+            val wasUnsentLocally =
+                message.deliveryStatus == ChatDeliveryStatus.PENDING ||
+                    message.deliveryStatus == ChatDeliveryStatus.QUEUED ||
+                    message.deliveryStatus == ChatDeliveryStatus.FAILED
+            val shouldSyncToPeer =
+                !companionClient.isCompanionMode() && !wasUnsentLocally && message.targetPeerId.isNotBlank()
+            val now = System.currentTimeMillis()
+            chatRepository.markMessageEdited(
+                messageId = message.id,
+                newBody = trimmed,
+                editedAt = now,
+                pendingEditSync = shouldSyncToPeer,
             )
-        }
-        if (!shouldSyncToPeer) {
-            return Result.success(Unit)
-        }
-        val targetPeer = peer ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, message.targetPeerId)
-        if (targetPeer != null) {
-            val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-            val wire =
-                ChatRichContentCodec.encodeEditWireBody(
-                    targetMessageId = message.id,
-                    newBody = trimmed,
-                    editedAt = now,
-                )
-            val outcome =
-                p2pClient.sendMessage(
-                    P2pMessageSendRequest(
-                        peer = targetPeer,
-                        localIdentity = identity,
-                        topic = ChatRichLimits.EDIT_TOPIC,
-                        body = wire,
-                        messageId = "${ChatRichLimits.EDIT_EVENT_ID_PREFIX}${message.id}_$now",
-                        timeoutSeconds = 6L,
+            if (companionClient.isCompanionMode()) {
+                return@withContext companionClient.sendCommand(
+                    CompanionCommandPacket(
+                        commandType = CompanionCommandType.EDIT_MESSAGE,
+                        chatId = message.chatId,
+                        targetPeerId = message.targetPeerId,
+                        messageId = message.id,
+                        body = trimmed,
                     ),
                 )
-            if (outcome.isSuccess) {
-                chatRepository.markEditsSynced(listOf(message.id))
-            } else {
-                return Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Edit sync failed" }))
             }
+            if (!shouldSyncToPeer) {
+                return@withContext Result.success(Unit)
+            }
+            val targetPeer = peer ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, message.targetPeerId)
+            if (targetPeer != null) {
+                val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                val wire =
+                    ChatRichContentCodec.encodeEditWireBody(
+                        targetMessageId = message.id,
+                        newBody = trimmed,
+                        editedAt = now,
+                    )
+                val outcome =
+                    p2pClient.sendMessage(
+                        P2pMessageSendRequest(
+                            peer = targetPeer,
+                            localIdentity = identity,
+                            topic = ChatRichLimits.EDIT_TOPIC,
+                            body = wire,
+                            messageId = "${ChatRichLimits.EDIT_EVENT_ID_PREFIX}${message.id}_$now",
+                            timeoutSeconds = 6L,
+                        ),
+                    )
+                if (outcome.isSuccess) {
+                    chatRepository.markEditsSynced(listOf(message.id))
+                } else {
+                    return@withContext Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Edit sync failed" }))
+                }
+            }
+            Result.success(Unit)
         }
-        return Result.success(Unit)
-    }
 
     suspend fun syncPendingEdits(targetPeerId: String? = null) {
         if (companionClient.isCompanionMode()) return
@@ -1431,6 +1549,7 @@ class DesktopAppContainer(
                     syncedLocalProfileUpdatedAt = maxOf(existing?.syncedLocalProfileUpdatedAt ?: 0L, localPairProfile.profileUpdatedAt),
                 )
             if (isCompanionPair) {
+                companionClient.sendUnlinkBestEffort(excludingPeerId = peer.peerId)
                 val transition =
                     PendingCompanionTransition(
                         primaryPeer = peer,

@@ -1,11 +1,19 @@
 package dev.zophop.desktop
 
 import dev.zophop.data.AppSettings
+import dev.zophop.data.ChatDirection
+import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.LiveLocationMode
 import dev.zophop.data.RoomCredentialRepository
 import dev.zophop.data.createJvmAppDatabase
+import dev.zophop.plugin.p2p.CompanionEventPacket
+import dev.zophop.plugin.p2p.CompanionEventType
+import dev.zophop.plugin.p2p.CompanionPeerSummary
+import dev.zophop.plugin.p2p.CompanionSyncBatch
+import dev.zophop.plugin.p2p.CompanionSyncScope
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -227,5 +235,132 @@ class DesktopCompanionSyncAndFeaturesTest {
             container.shutdownAndAwait()
             appDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun peerRemovedAndFullSnapshot_clearStalePeersImagesAndChats() =
+        runBlocking {
+            val appDir = Files.createTempDirectory("zophop_peer_remove_test").toFile()
+            val container = DesktopAppContainer(appDir = appDir)
+            try {
+                val peerA = CompanionPeerSummary(peerId = "peer-a", name = "Phone A", deviceName = "Phone A")
+                val peerB = CompanionPeerSummary(peerId = "peer-b", name = "Phone B", deviceName = "Phone B")
+                container.companionClient.applySyncBatch(
+                    batch =
+                        CompanionSyncBatch(
+                            requestId = "r1",
+                            scope = CompanionSyncScope.FULL_SNAPSHOT,
+                            epochId = "ep1",
+                            status = "OK",
+                            peers = listOf(peerA, peerB),
+                        ),
+                    viaRelay = false,
+                )
+                container.chatRepository.saveMessage(
+                    ChatMessageEntity(
+                        id = "m-a1",
+                        chatId = "p2p:peer-a",
+                        chatTitle = "Phone A",
+                        sender = "Phone A",
+                        body = "hi A",
+                        direction = ChatDirection.INCOMING,
+                        targetPeerId = "peer-a",
+                        timestamp = 100L,
+                    ),
+                )
+                container.chatRepository.saveMessage(
+                    ChatMessageEntity(
+                        id = "m-b1",
+                        chatId = "p2p:peer-b",
+                        chatTitle = "Phone B",
+                        sender = "Phone B",
+                        body = "hi B",
+                        direction = ChatDirection.INCOMING,
+                        targetPeerId = "peer-b",
+                        timestamp = 200L,
+                    ),
+                )
+                val fakeBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3)
+                DesktopProfileImageStore.savePeerImageBytes(container.profileDir, "peer-a", fakeBytes, isCover = false)
+
+                container.companionClient.applyEvent(
+                    ev =
+                        CompanionEventPacket(
+                            seq = 2L,
+                            epochId = "ep1",
+                            eventType = CompanionEventType.PEER_REMOVED,
+                            entityId = "peer-a",
+                            targetPeerId = "peer-a",
+                        ),
+                    viaRelay = false,
+                )
+
+                assertEquals(listOf("peer-b"), container.companionClient.syncedPeers.value.map { it.peerId })
+                assertEquals("", DesktopProfileImageStore.resolvePeerImagePath(container.profileDir, "peer-a", isCover = false))
+                assertTrue(container.chatRepository.getMessagesForChatFlow("p2p:peer-a").first().isEmpty())
+                assertEquals(1, container.chatRepository.getMessagesForChatFlow("p2p:peer-b").first().size)
+
+                // Empty FULL_SNAPSHOT must reconcile away the last remaining peer and its chat
+                container.companionClient.applySyncBatch(
+                    batch =
+                        CompanionSyncBatch(
+                            requestId = "r2",
+                            scope = CompanionSyncScope.FULL_SNAPSHOT,
+                            epochId = "ep1",
+                            status = "OK",
+                            peers = emptyList(),
+                        ),
+                    viaRelay = false,
+                )
+
+                assertTrue(container.companionClient.syncedPeers.value.isEmpty())
+                assertTrue(container.chatRepository.getMessagesForChatFlow("p2p:peer-b").first().isEmpty())
+            } finally {
+                container.shutdownAndAwait()
+                appDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun renderZopHopTrayImage_isMonochromeWithTransparentCornersAndCutout() {
+        val blackIcon = DesktopNotificationManager.renderZopHopTrayImage(44, java.awt.Color.BLACK)
+        // Corners outside the circle must be transparent
+        assertEquals(0, (blackIcon.getRGB(0, 0) ushr 24) and 0xFF)
+        assertEquals(0, (blackIcon.getRGB(43, 43) ushr 24) and 0xFF)
+        // Solid body pixel inside circle (left of bolt) must be opaque black
+        val bodyPixel = blackIcon.getRGB(10, 22)
+        assertEquals(255, (bodyPixel ushr 24) and 0xFF)
+        assertEquals(0, (bodyPixel ushr 16) and 0xFF)
+        assertEquals(0, (bodyPixel ushr 8) and 0xFF)
+        assertEquals(0, bodyPixel and 0xFF)
+        // Bolt cutout center pixel should be transparent
+        val boltCutout = blackIcon.getRGB(22, 22)
+        assertEquals(0, (boltCutout ushr 24) and 0xFF)
+    }
+
+    @Test
+    fun companionState_hasCapabilityHonorsModeAndPermissions() {
+        val independent = DesktopCompanionState(operatingMode = AppSettings.DESKTOP_MODE_INDEPENDENT)
+        assertTrue(independent.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND))
+        assertTrue(independent.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.MEDIA_SYNC))
+
+        val preSnapshot =
+            DesktopCompanionState(
+                operatingMode = AppSettings.DESKTOP_MODE_COMPANION,
+                snapshotDone = false,
+                capabilities = emptySet(),
+            )
+        assertTrue(preSnapshot.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_READ))
+
+        val restricted =
+            DesktopCompanionState(
+                operatingMode = AppSettings.DESKTOP_MODE_COMPANION,
+                snapshotDone = true,
+                capabilities = setOf(dev.zophop.plugin.p2p.CompanionCapability.CHAT_READ),
+            )
+        assertTrue(restricted.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_READ))
+        assertFalse(restricted.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND))
+        assertFalse(restricted.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.MEDIA_SYNC))
+        assertFalse(restricted.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.LOCATION_VIEW))
     }
 }

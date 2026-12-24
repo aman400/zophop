@@ -1,5 +1,10 @@
 package dev.zophop.desktop
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -33,9 +38,14 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PersonAdd
@@ -57,11 +67,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +89,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
@@ -100,6 +115,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.zophop.data.ChatChecklistBlock
 import dev.zophop.data.ChatDirection
 import dev.zophop.data.ChatMarkdownParser
 import dev.zophop.data.ChatMarkdownStyle
@@ -570,6 +586,42 @@ internal object DesktopMediaHelper {
             Base64.getEncoder().encodeToString(out.toByteArray())
         }.getOrDefault("")
 
+    private const val MAX_PREVIEW_DIM_PX = 640
+
+    fun getCachedPayloadBitmap(
+        payload: ChatRichPayload,
+        preferFull: Boolean = false,
+    ): ImageBitmap? {
+        if (payload.mediaId.isBlank()) return null
+        val key = "${payload.mediaId}|${if (preferFull) "full" else "thumb"}"
+        return bitmapCache[key]
+    }
+
+    private fun decodeDownsampledBitmap(
+        file: File,
+        maxDimPx: Int,
+    ): ImageBitmap? =
+        runCatching {
+            val src = ImageIO.read(file) ?: return null
+            val maxSide = maxOf(src.width, src.height)
+            if (maxSide <= maxDimPx) {
+                src.toComposeImageBitmap()
+            } else {
+                val scale = maxDimPx.toFloat() / maxSide.toFloat()
+                val tw = (src.width * scale).toInt().coerceAtLeast(1)
+                val th = (src.height * scale).toInt().coerceAtLeast(1)
+                val scaled = BufferedImage(tw, th, if (src.colorModel.hasAlpha()) BufferedImage.TYPE_INT_ARGB else BufferedImage.TYPE_INT_RGB)
+                val g = scaled.createGraphics()
+                try {
+                    g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                    g.drawImage(src, 0, 0, tw, th, null)
+                } finally {
+                    g.dispose()
+                }
+                scaled.toComposeImageBitmap()
+            }
+        }.getOrNull()
+
     fun loadPayloadBitmap(
         container: DesktopAppContainer,
         payload: ChatRichPayload,
@@ -579,22 +631,29 @@ internal object DesktopMediaHelper {
         if (payload.mediaId.isNotBlank()) {
             bitmapCache[key]?.let { return it }
         }
-        val fromFile =
+        val fromThumb: () -> ImageBitmap? = {
+            payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
+                runCatching {
+                    val bytes = Base64.getDecoder().decode(b64)
+                    ImageIO.read(ByteArrayInputStream(bytes))?.toComposeImageBitmap()
+                }.getOrNull()
+            }
+        }
+        val fromFile: () -> ImageBitmap? = {
             container.resolveMediaFile(payload.mediaId, payload.fileName)?.let { file ->
-                runCatching { ImageIO.read(file)?.toComposeImageBitmap() }.getOrNull()
-            }
-        val fromThumb =
-            if (!preferFull || fromFile == null) {
-                payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
-                    runCatching {
-                        val bytes = Base64.getDecoder().decode(b64)
-                        ImageIO.read(ByteArrayInputStream(bytes))?.toComposeImageBitmap()
-                    }.getOrNull()
+                if (preferFull) {
+                    runCatching { ImageIO.read(file)?.toComposeImageBitmap() }.getOrNull()
+                } else {
+                    decodeDownsampledBitmap(file, MAX_PREVIEW_DIM_PX)
                 }
-            } else {
-                null
             }
-        val resolved = if (preferFull) fromFile ?: fromThumb else fromFile ?: fromThumb
+        }
+        val resolved =
+            if (preferFull) {
+                fromFile() ?: fromThumb()
+            } else {
+                fromThumb() ?: fromFile()
+            }
         if (resolved != null && payload.mediaId.isNotBlank()) {
             bitmapCache[key] = resolved
         }
@@ -975,13 +1034,294 @@ internal fun DesktopWorkflowInnerBubble(
 }
 
 @Composable
+private fun DesktopChecklistBubbleContent(
+    messageKey: String,
+    rawBody: String,
+    textColor: Color,
+    linkColor: Color,
+    highlightQuery: String,
+    onCopyText: ((text: String, notice: String) -> Unit)?,
+    onChecklistToggle: ((Int) -> Unit)?,
+) {
+    val parsedBlocks = remember(rawBody) { ChatMarkdownParser.splitChecklistBlocks(rawBody) }
+    var pendingToggles by remember(messageKey) { mutableStateOf<Map<Int, Boolean>>(emptyMap()) }
+    LaunchedEffect(parsedBlocks) {
+        if (pendingToggles.isNotEmpty()) {
+            val confirmed =
+                pendingToggles.filter { (lineIdx, desired) ->
+                    parsedBlocks.any { it is ChatChecklistBlock.Item && it.lineIndex == lineIdx && it.checked == desired }
+                }.keys
+            if (confirmed.isNotEmpty()) {
+                pendingToggles = pendingToggles - confirmed
+            }
+        }
+    }
+    val blocks =
+        remember(parsedBlocks, pendingToggles) {
+            if (pendingToggles.isEmpty()) {
+                parsedBlocks
+            } else {
+                parsedBlocks.map { block ->
+                    if (block is ChatChecklistBlock.Item) {
+                        pendingToggles[block.lineIndex]?.let { override -> block.copy(checked = override) } ?: block
+                    } else {
+                        block
+                    }
+                }
+            }
+        }
+    val items = remember(blocks) { blocks.filterIsInstance<ChatChecklistBlock.Item>() }
+    val totalCount = items.size
+    val checkedCount = items.count { it.checked }
+    val allDone = totalCount > 0 && checkedCount == totalCount
+    val animatedProgress by animateFloatAsState(
+        targetValue = if (totalCount > 0) checkedCount.toFloat() / totalCount.toFloat() else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+    )
+    val accentDoneColor by animateColorAsState(
+        targetValue = if (allDone) Color(0xFF16A34A) else linkColor,
+        animationSpec = tween(durationMillis = 180),
+    )
+    var isExpanded by remember { mutableStateOf(false) }
+    val hiddenItemCount = (totalCount - ChatMarkdownParser.DEFAULT_COLLAPSED_CHECKLIST_ITEMS).coerceAtLeast(0)
+    val visibleBlocks =
+        remember(blocks, isExpanded, totalCount) {
+            if (isExpanded || hiddenItemCount == 0) {
+                blocks
+            } else {
+                ChatMarkdownParser.takeChecklistBlocks(blocks, ChatMarkdownParser.DEFAULT_COLLAPSED_CHECKLIST_ITEMS)
+            }
+        }
+
+    Column(
+        modifier = Modifier.widthIn(min = 220.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        if (totalCount >= 2) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (allDone) Icons.Default.CheckCircle else Icons.Default.Checklist,
+                            contentDescription = null,
+                            tint = accentDoneColor,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (allDone) "All done" else "Checklist",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (allDone) accentDoneColor else textColor.copy(alpha = 0.88f),
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = accentDoneColor.copy(alpha = if (allDone) 0.16f else 0.10f),
+                    ) {
+                        Text(
+                            text = "$checkedCount/$totalCount",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentDoneColor,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.widthIn(min = 40.dp).padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(textColor.copy(alpha = 0.10f)),
+                ) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight()
+                                .graphicsLayer {
+                                    scaleX = animatedProgress.coerceIn(0f, 1f)
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                }.background(accentDoneColor),
+                    )
+                }
+            }
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = textColor.copy(alpha = 0.08f),
+                modifier = Modifier.padding(top = 4.dp, bottom = 3.dp),
+            )
+        }
+        visibleBlocks.forEachIndexed { idx, block ->
+            val itemKey =
+                when (block) {
+                    is ChatChecklistBlock.TextBlock -> "txt_$idx"
+                    is ChatChecklistBlock.Item -> "item_${block.lineIndex}"
+                }
+            key(itemKey) {
+                when (block) {
+                    is ChatChecklistBlock.TextBlock ->
+                        DesktopLinkifiedText(
+                            text = block.text,
+                            textColor = textColor,
+                            linkColor = linkColor,
+                            highlightQuery = highlightQuery,
+                            onCopyText = onCopyText,
+                        )
+                    is ChatChecklistBlock.Item -> {
+                        val boxFill by animateColorAsState(
+                            targetValue = if (block.checked) accentDoneColor else Color.Transparent,
+                            animationSpec = tween(durationMillis = 140),
+                        )
+                        val boxBorder by animateColorAsState(
+                            targetValue = if (block.checked) accentDoneColor else linkColor.copy(alpha = 0.65f),
+                            animationSpec = tween(durationMillis = 140),
+                        )
+                        val checkScale by animateFloatAsState(
+                            targetValue = if (block.checked) 1f else 0.5f,
+                            animationSpec = spring(stiffness = Spring.StiffnessMedium, dampingRatio = Spring.DampingRatioMediumBouncy),
+                        )
+                        val checkAlpha by animateFloatAsState(
+                            targetValue = if (block.checked) 1f else 0f,
+                            animationSpec = tween(durationMillis = 110),
+                        )
+                        val rowBg by animateColorAsState(
+                            targetValue = if (block.checked) textColor.copy(alpha = 0.045f) else Color.Transparent,
+                            animationSpec = tween(durationMillis = 140),
+                        )
+                        val itemTextColor by animateColorAsState(
+                            targetValue = if (block.checked) textColor.copy(alpha = 0.52f) else textColor,
+                            animationSpec = tween(durationMillis = 140),
+                        )
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 30.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(rowBg)
+                                    .then(
+                                        if (onChecklistToggle != null) {
+                                            Modifier.clickable {
+                                                pendingToggles = pendingToggles + (block.lineIndex to !block.checked)
+                                                onChecklistToggle(block.lineIndex)
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ).padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(5.dp),
+                                color = boxFill,
+                                border = BorderStroke(1.5.dp, boxBorder),
+                                modifier = Modifier.size(17.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = if (block.checked) "Checked" else null,
+                                        tint = Color.White,
+                                        modifier =
+                                            Modifier
+                                                .size(12.dp)
+                                                .graphicsLayer {
+                                                    alpha = checkAlpha
+                                                    scaleX = checkScale
+                                                    scaleY = checkScale
+                                                },
+                                    )
+                                }
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                DesktopLinkifiedText(
+                                    text = block.text,
+                                    textColor = itemTextColor,
+                                    linkColor = linkColor,
+                                    highlightQuery = highlightQuery,
+                                    onCopyText = onCopyText,
+                                    strikethrough = block.checked,
+                                    selectable = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (hiddenItemCount > 0) {
+            val label =
+                when {
+                    isExpanded -> "Show less"
+                    hiddenItemCount == 1 -> "Show 1 more item"
+                    else -> "Show $hiddenItemCount more items"
+                }
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { isExpanded = !isExpanded }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = linkColor,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = linkColor,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun DesktopLinkifiedText(
     text: String,
     textColor: Color,
     linkColor: Color,
     highlightQuery: String = "",
+    messageKey: String = "",
     onCopyText: ((text: String, notice: String) -> Unit)? = null,
+    onChecklistToggle: ((Int) -> Unit)? = null,
+    strikethrough: Boolean = false,
+    selectable: Boolean = true,
 ) {
+    val isChecklist = remember(text) { ChatMarkdownParser.containsChecklist(text) }
+    if (isChecklist) {
+        DesktopChecklistBubbleContent(
+            messageKey = messageKey.ifBlank { text.hashCode().toString() },
+            rawBody = text,
+            textColor = textColor,
+            linkColor = linkColor,
+            highlightQuery = highlightQuery,
+            onCopyText = onCopyText,
+            onChecklistToggle = onChecklistToggle,
+        )
+        return
+    }
     val emojiStyle = remember(text) { analyzeDesktopEmojiOnlyMessage(text) }
     val baseStyle = MaterialTheme.typography.bodyMedium
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
@@ -996,8 +1336,16 @@ internal fun DesktopLinkifiedText(
                 baseStyle
             }
         }
+    val strikethroughStyle =
+        remember(effectiveStyle) {
+            effectiveStyle.copy(textDecoration = TextDecoration.LineThrough)
+        }
+    val hasCopyCallback = onCopyText != null
+    val hasChecklistCallback = onChecklistToggle != null
+    val latestOnCopyText by rememberUpdatedState(onCopyText)
+    val latestOnChecklistToggle by rememberUpdatedState(onChecklistToggle)
     val annotated =
-        remember(text, linkColor, codeBg, emojiStyle, highlightQuery, onCopyText) {
+        remember(text, linkColor, codeBg, emojiStyle, highlightQuery, hasCopyCallback, hasChecklistCallback) {
             if (emojiStyle != null) {
                 buildAnnotatedString { append(text.trim()) }
             } else {
@@ -1042,8 +1390,38 @@ internal fun DesktopLinkifiedText(
                                         color = linkColor,
                                         fontWeight = FontWeight.Bold,
                                     )
+                                ChatMarkdownStyle.CHECKLIST_UNCHECKED ->
+                                    SpanStyle(
+                                        color = linkColor,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                ChatMarkdownStyle.CHECKLIST_CHECKED ->
+                                    SpanStyle(
+                                        color = linkColor.copy(alpha = 0.85f),
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                ChatMarkdownStyle.CHECKLIST_TEXT_CHECKED ->
+                                    SpanStyle(
+                                        textDecoration = TextDecoration.LineThrough,
+                                        color = textColor.copy(alpha = 0.58f),
+                                    )
                             }
                         addStyle(style, start = s, end = e)
+                        val isChecklistMarker =
+                            mdSpan.style == ChatMarkdownStyle.CHECKLIST_UNCHECKED ||
+                                mdSpan.style == ChatMarkdownStyle.CHECKLIST_CHECKED
+                        if (isChecklistMarker && mdSpan.checklistLineIndex >= 0 && hasChecklistCallback) {
+                            val targetLine = mdSpan.checklistLineIndex
+                            addLink(
+                                clickable =
+                                    LinkAnnotation.Clickable(
+                                        tag = "checklist_toggle:$targetLine",
+                                        linkInteractionListener = { latestOnChecklistToggle?.invoke(targetLine) },
+                                    ),
+                                start = s,
+                                end = e,
+                            )
+                        }
                     }
 
                     fun mapRange(rawStart: Int, rawEnd: Int): IntRange {
@@ -1093,7 +1471,7 @@ internal fun DesktopLinkifiedText(
                                         ),
                                     linkInteractionListener = {
                                         if (!openDesktopMailTo(email)) {
-                                            onCopyText?.invoke(email, "Email copied: $email")
+                                            latestOnCopyText?.invoke(email, "Email copied: $email")
                                         }
                                     },
                                 ),
@@ -1124,7 +1502,7 @@ internal fun DesktopLinkifiedText(
                                                 ),
                                         ),
                                     linkInteractionListener = {
-                                        onCopyText?.invoke(phone, "Phone copied: $phone")
+                                        latestOnCopyText?.invoke(phone, "Phone copied: $phone")
                                     },
                                 ),
                                 start = r.first,
@@ -1157,11 +1535,51 @@ internal fun DesktopLinkifiedText(
                 }
             }
         }
-    SelectionContainer {
+    val renderedStyle = if (strikethrough) strikethroughStyle else effectiveStyle
+    if (selectable) {
+        SelectionContainer {
+            Text(
+                text = annotated,
+                style = renderedStyle,
+                color = textColor,
+            )
+        }
+    } else {
         Text(
             text = annotated,
-            style = effectiveStyle,
+            style = renderedStyle,
             color = textColor,
+        )
+    }
+}
+
+@Composable
+private fun DesktopRestrictedBubblePlaceholder(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    textColor: Color,
+    metaColor: Color,
+) {
+    Row(
+        modifier =
+            Modifier
+                .widthIn(min = 210.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(textColor.copy(alpha = 0.05f))
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = metaColor,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = metaColor,
         )
     }
 }
@@ -1188,8 +1606,41 @@ internal fun DesktopRichBubbleContent(
     val metaColor = if (isOutgoing) palette.outgoingMeta else palette.incomingMeta
     val linkColor = if (isOutgoing) palette.outgoingLink else palette.incomingLink
     val accentColor = palette.accent
+    val companionState by container.companionClient.state.collectAsState()
+    val canSyncMedia = companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.MEDIA_SYNC)
+    val canViewLocation = companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.LOCATION_VIEW)
+    val upperType = message.messageType.uppercase(Locale.ROOT)
+    val isMediaType =
+        upperType == ChatMessageType.PHOTO ||
+            upperType == ChatMessageType.VIDEO ||
+            upperType == ChatMessageType.FILE ||
+            upperType == ChatMessageType.AUDIO
 
-    when (message.messageType.uppercase(Locale.ROOT)) {
+    if (!canSyncMedia && isMediaType) {
+        DesktopRestrictedBubblePlaceholder(
+            icon =
+                when (upperType) {
+                    ChatMessageType.PHOTO -> Icons.Default.PhotoLibrary
+                    ChatMessageType.VIDEO -> Icons.Default.Videocam
+                    else -> Icons.AutoMirrored.Filled.InsertDriveFile
+                },
+            label = "Media sync disabled on linked phone",
+            textColor = textColor,
+            metaColor = metaColor,
+        )
+        return
+    }
+    if (!canViewLocation && upperType == ChatMessageType.LOCATION) {
+        DesktopRestrictedBubblePlaceholder(
+            icon = Icons.Default.LocationOn,
+            label = "Location viewing disabled on linked phone",
+            textColor = textColor,
+            metaColor = metaColor,
+        )
+        return
+    }
+
+    when (upperType) {
         ChatMessageType.PHOTO ->
             DesktopPhotoBubbleContent(
                 container = container,
@@ -1303,9 +1754,12 @@ private fun DesktopPhotoBubbleContent(
     linkColor: Color,
     onOpenViewer: () -> Unit,
 ) {
+    val cachedBitmap = remember(payload.mediaId) { DesktopMediaHelper.getCachedPayloadBitmap(payload) }
     val bitmap by
-        produceState<ImageBitmap?>(initialValue = null, key1 = payload.mediaId, key2 = payload.thumbnailBase64) {
-            value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
+        produceState<ImageBitmap?>(initialValue = cachedBitmap, key1 = payload.mediaId, key2 = payload.thumbnailBase64) {
+            if (value == null) {
+                value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
+            }
         }
     val aspect =
         if (payload.width > 0 && payload.height > 0) {
@@ -1429,9 +1883,12 @@ private fun DesktopAlbumPhotoTile(
     modifier: Modifier = Modifier,
     overlayText: String = "",
 ) {
+    val cachedBitmap = remember(payload.mediaId) { DesktopMediaHelper.getCachedPayloadBitmap(payload) }
     val bitmap by
-        produceState<ImageBitmap?>(initialValue = null, key1 = payload.mediaId, key2 = payload.thumbnailBase64) {
-            value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
+        produceState<ImageBitmap?>(initialValue = cachedBitmap, key1 = payload.mediaId, key2 = payload.thumbnailBase64) {
+            if (value == null) {
+                value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
+            }
         }
     Box(
         modifier =
@@ -1472,9 +1929,12 @@ private fun DesktopVideoBubbleContent(
     linkColor: Color,
     onOpenVideo: () -> Unit,
 ) {
+    val cachedThumb = remember(payload.mediaId) { DesktopMediaHelper.getCachedPayloadBitmap(payload) }
     val thumb by
-        produceState<ImageBitmap?>(initialValue = null, key1 = payload.mediaId, key2 = payload.thumbnailBase64) {
-            value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
+        produceState<ImageBitmap?>(initialValue = cachedThumb, key1 = payload.mediaId, key2 = payload.thumbnailBase64) {
+            if (value == null) {
+                value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
+            }
         }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Box(
@@ -1563,14 +2023,12 @@ private fun DesktopFileBubbleContent(
                 append("${payload.pageCount} ${if (payload.pageCount == 1) "page" else "pages"}")
             }
         }
+    val cachedPdfThumb = remember(payload.mediaId, isPdf) { if (isPdf) DesktopMediaHelper.getCachedPayloadBitmap(payload) else null }
     val pdfThumb by
-        produceState<ImageBitmap?>(initialValue = null, key1 = payload.mediaId, key2 = payload.thumbnailBase64, key3 = isPdf) {
-            value =
-                if (isPdf && payload.thumbnailBase64.isNotBlank()) {
-                    withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
-                } else {
-                    null
-                }
+        produceState<ImageBitmap?>(initialValue = cachedPdfThumb, key1 = payload.mediaId, key2 = payload.thumbnailBase64, key3 = isPdf) {
+            if (value == null && isPdf && payload.thumbnailBase64.isNotBlank()) {
+                value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
+            }
         }
 
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {

@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -310,7 +311,7 @@ fun DesktopApp(
                                         showPairDialog = true
                                     },
                                     onReplaceCompanion = { name ->
-                                        pairDialogInitialTab = 1
+                                        pairDialogInitialTab = 0
                                         replaceCompanionName = name
                                         showPairDialog = true
                                     },
@@ -985,7 +986,15 @@ private fun DesktopStorageAndCacheCard(container: DesktopAppContainer) {
 @Composable
 private fun DesktopAboutCard(container: DesktopAppContainer) {
     val companionState by container.companionClient.state.collectAsState()
+    val scope = rememberCoroutineScope()
     val osInfo = "${System.getProperty("os.name").orEmpty()} (${System.getProperty("os.arch").orEmpty()})"
+    val currentVersion = remember { DesktopAppUpdater.currentVersion() }
+
+    var checking by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
+    var availableRelease by remember { mutableStateOf<DesktopReleaseInfo?>(null) }
+
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         modifier = Modifier.fillMaxWidth(),
@@ -993,7 +1002,12 @@ private fun DesktopAboutCard(container: DesktopAppContainer) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("About ZopHop Desktop", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(
-                "Open-source P2P messaging, calling & companion app • $osInfo",
+                "Version v$currentVersion • $osInfo",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "Open-source P2P messaging, calling & companion app",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1002,16 +1016,116 @@ private fun DesktopAboutCard(container: DesktopAppContainer) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedButton(
-                onClick = {
-                    runCatching {
-                        java.awt.Desktop.getDesktop().browse(java.net.URI("https://github.com/aman400/zophop/releases"))
-                    }
-                },
-            ) {
-                Text("Check Releases on GitHub")
+            statusText?.let { msg ->
+                Text(
+                    msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (statusIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = !checking,
+                    onClick = {
+                        checking = true
+                        statusText = null
+                        statusIsError = false
+                        scope.launch {
+                            val res = DesktopAppUpdater.checkForUpdate(currentVersion = currentVersion)
+                            checking = false
+                            res
+                                .onSuccess { result ->
+                                    when (result) {
+                                        is DesktopUpdateCheckResult.UpToDate -> {
+                                            statusIsError = false
+                                            statusText = "You're up to date (v${result.currentVersion})."
+                                        }
+                                        is DesktopUpdateCheckResult.UpdateAvailable -> {
+                                            statusIsError = false
+                                            statusText = "Update available: v${result.latestRelease.versionName}"
+                                            availableRelease = result.latestRelease
+                                        }
+                                    }
+                                }.onFailure { err ->
+                                    statusIsError = true
+                                    statusText = err.message ?: "Failed to check for updates"
+                                }
+                        }
+                    },
+                ) {
+                    Text(if (checking) "Checking..." else "Check for Updates")
+                }
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            java.awt.Desktop.getDesktop().browse(java.net.URI(DesktopAppUpdater.RELEASES_PAGE_URL))
+                        }
+                    },
+                ) {
+                    Text("Releases Page")
+                }
             }
         }
+    }
+
+    availableRelease?.let { release ->
+        val sizeSuffix =
+            if (release.installerSizeBytes > 0L) {
+                " (${formatDesktopByteSize(release.installerSizeBytes)})"
+            } else {
+                ""
+            }
+        AlertDialog(
+            onDismissRequest = { availableRelease = null },
+            title = { Text("Update Available: v${release.versionName}", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "You are currently running v$currentVersion.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (release.installerFileName != null) {
+                        Text(
+                            "Installer: ${release.installerFileName}$sizeSuffix",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    if (release.releaseNotes.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                        ) {
+                            Text(
+                                release.releaseNotes,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.verticalScroll(rememberScrollState()).padding(10.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val targetUrl = release.installerDownloadUrl ?: release.htmlUrl
+                        runCatching {
+                            java.awt.Desktop.getDesktop().browse(java.net.URI(targetUrl))
+                        }
+                        availableRelease = null
+                    },
+                ) {
+                    Text(if (release.installerDownloadUrl != null) "Download Installer" else "Open Release")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { availableRelease = null }) {
+                    Text("Later")
+                }
+            },
+        )
     }
 }
 
@@ -1276,10 +1390,26 @@ private fun PairDeviceDialog(
         },
         text = {
             Column(modifier = Modifier.width(420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (replaceCompanionName == null) {
-                    TabRow(selectedTabIndex = selectedTab) {
-                        Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Show QR / URI") })
-                        Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Paste Peer URI") })
+                TabRow(selectedTabIndex = selectedTab) {
+                    Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Show QR / URI") })
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        text = { Text(if (replaceCompanionName != null) "Paste Companion URI" else "Paste Peer URI") },
+                    )
+                }
+                if (replaceCompanionName != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Pairing a new phone will wipe all local data synced from $replaceCompanionName (chats, media, profiles & synced peers) and switch immediately.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp),
+                        )
                     }
                 }
                 if (selectedTab == 0) {
@@ -1306,7 +1436,11 @@ private fun PairDeviceDialog(
                             }
                         }
                         Text(
-                            "Scan this QR code in ZopHop on Android/iOS, or copy the pairing URI below:",
+                            if (replaceCompanionName != null) {
+                                "Scan or paste this QR / URI on the new phone (Vault → Linked Desktops → Link Desktop → Scan / Paste):"
+                            } else {
+                                "Scan or paste this QR / URI in ZopHop on Android/iOS (Vault → Linked Desktops → Link Desktop → Scan / Paste for Companion Mode, or P2P Devices → Pair):"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Surface(
@@ -1345,20 +1479,6 @@ private fun PairDeviceDialog(
                         }
                     }
                 } else {
-                    if (replaceCompanionName != null) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                "Pairing a new phone will wipe all local data synced from $replaceCompanionName (chats, media, profiles & synced peers) and switch immediately.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(10.dp),
-                            )
-                        }
-                    }
                     Text(
                         if (replaceCompanionName != null) {
                             "Paste the Companion pairing URI from the new phone (Vault → Linked Desktops → Link Desktop):"
@@ -1795,7 +1915,9 @@ private fun DesktopCompanionModeCard(
                 Button(
                     onClick = {
                         showSwitchConfirm = false
-                        container.companionClient.switchToIndependentMode(wipeCompanionData = true)
+                        scope.launch {
+                            container.companionClient.unlinkAndSwitchToIndependentMode(wipeCompanionData = true)
+                        }
                     },
                     colors =
                         ButtonDefaults.buttonColors(
