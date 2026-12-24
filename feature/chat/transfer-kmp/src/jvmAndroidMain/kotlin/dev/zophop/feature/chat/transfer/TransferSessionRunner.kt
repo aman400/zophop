@@ -668,14 +668,20 @@ object TransferSessionRunner {
         val writer = writerProvider(hello)
         val targetFile = targetEncryptedFileProvider(hello.mediaId)
         return when {
-            writer == null ->
+            writer == null -> {
+                val reason = "Could not initialize resumable media writer"
+                transport.sendBinary(TransferWireCodec.encodeAbortFrame(reason))
                 ReceiverPrepResult(
-                    earlyOutcome = TransferSessionOutcome.Failed("Could not initialize resumable media writer", isFatal = true),
+                    earlyOutcome = TransferSessionOutcome.Failed(reason, isFatal = true),
                 )
-            targetFile == null ->
+            }
+            targetFile == null -> {
+                val reason = "Invalid target mediaId ${hello.mediaId}"
+                transport.sendBinary(TransferWireCodec.encodeAbortFrame(reason))
                 ReceiverPrepResult(
-                    earlyOutcome = TransferSessionOutcome.Failed("Invalid target mediaId ${hello.mediaId}", isFatal = true),
+                    earlyOutcome = TransferSessionOutcome.Failed(reason, isFatal = true),
                 )
+            }
             writer.getReceivedCount() == writer.totalBlocks && writer.commitIfComplete(targetFile) -> {
                 sendAlreadyCompleteResponse(transport, hello.transferId, hello.expectedSha256)
                 ReceiverPrepResult(earlyOutcome = TransferSessionOutcome.Completed)

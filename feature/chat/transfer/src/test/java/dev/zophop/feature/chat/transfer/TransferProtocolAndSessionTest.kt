@@ -483,4 +483,63 @@ class TransferProtocolAndSessionTest {
             assertEquals("peer_x", inactiveCancelPackets.single().first)
             assertEquals(cancelSignal, inactiveCancelPackets.single().second)
         }
+
+    @Test
+    fun runReceiver_nullWriter_sendsAbortFrameAndReturnsFatalFailure() =
+        runBlocking {
+            val raw = ByteArray(4_096) { 0x3C }
+            val expectedSha = ChatRichContentCodec.sha256Hex(raw)
+            val srcMediaId = "null_writer_src"
+            assertTrue(ChatMediaStore.saveEncryptedMediaFromStream(context, srcMediaId, raw.inputStream()).success)
+
+            val s2r = Channel<ByteArray>(Channel.UNLIMITED)
+            val r2s = Channel<ByteArray>(Channel.UNLIMITED)
+            val observedAbort = AtomicInteger(0)
+            val senderTransport = InMemoryChannelTransport(outgoing = s2r, incoming = r2s)
+            val receiverTransport =
+                InMemoryChannelTransport(
+                    outgoing = r2s,
+                    incoming = s2r,
+                    onOutgoingFrame = { frame ->
+                        if (TransferWireCodec.decodeFrame(frame) is DecodedTransferFrame.Abort) {
+                            observedAbort.incrementAndGet()
+                        }
+                        frame
+                    },
+                )
+
+            val reader = ChunkedFileIOManager.openBlockReader(context, srcMediaId, raw.size.toLong())!!
+            val recvJob =
+                async {
+                    TransferSessionRunner.runReceiver(
+                        expectedTransferId = "tx_null_writer",
+                        alreadyCompleteCheck = { false },
+                        writerProvider = { null },
+                        targetEncryptedFileProvider = { null },
+                        transport = receiverTransport,
+                        stallTimeoutMs = 3_000L,
+                    )
+                }
+            val sendJob =
+                async {
+                    reader.use { r ->
+                        TransferSessionRunner.runSender(
+                            transferId = "tx_null_writer",
+                            mediaId = srcMediaId,
+                            expectedSha256 = expectedSha,
+                            blockReader = r,
+                            transport = senderTransport,
+                            stallTimeoutMs = 3_000L,
+                        )
+                    }
+                }
+
+            val recvOutcome = recvJob.await()
+            val sendOutcome = sendJob.await()
+            assertTrue(recvOutcome is TransferSessionOutcome.Failed && recvOutcome.isFatal)
+            assertTrue(sendOutcome is TransferSessionOutcome.Cancelled)
+            assertTrue("Receiver must send an abort frame when writer is null", observedAbort.get() >= 1)
+            senderTransport.close()
+            receiverTransport.close()
+        }
 }

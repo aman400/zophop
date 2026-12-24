@@ -19,6 +19,7 @@ import android.os.Build
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
+import dev.zophop.domain.engine.PreconditionEvaluator
 import dev.zophop.domain.model.WorkflowNode
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
@@ -30,8 +31,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import java.net.NetworkInterface
-
-private val VPN_IFACE_PREFIXES = listOf("tun", "ppp", "pflow", "wg", "wireguard", "tailscale")
 
 private fun parseNodeConfig(configJson: String): JsonObject = parseJsonObjectSafe(configJson)
 
@@ -85,30 +84,58 @@ class VpnCheckExecutor : NodeExecutor {
         }
     }
 
+    @Suppress("DEPRECATION")
     @SuppressLint("MissingPermission")
-    private suspend fun detectVpnState(context: Context): VpnState = try {
+    private suspend fun detectVpnState(context: Context): VpnState {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
-        val isVpnTransport = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        val vpnLinkIfaces = detectVpnLinkInterfaces(cm)
+        val isVpnTransport = vpnLinkIfaces != null
 
-        val interfaces = withContext(Dispatchers.IO) {
-            NetworkInterface.getNetworkInterfaces()
-        }?.toList() ?: emptyList()
+        val activeVpnIfaceName =
+            try {
+                val interfaces =
+                    withContext(Dispatchers.IO) {
+                        NetworkInterface.getNetworkInterfaces()
+                    }?.toList() ?: emptyList()
+                interfaces.firstOrNull { iface ->
+                    iface.isUp && !iface.isLoopback && PreconditionEvaluator.isVpnInterfaceName(iface.name)
+                }?.name
+            } catch (_: SecurityException) {
+                null
+            } catch (_: java.net.SocketException) {
+                null
+            }
 
-        val activeVpnIface = interfaces.firstOrNull { iface ->
-            val name = iface.name.lowercase()
-            VPN_IFACE_PREFIXES.any { name.startsWith(it) } && iface.isUp && !iface.isLoopback
-        }
-
-        if (isVpnTransport || activeVpnIface != null) {
-            val ifaceName = activeVpnIface?.name ?: "tun0"
+        val linkIfaceName = vpnLinkIfaces?.firstOrNull()
+        return if (isVpnTransport || activeVpnIfaceName != null) {
+            val ifaceName = linkIfaceName ?: activeVpnIfaceName ?: "tun0"
             val vpnType = resolveVpnType(ifaceName)
             VpnState(true, ifaceName, vpnType)
         } else {
             VpnState(false, "none", "NONE")
         }
-    } catch (_: SecurityException) {
-        VpnState(false, "none", "NONE")
+    }
+
+    @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission")
+    private fun detectVpnLinkInterfaces(cm: ConnectivityManager?): List<String>? {
+        if (cm == null) return null
+        return runCatching {
+            val networks = (listOfNotNull(cm.activeNetwork) + cm.allNetworks.toList()).distinct()
+            val vpnNetworks =
+                networks.filter { network ->
+                    runCatching {
+                        cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+                    }.getOrDefault(false)
+                }
+            if (vpnNetworks.isEmpty()) {
+                null
+            } else {
+                vpnNetworks.mapNotNull { network ->
+                    runCatching { cm.getLinkProperties(network)?.interfaceName?.takeIf { it.isNotBlank() } }.getOrNull()
+                }
+            }
+        }.getOrNull()
     }
 
     private fun resolveVpnType(ifaceName: String): String = when {

@@ -77,6 +77,8 @@ data class ChatMentionConfig(
 
 internal val LocalChatMentionConfig = staticCompositionLocalOf { ChatMentionConfig() }
 
+internal val LocalChatChecklistToggleHandler = staticCompositionLocalOf<((messageId: String, newBody: String) -> Unit)?> { null }
+
 fun buildChatMentionCandidates(
     connectedDevice: ConnectedChatDevice?,
     localIdentity: P2pIdentity?,
@@ -368,6 +370,7 @@ fun buildChatMessageAnnotatedText(
     mentionDisplayNames: Map<String, String> = emptyMap(),
     selfUsername: String = "",
     onMentionClick: ((String) -> Unit)? = null,
+    onChecklistToggle: ((Int) -> Unit)? = null,
     onEntityClick: (ChatDetectedEntity) -> Unit,
 ): AnnotatedString {
     val trimmedQuery = highlightQuery.trim()
@@ -401,6 +404,8 @@ fun buildChatMessageAnnotatedText(
             displayBodyLength = displayBody.length,
             mentionOrigToDisplay = resolvedMentions?.origToDisplay,
             linkColor = linkColor,
+            enableChecklistClicks = enableLinkClicks && onChecklistToggle != null,
+            onChecklistToggle = onChecklistToggle,
         )
         applyEntityLinks(
             entities = entities,
@@ -435,12 +440,31 @@ private fun AnnotatedString.Builder.applyMarkdownStyles(
     displayBodyLength: Int,
     mentionOrigToDisplay: IntArray?,
     linkColor: Color,
+    enableChecklistClicks: Boolean = false,
+    onChecklistToggle: ((Int) -> Unit)? = null,
 ) {
     for (mdSpan in spans) {
         val start = mentionOrigToDisplay?.getOrNull(mdSpan.start.coerceIn(0, mdBodyLength)) ?: mdSpan.start
         val end = mentionOrigToDisplay?.getOrNull(mdSpan.end.coerceIn(0, mdBodyLength)) ?: mdSpan.end
         if (start < 0 || end <= start || end > displayBodyLength) continue
         addStyle(style = markdownSpanStyle(mdSpan.style, linkColor), start = start, end = end)
+        val isChecklistMarker =
+            mdSpan.style == ChatMarkdownStyle.CHECKLIST_UNCHECKED ||
+                mdSpan.style == ChatMarkdownStyle.CHECKLIST_CHECKED
+        val shouldLinkChecklist =
+            enableChecklistClicks && isChecklistMarker && mdSpan.checklistLineIndex >= 0
+        if (shouldLinkChecklist && onChecklistToggle != null) {
+            val targetLine = mdSpan.checklistLineIndex
+            addLink(
+                clickable =
+                    LinkAnnotation.Clickable(
+                        tag = "checklist_toggle:$targetLine",
+                        linkInteractionListener = { onChecklistToggle(targetLine) },
+                    ),
+                start = start,
+                end = end,
+            )
+        }
     }
 }
 
@@ -470,6 +494,21 @@ private fun markdownSpanStyle(
             SpanStyle(
                 color = linkColor,
                 fontWeight = FontWeight.Bold,
+            )
+        ChatMarkdownStyle.CHECKLIST_UNCHECKED ->
+            SpanStyle(
+                color = linkColor,
+                fontWeight = FontWeight.Bold,
+            )
+        ChatMarkdownStyle.CHECKLIST_CHECKED ->
+            SpanStyle(
+                color = linkColor.copy(alpha = 0.85f),
+                fontWeight = FontWeight.Bold,
+            )
+        ChatMarkdownStyle.CHECKLIST_TEXT_CHECKED ->
+            SpanStyle(
+                textDecoration = TextDecoration.LineThrough,
+                color = Color.Gray,
             )
     }
 

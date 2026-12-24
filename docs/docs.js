@@ -4,7 +4,7 @@
    ========================================================================== */
 
 document.addEventListener("DOMContentLoaded", () => {
-  const version = typeof APP_VERSION !== "undefined" ? APP_VERSION : "4.1.0";
+  const version = typeof APP_VERSION !== "undefined" ? APP_VERSION : "4.2.0";
   const desktopVersion = version.split("-")[0];
   const releaseBase = `https://github.com/aman400/zophop/releases/download/v${version}`;
 

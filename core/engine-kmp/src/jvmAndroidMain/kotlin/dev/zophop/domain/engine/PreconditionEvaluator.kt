@@ -947,17 +947,17 @@ open class PreconditionEvaluator(
 
     open fun isInternetAvailable(): Boolean = checkPlatformInternetConnected(context)
 
-    private val vpnKeywords = listOf("tun", "ppp", "tailscale", "wireguard", "utun")
-
     open fun isVpnConnected(): Boolean =
         checkPlatformVpnActive(context) || checkNetworkInterfacesVpn()
 
     private fun checkNetworkInterfacesVpn(): Boolean = try {
         val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
         interfaces.any { iface ->
-            iface.isUp && vpnKeywords.any { iface.name.lowercase().contains(it) }
+            iface.isUp && !iface.isLoopback && isVpnInterfaceName(iface.name)
         }
     } catch (_: java.net.SocketException) {
+        false
+    } catch (_: SecurityException) {
         false
     }
 
@@ -1050,6 +1050,18 @@ open class PreconditionEvaluator(
 
     private fun checkBattery(check: Precondition.BatteryCheck): PreconditionResult =
         checkPlatformBatteryState(context, check) ?: PreconditionResult.Passed()
+
+    companion object {
+        private val VPN_IFACE_PREFIXES =
+            listOf("tun", "tap", "wg", "tailscale", "wireguard", "ppp", "ipsec", "utun", "zt", "nebula", "pflow")
+        private val VPN_IFACE_KEYWORDS = listOf("tailscale", "wireguard", "tun", "ppp")
+
+        fun isVpnInterfaceName(name: String): Boolean {
+            val lower = name.lowercase()
+            return VPN_IFACE_PREFIXES.any { lower.startsWith(it) } ||
+                VPN_IFACE_KEYWORDS.any { lower.contains(it) }
+        }
+    }
 }
 
 suspend fun okhttp3.Call.await(): okhttp3.Response =

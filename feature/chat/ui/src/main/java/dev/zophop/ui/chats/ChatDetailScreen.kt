@@ -839,7 +839,7 @@ fun ChatDetailScreen(
         onMarkAsRead = onMarkAsRead,
     )
 
-    LaunchedEffect(displayMessages, enableContextualActions) {
+    LaunchedEffect(chatId, displayMessages.size, displayMessages.lastOrNull()?.id, enableContextualActions) {
         if (displayMessages.isNotEmpty()) {
             withContext(Dispatchers.Default) {
                 prewarmChatBubbleCaches(displayMessages, enableContextualActions)
@@ -991,6 +991,7 @@ fun ChatDetailScreen(
     CompositionLocalProvider(
         LocalAudioPlaybackStateFlow provides audioPlayerController.playbackState,
         LocalChatMentionConfig provides mentionConfig,
+        LocalChatChecklistToggleHandler provides if (canSendAnyMessage) onEditMessage else null,
     ) {
         Box(
             modifier =

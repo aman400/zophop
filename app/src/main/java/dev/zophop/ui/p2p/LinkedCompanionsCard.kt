@@ -1,10 +1,8 @@
 package dev.zophop.ui.p2p
 
-import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,9 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -36,7 +32,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -59,10 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -76,19 +68,13 @@ import dev.zophop.domain.model.AppJson
 import dev.zophop.p2p.PendingCompanionApproval
 import dev.zophop.plugin.p2p.CompanionCapability
 import dev.zophop.plugin.p2p.P2pConstants
-import dev.zophop.plugin.p2p.QrCodeCodec
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LinkedCompanionsCard(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
     val entryPoint =
         remember(context.applicationContext) {
             runCatching {
@@ -106,9 +92,7 @@ fun LinkedCompanionsCard(modifier: Modifier = Modifier) {
     val onlinePeerIds by hub.onlinePeerIds.collectAsState()
 
     var isExpanded by rememberSaveable { mutableStateOf(false) }
-    var showQrDialog by remember { mutableStateOf(false) }
-    var pairingUri by remember { mutableStateOf("") }
-    var pairingQrBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var showPairingDialog by remember { mutableStateOf(false) }
     var expandedDeviceId by remember { mutableStateOf<String?>(null) }
     var deviceToRemove by remember { mutableStateOf<CompanionDeviceEntity?>(null) }
 
@@ -152,13 +136,7 @@ fun LinkedCompanionsCard(modifier: Modifier = Modifier) {
                                 Toast.LENGTH_LONG,
                             ).show()
                     } else {
-                        scope.launch {
-                            val session = p2pService.createPairingSession(role = P2pConstants.PAIRING_ROLE_COMPANION)
-                            val uri = session.payload.toQrUri()
-                            pairingUri = uri
-                            pairingQrBitmap = generateCompanionQrBitmap(uri)
-                            showQrDialog = true
-                        }
+                        showPairingDialog = true
                     }
                 },
                 shape = RoundedCornerShape(12.dp),
@@ -185,14 +163,12 @@ fun LinkedCompanionsCard(modifier: Modifier = Modifier) {
         }
     }
 
-    if (showQrDialog) {
-        CompanionPairingQrDialog(
-            qrBitmap = pairingQrBitmap,
-            onCopyUri = {
-                clipboard.setText(AnnotatedString(pairingUri))
-                Toast.makeText(context, "Companion pairing URI copied", Toast.LENGTH_SHORT).show()
-            },
-            onDismiss = { showQrDialog = false },
+    if (showPairingDialog) {
+        CompanionPairingDialog(
+            hub = hub,
+            p2pService = p2pService,
+            activeCompanionCount = activeCount,
+            onDismiss = { showPairingDialog = false },
         )
     }
 
@@ -368,142 +344,6 @@ private fun LinkedCompanionsHeader(
                 tint = cs.onSurfaceVariant,
             )
         }
-    }
-}
-
-@Composable
-private fun CompanionPairingQrDialog(
-    qrBitmap: Bitmap?,
-    onCopyUri: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = cs.surface,
-            border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.7f)),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = cs.primaryContainer,
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.Computer, contentDescription = null, tint = cs.primary, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                        Column {
-                            Text("Link Desktop Companion", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("Encrypted SPKI-pinned pairing", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                        }
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
-                    }
-                }
-
-                qrBitmap?.let { bmp ->
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = Color.White,
-                        shadowElevation = 2.dp,
-                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.5f)),
-                    ) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Companion Pairing QR Code",
-                            modifier = Modifier.size(216.dp).padding(12.dp),
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = cs.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        PairingStepLine("1", "Open ZopHop Desktop → Settings → Companion Mode")
-                        PairingStepLine("2", "Paste the pairing URI or scan this QR code")
-                        PairingStepLine("3", "Verify the 6-digit code shown on both devices")
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalButton(
-                        onClick = onCopyUri,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Copy Pairing URI", fontWeight = FontWeight.SemiBold)
-                    }
-                    Button(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
-                    ) {
-                        Text("Done", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PairingStepLine(
-    stepNumber: String,
-    text: String,
-) {
-    val cs = MaterialTheme.colorScheme
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = cs.primaryContainer,
-            modifier = Modifier.size(20.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Text(
-                    text = stepNumber,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = cs.primary,
-                    fontSize = 10.sp,
-                )
-            }
-        }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodySmall,
-            color = cs.onSurfaceVariant,
-        )
     }
 }
 
@@ -759,15 +599,3 @@ private val CAPABILITY_LABELS =
         CompanionCapability.CALL_MEDIA to "Audio/Video Calls",
         CompanionCapability.LOCATION_VIEW to "Live Location",
     )
-
-private suspend fun generateCompanionQrBitmap(uri: String): Bitmap? =
-    withContext(Dispatchers.Default) {
-        QrCodeCodec.encodeMatrix(uri, sizePx = 512)?.let { matrix ->
-            Bitmap.createBitmap(
-                matrix.argbPixels,
-                matrix.width,
-                matrix.height,
-                Bitmap.Config.ARGB_8888,
-            )
-        }
-    }

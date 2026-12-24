@@ -136,4 +136,100 @@ class ChatMarkdownAndEditTest {
             )
         assertTrue(invalid is DecodedChatWire.Invalid)
     }
+
+    @Test
+    fun checklist_parsesItemsMapsIndicesAndSupportsFormatter() {
+        val raw = "Groceries\n- [ ] Milk\n- [x] Eggs"
+        val parsed = ChatMarkdownParser.parse(raw)
+        assertTrue(parsed.hasMarkdown)
+        assertEquals("Groceries\n☐ Milk\n☑ Eggs", parsed.displayText)
+
+        val uncheckedSpan = parsed.spans.first { it.style == ChatMarkdownStyle.CHECKLIST_UNCHECKED }
+        assertEquals(1, uncheckedSpan.checklistLineIndex)
+        val checkedSpan = parsed.spans.first { it.style == ChatMarkdownStyle.CHECKLIST_CHECKED }
+        assertEquals(2, checkedSpan.checklistLineIndex)
+        val checkedTextSpan = parsed.spans.first { it.style == ChatMarkdownStyle.CHECKLIST_TEXT_CHECKED }
+        assertEquals("Eggs", parsed.displayText.substring(checkedTextSpan.start, checkedTextSpan.end))
+
+        // origToDisplay keeps positions after `- [ ] ` aligned with `Milk`
+        val rawMilkIdx = raw.indexOf("Milk")
+        assertEquals(parsed.displayText.indexOf("Milk"), parsed.origToDisplay[rawMilkIdx])
+
+        // Formatter converts bullets -> checklist and toggles back cleanly
+        val fromBullet = ChatMarkdownFormatter.applyFormat("- item", 6, 6, ChatMarkdownFormat.CHECKLIST)
+        assertEquals("- [ ] item", fromBullet.text)
+        assertTrue(ChatMarkdownFormat.CHECKLIST in ChatMarkdownFormatter.activeFormats(fromBullet.text, 6, 6))
+        assertFalse(ChatMarkdownFormat.BULLET_LIST in ChatMarkdownFormatter.activeFormats(fromBullet.text, 6, 6))
+
+        val removed = ChatMarkdownFormatter.applyFormat(fromBullet.text, 6, 6, ChatMarkdownFormat.CHECKLIST)
+        assertEquals("item", removed.text)
+
+        // Enter continuation & exit
+        val cont = ChatMarkdownFormatter.handleEnterKey("- [x] done", 10, 10)
+        assertEquals("- [x] done\n- [ ] ", cont?.text)
+        val exit = ChatMarkdownFormatter.handleEnterKey("- [x] done\n- [ ] ", 17, 17)
+        assertEquals("- [x] done\n", exit?.text)
+    }
+
+    @Test
+    fun checklist_toggleAndCollaborativeValidation() {
+        val original = "Trip\n- [ ] Book flights\n- [x] Pack bags"
+        val toggled = ChatMarkdownParser.toggleChecklistItem(original, 1)
+        assertEquals("Trip\n- [x] Book flights\n- [x] Pack bags", toggled)
+        val untoggled = ChatMarkdownParser.toggleChecklistItem(toggled!!, 2)
+        assertEquals("Trip\n- [x] Book flights\n- [ ] Pack bags", untoggled)
+        assertNull(ChatMarkdownParser.toggleChecklistItem(original, 0))
+        assertNull(ChatMarkdownParser.toggleChecklistItem(original, 99))
+
+        assertTrue(ChatMarkdownParser.isChecklistOnlyToggle(original, toggled))
+        assertTrue(ChatMarkdownParser.isChecklistOnlyToggle(original, untoggled!!))
+        assertFalse(ChatMarkdownParser.isChecklistOnlyToggle(original, original))
+        assertFalse(
+            ChatMarkdownParser.isChecklistOnlyToggle(
+                original,
+                "Trip\n- [x] Book hotels\n- [x] Pack bags",
+            ),
+        )
+        assertFalse(
+            ChatMarkdownParser.isChecklistOnlyToggle(
+                original,
+                "Trip\n* [x] Book flights\n- [x] Pack bags",
+            ),
+        )
+        assertFalse(
+            ChatMarkdownParser.isChecklistOnlyToggle(
+                original,
+                "Trip\n- [x] Book flights",
+            ),
+        )
+    }
+
+    @Test
+    fun checklist_splitBlocksSkipsCodeFencesAndPreservesLineIndices() {
+        val raw = "Plan\n- [ ] Alpha\n```\n- [ ] not a task\n```\n- [x] Beta"
+        assertTrue(ChatMarkdownParser.containsChecklist(raw))
+        assertFalse(ChatMarkdownParser.containsChecklist("```\n- [ ] fenced only\n```"))
+        assertFalse(ChatMarkdownParser.containsChecklist("Normal message"))
+
+        val blocks = ChatMarkdownParser.splitChecklistBlocks(raw)
+        assertEquals(4, blocks.size)
+        assertTrue(blocks[0] is ChatChecklistBlock.TextBlock)
+        assertEquals("Plan", (blocks[0] as ChatChecklistBlock.TextBlock).text)
+        val firstItem = blocks[1] as ChatChecklistBlock.Item
+        assertEquals(1, firstItem.lineIndex)
+        assertFalse(firstItem.checked)
+        assertEquals("Alpha", firstItem.text)
+        assertTrue(blocks[2] is ChatChecklistBlock.TextBlock)
+        val secondItem = blocks[3] as ChatChecklistBlock.Item
+        assertEquals(5, secondItem.lineIndex)
+        assertTrue(secondItem.checked)
+        assertEquals("Beta", secondItem.text)
+
+        val longRaw = (1..9).joinToString("\n") { "- [ ] Item $it" }
+        val longBlocks = ChatMarkdownParser.splitChecklistBlocks("Header\n$longRaw")
+        val collapsed = ChatMarkdownParser.takeChecklistBlocks(longBlocks, 6)
+        assertEquals(7, collapsed.size)
+        assertEquals(6, collapsed.count { it is ChatChecklistBlock.Item })
+        assertEquals("Header", (collapsed.first() as ChatChecklistBlock.TextBlock).text)
+    }
 }

@@ -565,7 +565,7 @@ fun CredentialsScreen(
             )
         } else {
             val isPeerCredential = cred.type.equals(CredentialType.P2P_PEER, ignoreCase = true)
-            var deletePeerChatHistory by remember(cred.id) { mutableStateOf(false) }
+            var deletePeerChatHistory by remember(cred.id) { mutableStateOf(true) }
             AlertDialog(
                 onDismissRequest = { pendingDeleteCredential = null },
                 title = { Text("Delete Credential?") },

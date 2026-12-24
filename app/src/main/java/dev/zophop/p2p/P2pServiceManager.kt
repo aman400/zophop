@@ -8,6 +8,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.zophop.data.AppSettings
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
+import dev.zophop.data.ChatMarkdownParser
 import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
@@ -257,6 +258,9 @@ class P2pServiceManager
         private var companionLocalProfileUpdatedListener: (suspend () -> Unit)? = null
 
         @Volatile
+        private var companionPeerRemovedListener: (suspend (String) -> Unit)? = null
+
+        @Volatile
         private var companionMediaUploadHandler: (
             suspend (peerId: String, mediaId: String, fileName: String, input: java.io.InputStream) -> Boolean
         )? = null
@@ -282,9 +286,17 @@ class P2pServiceManager
         fun setCompanionProfileSyncHooks(
             onPeerProfileUpdated: suspend (peerId: String) -> Unit,
             onLocalProfileUpdated: suspend () -> Unit,
+            onPeerRemoved: (suspend (peerId: String) -> Unit)? = null,
         ) {
             companionPeerProfileUpdatedListener = onPeerProfileUpdated
             companionLocalProfileUpdatedListener = onLocalProfileUpdated
+            companionPeerRemovedListener = onPeerRemoved
+        }
+
+        suspend fun notifyCompanionPeerRemoved(peerId: String) {
+            if (peerId.isNotBlank()) {
+                companionPeerRemovedListener?.invoke(peerId)
+            }
         }
 
         fun setCompanionHooks(
@@ -978,12 +990,51 @@ class P2pServiceManager
             }
         }
 
+        data class CompanionQrLinkResult(
+            val peer: P2pPeerConfig,
+            val platform: String = "",
+        )
+
+        suspend fun completeCompanionQrScanPairing(
+            rawQrText: String,
+            customAlias: String = "",
+        ): Result<CompanionQrLinkResult> =
+            withContext(Dispatchers.IO) {
+                val payload =
+                    P2pPairingPayload.parse(rawQrText)
+                        ?: return@withContext Result.failure(IllegalArgumentException("Invalid ZopHop pairing URI"))
+                val existing = P2pIdentityStore.findPeerByPeerId(credentialRepository, payload.peerId)
+                completeQrScanPairingInternal(
+                    rawQrText = rawQrText,
+                    targetCredentialId = existing?.credentialId,
+                    customAlias = customAlias,
+                    allowOfflineSave = false,
+                    role = P2pConstants.PAIRING_ROLE_COMPANION,
+                )
+            }
+
         suspend fun completeQrScanPairing(
             rawQrText: String,
             targetCredentialId: String? = null,
             customAlias: String = "",
             allowOfflineSave: Boolean = false,
         ): Result<P2pPeerConfig> =
+            completeQrScanPairingInternal(
+                rawQrText = rawQrText,
+                targetCredentialId = targetCredentialId,
+                customAlias = customAlias,
+                allowOfflineSave = allowOfflineSave,
+                role = P2pConstants.PAIRING_ROLE_PEER,
+            ).map { it.peer }
+
+        @Suppress("LongParameterList", "ReturnCount")
+        private suspend fun completeQrScanPairingInternal(
+            rawQrText: String,
+            targetCredentialId: String?,
+            customAlias: String,
+            allowOfflineSave: Boolean,
+            role: String,
+        ): Result<CompanionQrLinkResult> =
             withContext(Dispatchers.IO) {
                 val payload =
                     P2pPairingPayload.parse(rawQrText)
@@ -1038,6 +1089,7 @@ class P2pServiceManager
                             localProfileUpdatedAt = localPairProfile.profileUpdatedAt,
                             localAvatarBase64 = localPairProfile.avatarBase64,
                             localCoverBase64 = localPairProfile.coverBase64,
+                            role = role,
                         )
                     if (res.isSuccess) {
                         handshakeResponse = res.getOrNull()
@@ -1089,8 +1141,15 @@ class P2pServiceManager
                 val saved = P2pIdentityStore.upsertPeer(credentialRepository, peerConfig, existing?.credentialId)
                 val savedPeer = P2pIdentityStore.credentialToPeer(saved)
                 enableListenerAfterPairing()
-                serviceScope.launch { syncLocalProfileToPeer(savedPeer) }
-                Result.success(savedPeer)
+                if (role != P2pConstants.PAIRING_ROLE_COMPANION) {
+                    serviceScope.launch { syncLocalProfileToPeer(savedPeer) }
+                }
+                Result.success(
+                    CompanionQrLinkResult(
+                        peer = savedPeer,
+                        platform = handshakeResponse?.platform.orEmpty(),
+                    ),
+                )
             }
 
         @Suppress("LongParameterList")
@@ -3927,23 +3986,37 @@ class P2pServiceManager
             inbound: P2pInboundMessage,
             edit: DecodedChatWire.Edit,
         ) {
-            val repo = chatRepository ?: return
-            val targetMessage = repo.getMessageById(edit.targetMessageId) ?: return
-            if (targetMessage.direction != ChatDirection.INCOMING) return
-            if (targetMessage.targetPeerId.isNotBlank() &&
-                !targetMessage.targetPeerId.equals(inbound.peerId, ignoreCase = true)
-            ) {
-                return
-            }
-            if (targetMessage.isDeleted || !targetMessage.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)) return
+            val repo = chatRepository
+            val targetMessage = repo?.getMessageById(edit.targetMessageId)
+            val peerMatches =
+                targetMessage != null &&
+                    (
+                        targetMessage.targetPeerId.isBlank() ||
+                            targetMessage.targetPeerId.equals(inbound.peerId, ignoreCase = true)
+                    )
+            val allowByDirection =
+                targetMessage != null &&
+                    (
+                        targetMessage.direction == ChatDirection.INCOMING ||
+                            ChatMarkdownParser.isChecklistOnlyToggle(targetMessage.body, edit.newBody)
+                    )
             val editedAt = sanitizeInboundTimestamp(edit.editedAt.takeIf { it > 0L } ?: inbound.timestamp)
-            if (targetMessage.isEdited && editedAt < targetMessage.editedAt) return
-            repo.markMessageEdited(
-                messageId = targetMessage.id,
-                newBody = edit.newBody,
-                editedAt = editedAt,
-                pendingEditSync = false,
-            )
+            val canApply =
+                repo != null &&
+                    targetMessage != null &&
+                    peerMatches &&
+                    allowByDirection &&
+                    !targetMessage.isDeleted &&
+                    targetMessage.messageType.equals(ChatMessageType.TEXT, ignoreCase = true) &&
+                    (!targetMessage.isEdited || editedAt >= targetMessage.editedAt)
+            if (canApply) {
+                repo.markMessageEdited(
+                    messageId = targetMessage.id,
+                    newBody = edit.newBody,
+                    editedAt = editedAt,
+                    pendingEditSync = false,
+                )
+            }
         }
 
         suspend fun editMessage(
@@ -3955,7 +4028,10 @@ class P2pServiceManager
             val msg = if (repo != null && trimmed.isNotBlank()) repo.getMessageById(messageId) else null
             val isEditable =
                 msg != null &&
-                    msg.direction == ChatDirection.OUTGOING &&
+                    (
+                        msg.direction == ChatDirection.OUTGOING ||
+                            ChatMarkdownParser.isChecklistOnlyToggle(msg.body, trimmed)
+                    ) &&
                     !msg.isDeleted &&
                     msg.messageType.equals(ChatMessageType.TEXT, ignoreCase = true)
             return when {
