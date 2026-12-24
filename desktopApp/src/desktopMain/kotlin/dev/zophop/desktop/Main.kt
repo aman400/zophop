@@ -79,12 +79,26 @@ fun main() {
                         }
                     val next = buildContainer()
                     if (seedError == null && pendingCompanion != null) {
-                        next.companionClient.restorePendingApprovalState(
-                            primaryPeerId = pendingCompanion.primaryPeer.peerId,
-                            primaryDeviceName =
-                                pendingCompanion.primaryPeer.name.ifBlank { pendingCompanion.primaryPeer.deviceName },
-                            sasCode = pendingCompanion.sasCode,
-                        )
+                        val primaryName =
+                            pendingCompanion.primaryPeer.name.ifBlank { pendingCompanion.primaryPeer.deviceName }
+                        if (pendingCompanion.approvedEpochId.isNotBlank()) {
+                            next.companionClient.restoreApprovedState(
+                                primaryPeerId = pendingCompanion.primaryPeer.peerId,
+                                primaryDeviceName = primaryName,
+                                epochId = pendingCompanion.approvedEpochId,
+                                capabilities = pendingCompanion.approvedCapabilities,
+                            )
+                            next.notificationManager.notifySystem(
+                                title = "Companion Linked",
+                                body = "Syncing with $primaryName...",
+                            )
+                        } else {
+                            next.companionClient.restorePendingApprovalState(
+                                primaryPeerId = pendingCompanion.primaryPeer.peerId,
+                                primaryDeviceName = primaryName,
+                                sasCode = pendingCompanion.sasCode,
+                            )
+                        }
                     } else if (seedError != null) {
                         val cur = next.settingsRepository.getSettings()
                         next.settingsRepository.saveSettings(DesktopCompanionClient.clearCompanionSettings(cur))

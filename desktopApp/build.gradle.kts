@@ -18,6 +18,25 @@ val webrtcNativeClassifier =
         else -> "linux-x86_64"
     }
 
+val desktopAppVersion =
+    providers
+        .gradleProperty("ZOPHOP_VERSION")
+        .orElse("1.0.0")
+        .get()
+        .substringBefore('-')
+
+val generateDesktopVersionResource by tasks.registering {
+    val version = desktopAppVersion
+    val outputDir = layout.buildDirectory.dir("generated/desktopResources")
+    inputs.property("version", version)
+    outputs.dir(outputDir)
+    doLast {
+        val dir = outputDir.get().asFile
+        dir.mkdirs()
+        dir.resolve("zophop-version.properties").writeText("version=$version\n")
+    }
+}
+
 kotlin {
     jvm("desktop") {
         compilerOptions {
@@ -27,6 +46,7 @@ kotlin {
 
     sourceSets {
         val desktopMain by getting {
+            resources.srcDir(generateDesktopVersionResource)
             dependencies {
                 implementation(compose.desktop.currentOs)
                 implementation(compose.material3)
@@ -72,11 +92,7 @@ compose.desktop {
                 )
         }
 
-        val appVersion =
-            providers.gradleProperty("ZOPHOP_VERSION")
-                .orElse("1.0.0")
-                .get()
-                .substringBefore('-')
+        val appVersion = desktopAppVersion
 
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)

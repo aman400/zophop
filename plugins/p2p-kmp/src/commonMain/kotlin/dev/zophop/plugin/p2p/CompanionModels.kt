@@ -68,6 +68,7 @@ object CompanionCommandType {
     const val UPDATE_LOCAL_PROFILE = "UPDATE_LOCAL_PROFILE"
     const val FIND_MY_DEVICE_RING = "FIND_MY_DEVICE_RING"
     const val FIND_MY_DEVICE_STOP = "FIND_MY_DEVICE_STOP"
+    const val UNLINK_COMPANION = "UNLINK_COMPANION"
 }
 
 object CompanionCallEventType {

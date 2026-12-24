@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Base64
 import java.util.UUID
@@ -87,6 +88,8 @@ data class PendingCompanionTransition(
     val sasCode: String,
     val avatarBase64: String = "",
     val coverBase64: String = "",
+    val approvedEpochId: String = "",
+    val approvedCapabilities: Set<String> = emptySet(),
 )
 
 class DesktopCompanionClient(
@@ -214,6 +217,28 @@ class DesktopCompanionClient(
                 primaryDeviceName = primaryDeviceName,
                 pendingSasCode = sasCode,
                 epochId = "",
+                lastSyncedSeq = 0L,
+                snapshotDone = false,
+                lastError = "",
+            )
+    }
+
+    fun restoreApprovedState(
+        primaryPeerId: String,
+        primaryDeviceName: String,
+        epochId: String,
+        capabilities: Set<String>,
+    ) {
+        persistSyncCursor(epochId, 0L, snapshotDone = false)
+        _state.value =
+            _state.value.copy(
+                operatingMode = AppSettings.DESKTOP_MODE_COMPANION,
+                status = CompanionConnectionStatus.SYNCING,
+                primaryPeerId = primaryPeerId,
+                primaryDeviceName = primaryDeviceName,
+                pendingSasCode = "",
+                epochId = epochId,
+                capabilities = capabilities,
                 lastSyncedSeq = 0L,
                 snapshotDone = false,
                 lastError = "",
@@ -550,6 +575,26 @@ class DesktopCompanionClient(
             }
         }
         return 0
+    }
+
+    suspend fun sendUnlinkBestEffort(excludingPeerId: String = "") {
+        val currentPrimaryId = _state.value.primaryPeerId
+        val shouldNotify =
+            isCompanionMode() &&
+                currentPrimaryId.isNotBlank() &&
+                _state.value.status != CompanionConnectionStatus.REVOKED &&
+                !currentPrimaryId.equals(excludingPeerId, ignoreCase = true)
+        if (!shouldNotify) return
+        withTimeoutOrNull(UNLINK_NOTIFY_TIMEOUT_MS) {
+            runCatching {
+                sendCommand(CompanionCommandPacket(commandType = CompanionCommandType.UNLINK_COMPANION))
+            }
+        }
+    }
+
+    suspend fun unlinkAndSwitchToIndependentMode(wipeCompanionData: Boolean = true) {
+        sendUnlinkBestEffort()
+        switchToIndependentMode(wipeCompanionData = wipeCompanionData)
     }
 
     fun switchToIndependentMode(wipeCompanionData: Boolean = true) {
@@ -1080,6 +1125,7 @@ class DesktopCompanionClient(
         private const val CHUNK_ASSEMBLY_TTL_MS = 5L * 60L * 1000L
         private const val MIRROR_CALL_TIMEOUT_MS = 55_000L
         private const val MAX_ENDED_MIRROR_CALL_IDS = 32
+        private const val UNLINK_NOTIFY_TIMEOUT_MS = 2_000L
 
         fun detectDesktopPlatform(): String {
             val os = System.getProperty("os.name").orEmpty().lowercase()

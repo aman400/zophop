@@ -399,12 +399,19 @@ internal actual fun checkPlatformInternetConnected(context: PlatformContext?): B
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 }
 
+@Suppress("DEPRECATION")
 @SuppressLint("MissingPermission")
 internal actual fun checkPlatformVpnActive(context: PlatformContext?): Boolean {
     val ctx = context ?: return false
     val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-    val activeNetwork = cm.activeNetwork ?: return false
-    return cm.getNetworkCapabilities(activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+    return runCatching {
+        val networks = (listOfNotNull(cm.activeNetwork) + cm.allNetworks.toList()).distinct()
+        networks.any { network ->
+            runCatching {
+                cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }.getOrDefault(false)
+        }
+    }.getOrDefault(false)
 }
 
 @SuppressLint("MissingPermission")

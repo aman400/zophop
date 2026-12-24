@@ -190,6 +190,7 @@ data class P2pPairResponse(
     val avatarBase64: String = "",
     val coverBase64: String = "",
     val role: String = P2pConstants.PAIRING_ROLE_PEER,
+    val platform: String = "",
     val approvalRequired: Boolean = false,
     val sasCode: String = "",
     val capabilities: List<String> = emptyList(),

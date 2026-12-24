@@ -44,6 +44,12 @@
     public <init>(...);
 }
 
+# Keep reflection-loaded Android core node executor factory (loaded via Class.forName in PlatformEngine.android.kt)
+-keep class dev.zophop.domain.engine.executors.AndroidCoreExecutorFactory {
+    public static final ** INSTANCE;
+    public dev.zophop.plugin.api.NodeExecutor createExecutor(java.lang.String);
+}
+
 # Preserve AIDL / Plugin API interfaces, parcelables, and reflection helpers
 -keep class dev.zophop.plugin.api.INodePluginService { *; }
 -keep class dev.zophop.plugin.api.INodePluginService$** { *; }

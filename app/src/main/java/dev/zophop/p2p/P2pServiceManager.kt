@@ -257,6 +257,9 @@ class P2pServiceManager
         private var companionLocalProfileUpdatedListener: (suspend () -> Unit)? = null
 
         @Volatile
+        private var companionPeerRemovedListener: (suspend (String) -> Unit)? = null
+
+        @Volatile
         private var companionMediaUploadHandler: (
             suspend (peerId: String, mediaId: String, fileName: String, input: java.io.InputStream) -> Boolean
         )? = null
@@ -282,9 +285,17 @@ class P2pServiceManager
         fun setCompanionProfileSyncHooks(
             onPeerProfileUpdated: suspend (peerId: String) -> Unit,
             onLocalProfileUpdated: suspend () -> Unit,
+            onPeerRemoved: (suspend (peerId: String) -> Unit)? = null,
         ) {
             companionPeerProfileUpdatedListener = onPeerProfileUpdated
             companionLocalProfileUpdatedListener = onLocalProfileUpdated
+            companionPeerRemovedListener = onPeerRemoved
+        }
+
+        suspend fun notifyCompanionPeerRemoved(peerId: String) {
+            if (peerId.isNotBlank()) {
+                companionPeerRemovedListener?.invoke(peerId)
+            }
         }
 
         fun setCompanionHooks(
@@ -978,12 +989,51 @@ class P2pServiceManager
             }
         }
 
+        data class CompanionQrLinkResult(
+            val peer: P2pPeerConfig,
+            val platform: String = "",
+        )
+
+        suspend fun completeCompanionQrScanPairing(
+            rawQrText: String,
+            customAlias: String = "",
+        ): Result<CompanionQrLinkResult> =
+            withContext(Dispatchers.IO) {
+                val payload =
+                    P2pPairingPayload.parse(rawQrText)
+                        ?: return@withContext Result.failure(IllegalArgumentException("Invalid ZopHop pairing URI"))
+                val existing = P2pIdentityStore.findPeerByPeerId(credentialRepository, payload.peerId)
+                completeQrScanPairingInternal(
+                    rawQrText = rawQrText,
+                    targetCredentialId = existing?.credentialId,
+                    customAlias = customAlias,
+                    allowOfflineSave = false,
+                    role = P2pConstants.PAIRING_ROLE_COMPANION,
+                )
+            }
+
         suspend fun completeQrScanPairing(
             rawQrText: String,
             targetCredentialId: String? = null,
             customAlias: String = "",
             allowOfflineSave: Boolean = false,
         ): Result<P2pPeerConfig> =
+            completeQrScanPairingInternal(
+                rawQrText = rawQrText,
+                targetCredentialId = targetCredentialId,
+                customAlias = customAlias,
+                allowOfflineSave = allowOfflineSave,
+                role = P2pConstants.PAIRING_ROLE_PEER,
+            ).map { it.peer }
+
+        @Suppress("LongParameterList", "ReturnCount")
+        private suspend fun completeQrScanPairingInternal(
+            rawQrText: String,
+            targetCredentialId: String?,
+            customAlias: String,
+            allowOfflineSave: Boolean,
+            role: String,
+        ): Result<CompanionQrLinkResult> =
             withContext(Dispatchers.IO) {
                 val payload =
                     P2pPairingPayload.parse(rawQrText)
@@ -1038,6 +1088,7 @@ class P2pServiceManager
                             localProfileUpdatedAt = localPairProfile.profileUpdatedAt,
                             localAvatarBase64 = localPairProfile.avatarBase64,
                             localCoverBase64 = localPairProfile.coverBase64,
+                            role = role,
                         )
                     if (res.isSuccess) {
                         handshakeResponse = res.getOrNull()
@@ -1089,8 +1140,15 @@ class P2pServiceManager
                 val saved = P2pIdentityStore.upsertPeer(credentialRepository, peerConfig, existing?.credentialId)
                 val savedPeer = P2pIdentityStore.credentialToPeer(saved)
                 enableListenerAfterPairing()
-                serviceScope.launch { syncLocalProfileToPeer(savedPeer) }
-                Result.success(savedPeer)
+                if (role != P2pConstants.PAIRING_ROLE_COMPANION) {
+                    serviceScope.launch { syncLocalProfileToPeer(savedPeer) }
+                }
+                Result.success(
+                    CompanionQrLinkResult(
+                        peer = savedPeer,
+                        platform = handshakeResponse?.platform.orEmpty(),
+                    ),
+                )
             }
 
         @Suppress("LongParameterList")

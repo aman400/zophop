@@ -121,6 +121,9 @@ class ZopHopApplication :
             onLocalProfileUpdated = {
                 companionHubManager.broadcastLocalProfile()
             },
+            onPeerRemoved = { peerId ->
+                companionHubManager.broadcastPeerRemoved(peerId)
+            },
         )
         p2pServiceManager.setCompanionMediaStreamHooks(
             onUpload = { peerId, mediaId, fileName, input ->

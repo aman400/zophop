@@ -27,6 +27,7 @@ import dev.zophop.domain.engine.PreconditionEvaluator
 import dev.zophop.domain.engine.WorkflowEngine
 import dev.zophop.domain.engine.WorkflowExecutionResult
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
+import dev.zophop.domain.model.AppJson
 import dev.zophop.domain.model.Workflow
 import dev.zophop.feature.calls.domain.CallCoordinator
 import dev.zophop.feature.calls.domain.CallEndReason
@@ -44,8 +45,10 @@ import dev.zophop.plugin.ntfy.NtfyPluginModule
 import dev.zophop.plugin.p2p.ActivePairingValidationResult
 import dev.zophop.plugin.p2p.CompanionCallEventPacket
 import dev.zophop.plugin.p2p.CompanionCallEventType
+import dev.zophop.plugin.p2p.CompanionCapability
 import dev.zophop.plugin.p2p.CompanionCommandPacket
 import dev.zophop.plugin.p2p.CompanionCommandType
+import dev.zophop.plugin.p2p.CompanionPairConfirmPacket
 import dev.zophop.plugin.p2p.CompanionTopicHelper
 import dev.zophop.plugin.p2p.P2pClient
 import dev.zophop.plugin.p2p.P2pConstants
@@ -55,6 +58,7 @@ import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pInboundMessage
 import dev.zophop.plugin.p2p.P2pMessageSendRequest
 import dev.zophop.plugin.p2p.P2pNetworkUtils
+import dev.zophop.plugin.p2p.P2pPairResponse
 import dev.zophop.plugin.p2p.P2pPairingPayload
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.plugin.p2p.P2pPluginModule
@@ -147,6 +151,9 @@ class DesktopAppContainer(
 
     @Volatile
     private var activePairingSession: PairingSession? = null
+
+    @Volatile
+    private var pendingInboundCompanionTransition: PendingCompanionTransition? = null
 
     data class PairingSession(
         val token: String,
@@ -423,6 +430,53 @@ class DesktopAppContainer(
                     savedAvatar to savedCover
                 },
                 onBuildLocalPairProfile = { identity -> buildProfileSyncPayload(identity) },
+                onCompanionPairRequest = { req, finalSharedSecret, normalizedPin, primaryEndpoint, fallbackEndpoint, _ ->
+                    val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+                    val localPairProfile = buildProfileSyncPayload(identity)
+                    val localEndpoints = P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
+                    val primaryPeer =
+                        P2pPeerConfig(
+                            credentialId = "",
+                            name = req.senderDeviceName.ifBlank { req.senderPeerId },
+                            peerId = req.senderPeerId,
+                            deviceName = req.senderDeviceName,
+                            username = req.senderUsername,
+                            primaryEndpoint = primaryEndpoint,
+                            fallbackEndpoint = fallbackEndpoint,
+                            pinSha256 = normalizedPin,
+                            sharedSecret = finalSharedSecret,
+                            keyVersion = req.keyVersion,
+                            lastSeenAt = System.currentTimeMillis(),
+                            remoteProfileUpdatedAt = req.senderProfileUpdatedAt,
+                            syncedLocalProfileUpdatedAt = localPairProfile.profileUpdatedAt,
+                        )
+                    pendingInboundCompanionTransition =
+                        PendingCompanionTransition(
+                            primaryPeer = primaryPeer,
+                            localIdentity = identity,
+                            sasCode = "",
+                            avatarBase64 = req.senderAvatarBase64,
+                            coverBase64 = req.senderCoverBase64,
+                        )
+                    P2pPairResponse(
+                        status = "PENDING_APPROVAL",
+                        peerId = identity.peerId,
+                        deviceName = identity.deviceName,
+                        pinSha256 = identity.pinSha256,
+                        vpnEndpoint = localEndpoints.vpnEndpoint,
+                        lanEndpoint = localEndpoints.lanEndpoint,
+                        keyVersion = identity.keyVersion,
+                        sharedSecretRotated = req.proposedSharedSecret.isNotBlank(),
+                        username = identity.username,
+                        profileUpdatedAt = localPairProfile.profileUpdatedAt,
+                        avatarBase64 = localPairProfile.avatarBase64,
+                        coverBase64 = localPairProfile.coverBase64,
+                        role = P2pConstants.PAIRING_ROLE_COMPANION,
+                        platform = DesktopCompanionClient.detectDesktopPlatform(),
+                        approvalRequired = false,
+                        capabilities = CompanionCapability.DEFAULT_CAPABILITIES.toList(),
+                    )
+                },
             )
         mdnsManager = DesktopMdnsManager()
         locationManager = DesktopLocationManager(container = this, scope = scope)
@@ -604,6 +658,58 @@ class DesktopAppContainer(
     }
 
     private suspend fun handleInboundP2pMessage(msg: P2pInboundMessage): Int {
+        if (msg.topic.equals(P2pConstants.COMPANION_PAIR_CONFIRM_TOPIC, ignoreCase = true)) {
+            val staged = pendingInboundCompanionTransition
+            if (staged != null && staged.primaryPeer.peerId.equals(msg.peerId, ignoreCase = true)) {
+                pendingInboundCompanionTransition = null
+                val confirm = runCatching { AppJson.decodeFromString<CompanionPairConfirmPacket>(msg.body) }.getOrNull()
+                if (confirm != null && confirm.status.equals("APPROVED", ignoreCase = true)) {
+                    val approvedTransition =
+                        staged.copy(
+                            approvedEpochId = confirm.epochId,
+                            approvedCapabilities = confirm.capabilities.toSet().ifEmpty { CompanionCapability.DEFAULT_CAPABILITIES },
+                        )
+                    companionClient.sendUnlinkBestEffort(excludingPeerId = approvedTransition.primaryPeer.peerId)
+                    val reloadCallback = onRequestStorageReload
+                    if (reloadCallback != null) {
+                        val currentSettings = settingsRepository.getSettings()
+                        settingsRepository.saveSettings(
+                            DesktopCompanionClient.companionPendingSettings(
+                                settings = currentSettings,
+                                primaryPeerId = approvedTransition.primaryPeer.peerId,
+                                primaryDeviceName =
+                                    approvedTransition.primaryPeer.name.ifBlank { approvedTransition.primaryPeer.deviceName },
+                            ),
+                        )
+                        reloadCallback(true, approvedTransition)
+                        return 1
+                    } else {
+                        runCatching {
+                            DesktopCompanionClient.seedCompanionStorage(
+                                appDirRoot = appDirRoot,
+                                localIdentity = approvedTransition.localIdentity,
+                                primaryPeer = approvedTransition.primaryPeer,
+                                avatarBase64 = approvedTransition.avatarBase64,
+                                coverBase64 = approvedTransition.coverBase64,
+                            )
+                        }
+                        companionClient.restoreApprovedState(
+                            primaryPeerId = approvedTransition.primaryPeer.peerId,
+                            primaryDeviceName =
+                                approvedTransition.primaryPeer.name.ifBlank { approvedTransition.primaryPeer.deviceName },
+                            epochId = approvedTransition.approvedEpochId,
+                            capabilities = approvedTransition.approvedCapabilities,
+                        )
+                        onNotify(
+                            "Companion Linked",
+                            "Syncing with ${approvedTransition.primaryPeer.name.ifBlank { approvedTransition.primaryPeer.deviceName }}...",
+                        )
+                        scope.launch { companionClient.requestInitialOrCatchUpSync() }
+                        return 1
+                    }
+                }
+            }
+        }
         if (CompanionTopicHelper.isCompanionTopic(msg.topic)) {
             return companionClient.handleInboundCompanionMessage(msg)
         }
@@ -1431,6 +1537,7 @@ class DesktopAppContainer(
                     syncedLocalProfileUpdatedAt = maxOf(existing?.syncedLocalProfileUpdatedAt ?: 0L, localPairProfile.profileUpdatedAt),
                 )
             if (isCompanionPair) {
+                companionClient.sendUnlinkBestEffort(excludingPeerId = peer.peerId)
                 val transition =
                     PendingCompanionTransition(
                         primaryPeer = peer,
