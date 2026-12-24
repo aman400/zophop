@@ -1,9 +1,13 @@
 package dev.zophop.desktop
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.window.WindowDraggableArea
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,12 +57,20 @@ fun main() {
     val isReloading = AtomicBoolean(false)
     val containerRef = AtomicReference<DesktopAppContainer?>(null)
     val containerSwapper = AtomicReference<(DesktopAppContainer) -> Unit>({})
+    val switchingSetter = AtomicReference<(Boolean) -> Unit>({})
 
     lateinit var buildContainer: () -> DesktopAppContainer
     val reloadStorage: (Boolean, PendingCompanionTransition?) -> Unit = { wipeAllCompanion, pendingCompanion ->
         if (isReloading.compareAndSet(false, true)) {
             reloadScope.launch {
                 try {
+                    // Detach the Compose tree from the old container BEFORE closing its database,
+                    // preventing "Database is closed" errors from active Room Flow collectors or UI actions.
+                    if (java.awt.EventQueue.isDispatchThread()) {
+                        switchingSetter.get().invoke(true)
+                    } else {
+                        java.awt.EventQueue.invokeAndWait { switchingSetter.get().invoke(true) }
+                    }
                     val old = containerRef.get()
                     old?.shutdownAndAwait()
                     val seedError =
@@ -115,6 +127,11 @@ fun main() {
                     next.start()
                     java.awt.EventQueue.invokeLater {
                         containerSwapper.get().invoke(next)
+                        switchingSetter.get().invoke(false)
+                    }
+                } catch (_: Throwable) {
+                    java.awt.EventQueue.invokeLater {
+                        switchingSetter.get().invoke(false)
                     }
                 } finally {
                     isReloading.set(false)
@@ -140,7 +157,9 @@ fun main() {
 
     application {
         var container by remember { mutableStateOf(initialContainer) }
+        var isSwitchingStorage by remember { mutableStateOf(false) }
         containerSwapper.set { next -> container = next }
+        switchingSetter.set { switching -> isSwitchingStorage = switching }
         var isWindowVisible by remember { mutableStateOf(true) }
         val windowState =
             rememberWindowState(
@@ -242,43 +261,63 @@ fun main() {
                     window.rootPane.putClientProperty("apple.awt.windowTitleVisible", false)
                 }
             }
-            key(container) {
-                DesktopApp(
-                    container = container,
-                    onActivateWindow = { container.notificationManager.activateWindowHandler() },
-                    onApplyWindowTheme = { isDark, bgColor ->
-                        val awtColor = AwtColor(bgColor.toArgb(), true)
-                        window.background = awtColor
-                        window.rootPane.background = awtColor
-                        if (isMacOs) {
-                            val appearance = if (isDark) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua"
-                            System.setProperty("apple.awt.application.appearance", appearance)
-                            window.rootPane.putClientProperty("apple.awt.windowAppearance", appearance)
+            if (isSwitchingStorage) {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator()
+                            Text(
+                                "Setting up companion storage…",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
                         }
-                    },
-                    titleBar =
-                        if (isMacOs) {
-                            {
-                                WindowDraggableArea(modifier = Modifier.fillMaxWidth()) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                        modifier = Modifier.fillMaxWidth().height(MAC_TITLE_BAR_HEIGHT),
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = "ZopHop",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                    }
+                }
+            } else {
+                key(container) {
+                    DesktopApp(
+                        container = container,
+                        onActivateWindow = { container.notificationManager.activateWindowHandler() },
+                        onApplyWindowTheme = { isDark, bgColor ->
+                            val awtColor = AwtColor(bgColor.toArgb(), true)
+                            window.background = awtColor
+                            window.rootPane.background = awtColor
+                            if (isMacOs) {
+                                val appearance = if (isDark) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua"
+                                System.setProperty("apple.awt.application.appearance", appearance)
+                                window.rootPane.putClientProperty("apple.awt.windowAppearance", appearance)
+                            }
+                        },
+                        titleBar =
+                            if (isMacOs) {
+                                {
+                                    WindowDraggableArea(modifier = Modifier.fillMaxWidth()) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            modifier = Modifier.fillMaxWidth().height(MAC_TITLE_BAR_HEIGHT),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = "ZopHop",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            }
-                        } else {
-                            {}
-                        },
-                )
+                            } else {
+                                {}
+                            },
+                    )
+                }
             }
         }
     }

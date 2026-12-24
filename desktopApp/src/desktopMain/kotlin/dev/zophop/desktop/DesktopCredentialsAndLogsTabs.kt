@@ -156,9 +156,12 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
     var pendingDelete by remember { mutableStateOf<Credential?>(null) }
     var pingStatus by remember { mutableStateOf<Pair<String, String>?>(null) }
     var isPinging by remember { mutableStateOf(false) }
-    var vaultHash by remember { mutableStateOf(container.settingsStorage.getString(VAULT_PASSCODE_HASH_KEY, "")) }
-    var isVaultUnlocked by remember(vaultHash) { mutableStateOf(vaultHash.isBlank()) }
-    var showSetPasscodeDialog by remember { mutableStateOf(false) }
+    val authManager = container.vaultAuthManager
+    val isVaultUnlocked by authManager.isVaultUnlocked.collectAsState()
+    val isOsAuthEnabled by authManager.isOsAuthEnabled.collectAsState()
+    val hasPasscode by authManager.hasPasscode.collectAsState()
+    val isAuthConfigured = (isOsAuthEnabled && authManager.isOsAuthAvailable) || hasPasscode
+    var showSecurityDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val linkedWorkflowCounts =
@@ -242,21 +245,15 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (vaultHash.isBlank()) {
-                    OutlinedButton(onClick = { showSetPasscodeDialog = true }) {
-                        Text("Set Vault Lock")
+                if (!isAuthConfigured) {
+                    OutlinedButton(onClick = { showSecurityDialog = true }) {
+                        Text("Set Passcode")
                     }
                 } else if (isVaultUnlocked) {
-                    TextButton(
-                        onClick = {
-                            container.settingsStorage.putString(VAULT_PASSCODE_HASH_KEY, "")
-                            vaultHash = ""
-                            isVaultUnlocked = true
-                        },
-                    ) {
-                        Text("Remove Lock")
+                    TextButton(onClick = { showSecurityDialog = true }) {
+                        Text("Security")
                     }
-                    OutlinedButton(onClick = { isVaultUnlocked = false }) {
+                    OutlinedButton(onClick = { authManager.lockVault() }) {
                         Text("Lock")
                     }
                 }
@@ -264,57 +261,39 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-        if (!isVaultUnlocked) {
-            var unlockInput by remember { mutableStateOf("") }
-            var unlockError by remember { mutableStateOf<String?>(null) }
-            Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                OutlinedCard(
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.width(380.dp),
+        if (!isAuthConfigured) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(
-                        modifier = Modifier.padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        AutomationIconTile(icon = Icons.Default.Lock, enabled = true, sizeDp = 44)
-                        Text("Vault Locked", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            "Enter your passcode to view or edit stored credentials.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        OutlinedTextField(
-                            value = unlockInput,
-                            onValueChange = {
-                                unlockInput = it
-                                unlockError = null
+                    Text(
+                        text =
+                            if (authManager.isOsAuthAvailable) {
+                                "Vault lock is disabled. Enable ${authManager.osAuthMethodLabel} or set a passcode to protect secrets."
+                            } else {
+                                "System authentication is unavailable on this device. Set a vault passcode to protect secrets."
                             },
-                            label = { Text("Passcode") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            isError = unlockError != null,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        unlockError?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        }
-                        Button(
-                            onClick = {
-                                if (sha256Hex(unlockInput) == vaultHash) {
-                                    isVaultUnlocked = true
-                                    unlockInput = ""
-                                } else {
-                                    unlockError = "Incorrect passcode"
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Unlock Vault")
-                        }
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    )
+                    TextButton(onClick = { showSecurityDialog = true }) {
+                        Text("Configure")
                     }
                 }
             }
+        }
+
+        if (!isVaultUnlocked) {
+            DesktopVaultLockCard(
+                authManager = authManager,
+                reason = "Authenticate to view or edit stored credentials in ZopHop.",
+            )
             return@Column
         }
 
@@ -339,9 +318,9 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
                             Box {
                                 FilledTonalIconButton(
                                     onClick = { showSortMenu = true },
-                                    modifier = Modifier.size(44.dp),
+                                    modifier = Modifier.size(40.dp),
                                 ) {
-                                    Icon(Icons.Default.SwapVert, contentDescription = "Sort credentials")
+                                    Icon(Icons.Default.SwapVert, contentDescription = "Sort credentials", modifier = Modifier.size(18.dp))
                                 }
                                 DropdownMenu(
                                     expanded = showSortMenu,
@@ -370,9 +349,9 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
                             }
                             FilledTonalIconButton(
                                 onClick = { isCreatingNew = true },
-                                modifier = Modifier.size(44.dp),
+                                modifier = Modifier.size(40.dp),
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = "Add Credential")
+                                Icon(Icons.Default.Add, contentDescription = "Add Credential", modifier = Modifier.size(18.dp))
                             }
                         }
 
@@ -563,78 +542,12 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
         )
     }
 
-    if (showSetPasscodeDialog) {
-        var newPasscode by remember { mutableStateOf("") }
-        var confirmPasscode by remember { mutableStateOf("") }
-        var errorMsg by remember { mutableStateOf<String?>(null) }
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showSetPasscodeDialog = false },
-            title = { Text("Set Vault Passcode") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Only a SHA-256 hash is stored locally. Minimum 4 characters.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = newPasscode,
-                        onValueChange = {
-                            newPasscode = it
-                            errorMsg = null
-                        },
-                        label = { Text("Passcode") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = confirmPasscode,
-                        onValueChange = {
-                            confirmPasscode = it
-                            errorMsg = null
-                        },
-                        label = { Text("Confirm Passcode") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    errorMsg?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        when {
-                            newPasscode.length < 4 -> errorMsg = "Use at least 4 characters."
-                            newPasscode != confirmPasscode -> errorMsg = "Passcodes do not match."
-                            else -> {
-                                val hashed = sha256Hex(newPasscode)
-                                container.settingsStorage.putString(VAULT_PASSCODE_HASH_KEY, hashed)
-                                vaultHash = hashed
-                                isVaultUnlocked = true
-                                showSetPasscodeDialog = false
-                            }
-                        }
-                    },
-                ) {
-                    Text("Save Lock")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSetPasscodeDialog = false }) { Text("Cancel") }
-            },
+    if (showSecurityDialog) {
+        DesktopVaultSecurityDialog(
+            authManager = authManager,
+            onDismiss = { showSecurityDialog = false },
         )
     }
-}
-
-private const val VAULT_PASSCODE_HASH_KEY = "desktop_vault_passcode_hash"
-
-private fun sha256Hex(input: String): String {
-    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-    return digest.joinToString("") { "%02x".format(it) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

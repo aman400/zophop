@@ -50,6 +50,8 @@ import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -61,6 +63,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -99,6 +102,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.zophop.core.ui.AppThemeMode
@@ -1160,6 +1165,33 @@ private fun DesktopNetworkAndRelaySettingsCard(container: DesktopAppContainer) {
     var turnUsername by remember { mutableStateOf(initial.p2pCallTurnUsername) }
     var turnPassword by remember { mutableStateOf(initial.p2pCallTurnPassword) }
     var forceRelay by remember { mutableStateOf(initial.p2pCallForceRelay) }
+    val authManager = container.vaultAuthManager
+    val isVaultUnlocked by authManager.isVaultUnlocked.collectAsState()
+    var showRelayToken by remember { mutableStateOf(false) }
+    var showTurnPassword by remember { mutableStateOf(false) }
+    LaunchedEffect(isVaultUnlocked) {
+        if (!isVaultUnlocked) {
+            showRelayToken = false
+            showTurnPassword = false
+        }
+    }
+    var pendingRevealReason by remember { mutableStateOf<String?>(null) }
+    var pendingRevealAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var showVaultSecuritySetup by remember { mutableStateOf(false) }
+
+    val requestSecretReveal: (reason: String, onReveal: () -> Unit) -> Unit = { reason, onReveal ->
+        when {
+            !authManager.isAuthConfigured() -> {
+                onReveal()
+                showVaultSecuritySetup = true
+            }
+            isVaultUnlocked -> onReveal()
+            else -> {
+                pendingRevealReason = reason
+                pendingRevealAction = onReveal
+            }
+        }
+    }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -1220,6 +1252,25 @@ private fun DesktopNetworkAndRelaySettingsCard(container: DesktopAppContainer) {
                 value = relayToken,
                 onValueChange = { relayToken = it },
                 label = { Text("Relay Bearer Token") },
+                visualTransformation = if (showRelayToken) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(
+                        onClick = {
+                            if (showRelayToken) {
+                                showRelayToken = false
+                            } else {
+                                requestSecretReveal("Authenticate to view the WSS Relay Bearer Token.") {
+                                    showRelayToken = true
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(
+                            imageVector = if (showRelayToken) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (showRelayToken) "Hide relay token" else "Show relay token",
+                        )
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
             )
@@ -1260,7 +1311,25 @@ private fun DesktopNetworkAndRelaySettingsCard(container: DesktopAppContainer) {
                     value = turnPassword,
                     onValueChange = { turnPassword = it },
                     label = { Text("TURN Password") },
-                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    visualTransformation = if (showTurnPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                if (showTurnPassword) {
+                                    showTurnPassword = false
+                                } else {
+                                    requestSecretReveal("Authenticate to view the TURN server password.") {
+                                        showTurnPassword = true
+                                    }
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = if (showTurnPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (showTurnPassword) "Hide TURN password" else "Show TURN password",
+                            )
+                        }
+                    },
                     modifier = Modifier.weight(1f),
                     singleLine = true,
                 )
@@ -1293,6 +1362,29 @@ private fun DesktopNetworkAndRelaySettingsCard(container: DesktopAppContainer) {
                 Text("Save Relay & Traversal Settings")
             }
         }
+    }
+
+    pendingRevealReason?.let { reason ->
+        DesktopVaultAuthPromptDialog(
+            authManager = authManager,
+            reason = reason,
+            onAuthenticated = {
+                pendingRevealAction?.invoke()
+                pendingRevealReason = null
+                pendingRevealAction = null
+            },
+            onDismiss = {
+                pendingRevealReason = null
+                pendingRevealAction = null
+            },
+        )
+    }
+
+    if (showVaultSecuritySetup) {
+        DesktopVaultSecurityDialog(
+            authManager = authManager,
+            onDismiss = { showVaultSecuritySetup = false },
+        )
     }
 }
 

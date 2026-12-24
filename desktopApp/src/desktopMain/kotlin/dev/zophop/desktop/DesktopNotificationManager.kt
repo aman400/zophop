@@ -49,7 +49,7 @@ data class DesktopInAppNotification(
 
 /**
  * Cross-platform Desktop notification, ringtone, Dock/Taskbar badge, and OS attention manager.
- * - macOS: native Notification Center banners via osascript + Dock badge + Dock bounce
+ * - macOS: SystemTray notifications attributed to ZopHop + Dock badge + Dock bounce (avoids osascript/Script Editor)
  * - Linux: notify-send (critical urgency for calls) with SystemTray fallback
  * - Windows / fallback: SystemTray balloon notifications with rendered ZopHop tray icon
  */
@@ -78,7 +78,6 @@ class DesktopNotificationManager(
     var openChatHandler: (chatId: String) -> Unit = onOpenChat
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val osName = System.getProperty("os.name").orEmpty().lowercase()
-    private val isMac = "mac" in osName || "darwin" in osName
     private val isLinux = "nux" in osName || "nix" in osName
 
     private val _inAppToast = MutableStateFlow<DesktopInAppNotification?>(null)
@@ -208,7 +207,6 @@ class DesktopNotificationManager(
             title = cleanTitle,
             body = cleanBody,
             type = DesktopNotificationType.MESSAGE,
-            playSound = soundEnabled,
         )
         if (!windowFocusedProvider()) {
             requestTaskbarAttention(critical = false)
@@ -253,7 +251,6 @@ class DesktopNotificationManager(
             title = title,
             body = body,
             type = DesktopNotificationType.CALL,
-            playSound = false, // We play our own looping ringtone below
         )
         requestTaskbarAttention(critical = true)
         activateWindowHandler()
@@ -283,7 +280,6 @@ class DesktopNotificationManager(
             title = title,
             body = body,
             type = DesktopNotificationType.SYSTEM,
-            playSound = false,
         )
         emitInAppToast(
             DesktopInAppNotification(
@@ -356,40 +352,19 @@ class DesktopNotificationManager(
         title: String,
         body: String,
         type: DesktopNotificationType,
-        playSound: Boolean,
     ) {
         scope.launch {
             val delivered =
                 when {
-                    isMac -> showMacNotification(title, body, playSound, type)
                     isLinux -> showLinuxNotification(title, body, type)
                     else -> false
                 }
             if (!delivered) {
+                // On macOS, osascript notifications are attributed to Script Editor and open it on click.
+                // Using AWT SystemTray keeps notifications associated with ZopHop.
                 showTrayNotification(title, body, type)
             }
         }
-    }
-
-    private fun showMacNotification(
-        title: String,
-        body: String,
-        playSound: Boolean,
-        type: DesktopNotificationType,
-    ): Boolean {
-        val safeTitle = escapeAppleScript(title.take(MAX_TITLE_LEN))
-        val safeBody = escapeAppleScript(body.take(MAX_BODY_LEN))
-        val soundClause =
-            when {
-                !playSound -> ""
-                type == DesktopNotificationType.CALL -> " sound name \"Glass\""
-                else -> " sound name \"default\""
-            }
-        val script = "display notification \"$safeBody\" with title \"$safeTitle\"$soundClause"
-        return runCatching {
-            val proc = ProcessBuilder("osascript", "-e", script).start()
-            proc.waitFor() == 0
-        }.getOrDefault(false)
     }
 
     private fun showLinuxNotification(
@@ -584,13 +559,6 @@ class DesktopNotificationManager(
             }
         }
     }
-
-    private fun escapeAppleScript(raw: String): String =
-        raw
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\n", " ")
-            .replace("\r", " ")
 
     companion object {
         private const val MAX_SEEN_IDS = 200

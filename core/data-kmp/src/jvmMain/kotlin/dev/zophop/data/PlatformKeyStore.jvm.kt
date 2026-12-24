@@ -3,6 +3,7 @@ package dev.zophop.data
 import java.io.File
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 import javax.crypto.SecretKey
 import javax.crypto.spec.SecretKeySpec
 
@@ -10,6 +11,7 @@ internal actual object PlatformKeyStore {
     private const val SERVICE_NAME = "dev.zophop.db"
     private const val ACCOUNT_NAME = "zophop_db_encryption_key"
     private const val AES_KEY_BYTES = 32
+    private const val COMMAND_TIMEOUT_SECONDS = 15L
 
     @Volatile
     private var cachedOsKey: SecretKey? = null
@@ -86,9 +88,26 @@ internal actual object PlatformKeyStore {
 
     private fun runCommand(vararg command: String): String? =
         runCatching {
-            val proc = ProcessBuilder(*command).redirectErrorStream(false).start()
-            val out = proc.inputStream.bufferedReader().readText().trim()
-            if (proc.waitFor() == 0) out else null
+            val proc =
+                ProcessBuilder(*command)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+            val outBuilder = StringBuilder()
+            val reader =
+                Thread {
+                    runCatching { outBuilder.append(proc.inputStream.bufferedReader().readText()) }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            val finished = proc.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                null
+            } else {
+                reader.join(1_000L)
+                if (proc.exitValue() == 0) outBuilder.toString().trim() else null
+            }
         }.getOrNull()
 
     private fun writeLinuxSecretToolKey(encodedKey: String): Boolean =
@@ -102,9 +121,15 @@ internal actual object PlatformKeyStore {
                     SERVICE_NAME,
                     "account",
                     ACCOUNT_NAME,
-                ).start()
+                ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
             proc.outputStream.bufferedWriter().use { it.write(encodedKey) }
-            proc.waitFor() == 0
+            val finished = proc.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                false
+            } else {
+                proc.exitValue() == 0
+            }
         }.getOrDefault(false)
 
     private fun windowsKeyFile(): File {

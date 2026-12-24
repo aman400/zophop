@@ -36,6 +36,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.awt.image.BufferedImage
+import java.awt.image.DataBufferInt
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Desktop [CallMediaEngine] backed by `webrtc-java` ([PeerConnectionFactory] + [RTCPeerConnection]).
@@ -63,8 +66,74 @@ class DesktopCallMediaEngine(
     private val _localVideoFrame = MutableStateFlow<ImageBitmap?>(null)
     val localVideoFrame: StateFlow<ImageBitmap?> = _localVideoFrame.asStateFlow()
 
-    private val remoteSink = VideoTrackSink { frame -> _remoteVideoFrame.value = frame.toImageBitmap() }
-    private val localSink = VideoTrackSink { frame -> _localVideoFrame.value = frame.toImageBitmap() }
+    private val frameConverterExecutor =
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "DesktopVideoConvert").apply { isDaemon = true }
+        }
+    private val remoteConverting = AtomicBoolean(false)
+    private val localConverting = AtomicBoolean(false)
+
+    @Volatile
+    private var lastRemoteFrameNs = 0L
+
+    @Volatile
+    private var lastLocalFrameNs = 0L
+
+    private val remoteSink =
+        VideoTrackSink { frame ->
+            scheduleFrameConversion(
+                frame = frame,
+                maxDimPx = REMOTE_MAX_FRAME_DIM_PX,
+                minIntervalNs = REMOTE_MIN_FRAME_INTERVAL_NS,
+                inFlight = remoteConverting,
+                isRemote = true,
+                onFrameReady = { _remoteVideoFrame.value = it },
+            )
+        }
+    private val localSink =
+        VideoTrackSink { frame ->
+            scheduleFrameConversion(
+                frame = frame,
+                maxDimPx = LOCAL_MAX_FRAME_DIM_PX,
+                minIntervalNs = LOCAL_MIN_FRAME_INTERVAL_NS,
+                inFlight = localConverting,
+                isRemote = false,
+                onFrameReady = { _localVideoFrame.value = it },
+            )
+        }
+
+    private fun scheduleFrameConversion(
+        frame: VideoFrame,
+        maxDimPx: Int,
+        minIntervalNs: Long,
+        inFlight: AtomicBoolean,
+        isRemote: Boolean,
+        onFrameReady: (ImageBitmap) -> Unit,
+    ) {
+        val nowNs = System.nanoTime()
+        val lastNs = if (isRemote) lastRemoteFrameNs else lastLocalFrameNs
+        if (nowNs - lastNs < minIntervalNs) return
+        if (!inFlight.compareAndSet(false, true)) return
+        if (isRemote) lastRemoteFrameNs = nowNs else lastLocalFrameNs = nowNs
+
+        // Copy I420 frame data immediately so WebRTC's native buffer can be released without blocking
+        val copied = copyI420Frame(frame, maxDimPx)
+        if (copied == null) {
+            inFlight.set(false)
+            return
+        }
+        runCatching {
+            frameConverterExecutor.execute {
+                try {
+                    copied.toImageBitmap()?.let(onFrameReady)
+                } finally {
+                    inFlight.set(false)
+                }
+            }
+        }.onFailure {
+            inFlight.set(false)
+        }
+    }
 
     override fun setListener(listener: CallMediaEngine.Listener?) {
         this.listener = listener
@@ -308,6 +377,7 @@ class DesktopCallMediaEngine(
 
     fun release() {
         close()
+        frameConverterExecutor.shutdownNow()
         runCatching { factory?.dispose() }
         factory = null
         runCatching { audioDeviceModule?.dispose() }
@@ -389,49 +459,101 @@ class DesktopCallMediaEngine(
     }
 }
 
-private fun VideoFrame.toImageBitmap(): ImageBitmap? =
-    runCatching {
-        val i420 = buffer.toI420()
-        try {
-            val w = i420.width
-            val h = i420.height
+private const val REMOTE_MAX_FRAME_DIM_PX = 720
+private const val LOCAL_MAX_FRAME_DIM_PX = 480
+private const val REMOTE_MIN_FRAME_INTERVAL_NS = 33_000_000L // ~30 fps max
+private const val LOCAL_MIN_FRAME_INTERVAL_NS = 45_000_000L // ~22 fps max
+
+private class CopiedI420Frame(
+    val width: Int,
+    val height: Int,
+    val rotation: Int,
+    val step: Int,
+    val yData: ByteArray,
+    val uData: ByteArray,
+    val vData: ByteArray,
+    val yStride: Int,
+    val uStride: Int,
+    val vStride: Int,
+) {
+    fun toImageBitmap(): ImageBitmap? =
+        runCatching {
+            val sw = (width + step - 1) / step
+            val sh = (height + step - 1) / step
             val rot = ((rotation % 360) + 360) % 360
-            val outW = if (rot == 90 || rot == 270) h else w
-            val outH = if (rot == 90 || rot == 270) w else h
-            val yBuf = i420.dataY
-            val uBuf = i420.dataU
-            val vBuf = i420.dataV
-            val yStride = i420.strideY
-            val uStride = i420.strideU
-            val vStride = i420.strideV
-            val argb = IntArray(outW * outH)
-            for (row in 0 until h) {
-                val yRowOffset = row * yStride
-                val uvRowOffset = (row / 2)
-                val uRowOffset = uvRowOffset * uStride
-                val vRowOffset = uvRowOffset * vStride
-                for (col in 0 until w) {
-                    val y = (yBuf.get(yRowOffset + col).toInt() and 0xFF) - 16
-                    val uvCol = col / 2
-                    val u = (uBuf.get(uRowOffset + uvCol).toInt() and 0xFF) - 128
-                    val v = (vBuf.get(vRowOffset + uvCol).toInt() and 0xFF) - 128
+            val outW = if (rot == 90 || rot == 270) sh else sw
+            val outH = if (rot == 90 || rot == 270) sw else sh
+            val img = BufferedImage(outW, outH, BufferedImage.TYPE_INT_RGB)
+            val argb = (img.raster.dataBuffer as DataBufferInt).data
+            var dstRow = 0
+            var srcRow = 0
+            while (srcRow < height && dstRow < sh) {
+                val yRowOffset = srcRow * yStride
+                val uvRow = srcRow ushr 1
+                val uRowOffset = uvRow * uStride
+                val vRowOffset = uvRow * vStride
+                var dstCol = 0
+                var srcCol = 0
+                while (srcCol < width && dstCol < sw) {
+                    val y = (yData[yRowOffset + srcCol].toInt() and 0xFF) - 16
+                    val uvCol = srcCol ushr 1
+                    val u = (uData[uRowOffset + uvCol].toInt() and 0xFF) - 128
+                    val v = (vData[vRowOffset + uvCol].toInt() and 0xFF) - 128
                     val r = ((298 * y + 409 * v + 128) shr 8).coerceIn(0, 255)
                     val g = ((298 * y - 100 * u - 208 * v + 128) shr 8).coerceIn(0, 255)
                     val b = ((298 * y + 516 * u + 128) shr 8).coerceIn(0, 255)
-                    val pixel = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    val pixel = (r shl 16) or (g shl 8) or b
                     val dstIndex =
                         when (rot) {
-                            90 -> col * h + (h - 1 - row)
-                            180 -> (h - 1 - row) * w + (w - 1 - col)
-                            270 -> (w - 1 - col) * h + row
-                            else -> row * w + col
+                            90 -> dstCol * sh + (sh - 1 - dstRow)
+                            180 -> (sh - 1 - dstRow) * sw + (sw - 1 - dstCol)
+                            270 -> (sw - 1 - dstCol) * sh + dstRow
+                            else -> dstRow * sw + dstCol
                         }
                     argb[dstIndex] = pixel
+                    srcCol += step
+                    dstCol++
                 }
+                srcRow += step
+                dstRow++
             }
-            BufferedImage(outW, outH, BufferedImage.TYPE_INT_ARGB).apply {
-                setRGB(0, 0, outW, outH, argb, 0, outW)
-            }.toComposeImageBitmap()
+            img.toComposeImageBitmap()
+        }.getOrNull()
+}
+
+private fun copyI420Frame(
+    frame: VideoFrame,
+    maxDimPx: Int,
+): CopiedI420Frame? =
+    runCatching {
+        val i420 = frame.buffer.toI420()
+        try {
+            val w = i420.width
+            val h = i420.height
+            if (w <= 0 || h <= 0) return null
+            val maxSide = maxOf(w, h)
+            val step = if (maxSide > maxDimPx) (maxSide + maxDimPx - 1) / maxDimPx else 1
+            val yBuf = i420.dataY
+            val uBuf = i420.dataU
+            val vBuf = i420.dataV
+            val yData = ByteArray(yBuf.remaining())
+            val uData = ByteArray(uBuf.remaining())
+            val vData = ByteArray(vBuf.remaining())
+            yBuf.duplicate().get(yData)
+            uBuf.duplicate().get(uData)
+            vBuf.duplicate().get(vData)
+            CopiedI420Frame(
+                width = w,
+                height = h,
+                rotation = frame.rotation,
+                step = step,
+                yData = yData,
+                uData = uData,
+                vData = vData,
+                yStride = i420.strideY,
+                uStride = i420.strideU,
+                vStride = i420.strideV,
+            )
         } finally {
             i420.release()
         }

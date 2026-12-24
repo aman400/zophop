@@ -676,6 +676,7 @@ fun ChatPhotoViewerDialog(
     }
 }
 
+@Suppress("CyclomaticComplexMethod")
 @Composable
 private fun VideoViewerPage(
     payload: ChatRichPayload,
@@ -688,27 +689,42 @@ private fun VideoViewerPage(
     var isPlaying by remember { mutableStateOf(true) }
     var isMuted by remember { mutableStateOf(false) }
     var isPrepared by remember { mutableStateOf(false) }
+    var isBuffering by remember(payload.mediaId) { mutableStateOf(false) }
     var hasVideoError by remember(payload.mediaId) { mutableStateOf(false) }
     var isOpeningExternal by remember(payload.mediaId) { mutableStateOf(false) }
     var durationMs by remember { mutableLongStateOf(payload.durationMs) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
-    var videoFile by remember { mutableStateOf<File?>(null) }
+    var streamDataSource by remember(payload.mediaId) { mutableStateOf<ZMedia2MediaDataSource?>(null) }
+    var videoFile by remember(payload.mediaId) { mutableStateOf<File?>(null) }
+    var videoSize by remember(payload.mediaId) { mutableStateOf(Pair(payload.width, payload.height)) }
     var videoViewRef by remember { mutableStateOf<android.widget.VideoView?>(null) }
     var mediaPlayerRef by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var streamInitialized by remember(payload.mediaId) { mutableStateOf(false) }
 
     LaunchedEffect(payload.mediaId, isCurrentPage) {
-        if (isCurrentPage && videoFile == null && !hasVideoError) {
-            val exported = withContext(Dispatchers.IO) {
-                ChatMediaStore.exportDecryptedToShareCache(
-                    context,
-                    payload.mediaId,
-                    payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
-                )
-            }
-            if (exported?.exists() == true) {
-                videoFile = exported
+        val hasSource = streamDataSource != null || videoFile != null
+        val needsLoad = isCurrentPage && !hasSource && !hasVideoError
+        if (needsLoad) {
+            val stream =
+                withContext(Dispatchers.IO) {
+                    ZMedia2MediaDataSource.open(context, payload.mediaId)
+                }
+            if (stream != null) {
+                streamDataSource = stream
             } else {
-                hasVideoError = true
+                val exported =
+                    withContext(Dispatchers.IO) {
+                        ChatMediaStore.exportDecryptedToShareCache(
+                            context,
+                            payload.mediaId,
+                            payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
+                        )
+                    }
+                if (exported?.exists() == true) {
+                    videoFile = exported
+                } else {
+                    hasVideoError = true
+                }
             }
         }
     }
@@ -720,17 +736,24 @@ private fun VideoViewerPage(
 
     DisposableEffect(payload.mediaId) {
         onDispose {
-            mediaPlayerRef = null
             runCatching { videoViewRef?.stopPlayback() }
-            runCatching { videoFile?.delete() }
+            runCatching { mediaPlayerRef?.release() }
+            mediaPlayerRef = null
+            runCatching { streamDataSource?.close() }
+            streamDataSource = null
+            videoFile = null
         }
     }
 
-    LaunchedEffect(isPlaying, isPrepared, videoViewRef) {
-        if (isPlaying && isPrepared && videoViewRef != null) {
+    LaunchedEffect(isPlaying, isPrepared, videoViewRef, mediaPlayerRef) {
+        val hasPlayer = videoViewRef != null || mediaPlayerRef != null
+        if (isPlaying && isPrepared && hasPlayer) {
             while (isActive) {
                 runCatching {
-                    val pos = videoViewRef?.currentPosition?.toLong() ?: 0L
+                    val pos =
+                        videoViewRef?.currentPosition?.toLong()
+                            ?: mediaPlayerRef?.currentPosition?.toLong()
+                            ?: 0L
                     currentPosMs = pos.coerceAtLeast(0L)
                 }
                 delay(250)
@@ -746,6 +769,7 @@ private fun VideoViewerPage(
             },
         contentAlignment = Alignment.Center,
     ) {
+        val activeStream = streamDataSource
         val file = videoFile
         if (hasVideoError) {
             VideoPlaybackErrorCard(
@@ -775,35 +799,51 @@ private fun VideoViewerPage(
                     }
                 },
             )
-        } else if (file != null && file.exists() && isCurrentPage) {
-            AndroidView(
-                factory = { ctx ->
-                    android.widget.VideoView(ctx).apply {
-                        setVideoPath(file.absolutePath)
-                        setOnPreparedListener { mp ->
-                            mediaPlayerRef = mp
-                            isPrepared = true
-                            if (durationMs <= 0L) {
-                                durationMs = mp.duration.toLong().coerceAtLeast(0L)
-                            }
-                            mp.isLooping = true
-                            val vol = if (isMuted) 0f else 1f
-                            mp.setVolume(vol, vol)
-                            if (isPlaying) start()
-                        }
-                        setOnErrorListener { _, _, _ ->
-                            isPlaying = false
-                            hasVideoError = true
-                            mediaPlayerRef = null
-                            true
-                        }
-                        videoViewRef = this
+        } else if (activeStream != null && isCurrentPage) {
+            StreamingVideoSurface(
+                dataSource = activeStream,
+                videoSize = videoSize,
+                isMuted = isMuted,
+                isBuffering = isBuffering,
+                streamInitialized = streamInitialized,
+                mediaPlayerRef = mediaPlayerRef,
+                onStreamInitialized = { streamInitialized = true },
+                onMediaPlayerCreated = { mediaPlayerRef = it },
+                onVideoSizeChanged = { w, h -> videoSize = w to h },
+                onBufferingChanged = { isBuffering = it },
+                onPrepared = { prepared ->
+                    isPrepared = true
+                    isBuffering = false
+                    if (durationMs <= 0L) {
+                        durationMs = prepared.duration.toLong().coerceAtLeast(0L)
                     }
+                    if (isPlaying) prepared.start()
                 },
-                update = { vv ->
-                    videoViewRef = vv
+                onError = {
+                    isPlaying = false
+                    isBuffering = false
+                    hasVideoError = true
                 },
-                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (file != null && file.exists() && isCurrentPage) {
+            LegacyVideoViewSurface(
+                file = file,
+                isMuted = isMuted,
+                isPlaying = isPlaying,
+                onVideoViewRef = { videoViewRef = it },
+                onMediaPlayerRef = { mediaPlayerRef = it },
+                onPrepared = { mp ->
+                    isPrepared = true
+                    if (durationMs <= 0L) {
+                        durationMs = mp.duration.toLong().coerceAtLeast(0L)
+                    }
+                    if (isPlaying) mp.start()
+                },
+                onError = {
+                    isPlaying = false
+                    hasVideoError = true
+                    mediaPlayerRef = null
+                },
             )
         } else {
             val initialThumb =
@@ -845,13 +885,25 @@ private fun VideoViewerPage(
                 durationMs = durationMs,
                 onTogglePlay = {
                     isPlaying = !isPlaying
-                    if (isPlaying) videoViewRef?.start() else videoViewRef?.pause()
+                    val vv = videoViewRef
+                    if (vv != null) {
+                        if (isPlaying) vv.start() else vv.pause()
+                    } else if (isPrepared) {
+                        runCatching {
+                            if (isPlaying) mediaPlayerRef?.start() else mediaPlayerRef?.pause()
+                        }
+                    }
                 },
                 onToggleMute = { isMuted = !isMuted },
                 onSeekFraction = { fraction ->
                     val targetMs = (fraction * durationMs).toLong()
                     currentPosMs = targetMs
-                    videoViewRef?.seekTo(targetMs.toInt())
+                    val vv = videoViewRef
+                    if (vv != null) {
+                        vv.seekTo(targetMs.toInt())
+                    } else if (isPrepared) {
+                        runCatching { mediaPlayerRef?.seekTo(targetMs.toInt()) }
+                    }
                 },
             )
         }
@@ -859,6 +911,134 @@ private fun VideoViewerPage(
 }
 
 @Suppress("LongParameterList")
+@Composable
+private fun LegacyVideoViewSurface(
+    file: File,
+    isMuted: Boolean,
+    isPlaying: Boolean,
+    onVideoViewRef: (android.widget.VideoView) -> Unit,
+    onMediaPlayerRef: (android.media.MediaPlayer) -> Unit,
+    onPrepared: (android.media.MediaPlayer) -> Unit,
+    onError: () -> Unit,
+) {
+    AndroidView(
+        factory = { ctx ->
+            android.widget.VideoView(ctx).apply {
+                setVideoPath(file.absolutePath)
+                setOnPreparedListener { mp ->
+                    onMediaPlayerRef(mp)
+                    mp.isLooping = true
+                    val vol = if (isMuted) 0f else 1f
+                    mp.setVolume(vol, vol)
+                    onPrepared(mp)
+                    if (isPlaying) start()
+                }
+                setOnErrorListener { _, _, _ ->
+                    onError()
+                    true
+                }
+                onVideoViewRef(this)
+            }
+        },
+        update = { vv -> onVideoViewRef(vv) },
+        modifier = Modifier.fillMaxSize(),
+    )
+}
+
+@Composable
+private fun StreamingVideoSurface(
+    dataSource: ZMedia2MediaDataSource,
+    videoSize: Pair<Int, Int>,
+    isMuted: Boolean,
+    isBuffering: Boolean,
+    streamInitialized: Boolean,
+    mediaPlayerRef: android.media.MediaPlayer?,
+    onStreamInitialized: () -> Unit,
+    onMediaPlayerCreated: (android.media.MediaPlayer) -> Unit,
+    onVideoSizeChanged: (Int, Int) -> Unit,
+    onBufferingChanged: (Boolean) -> Unit,
+    onPrepared: (android.media.MediaPlayer) -> Unit,
+    onError: () -> Unit,
+) {
+    val videoAspect =
+        if (videoSize.first > 0 && videoSize.second > 0) {
+            (videoSize.first.toFloat() / videoSize.second.toFloat()).coerceIn(0.4f, 2.5f)
+        } else {
+            16f / 9f
+        }
+    AndroidView(
+        factory = { ctx ->
+            android.view.SurfaceView(ctx).apply {
+                holder.addCallback(
+                    object : android.view.SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                            if (streamInitialized) {
+                                runCatching { mediaPlayerRef?.setDisplay(holder) }
+                                return
+                            }
+                            onStreamInitialized()
+                            val mp = android.media.MediaPlayer()
+                            onMediaPlayerCreated(mp)
+                            runCatching {
+                                mp.setDisplay(holder)
+                                mp.setDataSource(dataSource)
+                                mp.isLooping = true
+                                val vol = if (isMuted) 0f else 1f
+                                mp.setVolume(vol, vol)
+                                mp.setOnVideoSizeChangedListener { _, w, h ->
+                                    if (w > 0 && h > 0) onVideoSizeChanged(w, h)
+                                }
+                                mp.setOnInfoListener { _, what, _ ->
+                                    when (what) {
+                                        android.media.MediaPlayer.MEDIA_INFO_BUFFERING_START -> {
+                                            onBufferingChanged(true)
+                                            true
+                                        }
+                                        android.media.MediaPlayer.MEDIA_INFO_BUFFERING_END,
+                                        android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START,
+                                        -> {
+                                            onBufferingChanged(false)
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                                mp.setOnPreparedListener(onPrepared)
+                                mp.setOnErrorListener { _, _, _ ->
+                                    onError()
+                                    true
+                                }
+                                onBufferingChanged(true)
+                                mp.prepareAsync()
+                            }.onFailure {
+                                onError()
+                            }
+                        }
+
+                        override fun surfaceChanged(
+                            holder: android.view.SurfaceHolder,
+                            format: Int,
+                            width: Int,
+                            height: Int,
+                        ) = Unit
+
+                        override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                            runCatching { mediaPlayerRef?.setDisplay(null) }
+                        }
+                    },
+                )
+            }
+        },
+        modifier = Modifier.fillMaxWidth().aspectRatio(videoAspect),
+    )
+    if (isBuffering) {
+        CircularProgressIndicator(
+            color = Color.White,
+            modifier = Modifier.size(44.dp),
+        )
+    }
+}
+
 @Composable
 private fun VideoViewerControlsOverlay(
     isPlaying: Boolean,

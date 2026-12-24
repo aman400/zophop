@@ -1642,8 +1642,10 @@ object ChatMediaBitmapCache {
     const val THUMB_MAX_DIM_PX = 512
     const val BUBBLE_MAX_DIM_PX = 960
     const val VIEWER_MAX_DIM_PX = 2048
-    private const val CACHE_SIZE_KB = 16 * 1024
+    private const val CACHE_SIZE_KB = 32 * 1024
     private const val BYTES_PER_PIXEL = 4
+
+    private val nonAnimatedMediaIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val cache =
         object : LruCache<String, ImageBitmap>(CACHE_SIZE_KB) {
@@ -1686,6 +1688,7 @@ object ChatMediaBitmapCache {
     ): Drawable? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
         if (payload.mediaId.isBlank() || !isAnimatedCandidate(payload)) return null
+        if (nonAnimatedMediaIds.contains(payload.mediaId)) return null
 
         val cachedBytes = synchronized(animatedBytesCache) { animatedBytesCache.get(payload.mediaId) }
         val inlineBytes =
@@ -1703,7 +1706,12 @@ object ChatMediaBitmapCache {
                     val source = ImageDecoder.createSource(ByteBuffer.wrap(inlineBytes))
                     ImageDecoder.decodeDrawable(source)
                 }.getOrNull()
-            return if (decoded is AnimatedImageDrawable) decoded else null
+            return if (decoded is AnimatedImageDrawable) {
+                decoded
+            } else {
+                nonAnimatedMediaIds.add(payload.mediaId)
+                null
+            }
         }
 
         val tempFile = File(context.cacheDir, "anim_dec_${UUID.randomUUID()}.img")
@@ -1716,7 +1724,12 @@ object ChatMediaBitmapCache {
                         val source = ImageDecoder.createSource(tempFile)
                         ImageDecoder.decodeDrawable(source)
                     }.getOrNull()
-                if (decoded is AnimatedImageDrawable) decoded else null
+                if (decoded is AnimatedImageDrawable) {
+                    decoded
+                } else {
+                    nonAnimatedMediaIds.add(payload.mediaId)
+                    null
+                }
             }
         } finally {
             runCatching { tempFile.delete() }
@@ -1762,28 +1775,42 @@ object ChatMediaBitmapCache {
         maxDimensionPx: Int,
     ): ImageBitmap? {
         val cached = getCached(payload.mediaId, maxDimensionPx)
+        val isBubblePreview = maxDimensionPx <= BUBBLE_MAX_DIM_PX
         val isImagePayload =
             payload.mimeType.isBlank() || payload.mimeType.startsWith("image/", ignoreCase = true)
-        return if (cached != null) {
-            cached
-        } else {
-            val decodedFromStore =
-                if (isImagePayload && payload.mediaId.isNotBlank()) {
-                    decodeImageFromStore(context, payload, maxDimensionPx)
-                } else {
-                    null
-                }
-            if (decodedFromStore != null) {
-                cacheBitmap(payload.mediaId, maxDimensionPx, decodedFromStore)
-                decodedFromStore
-            } else {
-                val thumbBytes =
-                    payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let {
-                        runCatching { Base64.getDecoder().decode(it) }.getOrNull()
+        return cached
+            ?: run {
+                val thumbFirst =
+                    if (isBubblePreview && payload.thumbnailBase64.isNotBlank()) {
+                        decodeThumbnailBase64(payload.thumbnailBase64, maxDimensionPx)
+                    } else {
+                        null
                     }
-                thumbBytes?.let { decodeSampledBitmap(it, maxDimensionPx) }
+                val resolved =
+                    thumbFirst
+                        ?: if (isImagePayload && payload.mediaId.isNotBlank()) {
+                            decodeImageFromStore(context, payload, maxDimensionPx)
+                        } else {
+                            null
+                        }
+                        ?: if (payload.thumbnailBase64.isNotBlank()) {
+                            decodeThumbnailBase64(payload.thumbnailBase64, maxDimensionPx)
+                        } else {
+                            null
+                        }
+                if (resolved != null) {
+                    cacheBitmap(payload.mediaId, maxDimensionPx, resolved)
+                }
+                resolved
             }
-        }
+    }
+
+    private fun decodeThumbnailBase64(
+        base64: String,
+        maxDimensionPx: Int,
+    ): ImageBitmap? {
+        val thumbBytes = runCatching { Base64.getDecoder().decode(base64) }.getOrNull() ?: return null
+        return decodeSampledBitmap(thumbBytes, maxDimensionPx)
     }
 
     private fun decodeImageFromStore(
@@ -1840,7 +1867,7 @@ object ChatMediaBitmapCache {
             var s = 1
             var w = outWidth
             var h = outHeight
-            while (w > maxDimensionPx * 2 || h > maxDimensionPx * 2) {
+            while (w > maxDimensionPx || h > maxDimensionPx) {
                 s *= 2
                 w /= 2
                 h /= 2

@@ -55,16 +55,58 @@ jobs:
       - name: Build macOS DMG
         run: ./gradlew :desktopApp:packageDmg --stacktrace
 
-      - name: Stage macOS DMG
+      - name: Stage macOS DMG (arm64)
         run: |
           mkdir -p desktop-assets
-          cp desktopApp/build/compose/binaries/main/dmg/*.dmg desktop-assets/
+          for dmg in desktopApp/build/compose/binaries/main/dmg/*.dmg; do
+            base=$(basename "$dmg" .dmg)
+            cp "$dmg" "desktop-assets/${base}-arm64.dmg"
+          done
           ls -lh desktop-assets/
 
-      - name: Upload macOS DMG Artifact
+      - name: Upload macOS DMG Artifact (arm64)
         uses: actions/upload-artifact@v4
         with:
           name: ZopHop-Desktop-macOS-arm64
+          path: desktop-assets/*.dmg
+
+  build-macos-intel-dmg:
+    name: Build macOS DMG (x86_64)
+    needs: [validate-version]
+    if: always() && (needs.validate-version.result == 'success' || needs.validate-version.result == 'skipped')
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant Execute Permission for Gradlew
+        run: chmod +x gradlew
+
+      - name: Build macOS DMG (x86_64)
+        run: ./gradlew :desktopApp:packageDmg --stacktrace
+
+      - name: Stage macOS DMG (x86_64)
+        run: |
+          mkdir -p desktop-assets
+          for dmg in desktopApp/build/compose/binaries/main/dmg/*.dmg; do
+            base=$(basename "$dmg" .dmg)
+            cp "$dmg" "desktop-assets/${base}-x86_64.dmg"
+          done
+          ls -lh desktop-assets/
+
+      - name: Upload macOS DMG Artifact (x86_64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZopHop-Desktop-macOS-x86_64
           path: desktop-assets/*.dmg
 
   build-windows-msi:
@@ -163,10 +205,11 @@ jobs:
 
   publish-release:
     name: Attach Desktop Installers to GitHub Release
-    needs: [validate-version, build-macos-dmg, build-windows-msi, build-linux-deb]
+    needs: [validate-version, build-macos-dmg, build-macos-intel-dmg, build-windows-msi, build-linux-deb]
     if: |
       always() &&
       needs.build-macos-dmg.result == 'success' &&
+      needs.build-macos-intel-dmg.result == 'success' &&
       needs.build-windows-msi.result == 'success' &&
       needs.build-linux-deb.result == 'success' &&
       (needs.validate-version.result == 'success' || needs.validate-version.result == 'skipped')
