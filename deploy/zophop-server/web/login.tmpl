@@ -14,7 +14,7 @@
       <div>
         <h1 class="text-lg font-bold tracking-tight">{{.Title}}</h1>
         <p class="text-xs text-zinc-400">
-          {{if eq .Mode "admin"}}Sign in with your administrator credentials.{{else}}Sign in with your password, Passkey, or email code.{{end}}
+          {{if eq .Mode "admin"}}Sign in with your administrator credentials.{{else}}Sign in with your password or email code.{{end}}
         </p>
       </div>
     </div>
@@ -40,6 +40,10 @@
           </button>
         </div>
       </div>
+      <label class="flex items-center gap-2 text-xs text-slate-400 select-none cursor-pointer">
+        <input id="adminRemember" type="checkbox" checked class="rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-emerald-500" />
+        Keep me signed in (30 days)
+      </label>
       <button type="submit" class="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm py-2.5 transition">
         Sign In to Admin Dashboard
       </button>
@@ -65,6 +69,10 @@
           </button>
         </div>
       </div>
+      <label class="flex items-center gap-2 text-xs text-slate-400 select-none cursor-pointer">
+        <input id="userRemember" type="checkbox" checked class="rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-emerald-500" />
+        Keep me signed in (30 days)
+      </label>
       <button type="submit" class="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm py-2.5 transition">
         Sign In
       </button>
@@ -101,15 +109,6 @@
     const okBox = document.getElementById('okBox');
     function showErr(msg) { errBox.textContent = msg; errBox.classList.remove('hidden'); okBox.classList.add('hidden'); }
     function showOk(msg) { okBox.textContent = msg; okBox.classList.remove('hidden'); errBox.classList.add('hidden'); }
-
-    function b64uToBuf(s) {
-      const pad = s.replace(/-/g, '+').replace(/_/g, '/');
-      const bin = atob(pad + '='.repeat((4 - pad.length % 4) % 4));
-      return Uint8Array.from(bin, c => c.charCodeAt(0)).buffer;
-    }
-    function bufToB64u(buf) {
-      return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    }
     function wirePwdToggle(btnId, inputId) {
       const b = document.getElementById(btnId), i = document.getElementById(inputId);
       if (b && i) b.addEventListener('click', () => {
@@ -132,6 +131,7 @@
           body: JSON.stringify({
             email: document.getElementById('adminEmail').value,
             password: document.getElementById('adminPassword').value,
+            remember: !!document.getElementById('adminRemember')?.checked,
           })
         });
         if (!res.ok) return showErr(await res.text() || 'Login failed');
@@ -149,6 +149,7 @@
           body: JSON.stringify({
             email: document.getElementById('userEmail').value,
             password: document.getElementById('userPassword').value,
+            remember: !!document.getElementById('userRemember')?.checked,
           })
         });
         if (!res.ok) return showErr(await res.text() || 'Invalid email or password');
@@ -181,6 +182,7 @@
           body: JSON.stringify({
             email: document.getElementById('userEmail').value,
             code: document.getElementById('userCode').value,
+            remember: !!document.getElementById('userRemember')?.checked,
           })
         });
         if (!res.ok) return showErr(await res.text() || 'Invalid code');

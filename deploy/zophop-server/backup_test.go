@@ -236,9 +236,9 @@ func TestAdminDashboardAndDeviceRevocation(t *testing.T) {
 	}
 	mux := newBlobMuxWithBackup(cfg, meta, store, svc)
 
-	// Admin login
+	// Admin login with remember=true sets persistent SameSite=Lax cookie
 	loginReq := httptest.NewRequest(http.MethodPost, "/api/admin/v1/login",
-		bytes.NewBufferString(`{"email":"admin@example.com","password":"super-secret-admin-pass"}`))
+		bytes.NewBufferString(`{"email":"admin@example.com","password":"super-secret-admin-pass","remember":true}`))
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, loginReq)
 	if rr.Code != http.StatusOK {
@@ -247,6 +247,12 @@ func TestAdminDashboardAndDeviceRevocation(t *testing.T) {
 	cookies := rr.Result().Cookies()
 	if len(cookies) == 0 {
 		t.Fatalf("expected session cookie on admin login")
+	}
+	if cookies[0].SameSite != http.SameSiteLaxMode {
+		t.Fatalf("expected SameSite=Lax cookie, got %v", cookies[0].SameSite)
+	}
+	if cookies[0].MaxAge < int((29*24*time.Hour).Seconds()) {
+		t.Fatalf("expected 30-day MaxAge when remember=true, got %d", cookies[0].MaxAge)
 	}
 	csrf := sha256Hex(cookies[0].Value)[:24]
 
@@ -349,6 +355,37 @@ func TestAdminDashboardAndDeviceRevocation(t *testing.T) {
 	userCookies := rr.Result().Cookies()
 	if len(userCookies) == 0 {
 		t.Fatalf("expected user session cookie")
+	}
+	if userCookies[0].SameSite != http.SameSiteLaxMode {
+		t.Fatalf("expected SameSite=Lax user cookie, got %v", userCookies[0].SameSite)
+	}
+
+	// Logout deletes the server-side session from bbolt
+	logoutReq := httptest.NewRequest(http.MethodPost, "/api/account/v1/logout", nil)
+	logoutReq.AddCookie(userCookies[0])
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, logoutReq)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 on logout, got %d", rr.Code)
+	}
+	if _, err := meta.GetSession(userCookies[0].Value); err == nil {
+		t.Fatalf("expected server-side session to be deleted after logout")
+	}
+
+	// Sliding renewal extends session expiry when less than half TTL remains
+	shortTok, err := meta.CreateSession(created.User.ID, "account", time.Second*2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := meta.ExtendSession(shortTok, 24*time.Hour); err != nil {
+		t.Fatalf("expected ExtendSession to succeed, got %v", err)
+	}
+	extended, err := meta.GetSession(shortTok)
+	if err != nil {
+		t.Fatalf("expected extended session to exist, got %v", err)
+	}
+	if time.Until(time.Unix(extended.ExpiresAt, 0)) < 23*time.Hour {
+		t.Fatalf("expected extended ExpiresAt ~24h from now, got %v", time.Unix(extended.ExpiresAt, 0))
 	}
 }
 

@@ -135,7 +135,7 @@
                   <th class="px-4 py-3">Storage Usage</th>
                   <th class="px-4 py-3">Tokens</th>
                   <th class="px-4 py-3">Devices</th>
-                  <th class="px-5 py-3 text-right">Manage</th>
+                  <th class="sticky right-0 z-10 bg-zinc-950 border-l border-zinc-800/80 px-5 py-3 text-right whitespace-nowrap">Manage</th>
                 </tr>
               </thead>
               <tbody id="usersTbody" class="divide-y divide-zinc-800/70"></tbody>
@@ -292,6 +292,28 @@
     </div>
   </div>
 
+  <!-- Confirmation Modal -->
+  <div id="confirmModal" class="hidden fixed inset-0 bg-black/75 backdrop-blur-sm z-[70] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-5">
+      <div class="flex items-start gap-3.5">
+        <div id="confirmIconWrap" class="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0">
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m0 3.75h.008v.008H12v-.008zM10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+          </svg>
+        </div>
+        <div class="space-y-1 min-w-0">
+          <h3 id="confirmTitle" class="text-base font-bold text-zinc-100">Confirm Action</h3>
+          <p id="confirmMessage" class="text-xs text-zinc-400 leading-relaxed"></p>
+          <p id="confirmDetail" class="hidden text-[11px] font-mono text-zinc-300 bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1.5 mt-2 break-all"></p>
+        </div>
+      </div>
+      <div class="flex items-center justify-end gap-2.5 pt-1">
+        <button id="confirmCancelBtn" type="button" class="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold transition">Cancel</button>
+        <button id="confirmOkBtn" type="button" class="px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold transition">Confirm</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     const CSRF = {{.CSRFToken}};
     let allUsers = [];
@@ -390,7 +412,7 @@
           ? '<span class="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/20 text-[11px] font-medium">suspended</span>'
           : '<span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/20 text-[11px] font-medium">active</span>';
         const roleBadge = u.role === 'admin' ? '<span class="ml-1.5 px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px] font-medium">admin</span>' : '';
-        return `<tr class="hover:bg-zinc-800/40 transition">
+        return `<tr class="group hover:bg-zinc-800/40 transition">
           <td class="px-5 py-3.5">
             <div class="flex items-center gap-3">
               <div class="w-8 h-8 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-bold text-zinc-300">${initials}</div>
@@ -407,7 +429,7 @@
           </td>
           <td class="px-4 py-3.5 text-xs font-medium">${u.token_count}</td>
           <td class="px-4 py-3.5 text-xs font-medium">${u.device_count}</td>
-          <td class="px-5 py-3.5 text-right"><button onclick="openUser('${u.id}')" class="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium transition">Manage</button></td>
+          <td class="sticky right-0 bg-zinc-900 group-hover:bg-zinc-800 border-l border-zinc-800/80 px-5 py-3.5 text-right whitespace-nowrap transition"><button onclick="openUser('${u.id}')" class="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium transition">Manage</button></td>
         </tr>`;
       }).join('') || '<tr><td colspan="6" class="px-5 py-10 text-center text-zinc-500 text-xs"><img src="/assets/empty-state.svg" alt="" class="w-28 mx-auto mb-2 opacity-80"/>No users provisioned yet — click <strong>+ Register User</strong> to add one.</td></tr>';
     }
@@ -454,9 +476,108 @@
       document.getElementById('userDrawer').classList.remove('hidden');
     }
 
-    async function revokeToken(uid, tid) { await api(`/api/admin/v1/users/${uid}/tokens/${tid}`, {method:'DELETE'}); showToast('Token revoked'); openUser(uid); loadDashboard(); }
-    async function revokeDevice(uid, did) { await api(`/api/admin/v1/users/${uid}/devices/${did}`, {method:'DELETE'}); showToast('Device unlinked & token revoked'); openUser(uid); loadDashboard(); }
-    async function deleteSnapshot(uid, sid) { await api(`/api/admin/v1/users/${uid}/snapshots/${sid}`, {method:'DELETE'}); showToast('Snapshot deleted'); openUser(uid); loadDashboard(); }
+    let confirmAction = null;
+    function openConfirmModal({ title, message, detail = '', confirmLabel = 'Confirm', tone = 'danger', onConfirm }) {
+      confirmAction = onConfirm;
+      document.getElementById('confirmTitle').textContent = title;
+      document.getElementById('confirmMessage').textContent = message;
+      const detailEl = document.getElementById('confirmDetail');
+      if (detail) {
+        detailEl.textContent = detail;
+        detailEl.classList.remove('hidden');
+      } else {
+        detailEl.classList.add('hidden');
+      }
+      const okBtn = document.getElementById('confirmOkBtn');
+      const iconWrap = document.getElementById('confirmIconWrap');
+      okBtn.textContent = confirmLabel;
+      okBtn.disabled = false;
+      document.getElementById('confirmCancelBtn').disabled = false;
+      if (tone === 'warning') {
+        okBtn.className = 'px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold transition';
+        iconWrap.className = 'w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0';
+      } else {
+        okBtn.className = 'px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold transition';
+        iconWrap.className = 'w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0';
+      }
+      document.getElementById('confirmModal').classList.remove('hidden');
+      okBtn.focus();
+    }
+    function closeConfirmModal() {
+      confirmAction = null;
+      document.getElementById('confirmModal').classList.add('hidden');
+    }
+    document.getElementById('confirmCancelBtn').onclick = closeConfirmModal;
+    document.getElementById('confirmModal').addEventListener('click', (e) => {
+      if (e.target.id === 'confirmModal' && !document.getElementById('confirmOkBtn').disabled) closeConfirmModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !document.getElementById('confirmModal').classList.contains('hidden') && !document.getElementById('confirmOkBtn').disabled) {
+        closeConfirmModal();
+      }
+    });
+    document.getElementById('confirmOkBtn').onclick = async () => {
+      if (!confirmAction) return;
+      const fn = confirmAction;
+      const okBtn = document.getElementById('confirmOkBtn');
+      const cancelBtn = document.getElementById('confirmCancelBtn');
+      const origLabel = okBtn.textContent;
+      okBtn.disabled = true;
+      cancelBtn.disabled = true;
+      okBtn.textContent = 'Working…';
+      try {
+        await fn();
+        closeConfirmModal();
+      } catch (err) {
+        okBtn.disabled = false;
+        cancelBtn.disabled = false;
+        okBtn.textContent = origLabel;
+        showToast(err.message || 'Action failed', false);
+      }
+    };
+
+    async function revokeToken(uid, tid) {
+      openConfirmModal({
+        title: 'Revoke Server Token?',
+        message: 'Any device using this token will immediately lose access to sync and backups. This cannot be undone.',
+        detail: `Token ID: ${tid}`,
+        confirmLabel: 'Revoke Token',
+        onConfirm: async () => {
+          await api(`/api/admin/v1/users/${uid}/tokens/${tid}`, {method:'DELETE'});
+          showToast('Token revoked');
+          await openUser(uid);
+          await loadDashboard();
+        },
+      });
+    }
+    async function revokeDevice(uid, did) {
+      openConfirmModal({
+        title: 'Unlink & Revoke Device?',
+        message: 'This device will be unlinked and its associated token will be revoked immediately.',
+        detail: `Device ID: ${did}`,
+        confirmLabel: 'Unlink & Revoke',
+        onConfirm: async () => {
+          await api(`/api/admin/v1/users/${uid}/devices/${did}`, {method:'DELETE'});
+          showToast('Device unlinked & token revoked');
+          await openUser(uid);
+          await loadDashboard();
+        },
+      });
+    }
+    async function deleteSnapshot(uid, sid) {
+      openConfirmModal({
+        title: 'Delete Backup Snapshot?',
+        message: 'This encrypted backup snapshot will be permanently deleted to reclaim storage quota. This cannot be undone.',
+        detail: `Snapshot ID: ${sid}`,
+        confirmLabel: 'Delete Snapshot',
+        onConfirm: async () => {
+          await api(`/api/admin/v1/users/${uid}/snapshots/${sid}`, {method:'DELETE'});
+          showToast('Snapshot deleted');
+          await openUser(uid);
+          await loadDashboard();
+        },
+      });
+    }
 
     document.getElementById('openAddUserBtn').onclick = () => document.getElementById('addUserModal').classList.remove('hidden');
     document.getElementById('userSearch').oninput = renderUsers;
@@ -515,14 +636,41 @@
 
     document.getElementById('toggleStatusBtn').onclick = async () => {
       const nextStatus = document.getElementById('toggleStatusBtn').dataset.nextStatus;
-      await api(`/api/admin/v1/users/${currentUserId}`, {method:'PATCH', body: JSON.stringify({status: nextStatus})});
-      showToast(`User ${nextStatus}`); openUser(currentUserId); loadDashboard();
+      const targetLabel = document.getElementById('drawerTitle').textContent || currentUserId;
+      const execute = async () => {
+        await api(`/api/admin/v1/users/${currentUserId}`, {method:'PATCH', body: JSON.stringify({status: nextStatus})});
+        showToast(`User ${nextStatus}`);
+        await openUser(currentUserId);
+        await loadDashboard();
+      };
+      if (nextStatus === 'suspended') {
+        openConfirmModal({
+          title: 'Suspend User?',
+          message: 'This user will be immediately blocked from signing in and syncing backups until reactivated.',
+          detail: targetLabel,
+          confirmLabel: 'Suspend User',
+          tone: 'warning',
+          onConfirm: execute,
+        });
+      } else {
+        await execute();
+      }
     };
 
-    document.getElementById('deleteUserBtn').onclick = async () => {
-      if (!confirm('Delete this user and all their encrypted backups?')) return;
-      await api(`/api/admin/v1/users/${currentUserId}`, {method:'DELETE'});
-      closeModal('userDrawer'); showToast('User deleted'); loadDashboard();
+    document.getElementById('deleteUserBtn').onclick = () => {
+      const targetLabel = document.getElementById('drawerTitle').textContent || currentUserId;
+      openConfirmModal({
+        title: 'Delete User?',
+        message: 'This will permanently delete the user account, all server tokens, linked devices, and encrypted backups. This cannot be undone.',
+        detail: targetLabel,
+        confirmLabel: 'Delete User',
+        onConfirm: async () => {
+          await api(`/api/admin/v1/users/${currentUserId}`, {method:'DELETE'});
+          closeModal('userDrawer');
+          showToast('User deleted');
+          await loadDashboard();
+        },
+      });
     };
 
     document.getElementById('logoutBtn').onclick = async () => {

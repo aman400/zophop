@@ -19,7 +19,18 @@ import (
 //go:embed web/*.tmpl web/assets/*.svg
 var webTemplatesFS embed.FS
 
-const dashCookieName = "zophop_dash_session"
+const (
+	dashCookieName         = "zophop_dash_session"
+	defaultDashSessionTTL  = 24 * time.Hour
+	rememberDashSessionTTL = 30 * 24 * time.Hour
+)
+
+func dashSessionTTL(remember bool) time.Duration {
+	if remember {
+		return rememberDashSessionTTL
+	}
+	return defaultDashSessionTTL
+}
 
 type DashboardService struct {
 	cfg       blobConfig
@@ -154,27 +165,51 @@ func (d *DashboardService) sessionFromCookie(r *http.Request) (*SessionRecord, *
 	return sess, user, csrf
 }
 
+func (d *DashboardService) renewSessionIfNeeded(w http.ResponseWriter, r *http.Request, sess *SessionRecord) {
+	if sess == nil {
+		return
+	}
+	ttl := defaultDashSessionTTL
+	if sess.TTLSeconds > 0 {
+		ttl = time.Duration(sess.TTLSeconds) * time.Second
+	}
+	remaining := time.Until(time.Unix(sess.ExpiresAt, 0))
+	if remaining <= 0 || remaining >= ttl/2 {
+		return
+	}
+	if err := d.meta.ExtendSession(sess.Token, ttl); err == nil {
+		sess.ExpiresAt = time.Now().Add(ttl).Unix()
+		d.setSessionCookie(w, r, sess.Token, ttl)
+	}
+}
+
+func (d *DashboardService) isHTTPSRequest(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
 func (d *DashboardService) setSessionCookie(w http.ResponseWriter, r *http.Request, token string, ttl time.Duration) {
-	isHTTPS := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 	http.SetCookie(w, &http.Cookie{
 		Name:     dashCookieName,
 		Value:    token,
 		Path:     "/",
+		Expires:  time.Now().Add(ttl),
 		MaxAge:   int(ttl.Seconds()),
 		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-		Secure:   isHTTPS,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   d.isHTTPSRequest(r),
 	})
 }
 
-func (d *DashboardService) clearSessionCookie(w http.ResponseWriter) {
+func (d *DashboardService) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     dashCookieName,
 		Value:    "",
 		Path:     "/",
+		Expires:  time.Unix(0, 0),
 		MaxAge:   -1,
 		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   d.isHTTPSRequest(r),
 	})
 }
 
@@ -188,7 +223,7 @@ func (d *DashboardService) verifyCSRF(r *http.Request, expected string) bool {
 
 func (d *DashboardService) requireAdminSession(next func(http.ResponseWriter, *http.Request, *UserRecord)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		_, user, csrf := d.sessionFromCookie(r)
+		sess, user, csrf := d.sessionFromCookie(r)
 		if user == nil || user.Role != "admin" {
 			http.Error(w, "Admin authentication required", http.StatusUnauthorized)
 			return
@@ -197,13 +232,14 @@ func (d *DashboardService) requireAdminSession(next func(http.ResponseWriter, *h
 			http.Error(w, "Invalid CSRF token", http.StatusForbidden)
 			return
 		}
+		d.renewSessionIfNeeded(w, r, sess)
 		next(w, r, user)
 	}
 }
 
 func (d *DashboardService) requireUserSession(next func(http.ResponseWriter, *http.Request, *UserRecord)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		_, user, csrf := d.sessionFromCookie(r)
+		sess, user, csrf := d.sessionFromCookie(r)
 		if user == nil {
 			http.Error(w, "Authentication required", http.StatusUnauthorized)
 			return
@@ -212,6 +248,7 @@ func (d *DashboardService) requireUserSession(next func(http.ResponseWriter, *ht
 			http.Error(w, "Invalid CSRF token", http.StatusForbidden)
 			return
 		}
+		d.renewSessionIfNeeded(w, r, sess)
 		next(w, r, user)
 	}
 }
@@ -221,7 +258,10 @@ func (d *DashboardService) handleRoot(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	_, user, _ := d.sessionFromCookie(r)
+	sess, user, _ := d.sessionFromCookie(r)
+	if user != nil {
+		d.renewSessionIfNeeded(w, r, sess)
+	}
 	if user != nil && user.Role == "admin" {
 		http.Redirect(w, r, "/admin", http.StatusFound)
 		return
@@ -230,7 +270,7 @@ func (d *DashboardService) handleRoot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *DashboardService) handleAdminPage(w http.ResponseWriter, r *http.Request) {
-	_, user, csrf := d.sessionFromCookie(r)
+	sess, user, csrf := d.sessionFromCookie(r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if user == nil || user.Role != "admin" {
 		_ = d.tmpl.ExecuteTemplate(w, "login.tmpl", map[string]any{
@@ -240,6 +280,7 @@ func (d *DashboardService) handleAdminPage(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
+	d.renewSessionIfNeeded(w, r, sess)
 	_ = d.tmpl.ExecuteTemplate(w, "admin.tmpl", map[string]any{
 		"User":         user,
 		"CSRFToken":    csrf,
@@ -251,7 +292,7 @@ func (d *DashboardService) handleAdminPage(w http.ResponseWriter, r *http.Reques
 }
 
 func (d *DashboardService) handleAccountPage(w http.ResponseWriter, r *http.Request) {
-	_, user, csrf := d.sessionFromCookie(r)
+	sess, user, csrf := d.sessionFromCookie(r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if user == nil {
 		_ = d.tmpl.ExecuteTemplate(w, "login.tmpl", map[string]any{
@@ -261,6 +302,7 @@ func (d *DashboardService) handleAccountPage(w http.ResponseWriter, r *http.Requ
 		})
 		return
 	}
+	d.renewSessionIfNeeded(w, r, sess)
 	_ = d.tmpl.ExecuteTemplate(w, "account.tmpl", map[string]any{
 		"User":      user,
 		"CSRFToken": csrf,
@@ -287,6 +329,7 @@ func (d *DashboardService) handleAdminLogin(w http.ResponseWriter, r *http.Reque
 	var req struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
+		Remember bool   `json:"remember"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
@@ -314,7 +357,7 @@ func (d *DashboardService) handleAdminLogin(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Invalid credentials", http.StatusUnauthorized)
 		return
 	}
-	ttl := 12 * time.Hour
+	ttl := dashSessionTTL(req.Remember)
 	tok, err := d.meta.CreateSession(user.ID, "admin", ttl)
 	if err != nil {
 		http.Error(w, "Failed to create session", http.StatusInternalServerError)
@@ -336,7 +379,10 @@ func (d *DashboardService) handleDashLogout(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	d.clearSessionCookie(w)
+	if c, err := r.Cookie(dashCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
+		_ = d.meta.DeleteSession(c.Value)
+	}
+	d.clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -445,7 +491,7 @@ func (d *DashboardService) handleAdminUsers(w http.ResponseWriter, r *http.Reque
 			if plaintextToken != "" {
 				body += fmt.Sprintf("Device Token (%s): %s\nQuick Setup Link: %s\n", tokRec.Label, plaintextToken, enrollURI)
 			}
-			body += "\nYou can sign in to the Account Portal at " + d.serverBaseURL(r) + "/account using your password, passkey, or email."
+			body += "\nYou can sign in to the Account Portal at " + d.serverBaseURL(r) + "/account using your password or email."
 			_ = sendRecoveryEmail(d.cfg, user.RecoveryEmail, "Welcome to ZopHop Server", body)
 		}
 		d.meta.AppendAuditLog(AuditLogRecord{
@@ -660,7 +706,7 @@ func (d *DashboardService) handleAdminUserSubroutes(w http.ResponseWriter, r *ht
 			resetURL := fmt.Sprintf("%s/reset-password?token=%s", d.serverBaseURL(r), url.QueryEscape(resetTok))
 			emailSent := false
 			if d.cfg.SMTPHost != "" && user.RecoveryEmail != "" {
-				body := fmt.Sprintf("An administrator sent you a password setup/reset link for ZopHop Server (%s).\n\nSet your password (valid 24 hours):\n%s\n\nAfter setting your password, you can sign in at %s/account and add a Passkey.", user.RecoveryEmail, resetURL, d.serverBaseURL(r))
+				body := fmt.Sprintf("An administrator sent you a password setup/reset link for ZopHop Server (%s).\n\nSet your password (valid 24 hours):\n%s\n\nAfter setting your password, you can sign in at %s/account.", user.RecoveryEmail, resetURL, d.serverBaseURL(r))
 				if err := sendRecoveryEmail(d.cfg, user.RecoveryEmail, "ZopHop Server Password Setup / Reset", body); err == nil {
 					emailSent = true
 				}
@@ -740,8 +786,9 @@ func (d *DashboardService) handleUserEmailLoginFinish(w http.ResponseWriter, r *
 		return
 	}
 	var req struct {
-		Email string `json:"email"`
-		Code  string `json:"code"`
+		Email    string `json:"email"`
+		Code     string `json:"code"`
+		Remember bool   `json:"remember"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
@@ -756,7 +803,7 @@ func (d *DashboardService) handleUserEmailLoginFinish(w http.ResponseWriter, r *
 		http.Error(w, "Invalid or expired code", http.StatusUnauthorized)
 		return
 	}
-	ttl := 12 * time.Hour
+	ttl := dashSessionTTL(req.Remember)
 	tok, err := d.meta.CreateSession(user.ID, "account", ttl)
 	if err != nil {
 		http.Error(w, "Failed to create session", http.StatusInternalServerError)
@@ -927,7 +974,7 @@ func (d *DashboardService) handleUserPasswordReset(w http.ResponseWriter, r *htt
 		http.Error(w, "Invalid or expired reset link", http.StatusBadRequest)
 		return
 	}
-	ttl := 12 * time.Hour
+	ttl := defaultDashSessionTTL
 	sessTok, err := d.meta.CreateSession(user.ID, "account", ttl)
 	if err == nil {
 		d.setSessionCookie(w, r, sessTok, ttl)
@@ -986,6 +1033,7 @@ func (d *DashboardService) handleUserPasswordLogin(w http.ResponseWriter, r *htt
 	var req struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
+		Remember bool   `json:"remember"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
@@ -1003,7 +1051,7 @@ func (d *DashboardService) handleUserPasswordLogin(w http.ResponseWriter, r *htt
 		http.Error(w, "Invalid email or password", http.StatusUnauthorized)
 		return
 	}
-	ttl := 12 * time.Hour
+	ttl := dashSessionTTL(req.Remember)
 	tok, err := d.meta.CreateSession(user.ID, "account", ttl)
 	if err != nil {
 		http.Error(w, "Failed to create session", http.StatusInternalServerError)

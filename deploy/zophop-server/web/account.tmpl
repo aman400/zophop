@@ -20,7 +20,7 @@
       <nav class="flex-1 p-3 space-y-1 text-sm">
         <a href="#quota" class="flex items-center gap-3 px-3 py-2 rounded-xl bg-emerald-500/10 text-emerald-400 font-medium">Storage &amp; Quota</a>
         <a href="#tokens" class="flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium">Server Tokens</a>
-        <a href="#security" class="flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium">Passkeys &amp; Devices</a>
+        <a href="#devices" class="flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium">Linked Devices</a>
         <a href="#snapshots" class="flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium">Backup Snapshots</a>
         {{if eq .User.Role "admin"}}
         <div class="px-3 pt-4 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">Administration</div>
@@ -91,15 +91,42 @@
               <button type="button" onclick="copyField('newTokUri')" class="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 font-medium">Copy</button>
             </div>
           </div>
-          <div id="tokensList" class="space-y-2"></div>
+          <div class="flex flex-wrap items-center gap-2">
+            <input id="tokSearch" type="search" placeholder="Search label or prefix…"
+              class="flex-1 min-w-[180px] rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs focus:outline-none focus:border-emerald-500" />
+            <select id="tokStatusFilter" class="rounded-xl bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 focus:outline-none focus:border-emerald-500">
+              <option value="all">All statuses</option>
+              <option value="active">Active</option>
+              <option value="revoked">Revoked</option>
+            </select>
+            <select id="tokPageSize" class="rounded-xl bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 focus:outline-none focus:border-emerald-500">
+              <option value="5">5 / page</option>
+              <option value="10" selected>10 / page</option>
+              <option value="25">25 / page</option>
+              <option value="50">50 / page</option>
+            </select>
+          </div>
+          <div class="overflow-x-auto rounded-xl border border-zinc-800/80 bg-zinc-950/60">
+            <table class="w-full text-left text-xs border-collapse">
+              <thead class="bg-zinc-900/90 text-[11px] uppercase tracking-wider text-zinc-400 border-b border-zinc-800">
+                <tr>
+                  <th class="px-3.5 py-2.5 font-semibold">Label</th>
+                  <th class="px-3.5 py-2.5 font-semibold">Prefix</th>
+                  <th class="px-3.5 py-2.5 font-semibold">Status</th>
+                  <th class="px-3.5 py-2.5 font-semibold">Last Used</th>
+                  <th class="sticky right-0 z-10 bg-zinc-900 border-l border-zinc-800/80 px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">Action</th>
+                </tr>
+              </thead>
+              <tbody id="tokensTableBody" class="divide-y divide-zinc-800/70"></tbody>
+            </table>
+          </div>
+          <div id="tokensPager" class="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400"></div>
         </section>
 
-        <div id="security" class="grid md:grid-cols-2 gap-6">
-          <section class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-3">
-            <h2 class="text-sm font-semibold">Linked Devices</h2>
-            <div id="devicesList" class="space-y-2"></div>
-          </section>
-        </div>
+        <section id="devices" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-3">
+          <h2 class="text-sm font-semibold">Linked Devices</h2>
+          <div id="devicesList" class="space-y-2"></div>
+        </section>
 
         <!-- Account Password -->
         <section class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-3">
@@ -114,11 +141,71 @@
           </form>
         </section>
 
-        <section id="snapshots" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-3">
-          <h2 class="text-sm font-semibold">Encrypted Backup Snapshots</h2>
-          <div id="snapshotsList" class="space-y-2"></div>
+        <section id="snapshots" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-semibold">Encrypted Backup Snapshots</h2>
+              <p class="text-xs text-zinc-400 mt-0.5">Browse or remove stored backup snapshots to reclaim quota.</p>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <input id="snapSearch" type="search" placeholder="Search snapshot ID or kind…"
+              class="flex-1 min-w-[180px] rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs focus:outline-none focus:border-emerald-500" />
+            <select id="snapKindFilter" class="rounded-xl bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 focus:outline-none focus:border-emerald-500">
+              <option value="all">All kinds</option>
+              <option value="full">full</option>
+              <option value="incremental">incremental</option>
+              <option value="chats">chats</option>
+              <option value="config">config</option>
+            </select>
+            <select id="snapPageSize" class="rounded-xl bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 focus:outline-none focus:border-emerald-500">
+              <option value="5">5 / page</option>
+              <option value="10" selected>10 / page</option>
+              <option value="25">25 / page</option>
+              <option value="50">50 / page</option>
+            </select>
+          </div>
+          <div class="overflow-x-auto rounded-xl border border-zinc-800/80 bg-zinc-950/60">
+            <table class="w-full text-left text-xs border-collapse">
+              <thead class="bg-zinc-900/90 text-[11px] uppercase tracking-wider text-zinc-400 border-b border-zinc-800">
+                <tr>
+                  <th class="px-3.5 py-2.5 font-semibold">Snapshot ID</th>
+                  <th class="px-3.5 py-2.5 font-semibold">Kind</th>
+                  <th class="px-3.5 py-2.5 font-semibold">Created</th>
+                  <th class="px-3.5 py-2.5 font-semibold text-right">Messages</th>
+                  <th class="px-3.5 py-2.5 font-semibold text-right">Media</th>
+                  <th class="px-3.5 py-2.5 font-semibold text-right">Size</th>
+                  <th class="sticky right-0 z-10 bg-zinc-900 border-l border-zinc-800/80 px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">Action</th>
+                </tr>
+              </thead>
+              <tbody id="snapshotsTableBody" class="divide-y divide-zinc-800/70"></tbody>
+            </table>
+          </div>
+          <div id="snapshotsPager" class="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400"></div>
         </section>
       </main>
+    </div>
+  </div>
+
+  <!-- Confirmation Modal -->
+  <div id="confirmModal" class="hidden fixed inset-0 bg-black/75 backdrop-blur-sm z-[70] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-5">
+      <div class="flex items-start gap-3.5">
+        <div id="confirmIconWrap" class="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0">
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m0 3.75h.008v.008H12v-.008zM10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+          </svg>
+        </div>
+        <div class="space-y-1 min-w-0">
+          <h3 id="confirmTitle" class="text-base font-bold text-zinc-100">Confirm Action</h3>
+          <p id="confirmMessage" class="text-xs text-zinc-400 leading-relaxed"></p>
+          <p id="confirmDetail" class="hidden text-[11px] font-mono text-zinc-300 bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1.5 mt-2 break-all"></p>
+        </div>
+      </div>
+      <div class="flex items-center justify-end gap-2.5 pt-1">
+        <button id="confirmCancelBtn" type="button" class="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold transition">Cancel</button>
+        <button id="confirmOkBtn" type="button" class="px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold transition">Confirm</button>
+      </div>
     </div>
   </div>
 
@@ -131,14 +218,6 @@
       return (i === 0 ? n : n.toFixed(1)) + ' ' + u[i];
     }
     function fmtTime(ts) { return ts ? new Date(ts * 1000).toISOString().replace('T',' ').slice(0,16) : '—'; }
-    function b64uToBuf(s) {
-      const pad = s.replace(/-/g, '+').replace(/_/g, '/');
-      const bin = atob(pad + '='.repeat((4 - pad.length % 4) % 4));
-      return Uint8Array.from(bin, c => c.charCodeAt(0)).buffer;
-    }
-    function bufToB64u(buf) {
-      return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    }
     function flash(msg, ok = true) {
       const el = document.getElementById('statusMsg');
       el.textContent = msg;
@@ -170,6 +249,113 @@
       return res.json();
     }
 
+    let allTokens = [];
+    let allSnapshots = [];
+    const tableState = {
+      tokens: { page: 1, pageSize: 10, search: '', status: 'all' },
+      snapshots: { page: 1, pageSize: 10, search: '', kind: 'all' },
+    };
+
+    function esc(v) {
+      return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function renderPager(elId, total, state, onPageChange) {
+      const el = document.getElementById(elId);
+      const totalPages = Math.max(1, Math.ceil(total / state.pageSize));
+      if (state.page > totalPages) state.page = totalPages;
+      if (state.page < 1) state.page = 1;
+      const start = total === 0 ? 0 : (state.page - 1) * state.pageSize + 1;
+      const end = Math.min(total, state.page * state.pageSize);
+      const prevDisabled = state.page <= 1 ? 'disabled class="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-600 cursor-not-allowed"' : 'class="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200"';
+      const nextDisabled = state.page >= totalPages ? 'disabled class="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-600 cursor-not-allowed"' : 'class="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200"';
+      el.innerHTML = `
+        <span class="tabular-nums">${total === 0 ? '0 results' : `Showing ${start}–${end} of ${total}`}</span>
+        <div class="flex items-center gap-2">
+          <button type="button" data-dir="-1" ${prevDisabled}>Prev</button>
+          <span class="tabular-nums text-zinc-300">Page ${state.page} / ${totalPages}</span>
+          <button type="button" data-dir="1" ${nextDisabled}>Next</button>
+        </div>`;
+      el.querySelectorAll('button[data-dir]').forEach(btn => {
+        btn.onclick = () => {
+          const next = state.page + Number(btn.dataset.dir);
+          if (next >= 1 && next <= totalPages) {
+            state.page = next;
+            onPageChange();
+          }
+        };
+      });
+    }
+
+    function renderTokensTable() {
+      const st = tableState.tokens;
+      const q = st.search.trim().toLowerCase();
+      const filtered = allTokens.filter(t => {
+        if (st.status === 'active' && t.revoked_at) return false;
+        if (st.status === 'revoked' && !t.revoked_at) return false;
+        if (!q) return true;
+        return (t.label || '').toLowerCase().includes(q) || (t.prefix || '').toLowerCase().includes(q);
+      });
+      const totalPages = Math.max(1, Math.ceil(filtered.length / st.pageSize));
+      if (st.page > totalPages) st.page = totalPages;
+      const slice = filtered.slice((st.page - 1) * st.pageSize, st.page * st.pageSize);
+      document.getElementById('tokensTableBody').innerHTML = slice.map(t => `
+        <tr class="group hover:bg-zinc-900/50 transition">
+          <td class="px-3.5 py-2.5 font-medium text-zinc-100 whitespace-nowrap">${esc(t.label || 'Token')}</td>
+          <td class="px-3.5 py-2.5 whitespace-nowrap"><code class="text-zinc-400 font-mono">${esc(t.prefix)}…</code></td>
+          <td class="px-3.5 py-2.5 whitespace-nowrap">
+            ${t.revoked_at
+              ? '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] bg-rose-500/10 text-rose-400 border border-rose-500/20">Revoked</span>'
+              : '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Active</span>'}
+          </td>
+          <td class="px-3.5 py-2.5 text-zinc-400 tabular-nums whitespace-nowrap">${fmtTime(t.last_used_at)}</td>
+          <td class="sticky right-0 bg-zinc-950 group-hover:bg-zinc-900 border-l border-zinc-800/80 px-3.5 py-2.5 text-right whitespace-nowrap transition">
+            ${t.revoked_at ? '<span class="text-zinc-600">—</span>' : `<button type="button" onclick="revokeTok('${esc(t.id)}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Revoke</button>`}
+          </td>
+        </tr>`).join('') || `<tr><td colspan="5" class="px-3.5 py-6 text-center text-zinc-500">${allTokens.length === 0 ? 'No tokens yet.' : 'No tokens match your filter.'}</td></tr>`;
+      renderPager('tokensPager', filtered.length, st, renderTokensTable);
+    }
+
+    function renderSnapshotsTable() {
+      const st = tableState.snapshots;
+      const q = st.search.trim().toLowerCase();
+      const filtered = allSnapshots.filter(s => {
+        if (st.kind !== 'all' && (s.kind || '').toLowerCase() !== st.kind) return false;
+        if (!q) return true;
+        return (s.id || '').toLowerCase().includes(q) || (s.kind || '').toLowerCase().includes(q);
+      });
+      const totalPages = Math.max(1, Math.ceil(filtered.length / st.pageSize));
+      if (st.page > totalPages) st.page = totalPages;
+      const slice = filtered.slice((st.page - 1) * st.pageSize, st.page * st.pageSize);
+      document.getElementById('snapshotsTableBody').innerHTML = slice.map(s => {
+        const totalSize = (s.chat_bytes || 0) + (s.media_bytes || 0);
+        return `
+        <tr class="group hover:bg-zinc-900/50 transition">
+          <td class="px-3.5 py-2.5 whitespace-nowrap"><code class="text-zinc-300 font-mono" title="${esc(s.id)}">${esc(s.id)}</code></td>
+          <td class="px-3.5 py-2.5 whitespace-nowrap"><span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] bg-sky-500/10 text-sky-300 border border-sky-500/20">${esc(s.kind || 'full')}</span></td>
+          <td class="px-3.5 py-2.5 text-zinc-400 tabular-nums whitespace-nowrap">${fmtTime(s.created_at)}</td>
+          <td class="px-3.5 py-2.5 text-right text-zinc-300 tabular-nums whitespace-nowrap">${s.message_count ?? 0}</td>
+          <td class="px-3.5 py-2.5 text-right text-zinc-300 tabular-nums whitespace-nowrap">${s.media_count ?? 0}</td>
+          <td class="px-3.5 py-2.5 text-right tabular-nums whitespace-nowrap" title="Chats: ${fmtBytes(s.chat_bytes)} • Media: ${fmtBytes(s.media_bytes)}">
+            <span class="text-zinc-200 font-medium">${fmtBytes(totalSize)}</span>
+            <span class="block text-[10px] text-zinc-500">${fmtBytes(s.chat_bytes)} / ${fmtBytes(s.media_bytes)}</span>
+          </td>
+          <td class="sticky right-0 bg-zinc-950 group-hover:bg-zinc-900 border-l border-zinc-800/80 px-3.5 py-2.5 text-right whitespace-nowrap transition">
+            <button type="button" onclick="delSnap('${esc(s.id)}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Delete</button>
+          </td>
+        </tr>`;
+      }).join('') || `<tr><td colspan="7" class="px-3.5 py-6 text-center text-zinc-500">${allSnapshots.length === 0 ? 'No snapshots yet.' : 'No snapshots match your filter.'}</td></tr>`;
+      renderPager('snapshotsPager', filtered.length, st, renderSnapshotsTable);
+    }
+
+    document.getElementById('tokSearch').addEventListener('input', (e) => { tableState.tokens.search = e.target.value; tableState.tokens.page = 1; renderTokensTable(); });
+    document.getElementById('tokStatusFilter').addEventListener('change', (e) => { tableState.tokens.status = e.target.value; tableState.tokens.page = 1; renderTokensTable(); });
+    document.getElementById('tokPageSize').addEventListener('change', (e) => { tableState.tokens.pageSize = Number(e.target.value) || 10; tableState.tokens.page = 1; renderTokensTable(); });
+
+    document.getElementById('snapSearch').addEventListener('input', (e) => { tableState.snapshots.search = e.target.value; tableState.snapshots.page = 1; renderSnapshotsTable(); });
+    document.getElementById('snapKindFilter').addEventListener('change', (e) => { tableState.snapshots.kind = e.target.value; tableState.snapshots.page = 1; renderSnapshotsTable(); });
+    document.getElementById('snapPageSize').addEventListener('change', (e) => { tableState.snapshots.pageSize = Number(e.target.value) || 10; tableState.snapshots.page = 1; renderSnapshotsTable(); });
+
     async function loadMe() {
       const d = await api('/api/account/v1/me');
       const u = d.user;
@@ -177,37 +363,124 @@
       document.getElementById('quotaText').textContent = `${fmtBytes(u.used_bytes)} of ${u.quota_bytes ? fmtBytes(u.quota_bytes) : 'Unlimited'} (${pct}%)`;
       document.getElementById('quotaBar').style.width = pct + '%';
 
-      document.getElementById('tokensList').innerHTML = (d.tokens || []).map(t => `
-        <div class="flex items-center justify-between bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs">
-          <div>
-            <div class="font-medium">${t.label || 'Token'} <code class="text-zinc-400 ml-1">${t.prefix}…</code> ${t.revoked_at ? '<span class="text-rose-400">(revoked)</span>' : ''}</div>
-            <div class="text-zinc-500 mt-0.5">Last used: ${fmtTime(t.last_used_at)}</div>
-          </div>
-          ${t.revoked_at ? '' : `<button onclick="revokeTok('${t.id}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Revoke</button>`}
-        </div>`).join('') || '<div class="text-xs text-zinc-500">No tokens yet.</div>';
+      allTokens = d.tokens || [];
+      allSnapshots = d.snapshots || [];
+      renderTokensTable();
+      renderSnapshotsTable();
 
-      document.getElementById('devicesList').innerHTML = (d.devices || []).map(dv => `
+      window._allDevices = d.devices || [];
+      document.getElementById('devicesList').innerHTML = window._allDevices.map(dv => `
         <div class="flex items-center justify-between bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs">
           <div>
-            <div class="font-medium">${dv.device_name || dv.device_id} <span class="text-zinc-400">(${dv.platform || 'unknown'})</span> ${dv.revoked_at ? '<span class="text-rose-400">(revoked)</span>' : ''}</div>
+            <div class="font-medium">${esc(dv.device_name || dv.device_id)} <span class="text-zinc-400">(${esc(dv.platform || 'unknown')})</span> ${dv.revoked_at ? '<span class="text-rose-400">(revoked)</span>' : ''}</div>
             <div class="text-zinc-500 mt-0.5">Last seen: ${fmtTime(dv.last_seen_at)}</div>
           </div>
-          ${dv.revoked_at ? '' : `<button onclick="revokeDev('${dv.device_id}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Unlink</button>`}
+          ${dv.revoked_at ? '' : `<button onclick="revokeDev('${esc(dv.device_id)}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Unlink</button>`}
         </div>`).join('') || '<div class="text-xs text-zinc-500">No linked devices reported.</div>';
-
-      document.getElementById('snapshotsList').innerHTML = (d.snapshots || []).map(s => `
-        <div class="flex items-center justify-between bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs">
-          <div>
-            <div class="font-medium">${s.kind} <code class="text-zinc-400 ml-1">${s.id}</code></div>
-            <div class="text-zinc-500 mt-0.5">${fmtTime(s.created_at)} • Chats: ${fmtBytes(s.chat_bytes)} • Media: ${fmtBytes(s.media_bytes)}</div>
-          </div>
-          <button onclick="delSnap('${s.id}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Delete</button>
-        </div>`).join('') || '<div class="text-xs text-zinc-500">No snapshots yet.</div>';
     }
 
-    async function revokeTok(id) { await api('/api/account/v1/tokens/' + id, {method:'DELETE'}); loadMe(); }
-    async function revokeDev(id) { await api('/api/account/v1/devices/' + id, {method:'DELETE'}); loadMe(); }
-    async function delSnap(id) { await api('/api/account/v1/snapshots/' + id, {method:'DELETE'}); loadMe(); }
+    let confirmAction = null;
+    function openConfirmModal({ title, message, detail = '', confirmLabel = 'Confirm', tone = 'danger', onConfirm }) {
+      confirmAction = onConfirm;
+      document.getElementById('confirmTitle').textContent = title;
+      document.getElementById('confirmMessage').textContent = message;
+      const detailEl = document.getElementById('confirmDetail');
+      if (detail) {
+        detailEl.textContent = detail;
+        detailEl.classList.remove('hidden');
+      } else {
+        detailEl.classList.add('hidden');
+      }
+      const okBtn = document.getElementById('confirmOkBtn');
+      const iconWrap = document.getElementById('confirmIconWrap');
+      okBtn.textContent = confirmLabel;
+      okBtn.disabled = false;
+      document.getElementById('confirmCancelBtn').disabled = false;
+      if (tone === 'warning') {
+        okBtn.className = 'px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold transition';
+        iconWrap.className = 'w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0';
+      } else {
+        okBtn.className = 'px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold transition';
+        iconWrap.className = 'w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0';
+      }
+      document.getElementById('confirmModal').classList.remove('hidden');
+      okBtn.focus();
+    }
+    function closeConfirmModal() {
+      confirmAction = null;
+      document.getElementById('confirmModal').classList.add('hidden');
+    }
+    document.getElementById('confirmCancelBtn').onclick = closeConfirmModal;
+    document.getElementById('confirmModal').addEventListener('click', (e) => {
+      if (e.target.id === 'confirmModal' && !document.getElementById('confirmOkBtn').disabled) closeConfirmModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !document.getElementById('confirmModal').classList.contains('hidden') && !document.getElementById('confirmOkBtn').disabled) {
+        closeConfirmModal();
+      }
+    });
+    document.getElementById('confirmOkBtn').onclick = async () => {
+      if (!confirmAction) return;
+      const fn = confirmAction;
+      const okBtn = document.getElementById('confirmOkBtn');
+      const cancelBtn = document.getElementById('confirmCancelBtn');
+      const origLabel = okBtn.textContent;
+      okBtn.disabled = true;
+      cancelBtn.disabled = true;
+      okBtn.textContent = 'Working…';
+      try {
+        await fn();
+        closeConfirmModal();
+      } catch (err) {
+        okBtn.disabled = false;
+        cancelBtn.disabled = false;
+        okBtn.textContent = origLabel;
+        flash(err.message || 'Action failed', false);
+      }
+    };
+
+    async function revokeTok(id) {
+      const tok = allTokens.find(t => t.id === id);
+      openConfirmModal({
+        title: 'Revoke Server Token?',
+        message: 'Any device using this token will immediately lose access to sync and backups. This cannot be undone.',
+        detail: tok ? `${tok.label || 'Token'} (${tok.prefix}…)` : id,
+        confirmLabel: 'Revoke Token',
+        onConfirm: async () => {
+          await api('/api/account/v1/tokens/' + encodeURIComponent(id), {method:'DELETE'});
+          flash('Token revoked.');
+          await loadMe();
+        },
+      });
+    }
+    async function revokeDev(id) {
+      const dev = (window._allDevices || []).find(dv => dv.device_id === id);
+      openConfirmModal({
+        title: 'Unlink Device?',
+        message: 'This device will be unlinked from your account and its associated token will be revoked immediately.',
+        detail: dev ? `${dev.device_name || dev.device_id} (${dev.platform || 'unknown'})` : id,
+        confirmLabel: 'Unlink Device',
+        onConfirm: async () => {
+          await api('/api/account/v1/devices/' + encodeURIComponent(id), {method:'DELETE'});
+          flash('Device unlinked & token revoked.');
+          await loadMe();
+        },
+      });
+    }
+    async function delSnap(id) {
+      const snap = allSnapshots.find(s => s.id === id);
+      openConfirmModal({
+        title: 'Delete Backup Snapshot?',
+        message: 'This encrypted snapshot will be permanently deleted to reclaim storage quota. This cannot be undone.',
+        detail: snap ? `${snap.kind || 'full'} • ${snap.id} • ${fmtBytes((snap.chat_bytes || 0) + (snap.media_bytes || 0))}` : id,
+        confirmLabel: 'Delete Snapshot',
+        onConfirm: async () => {
+          await api('/api/account/v1/snapshots/' + encodeURIComponent(id), {method:'DELETE'});
+          flash('Snapshot deleted.');
+          await loadMe();
+        },
+      });
+    }
 
     const tAcct = document.getElementById('toggleAcctPwd'), pAcct = document.getElementById('newAcctPwd');
     tAcct.onclick = () => { const s = pAcct.type === 'text'; pAcct.type = s ? 'password' : 'text'; tAcct.textContent = s ? 'Show' : 'Hide'; };

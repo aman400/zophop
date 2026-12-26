@@ -144,10 +144,11 @@ type ObjectMetaRecord struct {
 }
 
 type SessionRecord struct {
-	Token     string `json:"token"`
-	UserID    string `json:"user_id"`
-	Scope     string `json:"scope"` // "full" or "recover"
-	ExpiresAt int64  `json:"expires_at"`
+	Token      string `json:"token"`
+	UserID     string `json:"user_id"`
+	Scope      string `json:"scope"` // "full", "recover", "admin", "account"
+	ExpiresAt  int64  `json:"expires_at"`
+	TTLSeconds int64  `json:"ttl_seconds,omitempty"`
 }
 
 type WebAuthnChallengeRecord struct {
@@ -405,16 +406,51 @@ func (m *MetaStore) TakeChallenge(token string) (*WebAuthnChallengeRecord, error
 func (m *MetaStore) CreateSession(userID, scope string, ttl time.Duration) (string, error) {
 	token := randomHex(24)
 	rec := SessionRecord{
-		Token:     token,
-		UserID:    userID,
-		Scope:     scope,
-		ExpiresAt: time.Now().Add(ttl).Unix(),
+		Token:      token,
+		UserID:     userID,
+		Scope:      scope,
+		ExpiresAt:  time.Now().Add(ttl).Unix(),
+		TTLSeconds: int64(ttl.Seconds()),
 	}
 	err := m.db.Update(func(tx *bbolt.Tx) error {
 		b, _ := json.Marshal(rec)
 		return tx.Bucket(bktSessions).Put([]byte(token), b)
 	})
 	return token, err
+}
+
+func (m *MetaStore) ExtendSession(token string, ttl time.Duration) error {
+	if strings.TrimSpace(token) == "" {
+		return ErrNotFound
+	}
+	return m.db.Update(func(tx *bbolt.Tx) error {
+		bkt := tx.Bucket(bktSessions)
+		raw := bkt.Get([]byte(token))
+		if raw == nil {
+			return ErrNotFound
+		}
+		var rec SessionRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		if time.Now().Unix() > rec.ExpiresAt {
+			_ = bkt.Delete([]byte(token))
+			return ErrNotFound
+		}
+		rec.ExpiresAt = time.Now().Add(ttl).Unix()
+		rec.TTLSeconds = int64(ttl.Seconds())
+		b, _ := json.Marshal(rec)
+		return bkt.Put([]byte(token), b)
+	})
+}
+
+func (m *MetaStore) DeleteSession(token string) error {
+	if strings.TrimSpace(token) == "" {
+		return nil
+	}
+	return m.db.Update(func(tx *bbolt.Tx) error {
+		return tx.Bucket(bktSessions).Delete([]byte(token))
+	})
 }
 
 func (m *MetaStore) GetSession(token string) (*SessionRecord, error) {

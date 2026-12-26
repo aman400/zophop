@@ -353,7 +353,7 @@ func (b *BackupService) handleRecoverEmailBegin(w http.ResponseWriter, r *http.R
 		return
 	}
 	code := generateOTPCode()
-	if err := sendRecoveryEmail(b.cfg, user.RecoveryEmail, "ZopHop Passkey Recovery Code", "Your account recovery code is: "+code); err != nil {
+	if err := sendRecoveryEmail(b.cfg, user.RecoveryEmail, "ZopHop Account Recovery Code", "Your account recovery code is: "+code); err != nil {
 		http.Error(w, "Failed to send recovery email", http.StatusBadGateway)
 		return
 	}
