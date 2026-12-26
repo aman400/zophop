@@ -60,4 +60,5 @@ deploy/caddy_data/
 deploy/caddy_config/
 deploy/blob_data/
 deploy/minio_data/
+deploy/ntfy
 
