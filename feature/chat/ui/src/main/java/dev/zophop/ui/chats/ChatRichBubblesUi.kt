@@ -105,7 +105,6 @@ import dev.zophop.feature.location.ui.formatLiveBadgeText
 import dev.zophop.ui.chats.detail.describeBlockedMediaMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext

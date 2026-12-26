@@ -81,7 +81,6 @@ import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.MainViewModel
 import dev.zophop.ui.p2p.LinkedCompanionsCard
-import dev.zophop.ui.p2p.rememberLinkedCompanionsState
 import dev.zophop.ui.p2p.P2pMeshDevicesCard
 import dev.zophop.ui.p2p.P2pMeshDevicesSummary
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
@@ -89,6 +88,7 @@ import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyBottomSheet
 import dev.zophop.ui.p2p.P2pPingTerminalDialog
 import dev.zophop.ui.p2p.PAIRING_MODE_CONNECT
 import dev.zophop.ui.p2p.PAIRING_MODE_MY_QR
+import dev.zophop.ui.p2p.rememberLinkedCompanionsState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext

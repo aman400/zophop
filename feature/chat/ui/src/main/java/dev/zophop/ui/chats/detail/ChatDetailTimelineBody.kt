@@ -134,12 +134,12 @@ import dev.zophop.feature.location.map.MapLibreStyleConfig
 import dev.zophop.feature.location.map.MapLibreStyleResolver
 import dev.zophop.feature.location.permission.LocationPermissionHelper
 import dev.zophop.feature.location.permission.rememberLiveLocationPermissionController
-import dev.zophop.ui.chats.LocalChatListScrolling
 import dev.zophop.ui.chats.ChatDetectedEntity
 import dev.zophop.ui.chats.ChatLinkPreview
 import dev.zophop.ui.chats.ChatWindowPalette
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.LocalAudioPlaybackStateFlow
+import dev.zophop.ui.chats.LocalChatListScrolling
 import dev.zophop.ui.chats.TypingDotsIndicator
 import dev.zophop.ui.chats.isWorkflowMessage
 import kotlinx.coroutines.CoroutineScope
@@ -343,124 +343,124 @@ internal fun ChatDetailBody(
         ) {
             val isListScrolling by remember(listState) { derivedStateOf { listState.isScrollInProgress } }
             CompositionLocalProvider(LocalChatListScrolling provides isListScrolling) {
-            LazyColumn(
-                state = listState,
-                reverseLayout = true,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 10.dp),
-            ) {
-                if (showTypingBubble) {
-                    item(
-                        key = "peer_typing_bubble",
-                        contentType = "typing_bubble",
-                    ) {
-                        ChatTypingIndicatorBubble(
-                            palette = palette,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-                itemsIndexed(
-                    items = timelineItems,
-                    key = { _, item -> item.stableKey },
-                    contentType = { _, item ->
-                        when (item) {
-                            is ChatTimelineItem.UnreadDivider -> "unread_divider"
-                            is ChatTimelineItem.PhotoAlbum -> "album_${item.items.size.coerceAtMost(4)}"
-                            is ChatTimelineItem.Single -> {
-                                val msg = item.message
-                                when {
-                                    msg.isDeleted -> "deleted"
-                                    isWorkflowMessage(msg) -> "workflow"
-                                    else -> "msg_${msg.messageType}_${msg.direction}"
-                                }
-                            }
-                        }
-                    },
-                ) { index, item ->
-                    val nextLead = timelineItems.getOrNull(index + 1)?.anchorMessage
-                    val leadMessage = item.leadMessage
-                    val showDateHeader =
-                        nextLead == null || !isSameCalendarDay(nextLead.timestamp, leadMessage.timestamp)
-                    val isFirstInGroup =
-                        showDateHeader ||
-                            nextLead.direction != leadMessage.direction ||
-                            !nextLead.sender.equals(leadMessage.sender, ignoreCase = true)
-
-                    Column {
-                        if (showDateHeader) {
-                            ChatDateSeparator(timestamp = leadMessage.timestamp, palette = palette)
-                        } else {
-                            Spacer(modifier = Modifier.size(if (isFirstInGroup) 8.dp else 2.dp))
-                        }
-
-                        ChatTimelineItemRow(
-                            item = item,
-                            isFirstInGroup = isFirstInGroup,
-                            chatTitle = chatTitle,
-                            isDark = isDark,
-                            palette = palette,
-                            maxBubbleWidth = maxBubbleWidth,
-                            use24Hour = use24Hour,
-                            activeAudioMediaId = activeAudioMediaId,
-                            context = context,
-                            haptic = haptic,
-                            density = density,
-                            coroutineScope = coroutineScope,
-                            messagesById = messagesById,
-                            reactionsByMessageId = reactionsByMessageId,
-                            selectedMessageIds = selectedMessageIds,
-                            textSelectionMessageId = textSelectionMessageId,
-                            highlightedMessageId = highlightedMessageId,
-                            searchHighlightQuery = searchHighlightQuery,
-                            highlightAllMatches = highlightAllMatches,
-                            targetMessageId = targetMessageId,
-                            enableContextualActions = enableContextualActions,
-                            linkPreviewFetcher = linkPreviewFetcher,
-                            onToggleSelectMessage = onToggleSelectMessage,
-                            onClearTextSelection = onClearTextSelection,
-                            onSwipeReply = onSwipeReply,
-                            onScrollToQuotedMessage = onScrollToQuotedMessage,
-                            onToggleReaction = onToggleReaction,
-                            onShowReactionDetails = onShowReactionDetails,
-                            onOpenPhotoViewer = onOpenPhotoViewer,
-                            onOpenPdfViewer = onOpenPdfViewer,
-                            onToggleAudioPlay = onToggleAudioPlay,
-                            onSeekAudio = onSeekAudio,
-                            onCycleAudioSpeed = onCycleAudioSpeed,
-                            onEntityClick = onEntityClick,
-                            onOpenPreviewUrl = onOpenPreviewUrl,
-                            onRetryMessage = onRetryMessage,
-                            onPauseTransfer = onPauseTransfer,
-                            onCancelQueuedMessage = onCancelQueuedMessage,
-                            onCallBack = onCallBack,
-                            liveLocationSessions = liveLocationSessions,
-                            mapLibreStyleConfig = mapLibreStyleConfig,
-                            peerAvatarUri = connectedDevice?.peer?.avatarUri.orEmpty(),
-                            peerId = connectedDevice?.peer?.peerId.orEmpty(),
-                            onOpenLiveMap = onOpenLiveMap,
-                            onStopLiveSharing = onStopLiveSharing,
-                        )
-                    }
-                }
-                if (isFetchingOlder && hasMoreHistory) {
-                    item(key = "older_messages_loader") {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center,
+                LazyColumn(
+                    state = listState,
+                    reverseLayout = true,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(vertical = 10.dp),
+                ) {
+                    if (showTypingBubble) {
+                        item(
+                            key = "peer_typing_bubble",
+                            contentType = "typing_bubble",
                         ) {
-                            CircularProgressIndicator(
-                                color = palette.accent,
-                                modifier = Modifier.size(24.dp),
-                                strokeWidth = 2.dp,
+                            ChatTypingIndicatorBubble(
+                                palette = palette,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                             )
                         }
                     }
+                    itemsIndexed(
+                        items = timelineItems,
+                        key = { _, item -> item.stableKey },
+                        contentType = { _, item ->
+                            when (item) {
+                                is ChatTimelineItem.UnreadDivider -> "unread_divider"
+                                is ChatTimelineItem.PhotoAlbum -> "album_${item.items.size.coerceAtMost(4)}"
+                                is ChatTimelineItem.Single -> {
+                                    val msg = item.message
+                                    when {
+                                        msg.isDeleted -> "deleted"
+                                        isWorkflowMessage(msg) -> "workflow"
+                                        else -> "msg_${msg.messageType}_${msg.direction}"
+                                    }
+                                }
+                            }
+                        },
+                    ) { index, item ->
+                        val nextLead = timelineItems.getOrNull(index + 1)?.anchorMessage
+                        val leadMessage = item.leadMessage
+                        val showDateHeader =
+                            nextLead == null || !isSameCalendarDay(nextLead.timestamp, leadMessage.timestamp)
+                        val isFirstInGroup =
+                            showDateHeader ||
+                                nextLead.direction != leadMessage.direction ||
+                                !nextLead.sender.equals(leadMessage.sender, ignoreCase = true)
+
+                        Column {
+                            if (showDateHeader) {
+                                ChatDateSeparator(timestamp = leadMessage.timestamp, palette = palette)
+                            } else {
+                                Spacer(modifier = Modifier.size(if (isFirstInGroup) 8.dp else 2.dp))
+                            }
+
+                            ChatTimelineItemRow(
+                                item = item,
+                                isFirstInGroup = isFirstInGroup,
+                                chatTitle = chatTitle,
+                                isDark = isDark,
+                                palette = palette,
+                                maxBubbleWidth = maxBubbleWidth,
+                                use24Hour = use24Hour,
+                                activeAudioMediaId = activeAudioMediaId,
+                                context = context,
+                                haptic = haptic,
+                                density = density,
+                                coroutineScope = coroutineScope,
+                                messagesById = messagesById,
+                                reactionsByMessageId = reactionsByMessageId,
+                                selectedMessageIds = selectedMessageIds,
+                                textSelectionMessageId = textSelectionMessageId,
+                                highlightedMessageId = highlightedMessageId,
+                                searchHighlightQuery = searchHighlightQuery,
+                                highlightAllMatches = highlightAllMatches,
+                                targetMessageId = targetMessageId,
+                                enableContextualActions = enableContextualActions,
+                                linkPreviewFetcher = linkPreviewFetcher,
+                                onToggleSelectMessage = onToggleSelectMessage,
+                                onClearTextSelection = onClearTextSelection,
+                                onSwipeReply = onSwipeReply,
+                                onScrollToQuotedMessage = onScrollToQuotedMessage,
+                                onToggleReaction = onToggleReaction,
+                                onShowReactionDetails = onShowReactionDetails,
+                                onOpenPhotoViewer = onOpenPhotoViewer,
+                                onOpenPdfViewer = onOpenPdfViewer,
+                                onToggleAudioPlay = onToggleAudioPlay,
+                                onSeekAudio = onSeekAudio,
+                                onCycleAudioSpeed = onCycleAudioSpeed,
+                                onEntityClick = onEntityClick,
+                                onOpenPreviewUrl = onOpenPreviewUrl,
+                                onRetryMessage = onRetryMessage,
+                                onPauseTransfer = onPauseTransfer,
+                                onCancelQueuedMessage = onCancelQueuedMessage,
+                                onCallBack = onCallBack,
+                                liveLocationSessions = liveLocationSessions,
+                                mapLibreStyleConfig = mapLibreStyleConfig,
+                                peerAvatarUri = connectedDevice?.peer?.avatarUri.orEmpty(),
+                                peerId = connectedDevice?.peer?.peerId.orEmpty(),
+                                onOpenLiveMap = onOpenLiveMap,
+                                onStopLiveSharing = onStopLiveSharing,
+                            )
+                        }
+                    }
+                    if (isFetchingOlder && hasMoreHistory) {
+                        item(key = "older_messages_loader") {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(
+                                    color = palette.accent,
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            }
+                        }
+                    }
                 }
-            }
             }
 
             ChatScrollStickyDateOverlay(

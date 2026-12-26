@@ -181,10 +181,10 @@ class ChatsViewModel @Inject constructor(
             )
         }.flowOn(Dispatchers.Default)
             .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList(),
-        )
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList(),
+            )
 
     fun refreshSettings() {
         viewModelScope.launch(Dispatchers.IO + backgroundExceptionHandler) {

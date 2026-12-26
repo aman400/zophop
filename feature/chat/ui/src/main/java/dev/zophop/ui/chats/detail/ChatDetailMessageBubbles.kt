@@ -106,7 +106,6 @@ import dev.zophop.data.ChatMarkdownParser
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatReactionEntity
-import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatTransferState

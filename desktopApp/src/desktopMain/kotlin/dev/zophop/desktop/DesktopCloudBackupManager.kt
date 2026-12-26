@@ -69,7 +69,6 @@ import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.PreconditionEntity
 import dev.zophop.data.SettingsStorage
 import dev.zophop.domain.model.AppJson
-import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.Workflow
 import kotlinx.coroutines.Dispatchers
@@ -84,16 +83,11 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import com.sun.net.httpserver.HttpServer
 import java.awt.Desktop
 import java.io.IOException
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.URI
-import java.net.URLDecoder
-import java.net.URLEncoder
 import java.security.SecureRandom
-import java.util.concurrent.CompletableFuture
 import java.text.SimpleDateFormat
 import java.util.Base64
 import java.util.Date
@@ -630,7 +624,9 @@ class DesktopCloudBackupClient(
     }
 
     @Serializable
-    private data class SnapshotsWrapper(@SerialName("snapshots") val snapshots: List<DesktopSnapshotRecord>? = emptyList())
+    private data class SnapshotsWrapper(
+        @SerialName("snapshots") val snapshots: List<DesktopSnapshotRecord>? = emptyList()
+    )
 
     private fun <T> execJson(req: Request, serializer: kotlinx.serialization.KSerializer<T>): T {
         http.newCall(req).execute().use { resp ->
@@ -1746,4 +1742,3 @@ private fun DesktopPassphraseEditorBlock(
         }
     }
 }
-

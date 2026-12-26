@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -81,7 +82,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.work.WorkInfo
@@ -1013,7 +1013,7 @@ fun CloudBackupDialog(
                             ) {
                                 Text(if (isBackupRunning) "Backing Up..." else "Back Up Now")
                             }
-                                OutlinedButton(
+                            OutlinedButton(
                                 enabled = isConnected && !isBusy && activeServerUrl.isNotBlank(),
                                 onClick = {
                                     scope.launch {
@@ -1930,9 +1930,12 @@ private fun BackupItemsSelectionSection(
         )
 
     val isEverything =
-        includeWorkflows && !customWorkflowSelection &&
-            includePreconditions && !customPreconditionSelection &&
-            includeCredentials && !customCredentialSelection &&
+        includeWorkflows &&
+            !customWorkflowSelection &&
+            includePreconditions &&
+            !customPreconditionSelection &&
+            includeCredentials &&
+            !customCredentialSelection &&
             includeChats
     val isChatsOnly =
         !includeWorkflows && !includePreconditions && !includeCredentials && (includeChats || includeMedia)
