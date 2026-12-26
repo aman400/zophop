@@ -20,7 +20,7 @@ import javax.crypto.spec.SecretKeySpec
 @Serializable
 data class BackupKeySlot(
     val slotId: String,
-    val slotType: String, // "prf" or "recovery"
+    val slotType: String, // "recovery"
     val credentialIdBase64: String = "",
     val saltBase64: String,
     val ivBase64: String,
@@ -39,7 +39,7 @@ data class BackupKeyEnvelope(
  *
  * Hierarchy:
  * - Backup Root Key (BRK, 32 random bytes)
- * - Key slots wrap BRK using either WebAuthn PRF output (HKDF-SHA256) or a Recovery Key/Passphrase (PBKDF2 600k).
+ * - Key slots wrap BRK using a Recovery Key/Passphrase (PBKDF2 600k).
  * - Subkeys derived from BRK via HKDF-SHA256:
  *   - "zophop-backup-config-v1"
  *   - "zophop-backup-chat-v1"
@@ -47,9 +47,7 @@ data class BackupKeyEnvelope(
  *   - "zophop-backup-media-wrap-v1" (for wrapping per-file DEKs)
  */
 object BackupEnvelopeCrypto {
-    const val SLOT_TYPE_PRF = "prf"
     const val SLOT_TYPE_RECOVERY = "recovery"
-    const val PRF_SALT_STRING = "zophop-backup-kek-v1"
     const val INFO_CONFIG = "zophop-backup-config-v1"
     const val INFO_CHAT = "zophop-backup-chat-v1"
     const val INFO_MEDIA_INDEX = "zophop-backup-media-index-v1"
@@ -142,53 +140,12 @@ object BackupEnvelopeCrypto {
         val iv = Base64.getDecoder().decode(slot.ivBase64)
         val wrapped = Base64.getDecoder().decode(slot.wrappedBrkBase64)
         val iterations = if (slot.iterations > 0) slot.iterations else PBKDF2_ITERATIONS
+        require(iterations in 100_000..5_000_000) { "Invalid PBKDF2 iteration count: $iterations" }
         val kek = derivePbkdf2Key(passphrase.toString().toCharArray(), salt, iterations)
         return try {
             aesGcmDecrypt(wrapped, kek, iv, slotAad(slot.slotId, slot.slotType))
         } catch (e: GeneralSecurityException) {
             throw SecurityException("Incorrect recovery key or passphrase", e)
-        } finally {
-            kek.fill(0)
-        }
-    }
-
-    fun wrapKeySlotWithPrf(
-        brk: ByteArray,
-        prfOutput: ByteArray,
-        credentialIdBase64: String,
-        slotId: String = "prf-$credentialIdBase64".take(48),
-    ): BackupKeySlot {
-        val salt = ByteArray(SALT_BYTES).also { secureRandom.nextBytes(it) }
-        val kek = deriveSubkey(prfOutput, PRF_SALT_STRING, salt)
-        return try {
-            val iv = ByteArray(IV_BYTES).also { secureRandom.nextBytes(it) }
-            val wrapped = aesGcmEncrypt(brk, kek, iv, slotAad(slotId, SLOT_TYPE_PRF))
-            BackupKeySlot(
-                slotId = slotId,
-                slotType = SLOT_TYPE_PRF,
-                credentialIdBase64 = credentialIdBase64,
-                saltBase64 = Base64.getEncoder().encodeToString(salt),
-                ivBase64 = Base64.getEncoder().encodeToString(iv),
-                wrappedBrkBase64 = Base64.getEncoder().encodeToString(wrapped),
-            )
-        } finally {
-            kek.fill(0)
-        }
-    }
-
-    fun unwrapKeySlotWithPrf(
-        slot: BackupKeySlot,
-        prfOutput: ByteArray,
-    ): ByteArray {
-        require(slot.slotType == SLOT_TYPE_PRF) { "Expected PRF slot" }
-        val salt = Base64.getDecoder().decode(slot.saltBase64)
-        val iv = Base64.getDecoder().decode(slot.ivBase64)
-        val wrapped = Base64.getDecoder().decode(slot.wrappedBrkBase64)
-        val kek = deriveSubkey(prfOutput, PRF_SALT_STRING, salt)
-        return try {
-            aesGcmDecrypt(wrapped, kek, iv, slotAad(slot.slotId, slot.slotType))
-        } catch (e: GeneralSecurityException) {
-            throw SecurityException("Failed to unwrap backup key with passkey PRF", e)
         } finally {
             kek.fill(0)
         }

@@ -3,7 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-webauthn/webauthn/webauthn"
 	"go.etcd.io/bbolt"
 )
 
@@ -22,17 +21,16 @@ var (
 	bktUserEmails    = []byte("users_by_email")
 	bktUserTokens    = []byte("user_tokens")
 	bktUserTokenByID = []byte("user_tokens_by_id")
-	bktPasskeys      = []byte("passkeys")
 	bktEnvelopes     = []byte("envelopes")
 	bktServerKeys    = []byte("server_keys")
 	bktSnapshots     = []byte("snapshots")
 	bktObjects       = []byte("objects")
 	bktSessions      = []byte("sessions")
-	bktWASessions    = []byte("webauthn_sessions")
 	bktEmailOTPs     = []byte("email_otps")
 	bktLinkedDevices  = []byte("linked_devices")
 	bktAuditLogs      = []byte("audit_logs")
 	bktPasswordResets = []byte("password_resets")
+	bktBlobOwners     = []byte("blob_owners")
 )
 
 var (
@@ -42,6 +40,7 @@ var (
 	ErrVersionConflict = errors.New("envelope version conflict")
 	ErrTokenInvalid    = errors.New("invalid or revoked token")
 	ErrUserSuspended   = errors.New("user account suspended")
+	ErrInvalidSize     = errors.New("invalid object size")
 )
 
 type UserRecord struct {
@@ -94,20 +93,6 @@ type AuditLogRecord struct {
 	CreatedAt    int64  `json:"created_at"`
 }
 
-func (u *UserRecord) WebAuthnID() []byte                         { return []byte(u.ID) }
-func (u *UserRecord) WebAuthnName() string                       { return u.Handle }
-func (u *UserRecord) WebAuthnDisplayName() string                { return u.Handle }
-func (u *UserRecord) WebAuthnCredentials() []webauthn.Credential { return nil }
-
-type PasskeyRecord struct {
-	CredentialIDBase64 string              `json:"credential_id"`
-	UserID             string              `json:"user_id"`
-	Label              string              `json:"label"`
-	HasPRF             bool                `json:"has_prf"`
-	CreatedAt          int64               `json:"created_at"`
-	Credential         webauthn.Credential `json:"credential"`
-}
-
 const (
 	KeyModePassphrase    = "passphrase"
 	KeyModeServerManaged = "server_managed"
@@ -129,9 +114,12 @@ type SnapshotRecord struct {
 	ObjectKeys        []string `json:"object_keys"`
 	ChatBytes         int64    `json:"chat_bytes"`
 	MediaBytes        int64    `json:"media_bytes"`
-	MessageCount      int      `json:"message_count"`
-	MediaCount        int      `json:"media_count"`
-	CreatedAt         int64    `json:"created_at"`
+	MessageCount       int      `json:"message_count"`
+	MediaCount         int      `json:"media_count"`
+	WorkflowsCount     int      `json:"workflows_count"`
+	CredentialsCount   int      `json:"credentials_count"`
+	PreconditionsCount int      `json:"preconditions_count"`
+	CreatedAt          int64    `json:"created_at"`
 }
 
 type ObjectMetaRecord struct {
@@ -151,20 +139,13 @@ type SessionRecord struct {
 	TTLSeconds int64  `json:"ttl_seconds,omitempty"`
 }
 
-type WebAuthnChallengeRecord struct {
-	Token     string               `json:"token"`
-	UserID    string               `json:"user_id,omitempty"`
-	Handle    string               `json:"handle,omitempty"`
-	Session   webauthn.SessionData `json:"session"`
-	ExpiresAt int64                `json:"expires_at"`
-}
-
 type EmailOTPRecord struct {
-	UserID    string `json:"user_id"`
-	Email     string `json:"email"`
-	Code      string `json:"code"`
-	Purpose   string `json:"purpose"` // "verify" or "recover"
-	ExpiresAt int64  `json:"expires_at"`
+	UserID         string `json:"user_id"`
+	Email          string `json:"email"`
+	Code           string `json:"code"`
+	Purpose        string `json:"purpose"` // "verify" or "recover"
+	ExpiresAt      int64  `json:"expires_at"`
+	FailedAttempts int    `json:"failed_attempts,omitempty"`
 }
 
 type PasswordResetRecord struct {
@@ -186,8 +167,9 @@ func OpenMetaStore(path string) (*MetaStore, error) {
 	err = db.Update(func(tx *bbolt.Tx) error {
 		for _, b := range [][]byte{
 			bktUsers, bktUserHandles, bktUserEmails, bktUserTokens, bktUserTokenByID,
-			bktPasskeys, bktEnvelopes, bktServerKeys, bktSnapshots, bktObjects, bktSessions,
-			bktWASessions, bktEmailOTPs, bktLinkedDevices, bktAuditLogs, bktPasswordResets,
+			bktEnvelopes, bktServerKeys, bktSnapshots, bktObjects, bktSessions,
+			bktEmailOTPs, bktLinkedDevices, bktAuditLogs, bktPasswordResets,
+			bktBlobOwners,
 		} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
@@ -208,61 +190,6 @@ func randomHex(nBytes int) string {
 	b := make([]byte, nBytes)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-func (m *MetaStore) CreateUserWithPasskey(handle string, quotaBytes int64, cred webauthn.Credential, label string, hasPRF bool, envelopeJSON string) (*UserRecord, error) {
-	normHandle := strings.ToLower(strings.TrimSpace(handle))
-	if normHandle == "" {
-		return nil, fmt.Errorf("handle is required")
-	}
-	var user *UserRecord
-	err := m.db.Update(func(tx *bbolt.Tx) error {
-		if tx.Bucket(bktUserHandles).Get([]byte(normHandle)) != nil {
-			return ErrUserExists
-		}
-		now := time.Now().Unix()
-		user = &UserRecord{
-			ID:         randomHex(16),
-			Handle:     normHandle,
-			QuotaBytes: quotaBytes,
-			UsedBytes:  0,
-			CreatedAt:  now,
-		}
-		ub, _ := json.Marshal(user)
-		if err := tx.Bucket(bktUsers).Put([]byte(user.ID), ub); err != nil {
-			return err
-		}
-		if err := tx.Bucket(bktUserHandles).Put([]byte(normHandle), []byte(user.ID)); err != nil {
-			return err
-		}
-		credIDB64 := base64.RawURLEncoding.EncodeToString(cred.ID)
-		pk := PasskeyRecord{
-			CredentialIDBase64: credIDB64,
-			UserID:             user.ID,
-			Label:              label,
-			HasPRF:             hasPRF,
-			CreatedAt:          now,
-			Credential:         cred,
-		}
-		pkBytes, _ := json.Marshal(pk)
-		if err := tx.Bucket(bktPasskeys).Put([]byte(user.ID+":"+credIDB64), pkBytes); err != nil {
-			return err
-		}
-		if strings.TrimSpace(envelopeJSON) != "" {
-			env := EnvelopeRecord{
-				UserID:       user.ID,
-				Version:      1,
-				EnvelopeJSON: envelopeJSON,
-				UpdatedAt:    now,
-			}
-			eb, _ := json.Marshal(env)
-			if err := tx.Bucket(bktEnvelopes).Put([]byte(user.ID), eb); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return user, err
 }
 
 func (m *MetaStore) GetUserByHandle(handle string) (*UserRecord, error) {
@@ -317,92 +244,6 @@ func (m *MetaStore) SetUserQuota(handle string, quotaBytes int64) error {
 	})
 }
 
-func (m *MetaStore) ListPasskeys(userID string) ([]PasskeyRecord, error) {
-	var out []PasskeyRecord
-	prefix := []byte(userID + ":")
-	err := m.db.View(func(tx *bbolt.Tx) error {
-		c := tx.Bucket(bktPasskeys).Cursor()
-		for k, v := c.Seek(prefix); k != nil && strings.HasPrefix(string(k), string(prefix)); k, v = c.Next() {
-			var pk PasskeyRecord
-			if err := json.Unmarshal(v, &pk); err == nil {
-				out = append(out, pk)
-			}
-		}
-		return nil
-	})
-	return out, err
-}
-
-func (m *MetaStore) AddPasskey(userID string, cred webauthn.Credential, label string, hasPRF bool) error {
-	return m.db.Update(func(tx *bbolt.Tx) error {
-		credIDB64 := base64.RawURLEncoding.EncodeToString(cred.ID)
-		pk := PasskeyRecord{
-			CredentialIDBase64: credIDB64,
-			UserID:             userID,
-			Label:              label,
-			HasPRF:             hasPRF,
-			CreatedAt:          time.Now().Unix(),
-			Credential:         cred,
-		}
-		pkBytes, _ := json.Marshal(pk)
-		return tx.Bucket(bktPasskeys).Put([]byte(userID+":"+credIDB64), pkBytes)
-	})
-}
-
-func (m *MetaStore) DeletePasskey(userID, credIDB64 string) error {
-	return m.db.Update(func(tx *bbolt.Tx) error {
-		key := []byte(userID + ":" + credIDB64)
-		if tx.Bucket(bktPasskeys).Get(key) == nil {
-			return ErrNotFound
-		}
-		return tx.Bucket(bktPasskeys).Delete(key)
-	})
-}
-
-func (m *MetaStore) UpdatePasskeyCredential(userID string, cred webauthn.Credential) error {
-	return m.db.Update(func(tx *bbolt.Tx) error {
-		credIDB64 := base64.RawURLEncoding.EncodeToString(cred.ID)
-		key := []byte(userID + ":" + credIDB64)
-		raw := tx.Bucket(bktPasskeys).Get(key)
-		if raw == nil {
-			return ErrNotFound
-		}
-		var pk PasskeyRecord
-		if err := json.Unmarshal(raw, &pk); err != nil {
-			return err
-		}
-		pk.Credential = cred
-		b, _ := json.Marshal(pk)
-		return tx.Bucket(bktPasskeys).Put(key, b)
-	})
-}
-
-func (m *MetaStore) SaveChallenge(rec WebAuthnChallengeRecord) error {
-	return m.db.Update(func(tx *bbolt.Tx) error {
-		b, _ := json.Marshal(rec)
-		return tx.Bucket(bktWASessions).Put([]byte(rec.Token), b)
-	})
-}
-
-func (m *MetaStore) TakeChallenge(token string) (*WebAuthnChallengeRecord, error) {
-	var rec WebAuthnChallengeRecord
-	err := m.db.Update(func(tx *bbolt.Tx) error {
-		raw := tx.Bucket(bktWASessions).Get([]byte(token))
-		if raw == nil {
-			return ErrNotFound
-		}
-		_ = tx.Bucket(bktWASessions).Delete([]byte(token))
-		return json.Unmarshal(raw, &rec)
-	})
-	if err != nil {
-		return nil, err
-	}
-	if time.Now().Unix() > rec.ExpiresAt {
-		return nil, ErrNotFound
-	}
-	return &rec, nil
-}
-
 func (m *MetaStore) CreateSession(userID, scope string, ttl time.Duration) (string, error) {
 	token := randomHex(24)
 	rec := SessionRecord{
@@ -453,6 +294,53 @@ func (m *MetaStore) DeleteSession(token string) error {
 	})
 }
 
+func (m *MetaStore) SetBlobOwner(blobID, userID string) error {
+	if blobID == "" || userID == "" {
+		return nil
+	}
+	return m.db.Update(func(tx *bbolt.Tx) error {
+		return tx.Bucket(bktBlobOwners).Put([]byte(blobID), []byte(userID))
+	})
+}
+
+func (m *MetaStore) GetBlobOwner(blobID string) (string, error) {
+	var owner string
+	err := m.db.View(func(tx *bbolt.Tx) error {
+		raw := tx.Bucket(bktBlobOwners).Get([]byte(blobID))
+		if raw == nil {
+			return ErrNotFound
+		}
+		owner = string(raw)
+		return nil
+	})
+	return owner, err
+}
+
+func (m *MetaStore) DeleteUserSessions(userID string) error {
+	if strings.TrimSpace(userID) == "" {
+		return nil
+	}
+	return m.db.Update(func(tx *bbolt.Tx) error {
+		return deleteUserSessionsTx(tx, userID)
+	})
+}
+
+func deleteUserSessionsTx(tx *bbolt.Tx, userID string) error {
+	bkt := tx.Bucket(bktSessions)
+	c := bkt.Cursor()
+	var toDelete [][]byte
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		var s SessionRecord
+		if json.Unmarshal(v, &s) == nil && s.UserID == userID {
+			toDelete = append(toDelete, append([]byte(nil), k...))
+		}
+	}
+	for _, k := range toDelete {
+		_ = bkt.Delete(k)
+	}
+	return nil
+}
+
 func (m *MetaStore) GetSession(token string) (*SessionRecord, error) {
 	var rec SessionRecord
 	err := m.db.View(func(tx *bbolt.Tx) error {
@@ -460,13 +348,27 @@ func (m *MetaStore) GetSession(token string) (*SessionRecord, error) {
 		if raw == nil {
 			return ErrNotFound
 		}
-		return json.Unmarshal(raw, &rec)
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		if time.Now().Unix() > rec.ExpiresAt {
+			return ErrNotFound
+		}
+		uRaw := tx.Bucket(bktUsers).Get([]byte(rec.UserID))
+		if uRaw == nil {
+			return ErrNotFound
+		}
+		var u UserRecord
+		if err := json.Unmarshal(uRaw, &u); err != nil {
+			return ErrNotFound
+		}
+		if u.Status == "suspended" {
+			return ErrUserSuspended
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-	if time.Now().Unix() > rec.ExpiresAt {
-		return nil, ErrNotFound
 	}
 	return &rec, nil
 }
@@ -556,24 +458,46 @@ func (m *MetaStore) SaveEmailOTP(rec EmailOTPRecord) error {
 	})
 }
 
+const maxEmailOTPAttempts = 5
+
 func (m *MetaStore) VerifyEmailOTP(userID, purpose, code string) (*EmailOTPRecord, error) {
 	var rec EmailOTPRecord
+	var failed bool
 	err := m.db.Update(func(tx *bbolt.Tx) error {
+		bkt := tx.Bucket(bktEmailOTPs)
 		key := []byte(userID + ":" + purpose)
-		raw := tx.Bucket(bktEmailOTPs).Get(key)
+		raw := bkt.Get(key)
 		if raw == nil {
 			return ErrNotFound
 		}
 		if err := json.Unmarshal(raw, &rec); err != nil {
+			_ = bkt.Delete(key)
 			return err
 		}
-		if time.Now().Unix() > rec.ExpiresAt || rec.Code != strings.TrimSpace(code) {
+		if time.Now().Unix() > rec.ExpiresAt || rec.FailedAttempts >= maxEmailOTPAttempts {
+			_ = bkt.Delete(key)
 			return ErrNotFound
 		}
-		return tx.Bucket(bktEmailOTPs).Delete(key)
+		expected := []byte(strings.TrimSpace(rec.Code))
+		got := []byte(strings.TrimSpace(code))
+		if len(expected) == 0 || subtle.ConstantTimeCompare(expected, got) != 1 {
+			rec.FailedAttempts++
+			failed = true
+			if rec.FailedAttempts >= maxEmailOTPAttempts {
+				_ = bkt.Delete(key)
+			} else {
+				b, _ := json.Marshal(rec)
+				_ = bkt.Put(key, b)
+			}
+			return nil
+		}
+		return bkt.Delete(key)
 	})
 	if err != nil {
 		return nil, err
+	}
+	if failed {
+		return nil, ErrNotFound
 	}
 	return &rec, nil
 }
@@ -588,6 +512,17 @@ func (m *MetaStore) SetUserRecoveryEmail(userID, email string, verified bool) er
 		if err := json.Unmarshal(raw, &user); err != nil {
 			return err
 		}
+		newEmail := strings.ToLower(strings.TrimSpace(email))
+		oldEmail := strings.ToLower(strings.TrimSpace(user.RecoveryEmail))
+		if newEmail != "" && newEmail != oldEmail {
+			if existing := tx.Bucket(bktUserEmails).Get([]byte(newEmail)); existing != nil && string(existing) != userID {
+				return ErrUserExists
+			}
+			if oldEmail != "" {
+				_ = tx.Bucket(bktUserEmails).Delete([]byte(oldEmail))
+			}
+			_ = tx.Bucket(bktUserEmails).Put([]byte(newEmail), []byte(userID))
+		}
 		user.RecoveryEmail = strings.TrimSpace(email)
 		user.EmailVerified = verified
 		b, _ := json.Marshal(user)
@@ -596,7 +531,10 @@ func (m *MetaStore) SetUserRecoveryEmail(userID, email string, verified bool) er
 }
 
 func (m *MetaStore) CheckQuotaAvailable(userID string, additionalBytes int64) error {
-	if additionalBytes <= 0 {
+	if additionalBytes < 0 {
+		return ErrInvalidSize
+	}
+	if additionalBytes == 0 {
 		return nil
 	}
 	return m.db.View(func(tx *bbolt.Tx) error {
@@ -641,9 +579,25 @@ func (m *MetaStore) CommitSnapshot(snap SnapshotRecord, objs []CommitObjectInput
 			return err
 		}
 
+		if snap.ID == "" {
+			snap.ID = randomHex(12)
+		} else {
+			if existing := tx.Bucket(bktSnapshots).Get([]byte(snap.UserID + ":" + snap.ID)); existing != nil {
+				return ErrVersionConflict
+			}
+		}
+
 		var deltaBytes int64
 		now := time.Now().Unix()
+		seenObjKeys := make(map[string]struct{}, len(objs))
 		for _, obj := range objs {
+			if obj.SizeBytes < 0 {
+				return ErrInvalidSize
+			}
+			if _, dup := seenObjKeys[obj.ObjectKey]; dup {
+				continue
+			}
+			seenObjKeys[obj.ObjectKey] = struct{}{}
 			objKey := []byte(snap.UserID + ":" + obj.ObjectKey)
 			rawObj := tx.Bucket(bktObjects).Get(objKey)
 			if rawObj == nil {
@@ -682,9 +636,6 @@ func (m *MetaStore) CommitSnapshot(snap SnapshotRecord, objs []CommitObjectInput
 			return err
 		}
 
-		if snap.ID == "" {
-			snap.ID = randomHex(12)
-		}
 		snap.CreatedAt = now
 		sb, _ := json.Marshal(snap)
 		return tx.Bucket(bktSnapshots).Put([]byte(snap.UserID+":"+snap.ID), sb)
@@ -905,7 +856,13 @@ func (m *MetaStore) UpdateUserAdmin(userID string, quotaBytes *int64, status *st
 			user.PasswordHash = *passwordHash
 		}
 		ub, _ := json.Marshal(user)
-		return tx.Bucket(bktUsers).Put([]byte(user.ID), ub)
+		if err := tx.Bucket(bktUsers).Put([]byte(user.ID), ub); err != nil {
+			return err
+		}
+		if (status != nil && *status == "suspended") || (passwordHash != nil && *passwordHash != "") {
+			_ = deleteUserSessionsTx(tx, user.ID)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -944,9 +901,36 @@ func (m *MetaStore) DeleteUser(userID string) ([]string, error) {
 				_ = b.Delete(k)
 			}
 		}
-		deletePrefixed(bktPasskeys)
 		deletePrefixed(bktSnapshots)
 		deletePrefixed(bktLinkedDevices)
+		deletePrefixed(bktEmailOTPs)
+
+		// Delete password reset tokens owned by this user
+		resetBucket := tx.Bucket(bktPasswordResets)
+		cr := resetBucket.Cursor()
+		var resetKeys [][]byte
+		for k, v := cr.First(); k != nil; k, v = cr.Next() {
+			var pr PasswordResetRecord
+			if json.Unmarshal(v, &pr) == nil && pr.UserID == userID {
+				resetKeys = append(resetKeys, append([]byte(nil), k...))
+			}
+		}
+		for _, k := range resetKeys {
+			_ = resetBucket.Delete(k)
+		}
+
+		// Delete blob owner entries owned by this user
+		ownerBucket := tx.Bucket(bktBlobOwners)
+		co := ownerBucket.Cursor()
+		var ownerKeys [][]byte
+		for k, v := co.First(); k != nil; k, v = co.Next() {
+			if string(v) == userID {
+				ownerKeys = append(ownerKeys, append([]byte(nil), k...))
+			}
+		}
+		for _, k := range ownerKeys {
+			_ = ownerBucket.Delete(k)
+		}
 
 		// Delete user tokens
 		tidBucket := tx.Bucket(bktUserTokenByID)
@@ -993,59 +977,6 @@ func (m *MetaStore) DeleteUser(userID string) ([]string, error) {
 		return nil
 	})
 	return objectKeys, err
-}
-
-func (m *MetaStore) BindPasskeyToExistingUser(userID string, cred webauthn.Credential, label string, hasPRF bool, envelopeJSON string) (*UserRecord, error) {
-	var user UserRecord
-	err := m.db.Update(func(tx *bbolt.Tx) error {
-		raw := tx.Bucket(bktUsers).Get([]byte(userID))
-		if raw == nil {
-			return ErrNotFound
-		}
-		if err := json.Unmarshal(raw, &user); err != nil {
-			return err
-		}
-		if user.Status == "suspended" {
-			return ErrUserSuspended
-		}
-		// Prevent overwriting an already-enrolled account's envelope via register endpoint
-		if tx.Bucket(bktEnvelopes).Get([]byte(userID)) != nil {
-			return ErrUserExists
-		}
-		now := time.Now().Unix()
-		credIDB64 := base64.RawURLEncoding.EncodeToString(cred.ID)
-		pk := PasskeyRecord{
-			CredentialIDBase64: credIDB64,
-			UserID:             userID,
-			Label:              label,
-			HasPRF:             hasPRF,
-			CreatedAt:          now,
-			Credential:         cred,
-		}
-		pkBytes, _ := json.Marshal(pk)
-		if err := tx.Bucket(bktPasskeys).Put([]byte(userID+":"+credIDB64), pkBytes); err != nil {
-			return err
-		}
-		if strings.TrimSpace(envelopeJSON) != "" {
-			env := EnvelopeRecord{
-				UserID:       userID,
-				Version:      1,
-				EnvelopeJSON: envelopeJSON,
-				UpdatedAt:    now,
-			}
-			eb, _ := json.Marshal(env)
-			if err := tx.Bucket(bktEnvelopes).Put([]byte(userID), eb); err != nil {
-				return err
-			}
-		}
-		user.LastActiveAt = now
-		ub, _ := json.Marshal(user)
-		return tx.Bucket(bktUsers).Put([]byte(userID), ub)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &user, nil
 }
 
 func (m *MetaStore) CreateUserToken(userID, label string, scopes []string, expiresAt int64) (string, *UserTokenRecord, error) {
@@ -1411,7 +1342,11 @@ func (m *MetaStore) ConsumePasswordResetToken(plaintext, newPasswordHash string)
 		}
 		rec.UsedAt = now
 		rb, _ := json.Marshal(rec)
-		return tx.Bucket(bktPasswordResets).Put([]byte(hash), rb)
+		if err := tx.Bucket(bktPasswordResets).Put([]byte(hash), rb); err != nil {
+			return err
+		}
+		_ = deleteUserSessionsTx(tx, user.ID)
+		return nil
 	})
 	if err != nil {
 		return nil, err

@@ -31,7 +31,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache: false
+          cache-dependency-path: deploy/wss-relay/go.sum
 
       - name: Run WSS Relay Tests
         working-directory: deploy/wss-relay

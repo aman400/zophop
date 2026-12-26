@@ -85,7 +85,7 @@ data class DesktopCompanionState(
 ) {
     fun hasCapability(capability: String): Boolean {
         if (operatingMode != AppSettings.DESKTOP_MODE_COMPANION) return true
-        if (capabilities.isEmpty() && !snapshotDone) return true
+        if (capabilities.isEmpty()) return false
         return capability in capabilities
     }
 }
@@ -944,12 +944,15 @@ class DesktopCompanionClient(
 
     private fun applyConfigSync(config: CompanionConfigSyncPayload) {
         val current = container.settingsRepository.getSettings()
-        val syncedRelayUrl = config.relayUrl.trim()
-        val syncedRelayToken = config.relayToken.trim()
-        val syncedStunUrls = config.callStunUrls.trim()
-        val syncedTurnUrl = config.callTurnUrl.trim()
-        val syncedTurnUser = config.callTurnUsername.trim()
-        val syncedTurnPass = config.callTurnPassword
+        val syncedCaps = config.capabilities.toSet()
+        val allowCreds = CompanionCapability.CREDENTIALS_VIEW in syncedCaps
+        val allowSettings = CompanionCapability.SETTINGS_VIEW in syncedCaps
+        val syncedRelayUrl = if (allowCreds) config.relayUrl.trim() else ""
+        val syncedRelayToken = if (allowCreds) config.relayToken.trim() else ""
+        val syncedStunUrls = if (allowCreds || allowSettings) config.callStunUrls.trim() else ""
+        val syncedTurnUrl = if (allowCreds) config.callTurnUrl.trim() else ""
+        val syncedTurnUser = if (allowCreds) config.callTurnUsername.trim() else ""
+        val syncedTurnPass = if (allowCreds) config.callTurnPassword else ""
         val nextRelayCredId =
             if (syncedRelayUrl.isNotBlank()) {
                 COMPANION_SYNCED_RELAY_CRED_ID
@@ -962,32 +965,36 @@ class DesktopCompanionClient(
             } else {
                 current.p2pCallTurnCredentialId.takeUnless { it == COMPANION_SYNCED_TURN_CRED_ID }.orEmpty()
             }
+        // Do not persist synced secrets or revoked settings into plaintext settings.properties.
         container.settingsRepository.saveSettings(
             current.copy(
-                p2pRelayEnabled = config.relayEnabled,
-                p2pRelayUrl = syncedRelayUrl.ifBlank { current.p2pRelayUrl },
-                p2pRelayToken = syncedRelayToken.ifBlank { current.p2pRelayToken },
-                p2pRelayCredentialId = nextRelayCredId,
-                p2pCallIceEnabled = config.callIceEnabled,
-                p2pCallStunUrls = syncedStunUrls.ifBlank { current.p2pCallStunUrls },
-                p2pCallTurnUrl = syncedTurnUrl,
-                p2pCallTurnUsername = syncedTurnUser,
-                p2pCallTurnPassword = syncedTurnPass,
-                p2pCallTurnCredentialId = nextTurnCredId,
-                p2pCallForceRelay = config.callForceRelay,
-                mapLibreStyleUrl = config.mapLibreStyleUrl.ifBlank { current.mapLibreStyleUrl },
+                p2pRelayEnabled = allowSettings && config.relayEnabled,
+                p2pRelayUrl = "",
+                p2pRelayToken = "",
+                p2pRelayCredentialId = if (allowCreds) nextRelayCredId else "",
+                p2pCallIceEnabled = allowSettings && config.callIceEnabled,
+                p2pCallStunUrls = syncedStunUrls,
+                p2pCallTurnUrl = "",
+                p2pCallTurnUsername = "",
+                p2pCallTurnPassword = "",
+                p2pCallTurnCredentialId = if (allowCreds) nextTurnCredId else "",
+                p2pCallForceRelay = allowSettings && config.callForceRelay,
+                mapLibreStyleUrl = if (allowSettings) config.mapLibreStyleUrl else "",
             ),
         )
-        val syncedCaps = config.capabilities.toSet()
         persistCapabilities(syncedCaps)
         _state.value =
             _state.value.copy(
                 primaryDeviceName = config.primaryDeviceName.ifBlank { _state.value.primaryDeviceName },
                 capabilities = syncedCaps,
             )
-        val safeBlobUrl = DesktopBlobTransferClient.normalizeAndValidateBlobUrl(config.blobServerUrl)
-        val blobToken = config.blobServerToken.trim()
-        val blobUrlBlank = config.blobServerUrl.isBlank()
+        val safeBlobUrl =
+            if (allowCreds) {
+                DesktopBlobTransferClient.normalizeAndValidateBlobUrl(config.blobServerUrl)
+            } else {
+                null
+            }
+        val blobToken = if (allowCreds) config.blobServerToken.trim() else ""
         scope.launch {
             configSyncMutex.withLock {
                 if (syncedRelayUrl.isNotBlank()) {
@@ -1037,7 +1044,8 @@ class DesktopCompanionClient(
                                 ),
                         ),
                     )
-                } else if (blobUrlBlank) {
+                } else {
+                    // Always purge synced blob credential when blank, revoked, or rejected as non-HTTPS.
                     container.credentialRepository.deleteCredential(DesktopBlobTransferClient.COMPANION_SYNCED_BLOB_CRED_ID)
                 }
             }

@@ -153,7 +153,7 @@ fun SettingsScreen(
     var pendingEnableWorkflowNotifications by remember { mutableStateOf(false) }
     var showNotificationPermissionRationaleDialog by remember { mutableStateOf(false) }
     var showCloudBackupDialog by remember { mutableStateOf(false) }
-    var activeGroup by remember { mutableStateOf<SettingsGroup?>(null) }
+    var activeGroup by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<SettingsGroup?>(null) }
     val uiPrefs = remember(context) { context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE) }
 
     LaunchedEffect(hasNotificationPermission) {

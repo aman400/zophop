@@ -92,7 +92,20 @@ data class CloudSnapshotRecord(
     @SerialName("media_bytes") val mediaBytes: Long = 0L,
     @SerialName("message_count") val messageCount: Int = 0,
     @SerialName("media_count") val mediaCount: Int = 0,
+    @SerialName("workflows_count") val workflowsCount: Int = 0,
+    @SerialName("credentials_count") val credentialsCount: Int = 0,
+    @SerialName("preconditions_count") val preconditionsCount: Int = 0,
     @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+@Serializable
+data class CloudSnapshotPage(
+    @SerialName("snapshots") val snapshots: List<CloudSnapshotRecord> = emptyList(),
+    @SerialName("total") val total: Int = 0,
+    @SerialName("page") val page: Int = 1,
+    @SerialName("page_size") val pageSize: Int = 10,
+    @SerialName("total_pages") val totalPages: Int = 1,
+    @SerialName("has_more") val hasMore: Boolean = false,
 )
 
 @Serializable
@@ -231,14 +244,39 @@ class CloudBackupClient(
         return executeJson(req, CloudPresignGetResponse.serializer())
     }
 
+    private fun resolveTargetUrl(
+        serverUrl: String,
+        target: CloudPresignedTarget,
+    ): String {
+        val base = normalizeServerUrl(serverUrl)
+        return if (target.useRawPath) {
+            val rel = target.url
+            require(rel.startsWith("/") && !rel.startsWith("//") && !rel.contains("@") && !rel.contains("://")) {
+                "Invalid raw upload/download path"
+            }
+            "$base$rel"
+        } else {
+            val uri =
+                runCatching { URI.create(target.url) }.getOrNull()
+                    ?: throw IllegalArgumentException("Invalid presigned target URL")
+            val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+            val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+            val isLocal = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+            val allowCleartext = BuildConfig.DEBUG && scheme == "http" && host.isNotBlank()
+            require((scheme == "https" && host.isNotBlank()) || (scheme == "http" && isLocal) || allowCleartext) {
+                "Presigned target URL must use HTTPS (or localhost HTTP for testing)"
+            }
+            target.url
+        }
+    }
+
     fun uploadObjectToTarget(
         serverUrl: String,
         sessionToken: String,
         target: CloudPresignedTarget,
         file: File,
     ) {
-        val base = normalizeServerUrl(serverUrl)
-        val fullUrl = if (target.useRawPath) "$base${target.url}" else target.url
+        val fullUrl = resolveTargetUrl(serverUrl, target)
         val builder = Request.Builder().url(fullUrl).put(file.asRequestBody(octetStreamType))
         if (target.useRawPath) {
             builder.header("Authorization", "Bearer $sessionToken")
@@ -252,8 +290,7 @@ class CloudBackupClient(
         target: CloudPresignedTarget,
         outFile: File,
     ) {
-        val base = normalizeServerUrl(serverUrl)
-        val fullUrl = if (target.useRawPath) "$base${target.url}" else target.url
+        val fullUrl = resolveTargetUrl(serverUrl, target)
         val builder = Request.Builder().url(fullUrl).get()
         if (target.useRawPath) {
             builder.header("Authorization", "Bearer $sessionToken")
@@ -282,10 +319,13 @@ class CloudBackupClient(
         mediaBytes: Long,
         messageCount: Int,
         mediaCount: Int,
+        workflowsCount: Int = 0,
+        credentialsCount: Int = 0,
+        preconditionsCount: Int = 0,
     ): CloudSnapshotRecord {
         val base = normalizeServerUrl(serverUrl)
         val payload =
-            """{"kind":${json.encodeToString(kind)},"manifest_object_key":${json.encodeToString(manifestObjectKey)},"objects":${json.encodeToString(objects)},"chat_bytes":$chatBytes,"media_bytes":$mediaBytes,"message_count":$messageCount,"media_count":$mediaCount}"""
+            """{"kind":${json.encodeToString(kind)},"manifest_object_key":${json.encodeToString(manifestObjectKey)},"objects":${json.encodeToString(objects)},"chat_bytes":$chatBytes,"media_bytes":$mediaBytes,"message_count":$messageCount,"media_count":$mediaCount,"workflows_count":$workflowsCount,"credentials_count":$credentialsCount,"preconditions_count":$preconditionsCount}"""
         val req =
             Request.Builder()
                 .url("$base/backup/v1/snapshots/commit")
@@ -307,11 +347,57 @@ class CloudBackupClient(
         return resp.snapshots.orEmpty()
     }
 
-    fun deleteSnapshot(serverUrl: String, sessionToken: String, snapshotId: String) {
+    fun listSnapshotsPage(
+        serverUrl: String,
+        sessionToken: String,
+        page: Int = 1,
+        pageSize: Int = 10,
+    ): CloudSnapshotPage {
+        val safePage = page.coerceAtLeast(1)
+        val safePageSize = pageSize.coerceIn(1, 100)
         val base = normalizeServerUrl(serverUrl)
         val req =
             Request.Builder()
-                .url("$base/backup/v1/snapshots/$snapshotId")
+                .url("$base/backup/v1/snapshots?page=$safePage&page_size=$safePageSize")
+                .header("Authorization", "Bearer $sessionToken")
+                .get()
+                .build()
+        val resp = executeJson(req, SnapshotsListWrapper.serializer())
+        val items = resp.snapshots.orEmpty()
+        // Backward compatibility with older servers that ignore pagination params and omit metadata.
+        return if (resp.total != null && resp.totalPages != null) {
+            CloudSnapshotPage(
+                snapshots = items,
+                total = resp.total,
+                page = (resp.page ?: safePage).coerceAtLeast(1),
+                pageSize = (resp.pageSize ?: safePageSize).coerceAtLeast(1),
+                totalPages = resp.totalPages.coerceAtLeast(1),
+                hasMore = resp.hasMore ?: ((resp.page ?: safePage) < resp.totalPages),
+            )
+        } else {
+            val sorted = items.sortedWith(compareByDescending<CloudSnapshotRecord> { it.createdAt }.thenByDescending { it.id })
+            val total = sorted.size
+            val totalPages = ((total + safePageSize - 1) / safePageSize).coerceAtLeast(1)
+            val clampedPage = safePage.coerceAtMost(totalPages)
+            val start = (clampedPage - 1) * safePageSize
+            val end = (start + safePageSize).coerceAtMost(total)
+            CloudSnapshotPage(
+                snapshots = if (start < end) sorted.subList(start, end) else emptyList(),
+                total = total,
+                page = clampedPage,
+                pageSize = safePageSize,
+                totalPages = totalPages,
+                hasMore = end < total,
+            )
+        }
+    }
+
+    fun deleteSnapshot(serverUrl: String, sessionToken: String, snapshotId: String) {
+        val base = normalizeServerUrl(serverUrl)
+        val encodedId = java.net.URLEncoder.encode(snapshotId, "UTF-8").replace("+", "%20")
+        val req =
+            Request.Builder()
+                .url("$base/backup/v1/snapshots/$encodedId")
                 .header("Authorization", "Bearer $sessionToken")
                 .delete()
                 .build()
@@ -353,6 +439,11 @@ class CloudBackupClient(
     @Serializable
     private data class SnapshotsListWrapper(
         @SerialName("snapshots") val snapshots: List<CloudSnapshotRecord>? = emptyList(),
+        @SerialName("total") val total: Int? = null,
+        @SerialName("page") val page: Int? = null,
+        @SerialName("page_size") val pageSize: Int? = null,
+        @SerialName("total_pages") val totalPages: Int? = null,
+        @SerialName("has_more") val hasMore: Boolean? = null,
     )
 
     private fun <T> executeJson(

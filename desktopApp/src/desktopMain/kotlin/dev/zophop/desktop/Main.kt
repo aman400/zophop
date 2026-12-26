@@ -198,9 +198,14 @@ fun main() {
 
         LaunchedEffect(container) {
             val active = container
+            active.notificationManager.updateSoundsEnabled(
+                active.settingsRepository.getSettings().enableInChatSounds,
+            )
             active.notificationManager.toggleSoundHandler = {
                 val cur = active.settingsRepository.getSettings()
-                active.settingsRepository.saveSettings(cur.copy(enableInChatSounds = !cur.enableInChatSounds))
+                val next = !cur.enableInChatSounds
+                active.settingsRepository.saveSettings(cur.copy(enableInChatSounds = next))
+                active.notificationManager.updateSoundsEnabled(next, notify = true)
             }
             active.notificationManager.ringPhoneHandler = {
                 if (active.companionClient.isCompanionMode()) {

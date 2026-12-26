@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -86,7 +87,6 @@ func TestBackupServerTokenGateQuotaAndDedup(t *testing.T) {
 		BackupEnabled:         true,
 		BackupStorageBackend:  "local",
 		BackupRPID:            "localhost",
-		BackupRPDisplayName:   "ZopHop Test",
 		BackupMetaDBPath:      filepath.Join(dir, "backup_meta.db"),
 		DefaultUserQuotaBytes: 1000,
 	}
@@ -166,8 +166,27 @@ func TestBackupServerTokenGateQuotaAndDedup(t *testing.T) {
 		t.Fatalf("expected 200 on raw object put, got %d", rr.Code)
 	}
 
+	// Add rate-limit / password-login check for handleUserPasswordLogin if needed and upload manifest before commit
+	manifestPut := httptest.NewRequest(http.MethodPut, "/backup/v1/objects/raw/manifests/s1.json", bytes.NewBufferString(`{"v":2}`))
+	manifestPut.Header.Set("Authorization", "Bearer "+token)
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, manifestPut)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 on manifest put, got %d", rr.Code)
+	}
+
+	// Negative size_bytes rejected
+	negReq := httptest.NewRequest(http.MethodPost, "/backup/v1/objects/presign-put",
+		bytes.NewBufferString(`{"objects":[{"key":"media/neg","size_bytes":-500}]}`))
+	negReq.Header.Set("Authorization", "Bearer "+token)
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, negReq)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for negative size_bytes, got %d", rr.Code)
+	}
+
 	commitReq := httptest.NewRequest(http.MethodPost, "/backup/v1/snapshots/commit",
-		bytes.NewBufferString(`{"kind":"full","manifest_object_key":"manifests/s1.json","objects":[{"object_key":"media/abc","kind":"media","size_bytes":400}],"media_bytes":400,"media_count":1}`))
+		bytes.NewBufferString(`{"kind":"full","manifest_object_key":"manifests/s1.json","objects":[{"object_key":"media/abc","kind":"media","size_bytes":400}],"media_bytes":400,"media_count":1,"workflows_count":3,"credentials_count":2,"preconditions_count":4}`))
 	commitReq.Header.Set("Authorization", "Bearer "+token)
 	rr = httptest.NewRecorder()
 	mux.ServeHTTP(rr, commitReq)
@@ -177,6 +196,9 @@ func TestBackupServerTokenGateQuotaAndDedup(t *testing.T) {
 	var snap SnapshotRecord
 	if err := json.Unmarshal(rr.Body.Bytes(), &snap); err != nil {
 		t.Fatal(err)
+	}
+	if snap.WorkflowsCount != 3 || snap.CredentialsCount != 2 || snap.PreconditionsCount != 4 {
+		t.Fatalf("expected config counts (3, 2, 4), got (%d, %d, %d)", snap.WorkflowsCount, snap.CredentialsCount, snap.PreconditionsCount)
 	}
 
 	// Verify dedup: presign-put for media/abc reports it in existing_keys
@@ -220,6 +242,61 @@ func TestBackupServerTokenGateQuotaAndDedup(t *testing.T) {
 	}
 }
 
+func TestP1ServerHardening(t *testing.T) {
+	dir := t.TempDir()
+	cfg := blobConfig{
+		DataDir:               dir,
+		BackupEnabled:         true,
+		BackupStorageBackend:  "local",
+		BackupMetaDBPath:      filepath.Join(dir, "backup_meta.db"),
+		DefaultUserQuotaBytes: 10000,
+	}
+	meta, err := OpenMetaStore(cfg.BackupMetaDBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer meta.Close()
+
+	u, err := meta.CreateProvisionedUser("bob@example.com", "bob@example.com", "user", 10000, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// OTP locks out after 5 failed attempts
+	if err := meta.SaveEmailOTP(EmailOTPRecord{
+		UserID: u.ID, Email: "bob@example.com", Code: "123456", Purpose: "verify",
+		ExpiresAt: time.Now().Add(10 * time.Minute).Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := meta.VerifyEmailOTP(u.ID, "verify", "000000"); err == nil {
+			t.Fatalf("expected failure on wrong OTP attempt %d", i)
+		}
+	}
+	if _, err := meta.VerifyEmailOTP(u.ID, "verify", "123456"); err == nil {
+		t.Fatalf("expected OTP to be invalidated after 5 failed attempts")
+	}
+
+	// Suspending user revokes active sessions and blocks GetSession
+	sessTok, err := meta.CreateSession(u.ID, "full", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suspended := "suspended"
+	if _, err := meta.UpdateUserAdmin(u.ID, nil, &suspended, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := meta.GetSession(sessTok); err == nil {
+		t.Fatalf("expected session to be invalidated after suspension")
+	}
+
+	// CRLF email injection rejected
+	if _, err := validateEmailAddress("victim@example.com\r\nBcc: evil@example.com"); err == nil {
+		t.Fatalf("expected CRLF email to be rejected")
+	}
+}
+
 func TestAdminDashboardAndDeviceRevocation(t *testing.T) {
 	dir := t.TempDir()
 	cfg := blobConfig{
@@ -227,7 +304,6 @@ func TestAdminDashboardAndDeviceRevocation(t *testing.T) {
 		BackupEnabled:         true,
 		BackupStorageBackend:  "local",
 		BackupRPID:            "localhost",
-		BackupRPDisplayName:   "ZopHop Test",
 		BackupMetaDBPath:      filepath.Join(dir, "backup_meta.db"),
 		DefaultUserQuotaBytes: 5000,
 		AdminEmail:            "admin@example.com",
@@ -372,9 +448,19 @@ func TestAdminDashboardAndDeviceRevocation(t *testing.T) {
 		t.Fatalf("expected SameSite=Lax user cookie, got %v", userCookies[0].SameSite)
 	}
 
-	// Logout deletes the server-side session from bbolt
+	// Logout without CSRF token is rejected (403)
+	logoutNoCSRF := httptest.NewRequest(http.MethodPost, "/api/account/v1/logout", nil)
+	logoutNoCSRF.AddCookie(userCookies[0])
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, logoutNoCSRF)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on logout without CSRF token, got %d", rr.Code)
+	}
+
+	// Logout with valid CSRF token deletes the server-side session from bbolt
 	logoutReq := httptest.NewRequest(http.MethodPost, "/api/account/v1/logout", nil)
 	logoutReq.AddCookie(userCookies[0])
+	logoutReq.Header.Set("X-CSRF-Token", sha256Hex(userCookies[0].Value)[:24])
 	rr = httptest.NewRecorder()
 	mux.ServeHTTP(rr, logoutReq)
 	if rr.Code != http.StatusOK {
@@ -512,4 +598,73 @@ func TestHybridEnvelopeServerManagedAndPassphraseSwitch(t *testing.T) {
 		t.Fatalf("expected 409 on stale version, got %d", rr.Code)
 	}
 }
+
+func TestListSnapshotsPagination(t *testing.T) {
+	dir := t.TempDir()
+	meta, err := OpenMetaStore(filepath.Join(dir, "meta.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer meta.Close()
+
+	user, err := meta.CreateProvisionedUser("pager@example.com", "pager@example.com", "user", 10*1024*1024, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := meta.CreateSession(user.ID, "sess", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := &SessionRecord{UserID: user.ID}
+
+	svc := &BackupService{meta: meta}
+	for i := 1; i <= 5; i++ {
+		if _, err := meta.CommitSnapshot(SnapshotRecord{
+			ID:           fmt.Sprintf("snap_%d", i),
+			UserID:       user.ID,
+			Kind:         "full",
+			MessageCount: i * 10,
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/backup/v1/snapshots?page=2&page_size=2", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rr := httptest.NewRecorder()
+	svc.handleListSnapshots(rr, req, sess)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Snapshots  []SnapshotRecord `json:"snapshots"`
+		Total      int              `json:"total"`
+		Page       int              `json:"page"`
+		PageSize   int              `json:"page_size"`
+		TotalPages int              `json:"total_pages"`
+		HasMore    bool             `json:"has_more"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Total != 5 || resp.Page != 2 || resp.PageSize != 2 || resp.TotalPages != 3 || !resp.HasMore || len(resp.Snapshots) != 2 {
+		t.Fatalf("unexpected pagination response: %+v", resp)
+	}
+	// Newest-first by ID tie-breaker (same second CreatedAt): snap_5, snap_4 | snap_3, snap_2 | snap_1
+	if resp.Snapshots[0].ID != "snap_3" || resp.Snapshots[1].ID != "snap_2" {
+		t.Fatalf("expected [snap_3 snap_2], got [%s %s]", resp.Snapshots[0].ID, resp.Snapshots[1].ID)
+	}
+
+	// Out-of-range page clamps to last page
+	req = httptest.NewRequest(http.MethodGet, "/backup/v1/snapshots?page=99&page_size=2", nil)
+	rr = httptest.NewRecorder()
+	svc.handleListSnapshots(rr, req, sess)
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Page != 3 || resp.HasMore || len(resp.Snapshots) != 1 || resp.Snapshots[0].ID != "snap_1" {
+		t.Fatalf("unexpected clamped page response: %+v", resp)
+	}
+}
+
 

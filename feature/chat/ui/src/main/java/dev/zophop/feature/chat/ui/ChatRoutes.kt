@@ -255,7 +255,6 @@ fun ChatDetailRoute(
 
     val liveLocationSessions by chatsViewModel.liveLocationSessions.collectAsState()
     val peerLocationPolicies by chatsViewModel.peerLocationPolicies.collectAsState()
-    val chatSettings by chatsViewModel.settings.collectAsState()
     val localIdentity by chatsViewModel.localIdentity.collectAsState()
     var showMyProfileSheet by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {

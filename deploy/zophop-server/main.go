@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -42,30 +43,25 @@ type blobConfig struct {
 	BlobEnabled            bool
 	BackupEnabled          bool
 	BackupStorageBackend   string
-	BackupRPID             string
-	BackupRPDisplayName    string
-	BackupRPOrigins        []string
-	BackupMetaDBPath       string
-	BackupMasterKey        string
-	DefaultUserQuotaBytes  int64
-	AdminEmail             string
-	AdminPassword          string
-	AdminPasswordHash      string
-	S3Endpoint             string
-	S3PublicEndpoint       string
-	S3Region               string
-	S3Bucket               string
-	S3AccessKey            string
-	S3SecretKey            string
-	S3ForcePathStyle       bool
-	SMTPHost               string
-	SMTPPort               string
-	SMTPUser               string
-	SMTPPass               string
-	SMTPFrom               string
-	AssetLinksPackage      string
-	AssetLinksFingerprints []string
-	AssetLinksFile         string
+	BackupRPID            string
+	BackupMetaDBPath      string
+	BackupMasterKey       string
+	DefaultUserQuotaBytes int64
+	AdminEmail            string
+	AdminPassword         string
+	AdminPasswordHash     string
+	S3Endpoint            string
+	S3PublicEndpoint      string
+	S3Region              string
+	S3Bucket              string
+	S3AccessKey           string
+	S3SecretKey           string
+	S3ForcePathStyle      bool
+	SMTPHost              string
+	SMTPPort              string
+	SMTPUser              string
+	SMTPPass              string
+	SMTPFrom              string
 }
 
 type uploadResponse struct {
@@ -78,21 +74,6 @@ type statusResponse struct {
 	CompletedChunks []int  `json:"completed_chunks"`
 	TotalChunks     int    `json:"total_chunks"`
 	IsComplete      bool   `json:"is_complete"`
-}
-
-func splitCSV(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		trimmed := strings.TrimSpace(p)
-		if trimmed != "" {
-			out = append(out, trimmed)
-		}
-	}
-	return out
 }
 
 func loadConfig() blobConfig {
@@ -120,50 +101,41 @@ func loadConfig() blobConfig {
 	if rpID == "" {
 		rpID = strings.TrimSpace(os.Getenv("BLOB_DOMAIN"))
 	}
-	rpDisplay := strings.TrimSpace(os.Getenv("BACKUP_RP_DISPLAY_NAME"))
-	if rpDisplay == "" {
-		rpDisplay = "ZopHop Server"
-	}
 	metaDB := strings.TrimSpace(os.Getenv("BACKUP_META_DB"))
 	if metaDB == "" {
 		metaDB = filepath.Join(dataDir, "backup_meta.db")
 	}
 	return blobConfig{
-		DataDir:                dataDir,
-		Port:                   port,
-		AllowUnauthenticated:   envBool("BLOB_ALLOW_UNAUTHENTICATED", false),
-		MaxSingleUploadBytes:   envInt64("BLOB_MAX_SINGLE_UPLOAD_BYTES", defaultMaxSingleUploadBytes),
-		MaxChunkBytes:          envInt64("BLOB_MAX_CHUNK_BYTES", defaultMaxChunkBytes),
-		MaxTotalChunks:         int(envInt64("BLOB_MAX_TOTAL_CHUNKS", defaultMaxTotalChunks)),
-		MinFreeBytes:           envInt64("BLOB_MIN_FREE_BYTES", defaultMinFreeBytes),
-		TTLDays:                int(envInt64("BLOB_TTL_DAYS", defaultTTLDays)),
-		BlobEnabled:            envBool("BLOB_ENABLED", true),
-		BackupEnabled:          envBool("BACKUP_ENABLED", true),
-		BackupStorageBackend:   backend,
-		BackupRPID:             rpID,
-		BackupRPDisplayName:    rpDisplay,
-		BackupRPOrigins:        splitCSV(os.Getenv("BACKUP_RP_ORIGINS")),
-		BackupMetaDBPath:       metaDB,
-		BackupMasterKey:        strings.TrimSpace(os.Getenv("BACKUP_MASTER_KEY")),
-		DefaultUserQuotaBytes:  envInt64("BACKUP_DEFAULT_USER_QUOTA_BYTES", 10*1024*1024*1024),
-		AdminEmail:             strings.TrimSpace(os.Getenv("ADMIN_EMAIL")),
-		AdminPassword:          strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")),
-		AdminPasswordHash:      strings.TrimSpace(os.Getenv("ADMIN_PASSWORD_HASH")),
-		S3Endpoint:             strings.TrimSpace(os.Getenv("S3_ENDPOINT")),
-		S3PublicEndpoint:       strings.TrimSpace(os.Getenv("S3_PUBLIC_ENDPOINT")),
-		S3Region:               strings.TrimSpace(os.Getenv("S3_REGION")),
-		S3Bucket:               s3Bucket,
-		S3AccessKey:            strings.TrimSpace(os.Getenv("S3_ACCESS_KEY_ID")),
-		S3SecretKey:            strings.TrimSpace(os.Getenv("S3_SECRET_ACCESS_KEY")),
-		S3ForcePathStyle:       envBool("S3_FORCE_PATH_STYLE", true),
-		SMTPHost:               strings.TrimSpace(os.Getenv("SMTP_HOST")),
-		SMTPPort:               strings.TrimSpace(os.Getenv("SMTP_PORT")),
-		SMTPUser:               strings.TrimSpace(os.Getenv("SMTP_USER")),
-		SMTPPass:               strings.TrimSpace(os.Getenv("SMTP_PASS")),
-		SMTPFrom:               strings.TrimSpace(os.Getenv("SMTP_FROM")),
-		AssetLinksPackage:      strings.TrimSpace(os.Getenv("BACKUP_ANDROID_PACKAGE")),
-		AssetLinksFingerprints: splitCSV(os.Getenv("BACKUP_ANDROID_SHA256_FINGERPRINTS")),
-		AssetLinksFile:         strings.TrimSpace(os.Getenv("BACKUP_ASSETLINKS_FILE")),
+		DataDir:               dataDir,
+		Port:                  port,
+		AllowUnauthenticated:  envBool("BLOB_ALLOW_UNAUTHENTICATED", false),
+		MaxSingleUploadBytes:  envInt64("BLOB_MAX_SINGLE_UPLOAD_BYTES", defaultMaxSingleUploadBytes),
+		MaxChunkBytes:         envInt64("BLOB_MAX_CHUNK_BYTES", defaultMaxChunkBytes),
+		MaxTotalChunks:        int(envInt64("BLOB_MAX_TOTAL_CHUNKS", defaultMaxTotalChunks)),
+		MinFreeBytes:          envInt64("BLOB_MIN_FREE_BYTES", defaultMinFreeBytes),
+		TTLDays:               int(envInt64("BLOB_TTL_DAYS", defaultTTLDays)),
+		BlobEnabled:           envBool("BLOB_ENABLED", true),
+		BackupEnabled:         envBool("BACKUP_ENABLED", true),
+		BackupStorageBackend:  backend,
+		BackupRPID:            rpID,
+		BackupMetaDBPath:      metaDB,
+		BackupMasterKey:       strings.TrimSpace(os.Getenv("BACKUP_MASTER_KEY")),
+		DefaultUserQuotaBytes: envInt64("BACKUP_DEFAULT_USER_QUOTA_BYTES", 10*1024*1024*1024),
+		AdminEmail:            strings.TrimSpace(os.Getenv("ADMIN_EMAIL")),
+		AdminPassword:         strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")),
+		AdminPasswordHash:     strings.TrimSpace(os.Getenv("ADMIN_PASSWORD_HASH")),
+		S3Endpoint:            strings.TrimSpace(os.Getenv("S3_ENDPOINT")),
+		S3PublicEndpoint:      strings.TrimSpace(os.Getenv("S3_PUBLIC_ENDPOINT")),
+		S3Region:              strings.TrimSpace(os.Getenv("S3_REGION")),
+		S3Bucket:              s3Bucket,
+		S3AccessKey:           strings.TrimSpace(os.Getenv("S3_ACCESS_KEY_ID")),
+		S3SecretKey:           strings.TrimSpace(os.Getenv("S3_SECRET_ACCESS_KEY")),
+		S3ForcePathStyle:      envBool("S3_FORCE_PATH_STYLE", true),
+		SMTPHost:              strings.TrimSpace(os.Getenv("SMTP_HOST")),
+		SMTPPort:              strings.TrimSpace(os.Getenv("SMTP_PORT")),
+		SMTPUser:              strings.TrimSpace(os.Getenv("SMTP_USER")),
+		SMTPPass:              strings.TrimSpace(os.Getenv("SMTP_PASS")),
+		SMTPFrom:              strings.TrimSpace(os.Getenv("SMTP_FROM")),
 	}
 }
 
@@ -304,6 +276,7 @@ func main() {
 		Addr:              ":" + cfg.Port,
 		Handler:           newBlobMuxWithBackup(cfg, meta, store, backupSvc),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	sigCh := make(chan os.Signal, 1)
@@ -311,7 +284,11 @@ func main() {
 	go func() {
 		<-sigCh
 		close(stopCleaner)
-		_ = server.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(ctx); err != nil {
+			_ = server.Close()
+		}
 	}()
 
 	log.Printf("Starting ZopHop Server on port %s, data dir: %s (blob=%v, backup=%v, backend=%s, s3_public=%s)",
@@ -371,7 +348,20 @@ func newBlobMuxWithBackup(cfg blobConfig, meta *MetaStore, store ObjectStore, ba
 		}
 		NewDashboardService(cfg, meta, store, backupSvc).RegisterRoutes(mux)
 	}
-	return withRequestLogging(mux)
+	return withSecurityHeaders(withRequestLogging(mux))
+}
+
+func withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "same-origin")
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 type statusRecorder struct {
@@ -418,19 +408,42 @@ func withRequestLogging(next http.Handler) http.Handler {
 	})
 }
 
-func checkAuth(cfg blobConfig, meta *MetaStore, r *http.Request) bool {
+func authenticateBlobUser(cfg blobConfig, meta *MetaStore, r *http.Request) (string, bool) {
 	if cfg.AllowUnauthenticated {
-		return true
+		return "unauthenticated", true
 	}
 	if meta == nil {
-		return false
+		return "", false
 	}
 	token := extractBearerOrServerToken(r)
 	if token == "" {
+		return "", false
+	}
+	_, user, err := meta.AuthenticateUserToken(token, "blob")
+	if err != nil {
+		return "", false
+	}
+	return user.ID, true
+}
+
+func checkAuth(cfg blobConfig, meta *MetaStore, r *http.Request) bool {
+	_, ok := authenticateBlobUser(cfg, meta, r)
+	return ok
+}
+
+func verifyOrClaimBlobOwner(meta *MetaStore, blobID, userID string, allowClaim bool) bool {
+	if meta == nil || userID == "unauthenticated" {
+		return true
+	}
+	owner, err := meta.GetBlobOwner(blobID)
+	if err != nil {
+		if allowClaim {
+			_ = meta.SetBlobOwner(blobID, userID)
+			return true
+		}
 		return false
 	}
-	_, _, err := meta.AuthenticateUserToken(token, "blob")
-	return err == nil
+	return owner == userID
 }
 
 func extractBearerOrServerToken(r *http.Request) string {
@@ -461,12 +474,17 @@ func handleUpload(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, r *htt
 		return
 	}
 
-	if !checkAuth(cfg, meta, r) {
+	userID, ok := authenticateBlobUser(cfg, meta, r)
+	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	if !hasSufficientDiskSpaceFor(cfg, r.ContentLength) {
+	needed := r.ContentLength
+	if needed < 0 {
+		needed = cfg.MaxSingleUploadBytes
+	}
+	if !hasSufficientDiskSpaceFor(cfg, needed) {
 		http.Error(w, "Insufficient storage", http.StatusInsufficientStorage)
 		return
 	}
@@ -503,6 +521,9 @@ func handleUpload(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, r *htt
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
+	if meta != nil && userID != "unauthenticated" {
+		_ = meta.SetBlobOwner(blobID, userID)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -515,12 +536,17 @@ func handleUploadChunk(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, r
 		return
 	}
 
-	if !checkAuth(cfg, meta, r) {
+	userID, ok := authenticateBlobUser(cfg, meta, r)
+	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	if !hasSufficientDiskSpaceFor(cfg, r.ContentLength) {
+	needed := r.ContentLength
+	if needed < 0 {
+		needed = cfg.MaxChunkBytes
+	}
+	if !hasSufficientDiskSpaceFor(cfg, needed) {
 		http.Error(w, "Insufficient storage", http.StatusInsufficientStorage)
 		return
 	}
@@ -529,6 +555,10 @@ func handleUploadChunk(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, r
 	chunkIdxStr := strings.TrimSpace(r.Header.Get("X-Chunk-Index"))
 	if !isValidBlobID(blobID) || chunkIdxStr == "" {
 		http.Error(w, "Invalid or missing X-Blob-ID or X-Chunk-Index header", http.StatusBadRequest)
+		return
+	}
+	if !verifyOrClaimBlobOwner(meta, blobID, userID, true) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
 
@@ -580,7 +610,8 @@ func handleUploadComplete(cfg blobConfig, meta *MetaStore, w http.ResponseWriter
 		return
 	}
 
-	if !checkAuth(cfg, meta, r) {
+	userID, ok := authenticateBlobUser(cfg, meta, r)
+	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -589,6 +620,10 @@ func handleUploadComplete(cfg blobConfig, meta *MetaStore, w http.ResponseWriter
 	totalChunksStr := strings.TrimSpace(r.Header.Get("X-Total-Chunks"))
 	if !isValidBlobID(blobID) || totalChunksStr == "" {
 		http.Error(w, "Invalid or missing headers", http.StatusBadRequest)
+		return
+	}
+	if !verifyOrClaimBlobOwner(meta, blobID, userID, false) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
 
@@ -684,7 +719,8 @@ func handleUploadStatus(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, 
 		return
 	}
 
-	if !checkAuth(cfg, meta, r) {
+	userID, ok := authenticateBlobUser(cfg, meta, r)
+	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -693,6 +729,10 @@ func handleUploadStatus(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, 
 	blobID := strings.ToLower(strings.TrimSpace(rawBlobID))
 	if !isValidBlobID(blobID) {
 		http.Error(w, "Invalid blob id", http.StatusBadRequest)
+		return
+	}
+	if !verifyOrClaimBlobOwner(meta, blobID, userID, false) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
 
@@ -734,7 +774,8 @@ func handleDownload(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, r *h
 		return
 	}
 
-	if !checkAuth(cfg, meta, r) {
+	userID, ok := authenticateBlobUser(cfg, meta, r)
+	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -743,6 +784,10 @@ func handleDownload(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, r *h
 	blobID := strings.ToLower(strings.TrimSpace(rawBlobID))
 	if !isValidBlobID(blobID) {
 		http.Error(w, "Invalid blob id", http.StatusBadRequest)
+		return
+	}
+	if !verifyOrClaimBlobOwner(meta, blobID, userID, false) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
 

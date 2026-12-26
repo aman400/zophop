@@ -18,9 +18,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -30,12 +34,17 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
@@ -44,6 +53,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -67,6 +77,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,6 +110,7 @@ import dev.zophop.feature.backup.BackupService
 import dev.zophop.feature.backup.CloudBackupClient
 import dev.zophop.feature.backup.CloudBackupSyncEngine
 import dev.zophop.feature.backup.CloudSnapshotManifest
+import dev.zophop.feature.backup.CloudSnapshotPage
 import dev.zophop.feature.backup.CloudSnapshotRecord
 import dev.zophop.feature.backup.ExportOptions
 import dev.zophop.feature.backup.ImportConflictStrategy
@@ -113,6 +125,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -225,6 +239,7 @@ fun CloudBackupDialog(
     var pendingLocalExportOptions by remember { mutableStateOf<ExportOptions?>(null) }
     var pendingLocalImportFile by remember { mutableStateOf<File?>(null) }
     var pendingLocalManifest by remember { mutableStateOf<BackupArchiveManifest?>(null) }
+    var showRemoteHistoryDialog by remember { mutableStateOf(false) }
     var pendingRemoteSnapshot by remember { mutableStateOf<CloudSnapshotRecord?>(null) }
     var pendingRemoteManifest by remember { mutableStateOf<CloudSnapshotManifest?>(null) }
 
@@ -543,26 +558,7 @@ fun CloudBackupDialog(
                         statusMessage = ""
                     },
                     onRestoreLatest = {
-                        scope.launch {
-                            isBusy = true
-                            statusMessage = "Checking latest cloud snapshot..."
-                            runCatching {
-                                fetchLatestRemoteManifest(
-                                    context = context,
-                                    prefs = prefs,
-                                    client = client,
-                                    serverUrl = activeServerUrl,
-                                    sessionToken = resolveActiveAuthToken(),
-                                )
-                            }.onSuccess { (latest, inspectedManifest) ->
-                                pendingRemoteManifest = inspectedManifest
-                                pendingRemoteSnapshot = latest
-                                statusMessage = ""
-                            }.onFailure { e ->
-                                statusMessage = "Could not load snapshots: ${e.message}"
-                            }
-                            isBusy = false
-                        }
+                        showRemoteHistoryDialog = true
                     },
                 )
 
@@ -604,25 +600,77 @@ fun CloudBackupDialog(
         )
     }
 
-    val localManifest = pendingLocalManifest
-    val localFile = pendingLocalImportFile
-    if (localManifest != null && localFile != null) {
+    CloudBackupRestoreDialogsHost(
+        context = context,
+        prefs = prefs,
+        client = client,
+        backupBridge = backupBridge,
+        backupService = backupService,
+        activeServerUrl = activeServerUrl,
+        resolveAuthToken = ::resolveActiveAuthToken,
+        pendingLocalManifest = pendingLocalManifest,
+        pendingLocalImportFile = pendingLocalImportFile,
+        showRemoteHistoryDialog = showRemoteHistoryDialog,
+        pendingRemoteSnapshot = pendingRemoteSnapshot,
+        pendingRemoteManifest = pendingRemoteManifest,
+        onClearLocalImport = {
+            pendingLocalImportFile = null
+            pendingLocalManifest = null
+        },
+        onDismissRemoteHistory = { showRemoteHistoryDialog = false },
+        onSnapshotSelected = { snap, manifest ->
+            showRemoteHistoryDialog = false
+            pendingRemoteManifest = manifest
+            pendingRemoteSnapshot = snap
+            statusMessage = ""
+        },
+        onClearRemoteRestore = {
+            pendingRemoteSnapshot = null
+            pendingRemoteManifest = null
+        },
+        onBusyChange = { isBusy = it },
+        onStatusMessage = { statusMessage = it },
+    )
+}
+
+@Composable
+private fun CloudBackupRestoreDialogsHost(
+    context: Context,
+    prefs: android.content.SharedPreferences,
+    client: CloudBackupClient,
+    backupBridge: BackupBridge,
+    backupService: BackupService,
+    activeServerUrl: String,
+    resolveAuthToken: () -> String,
+    pendingLocalManifest: BackupArchiveManifest?,
+    pendingLocalImportFile: File?,
+    showRemoteHistoryDialog: Boolean,
+    pendingRemoteSnapshot: CloudSnapshotRecord?,
+    pendingRemoteManifest: CloudSnapshotManifest?,
+    onClearLocalImport: () -> Unit,
+    onDismissRemoteHistory: () -> Unit,
+    onSnapshotSelected: (CloudSnapshotRecord, CloudSnapshotManifest) -> Unit,
+    onClearRemoteRestore: () -> Unit,
+    onBusyChange: (Boolean) -> Unit,
+    onStatusMessage: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+
+    if (pendingLocalManifest != null && pendingLocalImportFile != null) {
         LocalRestoreDialogHost(
-            localManifest = localManifest,
+            localManifest = pendingLocalManifest,
             onDismiss = {
-                localFile.delete()
-                pendingLocalImportFile = null
-                pendingLocalManifest = null
+                pendingLocalImportFile.delete()
+                onClearLocalImport()
             },
             onConfirmRestore = { rw, rp, rc, rch, rm, strategy, pass ->
-                pendingLocalImportFile = null
-                pendingLocalManifest = null
+                onClearLocalImport()
                 scope.launch {
-                    isBusy = true
-                    statusMessage = "Restoring local .zophopbackup archive..."
+                    onBusyChange(true)
+                    onStatusMessage("Restoring local .zophopbackup archive...")
                     runCatching {
                         backupService.importArchive(
-                            archiveFile = localFile,
+                            archiveFile = pendingLocalImportFile,
                             passphrase = pass.takeIf { it.isNotBlank() },
                             strategy = strategy,
                             restoreConfig = rw || rp || rc,
@@ -633,15 +681,43 @@ fun CloudBackupDialog(
                             restoreCredentials = rc,
                         )
                     }.onSuccess { result ->
-                        statusMessage =
-                            "Restored ${result.importedWorkflowsCount} workflows, ${result.importedCredentialsCount} credentials, ${result.importedPreconditionsCount} preconditions, ${result.importedMessagesCount} messages, ${result.importedMediaCount} media"
+                        onStatusMessage(formatRestoreResultMessage(result))
                     }.onFailure { e ->
-                        statusMessage = "Local restore failed: ${e.message}"
+                        onStatusMessage("Local restore failed: ${e.message}")
                     }
-                    localFile.delete()
-                    isBusy = false
+                    pendingLocalImportFile.delete()
+                    onBusyChange(false)
                 }
             },
+        )
+    }
+
+    if (showRemoteHistoryDialog) {
+        RemoteSnapshotHistoryDialog(
+            context = context,
+            loadPage = { page, pageSize ->
+                withContext(Dispatchers.IO) {
+                    client.listSnapshotsPage(
+                        serverUrl = activeServerUrl,
+                        sessionToken = resolveAuthToken(),
+                        page = page,
+                        pageSize = pageSize,
+                    )
+                }
+            },
+            onSelectSnapshot = { snap ->
+                val manifest =
+                    fetchRemoteManifestForSnapshot(
+                        context = context,
+                        prefs = prefs,
+                        client = client,
+                        serverUrl = activeServerUrl,
+                        sessionToken = resolveAuthToken(),
+                        snapshot = snap,
+                    )
+                onSnapshotSelected(snap, manifest)
+            },
+            onDismiss = onDismissRemoteHistory,
         )
     }
 
@@ -649,16 +725,12 @@ fun CloudBackupDialog(
         RemoteRestoreDialogHost(
             snap = snap,
             remoteMan = pendingRemoteManifest,
-            onDismiss = {
-                pendingRemoteSnapshot = null
-                pendingRemoteManifest = null
-            },
+            onDismiss = onClearRemoteRestore,
             onConfirmRestore = { rw, rp, rc, rch, rm, strategy ->
-                pendingRemoteSnapshot = null
-                pendingRemoteManifest = null
+                onClearRemoteRestore()
                 scope.launch {
-                    isBusy = true
-                    statusMessage = "Restoring cloud snapshot..."
+                    onBusyChange(true)
+                    onStatusMessage("Restoring cloud snapshot...")
                     runCatching {
                         restoreRemoteCloudSnapshot(
                             context = context,
@@ -666,7 +738,7 @@ fun CloudBackupDialog(
                             client = client,
                             backupBridge = backupBridge,
                             serverUrl = activeServerUrl,
-                            sessionToken = resolveActiveAuthToken(),
+                            sessionToken = resolveAuthToken(),
                             snapshot = snap,
                             restoreWorkflows = rw,
                             restorePreconditions = rp,
@@ -676,17 +748,20 @@ fun CloudBackupDialog(
                             strategy = strategy,
                         )
                     }.onSuccess { res ->
-                        statusMessage =
-                            "Restored ${res.importedWorkflowsCount} workflows, ${res.importedCredentialsCount} credentials, ${res.importedPreconditionsCount} preconditions, ${res.importedMessagesCount} messages, ${res.importedMediaCount} media"
+                        onStatusMessage(formatRestoreResultMessage(res))
                     }.onFailure { e ->
-                        statusMessage = "Restore failed: ${e.message}"
+                        onStatusMessage("Restore failed: ${e.message}")
                     }
-                    isBusy = false
+                    onBusyChange(false)
                 }
             },
         )
     }
 }
+
+private fun formatRestoreResultMessage(res: dev.zophop.feature.backup.ImportResult): String =
+    "Restored ${res.importedWorkflowsCount} workflows, ${res.importedCredentialsCount} credentials, " +
+        "${res.importedPreconditionsCount} preconditions, ${res.importedMessagesCount} messages, ${res.importedMediaCount} media"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1255,7 +1330,7 @@ private fun ScheduleAndSyncCard(
                     onClick = onRestoreLatest,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("Restore Latest")
+                    Text("Restore Backup", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
@@ -1408,6 +1483,9 @@ private fun isLegacyRemoteConfig(remoteMan: CloudSnapshotManifest?): Boolean =
         remoteMan.preconditionsCount == 0 &&
         remoteMan.credentialsCount == 0
 
+private fun snapshotCreatedAtMs(createdAt: Long): Long =
+    if (createdAt in 1L until 10_000_000_000L) createdAt * 1000L else createdAt
+
 private fun buildRemoteRestoreSummary(
     snap: CloudSnapshotRecord,
     remoteMan: CloudSnapshotManifest?,
@@ -1415,7 +1493,7 @@ private fun buildRemoteRestoreSummary(
 ): String =
     when {
         remoteMan == null ->
-            "Snapshot from ${DateUtils.getRelativeTimeSpanString(snap.createdAt)} (${snap.messageCount} messages, ${snap.mediaCount} media)"
+            "Snapshot from ${DateUtils.getRelativeTimeSpanString(snapshotCreatedAtMs(snap.createdAt))} (${snap.messageCount} messages, ${snap.mediaCount} media)"
         remoteHasLegacyConfig ->
             "Config included, ${remoteMan.messagesCount} messages, ${remoteMan.mediaCount} media"
         else ->
@@ -2740,35 +2818,448 @@ private suspend fun stageArchiveFromUri(
     return tmp to backupService.inspectArchive(tmp)
 }
 
-private suspend fun fetchLatestRemoteManifest(
+@Composable
+private fun RemoteSnapshotHistoryDialog(
+    context: Context,
+    loadPage: suspend (page: Int, pageSize: Int) -> CloudSnapshotPage,
+    onSelectSnapshot: suspend (CloudSnapshotRecord) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val pageSize = 8
+    val scope = rememberCoroutineScope()
+    val cs = MaterialTheme.colorScheme
+    val dateFmt = remember { SimpleDateFormat("MMM d, yyyy • HH:mm", Locale.getDefault()) }
+
+    var currentPage by remember { mutableIntStateOf(1) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var pageData by remember { mutableStateOf<CloudSnapshotPage?>(null) }
+    var isLoading by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var selectingSnapshotId by remember { mutableStateOf<String?>(null) }
+    var selectError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(currentPage, reloadKey) {
+        isLoading = true
+        errorMsg = null
+        runCatching { loadPage(currentPage, pageSize) }
+            .onSuccess { resp ->
+                pageData = resp
+                if (resp.page != currentPage) currentPage = resp.page
+            }.onFailure { err ->
+                errorMsg = err.message ?: "Failed to load snapshots"
+            }
+        isLoading = false
+    }
+
+    val total = pageData?.total ?: 0
+    val totalPages = (pageData?.totalPages ?: 1).coerceAtLeast(1)
+    val snapshots = pageData?.snapshots.orEmpty()
+    val isSelecting = selectingSnapshotId != null
+
+    val handleSelect: (CloudSnapshotRecord) -> Unit = { snap ->
+        selectError = null
+        selectingSnapshotId = snap.id
+        scope.launch {
+            runCatching { onSelectSnapshot(snap) }
+                .onFailure { err ->
+                    selectError = "Could not inspect snapshot: ${err.message}"
+                }
+            selectingSnapshotId = null
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { if (!isSelecting) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = cs.surface,
+            tonalElevation = 6.dp,
+            modifier =
+                Modifier
+                    .fillMaxWidth(0.94f)
+                    .widthIn(max = 520.dp)
+                    .heightIn(min = 280.dp, max = 600.dp),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                RemoteSnapshotHistoryHeader(
+                    hasPageData = pageData != null,
+                    total = total,
+                    canRefresh = !isLoading && !isSelecting,
+                    canDismiss = !isSelecting,
+                    onRefresh = { reloadKey++ },
+                    onDismiss = onDismiss,
+                )
+
+                HorizontalDivider()
+
+                selectError?.let { err ->
+                    Surface(
+                        color = cs.errorContainer,
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onErrorContainer,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
+                RemoteSnapshotHistoryBody(
+                    context = context,
+                    snapshots = snapshots,
+                    currentPage = currentPage,
+                    isLoading = isLoading,
+                    errorMsg = errorMsg,
+                    selectingSnapshotId = selectingSnapshotId,
+                    dateFmt = dateFmt,
+                    onRetry = { reloadKey++ },
+                    onSelect = handleSelect,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .heightIn(min = 180.dp),
+                )
+
+                HorizontalDivider()
+
+                RemoteSnapshotHistoryFooter(
+                    currentPage = currentPage,
+                    totalPages = totalPages,
+                    isBusy = isLoading || isSelecting,
+                    canDismiss = !isSelecting,
+                    onPrev = { currentPage = (currentPage - 1).coerceAtLeast(1) },
+                    onNext = { currentPage = (currentPage + 1).coerceAtMost(totalPages) },
+                    onDismiss = onDismiss,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteSnapshotHistoryHeader(
+    hasPageData: Boolean,
+    total: Int,
+    canRefresh: Boolean,
+    canDismiss: Boolean,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Default.History,
+            contentDescription = null,
+            tint = cs.primary,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Restore Cloud Backup",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text =
+                    if (hasPageData) {
+                        "$total backup${if (total == 1) "" else "s"} available • newest first"
+                    } else {
+                        "Choose a snapshot to restore"
+                    },
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        IconButton(enabled = canRefresh, onClick = onRefresh) {
+            Icon(Icons.Default.Refresh, contentDescription = "Refresh history")
+        }
+        IconButton(enabled = canDismiss, onClick = onDismiss) {
+            Icon(Icons.Default.Close, contentDescription = "Close")
+        }
+    }
+}
+
+@Composable
+private fun RemoteSnapshotHistoryBody(
+    context: Context,
+    snapshots: List<CloudSnapshotRecord>,
+    currentPage: Int,
+    isLoading: Boolean,
+    errorMsg: String?,
+    selectingSnapshotId: String?,
+    dateFmt: SimpleDateFormat,
+    onRetry: () -> Unit,
+    onSelect: (CloudSnapshotRecord) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    Box(modifier = modifier) {
+        when {
+            isLoading -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                    Text(
+                        text = "Loading backup history…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+            errorMsg != null -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = cs.error)
+                    Text(
+                        text = errorMsg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.error,
+                    )
+                    OutlinedButton(onClick = onRetry) {
+                        Text("Retry")
+                    }
+                }
+            }
+            snapshots.isEmpty() -> {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "No cloud snapshots available yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(snapshots, key = { _, s -> s.id.ifBlank { "${s.createdAt}-${s.manifestObjectKey}" } }) { idx, snap ->
+                        RemoteSnapshotHistoryRow(
+                            context = context,
+                            snap = snap,
+                            isLatest = currentPage == 1 && idx == 0,
+                            isRowBusy = selectingSnapshotId == snap.id,
+                            enabled = selectingSnapshotId == null,
+                            dateFmt = dateFmt,
+                            onSelect = { onSelect(snap) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RemoteSnapshotHistoryRow(
+    context: Context,
+    snap: CloudSnapshotRecord,
+    isLatest: Boolean,
+    isRowBusy: Boolean,
+    enabled: Boolean,
+    dateFmt: SimpleDateFormat,
+    onSelect: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val createdMs = snapshotCreatedAtMs(snap.createdAt)
+    val relTime = if (createdMs > 0L) DateUtils.getRelativeTimeSpanString(createdMs).toString() else "Unknown date"
+    val formattedDate = if (createdMs > 0L) dateFmt.format(Date(createdMs)) else snap.id.take(12)
+    val statsText = remember(context, snap) { formatSnapshotStats(context, snap) }
+
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onSelect),
+        shape = RoundedCornerShape(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = cs.secondaryContainer,
+                    ) {
+                        Text(
+                            text = snap.kind.uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                    if (isLatest) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = cs.primaryContainer,
+                        ) {
+                            Text(
+                                text = "Latest",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = relTime,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = formattedDate,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = statsText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            OutlinedButton(
+                enabled = enabled,
+                onClick = onSelect,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                if (isRowBusy) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else {
+                    Text("Select", maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+private fun formatSnapshotStats(
+    context: Context,
+    snap: CloudSnapshotRecord,
+): String {
+    val totalBytes = (snap.chatBytes + snap.mediaBytes).coerceAtLeast(0L)
+    return buildList {
+        add("${snap.messageCount} msgs")
+        if (snap.mediaCount > 0) add("${snap.mediaCount} media")
+        if (snap.workflowsCount > 0) add("${snap.workflowsCount} workflows")
+        if (snap.credentialsCount > 0) add("${snap.credentialsCount} creds")
+        if (snap.preconditionsCount > 0) add("${snap.preconditionsCount} preconds")
+        if (totalBytes > 0L) add(Formatter.formatShortFileSize(context, totalBytes))
+    }.joinToString(" • ")
+}
+
+@Composable
+private fun RemoteSnapshotHistoryFooter(
+    currentPage: Int,
+    totalPages: Int,
+    isBusy: Boolean,
+    canDismiss: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        if (totalPages > 1 || currentPage > 1) {
+            TextButton(enabled = !isBusy && currentPage > 1, onClick = onPrev) {
+                Icon(Icons.Default.ChevronLeft, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("Prev")
+            }
+            Text(
+                text = "Page $currentPage of $totalPages",
+                style = MaterialTheme.typography.labelMedium,
+                color = cs.onSurfaceVariant,
+                maxLines = 1,
+            )
+            TextButton(enabled = !isBusy && currentPage < totalPages, onClick = onNext) {
+                Text("Next")
+                Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+        } else {
+            Spacer(Modifier.weight(1f))
+            TextButton(enabled = canDismiss, onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    }
+}
+
+private suspend fun fetchRemoteManifestForSnapshot(
     context: Context,
     prefs: android.content.SharedPreferences,
     client: CloudBackupClient,
     serverUrl: String,
     sessionToken: String,
-): Pair<CloudSnapshotRecord, CloudSnapshotManifest> {
-    val latest =
-        withContext(Dispatchers.IO) {
-            client.listSnapshots(serverUrl, sessionToken).maxByOrNull { it.createdAt }
-        } ?: error("No cloud snapshots found")
+    snapshot: CloudSnapshotRecord,
+): CloudSnapshotManifest {
     val brk = Base64.decode(DatabaseEncryption.decrypt(prefs.getString(CloudBackupPrefs.KEY_CACHED_BRK_ENC, "").orEmpty()), Base64.NO_WRAP)
-    val scratch = File(context.cacheDir, "cloud_inspect_scratch")
-    val inspectedManifest =
-        try {
-            withContext(Dispatchers.IO) {
-                CloudBackupSyncEngine(client).fetchSnapshotManifest(
-                    serverUrl = serverUrl,
-                    sessionToken = sessionToken,
-                    brk = brk,
-                    snapshot = latest,
-                    scratchDir = scratch,
-                )
-            }
-        } finally {
-            brk.fill(0)
-            scratch.deleteRecursively()
+    val scratch = File(context.cacheDir, "cloud_inspect_scratch_${System.currentTimeMillis()}")
+    return try {
+        withContext(Dispatchers.IO) {
+            CloudBackupSyncEngine(client).fetchSnapshotManifest(
+                serverUrl = serverUrl,
+                sessionToken = sessionToken,
+                brk = brk,
+                snapshot = snapshot,
+                scratchDir = scratch,
+            )
         }
-    return latest to inspectedManifest
+    } finally {
+        brk.fill(0)
+        scratch.deleteRecursively()
+    }
 }
 
 private suspend fun restoreRemoteCloudSnapshot(

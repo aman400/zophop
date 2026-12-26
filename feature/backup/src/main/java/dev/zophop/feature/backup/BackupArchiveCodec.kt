@@ -40,7 +40,15 @@ object BackupArchiveCodec {
         val chatKey: ByteArray?,
         val mediaIndexKey: ByteArray?,
         val mediaWrapKey: ByteArray?,
-    )
+    ) {
+        fun clear() {
+            brk?.fill(0)
+            configKey?.fill(0)
+            chatKey?.fill(0)
+            mediaIndexKey?.fill(0)
+            mediaWrapKey?.fill(0)
+        }
+    }
 
     private data class ArchiveConfigCounts(
         val workflows: Int = 0,
@@ -65,45 +73,49 @@ object BackupArchiveCodec {
         val includesConfig = options.includeWorkflows || options.includeCredentials || options.includePreconditions
         val configCounts = countConfigItems(includesConfig, configJson)
 
-        ZipOutputStream(BufferedOutputStream(outFile.outputStream())).use { zip ->
-            if (includesConfig && configJson != null) {
-                writeConfigEntry(zip, configJson, keys.configKey)
+        return try {
+            ZipOutputStream(BufferedOutputStream(outFile.outputStream())).use { zip ->
+                if (includesConfig && configJson != null) {
+                    writeConfigEntry(zip, configJson, keys.configKey)
+                }
+
+                val chatStats =
+                    if (options.includeChats || options.includeMedia) {
+                        exportChatsAndCollectMedia(zip, bridge, options, keys)
+                    } else {
+                        ArchiveChatExportStats()
+                    }
+
+                val totalMediaBytes =
+                    if (options.includeMedia && chatStats.mediaItems.isNotEmpty()) {
+                        writeMediaEntriesAndManifest(zip, bridge, chatStats.mediaItems, keys)
+                    } else {
+                        0L
+                    }
+
+                val manifest =
+                    BackupArchiveManifest(
+                        exportedAt = System.currentTimeMillis(),
+                        includesConfig = includesConfig && !configJson.isNullOrBlank(),
+                        includesChats = options.includeChats,
+                        includesMedia = options.includeMedia && chatStats.mediaItems.isNotEmpty(),
+                        workflowsCount = configCounts.workflows,
+                        credentialsCount = configCounts.credentials,
+                        preconditionsCount = configCounts.preconditions,
+                        messagesCount = chatStats.messagesCount,
+                        reactionsCount = chatStats.reactionsCount,
+                        mediaCount = chatStats.mediaItems.size,
+                        totalMediaBytes = totalMediaBytes,
+                        isEncrypted = keys.brk != null,
+                        keyEnvelopeJson = keys.keyEnvelope?.let { AppJson.encodeToString(it) },
+                    )
+                zip.putNextEntry(ZipEntry(ENTRY_MANIFEST))
+                zip.write(AppJson.encodeToString(manifest).toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+                manifest
             }
-
-            val chatStats =
-                if (options.includeChats || options.includeMedia) {
-                    exportChatsAndCollectMedia(zip, bridge, options, keys)
-                } else {
-                    ArchiveChatExportStats()
-                }
-
-            val totalMediaBytes =
-                if (options.includeMedia && chatStats.mediaItems.isNotEmpty()) {
-                    writeMediaEntriesAndManifest(zip, bridge, chatStats.mediaItems, keys)
-                } else {
-                    0L
-                }
-
-            val manifest =
-                BackupArchiveManifest(
-                    exportedAt = System.currentTimeMillis(),
-                    includesConfig = includesConfig && !configJson.isNullOrBlank(),
-                    includesChats = options.includeChats,
-                    includesMedia = options.includeMedia && chatStats.mediaItems.isNotEmpty(),
-                    workflowsCount = configCounts.workflows,
-                    credentialsCount = configCounts.credentials,
-                    preconditionsCount = configCounts.preconditions,
-                    messagesCount = chatStats.messagesCount,
-                    reactionsCount = chatStats.reactionsCount,
-                    mediaCount = chatStats.mediaItems.size,
-                    totalMediaBytes = totalMediaBytes,
-                    isEncrypted = keys.brk != null,
-                    keyEnvelopeJson = keys.keyEnvelope?.let { AppJson.encodeToString(it) },
-                )
-            zip.putNextEntry(ZipEntry(ENTRY_MANIFEST))
-            zip.write(AppJson.encodeToString(manifest).toByteArray(Charsets.UTF_8))
-            zip.closeEntry()
-            return manifest
+        } finally {
+            keys.clear()
         }
     }
 
@@ -337,7 +349,10 @@ object BackupArchiveCodec {
             val exported = tempDecrypted.outputStream().use { tmpOut -> bridge.decryptMediaToStream(item.mediaId, tmpOut) }
             if (exported && tempDecrypted.length() > 0L) {
                 val len = tempDecrypted.length()
-                writeTempFileToZip(zip, entryPath, tempDecrypted, fileDek)
+                val ok = writeTempFileToZip(zip, entryPath, tempDecrypted, fileDek)
+                if (!ok) {
+                    return MediaEntryWriteResult(0L, null)
+                }
                 val wrappedDek =
                     if (fileDek != null && mediaWrapKey != null) {
                         Base64.getEncoder().encodeToString(
@@ -361,16 +376,19 @@ object BackupArchiveCodec {
         entryPath: String,
         tempDecrypted: File,
         fileDek: ByteArray?,
-    ) {
+    ): Boolean {
         zip.putNextEntry(ZipEntry(entryPath))
-        tempDecrypted.inputStream().use { plainIn ->
-            if (fileDek != null) {
-                BackupEnvelopeCrypto.encryptStreamWithKey(plainIn, zip, fileDek)
-            } else {
-                plainIn.copyTo(zip)
+        val ok =
+            tempDecrypted.inputStream().use { plainIn ->
+                if (fileDek != null) {
+                    BackupEnvelopeCrypto.encryptStreamWithKey(plainIn, zip, fileDek)
+                } else {
+                    plainIn.copyTo(zip)
+                    true
+                }
             }
-        }
         zip.closeEntry()
+        return ok
     }
 
     fun readArchiveManifest(archiveFile: File): BackupArchiveManifest {
@@ -427,30 +445,34 @@ object BackupArchiveCodec {
         var reactCount = 0
         var mediaCount = 0
 
-        ZipFile(archiveFile).use { zip ->
-            val shouldRestoreAnyConfig =
-                restoreConfig && (restoreWorkflows || restorePreconditions || restoreCredentials)
-            if (shouldRestoreAnyConfig && manifest.includesConfig) {
-                configCounts =
-                    importConfigEntry(
-                        zip = zip,
-                        bridge = bridge,
-                        configKey = keys.configKey,
-                        strategy = strategy,
-                        restoreWorkflows = restoreWorkflows,
-                        restorePreconditions = restorePreconditions,
-                        restoreCredentials = restoreCredentials,
-                    )
-            }
+        try {
+            ZipFile(archiveFile).use { zip ->
+                val shouldRestoreAnyConfig =
+                    restoreConfig && (restoreWorkflows || restorePreconditions || restoreCredentials)
+                if (shouldRestoreAnyConfig && manifest.includesConfig) {
+                    configCounts =
+                        importConfigEntry(
+                            zip = zip,
+                            bridge = bridge,
+                            configKey = keys.configKey,
+                            strategy = strategy,
+                            restoreWorkflows = restoreWorkflows,
+                            restorePreconditions = restorePreconditions,
+                            restoreCredentials = restoreCredentials,
+                        )
+                }
 
-            if (restoreChats && manifest.includesChats) {
-                msgCount = importChatMessagesEntry(zip, bridge, keys.chatKey, strategy)
-                reactCount = importChatReactionsEntry(zip, bridge, keys.chatKey)
-            }
+                if (restoreChats && manifest.includesChats) {
+                    msgCount = importChatMessagesEntry(zip, bridge, keys.chatKey, strategy)
+                    reactCount = importChatReactionsEntry(zip, bridge, keys.chatKey)
+                }
 
-            if (restoreMedia && manifest.includesMedia) {
-                mediaCount = importMediaEntries(zip, bridge, keys.chatKey, keys.mediaWrapKey)
+                if (restoreMedia && manifest.includesMedia) {
+                    mediaCount = importMediaEntries(zip, bridge, keys.chatKey, keys.mediaWrapKey)
+                }
             }
+        } finally {
+            keys.clear()
         }
 
         return ImportResult(

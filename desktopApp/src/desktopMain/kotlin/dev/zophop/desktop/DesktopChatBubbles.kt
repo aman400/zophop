@@ -639,12 +639,41 @@ internal object DesktopMediaHelper {
         )
     }
 
+    private fun readSubsampledBufferedImage(
+        file: File,
+        maxDimPx: Int,
+    ): BufferedImage? =
+        runCatching {
+            ImageIO.createImageInputStream(file)?.use { iis ->
+                val readers = ImageIO.getImageReaders(iis)
+                if (!readers.hasNext()) return@use null
+                val reader = readers.next()
+                try {
+                    reader.input = iis
+                    val w = reader.getWidth(0).coerceAtLeast(1)
+                    val h = reader.getHeight(0).coerceAtLeast(1)
+                    val maxSide = maxOf(w, h)
+                    var step = 1
+                    while (maxSide / step > maxDimPx * 2) {
+                        step *= 2
+                    }
+                    val param = reader.defaultReadParam
+                    if (step > 1) {
+                        param.setSourceSubsampling(step, step, 0, 0)
+                    }
+                    reader.read(0, param)
+                } finally {
+                    reader.dispose()
+                }
+            }
+        }.getOrNull()
+
     private fun compressToJpegFile(
         sourceFile: File,
         targetFile: File,
         maxDimPx: Int,
     ): Triple<Int, Int, String>? {
-        val src = ImageIO.read(sourceFile) ?: return null
+        val src = readSubsampledBufferedImage(sourceFile, maxDimPx) ?: return null
         val maxSide = maxOf(src.width, src.height).coerceAtLeast(1)
         val scale = if (maxSide > maxDimPx) maxDimPx.toFloat() / maxSide.toFloat() else 1f
         val tw = (src.width * scale).toInt().coerceAtLeast(1)
@@ -714,6 +743,7 @@ internal object DesktopMediaHelper {
         }.getOrDefault("")
 
     private const val MAX_PREVIEW_DIM_PX = 640
+    private const val MAX_FULL_VIEWER_DIM_PX = 2560
 
     fun getCachedPayloadBitmap(
         payload: ChatRichPayload,
@@ -729,7 +759,7 @@ internal object DesktopMediaHelper {
         maxDimPx: Int,
     ): ImageBitmap? =
         runCatching {
-            val src = ImageIO.read(file) ?: return null
+            val src = readSubsampledBufferedImage(file, maxDimPx) ?: return null
             val maxSide = maxOf(src.width, src.height)
             if (maxSide <= maxDimPx) {
                 src.toComposeImageBitmap()
@@ -769,7 +799,7 @@ internal object DesktopMediaHelper {
         val fromFile: () -> ImageBitmap? = {
             container.resolveMediaFile(payload.mediaId, payload.fileName)?.let { file ->
                 if (preferFull) {
-                    runCatching { ImageIO.read(file)?.toComposeImageBitmap() }.getOrNull()
+                    decodeDownsampledBitmap(file, MAX_FULL_VIEWER_DIM_PX)
                 } else {
                     decodeDownsampledBitmap(file, MAX_PREVIEW_DIM_PX)
                 }

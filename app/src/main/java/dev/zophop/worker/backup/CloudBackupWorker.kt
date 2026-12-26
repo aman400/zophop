@@ -26,6 +26,8 @@ import dev.zophop.feature.backup.CloudBackupSyncEngine
 import dev.zophop.feature.backup.ExportOptions
 import dev.zophop.feature.backup.MediaBackupFilter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 import java.io.File
 import java.io.IOException
@@ -121,18 +123,26 @@ class CloudBackupWorker
                 }.orEmpty()
 
             val serverUrl = credServerUrl.ifBlank { storedServerUrl }
+            val serverMatchesStored = storedServerUrl.isNotBlank() && storedServerUrl == serverUrl
             val encSession = prefs.getString(CloudBackupPrefs.KEY_SESSION_TOKEN_ENC, "").orEmpty()
             val storedSessionToken =
-                if (encSession.isNotBlank() && (storedServerUrl.isBlank() || storedServerUrl == serverUrl)) {
+                if (encSession.isNotBlank() && serverMatchesStored) {
                     DatabaseEncryption.decrypt(encSession)
                 } else {
                     ""
                 }
             val sessionToken = credToken.ifBlank { storedSessionToken }
-            val encBrk = prefs.getString(CloudBackupPrefs.KEY_CACHED_BRK_ENC, "").orEmpty()
+            val encBrk =
+                if (serverMatchesStored) {
+                    prefs.getString(CloudBackupPrefs.KEY_CACHED_BRK_ENC, "").orEmpty()
+                } else {
+                    ""
+                }
             val brk = decodeCachedBrk(encBrk)
             val configError =
                 when {
+                    !serverMatchesStored && storedServerUrl.isNotBlank() && credServerUrl.isNotBlank() ->
+                        "Backup server changed — unlock the backup key for $serverUrl in Vault"
                     serverUrl.isBlank() || sessionToken.isBlank() || encBrk.isBlank() ->
                         "Cloud backup not configured or locked"
                     brk == null -> "Invalid cached backup key"
@@ -198,47 +208,49 @@ class CloudBackupWorker
             options: ExportOptions,
             isManual: Boolean,
         ): Result {
-            val scratchDir = File(context.cacheDir, "cloud_backup_scratch")
+            val scratchDir = File(context.cacheDir, "cloud_backup_$id")
             var lastNotifMs = 0L
             return try {
                 val engine = CloudBackupSyncEngine()
                 val snapshot =
-                    engine.uploadSnapshot(
-                        bridge = backupBridge,
-                        backupService = backupService,
-                        serverUrl = serverUrl,
-                        sessionToken = sessionToken,
-                        brk = brk,
-                        options = options,
-                        scratchDir = scratchDir,
-                        onProgress = { uploadedBytes, totalBytes, stage ->
-                            val percent =
-                                if (totalBytes > 0L) {
-                                    ((uploadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                                } else {
-                                    0
+                    uploadMutex.withLock {
+                        engine.uploadSnapshot(
+                            bridge = backupBridge,
+                            backupService = backupService,
+                            serverUrl = serverUrl,
+                            sessionToken = sessionToken,
+                            brk = brk,
+                            options = options,
+                            scratchDir = scratchDir,
+                            onProgress = { uploadedBytes, totalBytes, stage ->
+                                val percent =
+                                    if (totalBytes > 0L) {
+                                        ((uploadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                    } else {
+                                        0
+                                    }
+                                setProgress(
+                                    workDataOf(
+                                        KEY_PROGRESS_UPLOADED_BYTES to uploadedBytes,
+                                        KEY_PROGRESS_TOTAL_BYTES to totalBytes,
+                                        KEY_PROGRESS_PERCENT to percent,
+                                        KEY_PROGRESS_STAGE to stage,
+                                    ),
+                                )
+                                val now = System.currentTimeMillis()
+                                if (now - lastNotifMs >= 400L || percent == 100) {
+                                    lastNotifMs = now
+                                    runCatching {
+                                        setForeground(
+                                            createForegroundInfo(
+                                                buildProgressNotification(stage, uploadedBytes, totalBytes, percent),
+                                            ),
+                                        )
+                                    }
                                 }
-                            setProgress(
-                                workDataOf(
-                                    KEY_PROGRESS_UPLOADED_BYTES to uploadedBytes,
-                                    KEY_PROGRESS_TOTAL_BYTES to totalBytes,
-                                    KEY_PROGRESS_PERCENT to percent,
-                                    KEY_PROGRESS_STAGE to stage,
-                                ),
-                            )
-                            val now = System.currentTimeMillis()
-                            if (now - lastNotifMs >= 400L || percent == 100) {
-                                lastNotifMs = now
-                                runCatching {
-                                    setForeground(
-                                        createForegroundInfo(
-                                            buildProgressNotification(stage, uploadedBytes, totalBytes, percent),
-                                        ),
-                                    )
-                                }
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                 prefs.edit()
                     .putLong(CloudBackupPrefs.KEY_LAST_BACKUP_MS, System.currentTimeMillis())
                     .putLong(CloudBackupPrefs.KEY_LAST_CHAT_BYTES, snapshot.chatBytes)
@@ -261,17 +273,17 @@ class CloudBackupWorker
                 dismissBackupNotifications()
                 throw e
             } catch (e: IOException) {
-                handleUploadFailure(e.message, isManual)
+                handleUploadFailure(e.message, isManual, retryable = true)
             } catch (e: GeneralSecurityException) {
-                handleUploadFailure(e.message, isManual)
+                handleUploadFailure(e.message, isManual, retryable = false)
             } catch (e: SecurityException) {
-                handleUploadFailure(e.message, isManual)
+                handleUploadFailure(e.message, isManual, retryable = false)
             } catch (e: IllegalStateException) {
-                handleUploadFailure(e.message, isManual)
+                handleUploadFailure(e.message, isManual, retryable = false)
             } catch (e: IllegalArgumentException) {
-                handleUploadFailure(e.message, isManual)
+                handleUploadFailure(e.message, isManual, retryable = false)
             } catch (e: SerializationException) {
-                handleUploadFailure(e.message, isManual)
+                handleUploadFailure(e.message, isManual, retryable = false)
             } finally {
                 brk.fill(0)
                 scratchDir.deleteRecursively()
@@ -281,10 +293,11 @@ class CloudBackupWorker
         private fun handleUploadFailure(
             rawMessage: String?,
             isManual: Boolean,
+            retryable: Boolean,
         ): Result {
-            Log.w(TAG, "Cloud backup failed: $rawMessage")
+            Log.w(TAG, "Cloud backup failed (retryable=$retryable): $rawMessage")
             val errMsg = rawMessage ?: "Backup failed"
-            return if (!isManual && runAttemptCount < 3) {
+            return if (retryable && !isManual && runAttemptCount < 3) {
                 Result.retry()
             } else {
                 postStatusNotification("Cloud Backup Failed", errMsg)
@@ -365,6 +378,7 @@ class CloudBackupWorker
             String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
 
         companion object {
+            private val uploadMutex = Mutex()
             private const val TAG = "CloudBackupWorker"
             const val CHANNEL_ID = "zophop_cloud_backup"
             private const val NOTIF_ID_PROGRESS = 4401

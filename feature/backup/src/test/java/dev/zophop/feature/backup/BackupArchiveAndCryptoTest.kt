@@ -22,7 +22,6 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
-import java.util.Base64
 
 class BackupArchiveAndCryptoTest {
     @get:Rule
@@ -136,17 +135,12 @@ class BackupArchiveAndCryptoTest {
     }
 
     @Test
-    fun envelopeCrypto_passphraseAndPrfSlots_roundTripAndBlindKeys() {
+    fun envelopeCrypto_passphraseSlot_roundTripAndBlindKeys() {
         val brk = BackupEnvelopeCrypto.generateBackupRootKey()
         val recoverySlot = BackupEnvelopeCrypto.wrapKeySlotWithPassphrase(brk, "correct-horse-battery")
-        val prfSecret = ByteArray(32) { (it + 7).toByte() }
-        val credId = Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3, 4))
-        val prfSlot = BackupEnvelopeCrypto.wrapKeySlotWithPrf(brk, prfSecret, credId)
 
         val unwrappedRecovery = BackupEnvelopeCrypto.unwrapKeySlotWithPassphrase(recoverySlot, "correct-horse-battery")
-        val unwrappedPrf = BackupEnvelopeCrypto.unwrapKeySlotWithPrf(prfSlot, prfSecret)
         assertTrue(brk.contentEquals(unwrappedRecovery))
-        assertTrue(brk.contentEquals(unwrappedPrf))
 
         var failed = false
         try {

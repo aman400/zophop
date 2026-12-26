@@ -164,6 +164,9 @@ class CloudBackupIncrementalTest {
                     mediaBytes = obj["media_bytes"]!!.jsonPrimitive.content.toLong(),
                     messageCount = obj["message_count"]!!.jsonPrimitive.content.toInt(),
                     mediaCount = obj["media_count"]!!.jsonPrimitive.content.toInt(),
+                    workflowsCount = obj["workflows_count"]?.jsonPrimitive?.content?.toInt() ?: 0,
+                    credentialsCount = obj["credentials_count"]?.jsonPrimitive?.content?.toInt() ?: 0,
+                    preconditionsCount = obj["preconditions_count"]?.jsonPrimitive?.content?.toInt() ?: 0,
                     createdAt = (snapshots.size + 1).toLong() * 1000L,
                 )
             snapshots.add(snap)

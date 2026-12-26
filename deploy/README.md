@@ -3,11 +3,11 @@
 This directory provides a lightweight **Docker Compose** setup for running:
 - **`coturn`** as a private **STUN/TURN/TURNS media relay server** for ZopHop P2P audio and video calls,
 - **`wss-relay`** as a tiny zero-knowledge **E2EE WebSocket signaling relay** (`/p2p/v1/relay`) behind Caddy for off-LAN / CGNAT call & chat signaling without Tailscale or 3rd-party push apps,
-- **`zophop-server`** (`deploy/zophop-server/`) behind Caddy — modular ZopHop Server with feature toggles (`BLOB_ENABLED`, `BACKUP_ENABLED`) for resumable encrypted P2P file transfers and zero-knowledge **Cloud & Chat Backups** (Passkeys, S3/MinIO presigned URLs, per-user quotas, SMTP email recovery),
+- **`zophop-server`** (`deploy/zophop-server/`) behind Caddy — modular ZopHop Server with feature toggles (`BLOB_ENABLED`, `BACKUP_ENABLED`) for resumable encrypted P2P file transfers and zero-knowledge **Cloud & Chat Backups** (per-user tokens, S3/MinIO presigned URLs, per-user quotas, SMTP email recovery),
 - **`minio`** as the default self-hosted S3-compatible object store for backups (or point `S3_ENDPOINT`/`S3_BUCKET` at AWS S3, Cloudflare R2, or Backblaze B2), and
 - **`caddy`** + **`cert-sync`** for automatic Let's Encrypt TLS provisioning and `coturn` certificate renewal restarts.
 
-It is tuned specifically for **1 GB RAM / 1 vCPU** servers (steady-state RSS across all 4 containers is typically **~45–70 MB**, capped at `320 MB` combined with rotated logs and a narrow UDP relay port range).
+It is tuned specifically for **1 GB RAM / 1 vCPU** servers (7 containers in `docker-compose.yml` including optional `ntfy`, with explicit `mem_limit` caps totaling `624 MB` and rotated logs).
 
 ---
 
@@ -83,18 +83,19 @@ cp turnserver.conf.example turnserver.conf
    ZOPHOP_DOMAIN=server.yourdomain.com
    ACME_EMAIL=admin@yourdomain.com
    RELAY_AUTH_TOKEN=your-random-shared-secret
-   ZOPHOP_SERVER_TOKEN=your-random-zophop-server-secret
+   ADMIN_EMAIL=admin@yourdomain.com
+   ADMIN_PASSWORD=your-strong-admin-password
 
    # Modular ZopHop Server feature toggles
    BLOB_ENABLED=true
    BACKUP_ENABLED=true
 
-   # Bundled MinIO S3 credentials (change before first boot)
+   # Bundled MinIO S3 credentials (required; defaults are rejected on startup)
    S3_BUCKET=zophop-backups
-   S3_ACCESS_KEY_ID=zophopminio
-   S3_SECRET_ACCESS_KEY=change-me-to-a-strong-minio-password
+   S3_ACCESS_KEY_ID=your-random-s3-access-key
+   S3_SECRET_ACCESS_KEY=your-random-s3-secret-key
    ```
-   *(Generate tokens with `openssl rand -hex 24`. Leaving `RELAY_AUTH_TOKEN` blank allows unauthenticated WebSocket relay registration; `zophop-server` requires a non-empty `ZOPHOP_SERVER_TOKEN` — or legacy `BLOB_AUTH_TOKEN` — unless `BLOB_ALLOW_UNAUTHENTICATED=true` is explicitly set.)*
+   *(Generate tokens with `openssl rand -hex 24`. Leaving `RELAY_AUTH_TOKEN` blank allows unauthenticated WebSocket relay registration. Per-user ZopHop Server tokens are provisioned from the Admin Dashboard (`/admin`) or Account Portal (`/account`), replacing global static tokens.)*
 2. **Edit `turnserver.conf`:**
    - Set `realm` to match `TURN_DOMAIN` (`realm=turn.yourdomain.com`).
    - Change `user=zophop:CHANGE_THIS_TO_A_STRONG_PASSWORD` to a strong password.
@@ -191,7 +192,7 @@ To ensure calls ring reliably even when devices are in aggressive Android Doze m
 3. **Server Token:** enter `ZOPHOP_SERVER_TOKEN` from `.env`.
 4. Save the credential:
    - **Large File Transfers (>1.5 MiB)**: ZopHop automatically uses this credential whenever an offline peer requires server fallback (and streams directly over WebRTC DataChannel whenever the peer is online).
-   - **Cloud & Chat Backups (Android)**: Open **Settings → Backup & Data Management → Cloud & Chat Backup**, choose your saved **ZopHop Server** (or **Configured WSS Relay**) credential from the dropdown, tap **Test Connection**, create a Passkey + save your Recovery Key, and optionally verify your Recovery Email via SMTP OTP.
+   - **Cloud & Chat Backups (Android & Desktop)**: Open **Settings → Backup & Data Management → Cloud & Chat Backup**, choose your saved **ZopHop Server** credential, connect & unlock using your server token, choose **Easy Restore (Server-Managed)** or **Zero-Knowledge (Passphrase + Recovery Key)**, and optionally verify your Recovery Email via SMTP OTP.
 
 ---
 
@@ -214,41 +215,24 @@ To ensure calls ring reliably even when devices are in aggressive Android Doze m
 
 ---
 
-## ZopHop Server: Detailed Setup (Backups, Passkeys, S3 & Feature Toggles)
+## ZopHop Server: Detailed Setup (Backups, S3 & Feature Toggles)
 
 `zophop-server` (`deploy/zophop-server/`) is a modular Go service whose features can be enabled or disabled independently via `.env`:
 - **`BLOB_ENABLED=true|false`**: Resumable encrypted blob relay for >1.5 MiB P2P offline file transfers (`/upload*`, `/download/*`) with 7-day TTL cleanup.
-- **`BACKUP_ENABLED=true|false`**: Zero-knowledge encrypted chat & media backup API (`/backup/v1/*`) with Passkeys, S3/MinIO presigning, and per-user quotas.
+- **`BACKUP_ENABLED=true|false`**: Zero-knowledge encrypted chat & media backup API (`/backup/v1/*`) with per-user tokens, S3/MinIO presigning, and per-user quotas.
 
-### 1. DNS, TLS & Server Token
+### 1. DNS, TLS & Admin Bootstrap
 1. Point a DNS `A` (and optional `AAAA`) record for `ZOPHOP_DOMAIN` (e.g. `server.yourdomain.com`) to your VPS IP.
-2. In `.env`, set `ZOPHOP_DOMAIN=server.yourdomain.com` and `ZOPHOP_SERVER_TOKEN=<random-hex>` (`openssl rand -hex 24`).
-   - `ZOPHOP_SERVER_TOKEN` gates new user registration (`POST /backup/v1/auth/register/begin`) and blob transfers so strangers cannot consume your S3/MinIO storage.
-   - *(Legacy `BLOB_AUTH_TOKEN` and `BLOB_DOMAIN` env vars continue to work as fallbacks.)*
-
-### 2. Android Passkeys (`/.well-known/assetlinks.json`)
-Android Credential Manager requires Digital Asset Links on `https://<BACKUP_RP_ID>/.well-known/assetlinks.json`:
-1. Find your APK signing certificate's SHA-256 fingerprint:
+2. In `.env`, set `ZOPHOP_DOMAIN=server.yourdomain.com`, `ADMIN_EMAIL`, and a strong `ADMIN_PASSWORD` (or `ADMIN_PASSWORD_HASH`).
+   - Provision user accounts and per-user device tokens from `/admin` (or `/account` for end users).
+   - `BACKUP_RP_ID` (defaults to `ZOPHOP_DOMAIN`) is used when building dashboard, password-reset, and `zophop://server-setup` URLs.
+3. Verify the server is healthy:
    ```bash
-   apksigner verify --print-certs ZopHop-vX.Y.Z.apk | grep "SHA-256"
-   # or for your local keystore:
-   keytool -list -v -keystore your-release.jks | grep "SHA256:"
-   ```
-2. Set in `.env` (comma-separated if supporting debug + release + Play App Signing):
-   ```ini
-   BACKUP_RP_ID=server.yourdomain.com
-   BACKUP_RP_ORIGINS=https://server.yourdomain.com
-   BACKUP_ANDROID_PACKAGE=dev.zophop
-   BACKUP_ANDROID_SHA256_FINGERPRINTS=AA:BB:CC:...
-   ```
-3. Verify `zophop-server` logs `Digital Asset Links validated` on startup and test:
-   ```bash
-   curl -s https://server.yourdomain.com/.well-known/assetlinks.json
    curl -s https://server.yourdomain.com/health
    ```
 
-### 3. S3 Storage: Bundled MinIO (Default) vs. External S3
-By default, `docker-compose.yml` starts `minio` + `minio-init` (auto-creating `S3_BUCKET`) and Caddy routes `https://$ZOPHOP_DOMAIN/$S3_BUCKET/*` directly to MinIO so presigned URLs bypass `zophop-server` over HTTPS.
+### 2. S3 Storage: Bundled MinIO (Default) vs. External S3
+By default, `docker-compose.yml` starts `minio` (auto-creating `S3_BUCKET` on startup) and Caddy proxies only presigned `GET`/`HEAD`/`PUT` requests under `https://$ZOPHOP_DOMAIN/$S3_BUCKET/*` directly to MinIO.
 
 To use an external S3-compatible provider (AWS S3, Cloudflare R2, Backblaze B2, Wasabi), update `.env`:
 ```ini
@@ -273,7 +257,7 @@ Grant the configured S3 access key minimal permissions scoped to `arn:aws:s3:::<
 - `s3:ListMultipartUploadParts`
 
 ### 4. Optional SMTP Email Recovery
-To let users verify a recovery email and receive 6-digit OTPs if they lose their passkeys:
+To let users verify a recovery email and receive 6-digit OTPs for account portal sign-in and password reset:
 ```ini
 SMTP_HOST=smtp.example.com
 SMTP_PORT=587

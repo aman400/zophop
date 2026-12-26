@@ -107,21 +107,38 @@ class DesktopVaultAuthManager(
         }
     }
 
+    private var failedAttempts = 0
+    private var lockedUntilMs = 0L
+
     fun verifyPasscode(passcode: String): Boolean {
+        val now = System.currentTimeMillis()
+        if (now < lockedUntilMs) return false
         val stored = settingsStorage.getString(VAULT_PASSCODE_HASH_KEY, "")
         if (stored.isBlank() || passcode.isEmpty()) return false
-        return if (stored.startsWith(PBKDF2_PREFIX)) {
-            verifyPbkdf2Hash(passcode, stored)
-        } else {
-            val legacyCandidate = sha256Hex(passcode).toByteArray(Charsets.UTF_8)
-            val storedBytes = stored.lowercase().toByteArray(Charsets.UTF_8)
-            val matched = MessageDigest.isEqual(legacyCandidate, storedBytes)
-            if (matched) {
-                // Transparently upgrade legacy unsalted SHA-256 hash to salted PBKDF2
-                settingsStorage.putString(VAULT_PASSCODE_HASH_KEY, hashPasscodePbkdf2(passcode))
+        val matched =
+            if (stored.startsWith(PBKDF2_PREFIX)) {
+                verifyPbkdf2Hash(passcode, stored)
+            } else {
+                val legacyCandidate = sha256Hex(passcode).toByteArray(Charsets.UTF_8)
+                val storedBytes = stored.lowercase().toByteArray(Charsets.UTF_8)
+                val legacyMatched = MessageDigest.isEqual(legacyCandidate, storedBytes)
+                if (legacyMatched) {
+                    // Transparently upgrade legacy unsalted SHA-256 hash to salted PBKDF2
+                    settingsStorage.putString(VAULT_PASSCODE_HASH_KEY, hashPasscodePbkdf2(passcode))
+                }
+                legacyMatched
             }
-            matched
+        if (matched) {
+            failedAttempts = 0
+            lockedUntilMs = 0L
+        } else {
+            failedAttempts++
+            if (failedAttempts >= MAX_FAILED_ATTEMPTS) {
+                lockedUntilMs = now + LOCKOUT_DURATION_MS
+                failedAttempts = 0
+            }
         }
+        return matched
     }
 
     fun unlockWithPasscode(passcode: String): Boolean {
@@ -149,11 +166,15 @@ class DesktopVaultAuthManager(
     companion object {
         const val VAULT_PASSCODE_HASH_KEY = "desktop_vault_passcode_hash"
         const val VAULT_OS_AUTH_ENABLED_KEY = "desktop_vault_os_auth_enabled"
-        const val MIN_PASSCODE_LENGTH = 4
+        const val MIN_PASSCODE_LENGTH = 6
 
+        private const val MAX_FAILED_ATTEMPTS = 5
+        private const val LOCKOUT_DURATION_MS = 30_000L
         private const val PBKDF2_PREFIX = "pbkdf2$"
         private const val PBKDF2_ALGORITHM = "PBKDF2WithHmacSHA256"
         private const val PBKDF2_ITERATIONS = 120_000
+        private const val PBKDF2_MIN_ITERATIONS = 50_000
+        private const val PBKDF2_MAX_ITERATIONS = 1_000_000
         private const val PBKDF2_KEY_BITS = 256
         private const val SALT_BYTES = 16
         private const val OS_AUTH_TIMEOUT_SECONDS = 65L
@@ -173,7 +194,7 @@ class DesktopVaultAuthManager(
             val iterations = parts[1].toIntOrNull() ?: return false
             val salt = parts[2].hexToBytesOrNull() ?: return false
             val expected = parts[3].hexToBytesOrNull() ?: return false
-            if (iterations <= 0 || expected.isEmpty()) return false
+            if (iterations !in PBKDF2_MIN_ITERATIONS..PBKDF2_MAX_ITERATIONS || expected.isEmpty()) return false
             val actual = derivePbkdf2(passcode, salt, iterations, expected.size * 8)
             return MessageDigest.isEqual(actual, expected)
         }

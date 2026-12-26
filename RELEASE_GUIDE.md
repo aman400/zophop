@@ -118,7 +118,7 @@ To test the exact JitPack publication locally in `~/.m2`:
 
 Every `v*` tag push (or manual `workflow_dispatch`) also publishes `linux/amd64` and `linux/arm64` Docker images to GitHub Packages:
 - `ghcr.io/aman400/wss-relay:latest` (and `vX.Y.Z`) — WebSocket signaling relay for off-LAN / CGNAT P2P calls & chats.
-- `ghcr.io/aman400/zophop:latest` (and `vX.Y.Z`) — ZopHop Server (ephemeral >1.5 MiB hybrid file transfers, Passkey + S3/MinIO encrypted backups).
+- `ghcr.io/aman400/zophop:latest` (and `vX.Y.Z`) — ZopHop Server (ephemeral >1.5 MiB hybrid file transfers, encrypted S3/MinIO backups).
 
 Deploy or upgrade the full self-hosted VPS stack using [`deploy/docker-compose.yml`](deploy/docker-compose.yml):
 

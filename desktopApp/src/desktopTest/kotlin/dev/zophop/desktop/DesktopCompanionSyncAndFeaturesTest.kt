@@ -350,7 +350,8 @@ class DesktopCompanionSyncAndFeaturesTest {
                 snapshotDone = false,
                 capabilities = emptySet(),
             )
-        assertTrue(preSnapshot.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_READ))
+        // Fail closed before capabilities are synced from primary device.
+        assertFalse(preSnapshot.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_READ))
 
         val restricted =
             DesktopCompanionState(

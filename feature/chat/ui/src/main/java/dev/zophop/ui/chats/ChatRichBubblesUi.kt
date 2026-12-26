@@ -407,33 +407,15 @@ internal fun ChatAudioBubbleContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = accentColor.copy(alpha = 0.16f),
-                    modifier =
-                        Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = payload.mediaId.isNotBlank(), onClick = onTogglePlay)
-                            .testTag("audio_bubble_play_${payload.mediaId}"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = accentColor,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause voice message" else "Play voice message",
-                                tint = if (isMediaReady) accentColor else metaColor.copy(alpha = 0.5f),
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
-                }
+                AudioBubblePlayButton(
+                    mediaId = payload.mediaId,
+                    isLoading = isLoading,
+                    isPlaying = isPlaying,
+                    isMediaReady = isMediaReady,
+                    accentColor = accentColor,
+                    metaColor = metaColor,
+                    onTogglePlay = onTogglePlay,
+                )
 
                 Column(
                     modifier = Modifier.weight(1f),
@@ -471,35 +453,13 @@ internal fun ChatAudioBubbleContent(
                     }
                 }
 
-                if (isActive) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = accentColor.copy(alpha = 0.16f),
-                        modifier =
-                            Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(onClick = onCycleSpeed)
-                                .testTag("audio_bubble_speed_${payload.mediaId}"),
-                    ) {
-                        Text(
-                            text = ChatAudioPlayerController.formatSpeedLabel(playbackState.speed),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = accentColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.Mic,
-                        contentDescription = "Voice message",
-                        tint = accentColor.copy(alpha = 0.78f),
-                        modifier =
-                            Modifier
-                                .padding(end = 2.dp)
-                                .size(18.dp),
-                    )
-                }
+                AudioBubbleTrailingBadge(
+                    mediaId = payload.mediaId,
+                    isActive = isActive,
+                    speed = playbackState.speed,
+                    accentColor = accentColor,
+                    onCycleSpeed = onCycleSpeed,
+                )
             }
             if (hasTransferOverlay) {
                 ChatTransferProgressOverlay(
@@ -515,6 +475,84 @@ internal fun ChatAudioBubbleContent(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun AudioBubblePlayButton(
+    mediaId: String,
+    isLoading: Boolean,
+    isPlaying: Boolean,
+    isMediaReady: Boolean,
+    accentColor: Color,
+    metaColor: Color,
+    onTogglePlay: () -> Unit,
+) {
+    Surface(
+        shape = CircleShape,
+        color = accentColor.copy(alpha = 0.16f),
+        modifier =
+            Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .clickable(enabled = mediaId.isNotBlank(), onClick = onTogglePlay)
+                .testTag("audio_bubble_play_$mediaId"),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = accentColor,
+                )
+            } else {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause voice message" else "Play voice message",
+                    tint = if (isMediaReady) accentColor else metaColor.copy(alpha = 0.5f),
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioBubbleTrailingBadge(
+    mediaId: String,
+    isActive: Boolean,
+    speed: Float,
+    accentColor: Color,
+    onCycleSpeed: () -> Unit,
+) {
+    if (isActive) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = accentColor.copy(alpha = 0.16f),
+            modifier =
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onCycleSpeed)
+                    .testTag("audio_bubble_speed_$mediaId"),
+        ) {
+            Text(
+                text = ChatAudioPlayerController.formatSpeedLabel(speed),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = accentColor,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+    } else {
+        Icon(
+            imageVector = Icons.Default.Mic,
+            contentDescription = "Voice message",
+            tint = accentColor.copy(alpha = 0.78f),
+            modifier =
+                Modifier
+                    .padding(end = 2.dp)
+                    .size(18.dp),
+        )
     }
 }
 

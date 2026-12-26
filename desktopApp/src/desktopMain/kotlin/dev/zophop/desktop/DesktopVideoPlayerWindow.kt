@@ -57,6 +57,7 @@ import androidx.compose.ui.window.rememberWindowState
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichPayload
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.Desktop
 import java.util.Locale
@@ -103,26 +104,34 @@ internal fun DesktopVideoPlayerWindow(
             }
         }
 
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val launchSystemPlayer: () -> Unit = {
-        if (!DesktopMediaHelper.openExternalFile(container, payload)) {
-            onNotice("Video file not available locally")
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { DesktopMediaHelper.openExternalFile(container, payload) }
+            if (!ok) {
+                onNotice("Video file not available locally")
+            }
         }
     }
 
     val revealInFolder: () -> Unit = {
-        val file = container.resolveMediaFile(payload.mediaId, payload.fileName)
-        if (file != null && file.exists()) {
-            val ok =
-                runCatching {
-                    if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE_FILE_DIR)) {
-                        Desktop.getDesktop().browseFileDirectory(file)
-                    } else if (Desktop.isDesktopSupported() && file.parentFile != null) {
-                        Desktop.getDesktop().open(file.parentFile)
+        scope.launch {
+            val file = withContext(Dispatchers.IO) { container.resolveMediaFile(payload.mediaId, payload.fileName) }
+            if (file != null && file.exists()) {
+                val ok =
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE_FILE_DIR)) {
+                                Desktop.getDesktop().browseFileDirectory(file)
+                            } else if (Desktop.isDesktopSupported() && file.parentFile != null) {
+                                Desktop.getDesktop().open(file.parentFile)
+                            }
+                        }.isSuccess
                     }
-                }.isSuccess
-            if (!ok) onNotice("Unable to open folder")
-        } else {
-            onNotice("Video file not available locally")
+                if (!ok) onNotice("Unable to open folder")
+            } else {
+                onNotice("Video file not available locally")
+            }
         }
     }
 

@@ -113,6 +113,9 @@ class ChatVideoPlayerActivity : ComponentActivity() {
                         },
                     onExternalCommandHandled = { pendingCommand = null },
                     onPlaybackStateChanged = { playing, posMs, durMs, speed, size ->
+                        val pipChanged =
+                            playing != isPlayingState ||
+                                (size.first > 0 && size.second > 0 && size != videoSizeState)
                         isPlayingState = playing
                         currentPosMsState = posMs
                         durationMsState = durMs
@@ -120,7 +123,9 @@ class ChatVideoPlayerActivity : ComponentActivity() {
                         if (size.first > 0 && size.second > 0) {
                             videoSizeState = size
                         }
-                        updatePipParamsIfSupported()
+                        if (pipChanged) {
+                            updatePipParamsIfSupported()
+                        }
                     },
                     onClose = { finish() },
                     onToggleFullscreen = { _, _ ->
@@ -165,7 +170,11 @@ class ChatVideoPlayerActivity : ComponentActivity() {
         }
 
         if (intent?.getBooleanExtra(EXTRA_AUTO_ENTER_PIP, false) == true) {
-            window.decorView.post { enterPipIfSupported() }
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed && !isInPictureInPictureMode) {
+                    enterPipIfSupported()
+                }
+            }
         }
     }
 
@@ -174,13 +183,18 @@ class ChatVideoPlayerActivity : ComponentActivity() {
         setIntent(intent)
         applyIntent(intent)
         if (intent.getBooleanExtra(EXTRA_AUTO_ENTER_PIP, false)) {
-            window.decorView.post { enterPipIfSupported() }
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed && !isInPictureInPictureMode) {
+                    enterPipIfSupported()
+                }
+            }
         }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (isPlayingState && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        val isActivityEligibleForPip = !isInMultiWindowMode && !isFinishing && !isChangingConfigurations
+        if (isPlayingState && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && isActivityEligibleForPip) {
             enterPipIfSupported()
         }
     }

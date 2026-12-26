@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ZopHop Server Setup — Self-Hosted Backups, Relays &amp; S3 Storage</title>
-  <meta name="description" content="Complete self-hosting guide for the ZopHop Server Docker stack: zophop-server (Passkey + S3/MinIO encrypted backups &amp; large-file relay), wss-relay, coturn STUN/TURN, ntfy, Caddy TLS, and app configuration.">
+  <meta name="description" content="Complete self-hosting guide for the ZopHop Server Docker stack: zophop-server (S3/MinIO encrypted backups &amp; large-file relay), wss-relay, coturn STUN/TURN, ntfy, Caddy TLS, and app configuration.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -62,14 +62,13 @@
         <ul class="sidebar-nav">
           <li><a href="#feature-toggles" class="sidebar-link" data-keywords="BLOB_ENABLED BACKUP_ENABLED feature toggles modular">Feature Toggles</a></li>
           <li><a href="#admin-dashboard" class="sidebar-link" data-keywords="admin dashboard account portal user token revoke quota linked devices">Admin &amp; Account Portals</a></li>
-          <li><a href="#passkeys-assetlinks" class="sidebar-link" data-keywords="passkey webauthn assetlinks.json BACKUP_ANDROID_SHA256_FINGERPRINTS debug keystore">Passkeys &amp; Asset Links</a></li>
           <li><a href="#s3-storage" class="sidebar-link" data-keywords="minio s3 aws r2 b2 wasabi iam permissions presign">MinIO &amp; External S3</a></li>
           <li><a href="#smtp-quotas" class="sidebar-link" data-keywords="smtp email otp recovery quota set-quota multi-tenant">SMTP Recovery &amp; Quotas</a></li>
         </ul>
 
         <div class="sidebar-group">App Setup &amp; Debug</div>
         <ul class="sidebar-nav">
-          <li><a href="#app-vault" class="sidebar-link" data-keywords="vault BLOB_AUTH RELAY_AUTH cloud backup passkey android desktop">Vault &amp; Cloud Backups</a></li>
+          <li><a href="#app-vault" class="sidebar-link" data-keywords="vault BLOB_AUTH RELAY_AUTH cloud backup android desktop">Vault &amp; Cloud Backups</a></li>
           <li><a href="#app-relays" class="sidebar-link" data-keywords="stun turn turns wss relay ntfy wake ping">STUN/TURN, WSS &amp; ntfy</a></li>
           <li><a href="#local-testing" class="sidebar-link" data-keywords="local docker-compose.override.yml test localhost 8081">Local Testing</a></li>
           <li><a href="#troubleshooting" class="sidebar-link" data-keywords="trickle ice coturn caddy cert-sync troubleshooting">Troubleshooting</a></li>
@@ -80,7 +79,7 @@
         <div class="doc-hero" id="server-top">
           <span class="eyebrow">Self-Hosting Guide &bull; Docker Compose</span>
           <h1>ZopHop Server &amp; Relay Stack</h1>
-          <p>On the same Wi-Fi or a VPN like Tailscale/WireGuard, ZopHop works completely peer-to-peer with zero servers. Deploy the optional <code>deploy/</code> Docker stack on a small <strong>1 GB RAM / 1 vCPU VPS</strong> for off-LAN calls, CGNAT signaling, offline large-file transfers, and zero-knowledge <strong>Cloud &amp; Chat Backups</strong> (Passkeys + S3/MinIO).</p>
+          <p>On the same Wi-Fi or a VPN like Tailscale/WireGuard, ZopHop works completely peer-to-peer with zero servers. Deploy the optional <code>deploy/</code> Docker stack on a small <strong>1 GB RAM / 1 vCPU VPS</strong> for off-LAN calls, CGNAT signaling, offline large-file transfers, and encrypted <strong>Cloud &amp; Chat Backups</strong> (Server Token + S3/MinIO).</p>
         </div>
 
         <!-- Services & Ports -->
@@ -99,7 +98,7 @@
               <tbody>
                 <tr>
                   <td><strong>zophop-server</strong></td>
-                  <td>Modular Go server for offline &gt;1.5 MiB P2P file chunks (<code>BLOB_ENABLED</code>) and Passkey-authenticated encrypted chat &amp; media backups (<code>BACKUP_ENABLED</code>) with per-user quotas.</td>
+                  <td>Modular Go server for offline &gt;1.5 MiB P2P file chunks (<code>BLOB_ENABLED</code>) and token-authenticated encrypted chat &amp; media backups (<code>BACKUP_ENABLED</code>) with per-user quotas.</td>
                   <td><code>ghcr.io/aman400/zophop:latest</code></td>
                 </tr>
                 <tr>
@@ -224,7 +223,7 @@ S3_SECRET_ACCESS_KEY=change-me-to-a-strong-minio-password</pre>
             </table>
           </div>
 
-          <h3>ZopHop Server Modules, Passkeys &amp; Quotas</h3>
+          <h3>ZopHop Server Modules &amp; Quotas</h3>
           <div class="table-wrap">
             <table>
               <thead>
@@ -237,15 +236,11 @@ S3_SECRET_ACCESS_KEY=change-me-to-a-strong-minio-password</pre>
               </thead>
               <tbody>
                 <tr><td><code>BLOB_ENABLED</code></td><td>Optional</td><td><code>true</code></td><td>Enables ephemeral encrypted &gt;1.5 MiB P2P file relay endpoints (<code>/upload*</code>, <code>/download/*</code>).</td></tr>
-                <tr><td><code>BACKUP_ENABLED</code></td><td>Optional</td><td><code>true</code></td><td>Enables Passkey + S3 encrypted chat &amp; media backup endpoints (<code>/backup/v1/*</code>).</td></tr>
-                <tr><td><code>BLOB_ALLOW_UNAUTHENTICATED</code></td><td>Optional</td><td><code>false</code></td><td>Set <code>true</code> only if you intentionally run without <code>ZOPHOP_SERVER_TOKEN</code>.</td></tr>
+                <tr><td><code>BACKUP_ENABLED</code></td><td>Optional</td><td><code>true</code></td><td>Enables token-authenticated S3 encrypted chat &amp; media backup endpoints (<code>/backup/v1/*</code>).</td></tr>
+                <tr><td><code>BLOB_ALLOW_UNAUTHENTICATED</code></td><td>Optional</td><td><code>false</code></td><td>Set <code>true</code> only if you intentionally run without per-user authentication.</td></tr>
                 <tr><td><code>BLOB_TTL_DAYS</code></td><td>Optional</td><td><code>7</code> (in server)</td><td>Retention days before ephemeral P2P blobs expire (backups under <code>backups/</code> are never deleted by TTL cleanup).</td></tr>
-                <tr><td><code>BACKUP_RP_ID</code></td><td>Optional</td><td><code>ZOPHOP_DOMAIN</code></td><td>WebAuthn Relying Party ID for Passkeys (must match your server domain).</td></tr>
-                <tr><td><code>BACKUP_RP_ORIGINS</code></td><td>Optional</td><td><code>https://$ZOPHOP_DOMAIN</code></td><td>Comma-separated allowed WebAuthn origins.</td></tr>
-                <tr><td><code>BACKUP_RP_DISPLAY_NAME</code></td><td>Optional</td><td><code>ZopHop Server</code></td><td>Human-readable Relying Party name shown in Passkey prompts.</td></tr>
-                <tr><td><code>BACKUP_ANDROID_PACKAGE</code></td><td>Optional</td><td><code>dev.zophop</code></td><td>Android application ID served in <code>/.well-known/assetlinks.json</code>.</td></tr>
-                <tr><td><code>BACKUP_ANDROID_SHA256_FINGERPRINTS</code></td><td>Required for Android Passkeys</td><td><em>Empty</em></td><td>Comma-separated APK signing certificate SHA-256 fingerprints for <code>assetlinks.json</code>.</td></tr>
-                <tr><td><code>BACKUP_ASSETLINKS_FILE</code></td><td>Optional</td><td><em>Empty</em></td><td>Path to a custom <code>assetlinks.json</code> file overriding generated Digital Asset Links.</td></tr>
+                <tr><td><code>BACKUP_RP_ID</code></td><td>Optional</td><td><code>ZOPHOP_DOMAIN</code></td><td>Domain host used when building dashboard, password-reset, and <code>zophop://server-setup</code> URLs.</td></tr>
+                <tr><td><code>BACKUP_MASTER_KEY</code></td><td>Optional (recommended)</td><td><em>Auto-generated</em></td><td>32-byte base64 secret used to wrap server-managed backup keys (Easy Restore). Persisted under <code>/data/.backup_master_key</code> if unset.</td></tr>
                 <tr><td><code>BACKUP_DEFAULT_USER_QUOTA_BYTES</code></td><td>Optional</td><td><code>10737418240</code> (10 GiB)</td><td>Default storage quota in bytes assigned to newly registered backup users.</td></tr>
               </tbody>
             </table>
@@ -304,7 +299,7 @@ docker compose logs -f --tail=50</pre>
           <p><code>zophop-server</code> exposes modular capabilities that you can toggle independently in <code>.env</code>:</p>
           <ul>
             <li><strong><code>BLOB_ENABLED=true|false</code>:</strong> Resumable encrypted blob relay (<code>/upload*</code>, <code>/download/*</code>) for &gt;1.5 MiB offline peer file transfers with 7-day TTL cleanup.</li>
-            <li><strong><code>BACKUP_ENABLED=true|false</code>:</strong> Zero-knowledge incremental chat &amp; media backup API (<code>/backup/v1/*</code>) with WebAuthn Passkeys, S3/MinIO presigning, and per-user quotas.</li>
+            <li><strong><code>BACKUP_ENABLED=true|false</code>:</strong> Encrypted incremental chat &amp; media backup API (<code>/backup/v1/*</code>) with per-user tokens, Easy Restore or Zero-Knowledge envelopes, S3/MinIO presigning, and per-user quotas.</li>
             <li><strong>Per-User Scoped Tokens (<code>zph_u_...</code>):</strong> Every user/device receives its own SHA-256-hashed token from the Admin Dashboard or Account Portal—there is no shared global server key, and compromised tokens can be revoked individually.</li>
           </ul>
         </section>
@@ -314,39 +309,9 @@ docker compose logs -f --tail=50</pre>
           <h2>Admin Dashboard &amp; Account Portal</h2>
           <p>User registration is <strong>admin-only</strong> (no open self-registration). <code>zophop-server</code> serves a built-in web UI on the same HTTPS domain:</p>
           <ul>
-            <li><strong>Admin Dashboard (<code>https://$ZOPHOP_DOMAIN/admin</code>):</strong> Sign in with <code>ADMIN_EMAIL</code> / <code>ADMIN_PASSWORD</code> (or bootstrap via <code>docker exec zophop-server /zophop-server -create-admin email:password</code>). Register users by email, send optional SMTP onboarding invites, generate/revoke per-user tokens, edit storage quotas, inspect/delete backup snapshot metadata, remove passkeys, unlink/revoke devices, and view security audit logs.</li>
-            <li><strong>User Account Portal (<code>https://$ZOPHOP_DOMAIN/account</code>):</strong> Users sign in with their registered email + 6-digit SMTP OTP to manage their own storage quota, device tokens, passkeys, linked devices, and backup snapshots.</li>
+            <li><strong>Admin Dashboard (<code>https://$ZOPHOP_DOMAIN/admin</code>):</strong> Sign in with <code>ADMIN_EMAIL</code> / <code>ADMIN_PASSWORD</code> (or bootstrap via <code>docker exec zophop-server /zophop-server -create-admin email:password</code>). Register users by email, send optional SMTP onboarding invites, generate/revoke per-user tokens, edit storage quotas, inspect/delete backup snapshot metadata, unlink/revoke devices, and view security audit logs.</li>
+            <li><strong>User Account Portal (<code>https://$ZOPHOP_DOMAIN/account</code>):</strong> Users sign in with their registered email + 6-digit SMTP OTP (or password) to manage their own storage quota, device tokens, linked devices, and backup snapshots.</li>
           </ul>
-        </section>
-
-        <!-- Passkeys & Asset Links -->
-        <section class="doc-section" id="passkeys-assetlinks">
-          <h2>Passkeys &amp; Digital Asset Links</h2>
-          <p>Android Credential Manager requires <code>https://&lt;BACKUP_RP_ID&gt;/.well-known/assetlinks.json</code> so Android can bind Passkeys to your ZopHop Server domain without Google Play Services dependencies.</p>
-          <div class="code-wrap">
-            <div class="code-head"><span>Extract APK Signing SHA-256 &amp; Configure .env</span><button type="button" class="copy-btn">Copy</button></div>
-            <pre># Release APK or keystore fingerprint
-apksigner verify --print-certs ZopHop-vX.Y.Z.apk | grep "SHA-256"
-keytool -list -v -keystore your-release.jks | grep "SHA256:"
-
-# Local debug keystore fingerprint (for your own local .env only)
-keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android | grep "SHA256:"
-
-# .env
-BACKUP_RP_ID=server.yourdomain.com
-BACKUP_RP_ORIGINS=https://server.yourdomain.com
-BACKUP_ANDROID_PACKAGE=dev.zophop
-BACKUP_ANDROID_SHA256_FINGERPRINTS=AA:BB:CC:...</pre>
-          </div>
-          <div class="callout">
-            <strong>Security Note:</strong> Never commit a debug keystore or hardcode a debug SHA-256 fingerprint in <code>.env.example</code>. Keep <code>BACKUP_ANDROID_SHA256_FINGERPRINTS</code> scoped to your own release/Play/local debug key in your private, gitignored <code>.env</code> so strangers cannot sign a debug APK to match your server's Asset Links.
-          </div>
-          <p>On startup, <code>zophop-server</code> logs <code>Digital Asset Links validated</code>. Verify both endpoints after booting:</p>
-          <div class="code-wrap">
-            <div class="code-head"><span>Verify Asset Links &amp; Health</span><button type="button" class="copy-btn">Copy</button></div>
-            <pre>curl -s https://server.yourdomain.com/.well-known/assetlinks.json
-curl -s https://server.yourdomain.com/health</pre>
-          </div>
         </section>
 
         <!-- MinIO & External S3 -->
@@ -396,7 +361,7 @@ docker exec zophop-server /zophop-server -set-quota alice:21474836480</pre>
             <li><strong>Provision User &amp; Token:</strong> In <code>https://$ZOPHOP_DOMAIN/admin</code>, click <strong>+ Register User</strong>, enter the user's email, and copy the generated per-user token (<code>zph_u_...</code>) or <code>zophop://server-setup?...</code> link.</li>
             <li><strong>Save Server Credential in Vault:</strong> On each Android or Desktop device, open <strong>Vault &rarr; Add Credential &rarr; ZopHop Server (<code>BLOB_AUTH</code>)</strong>, enter <code>https://server.yourdomain.com</code> and your user token, and save.</li>
             <li><strong>Large File Transfers (&gt;1.5 MiB):</strong> ZopHop automatically uses your saved <strong>ZopHop Server</strong> credential when a peer is offline, and streams directly over WebRTC DataChannel when online.</li>
-            <li><strong>Cloud &amp; Chat Backup (Android):</strong> Open <strong>Settings &rarr; Backup &amp; Data Management &rarr; Cloud &amp; Chat Backup</strong>, select your saved <strong>ZopHop Server</strong> credential from the dropdown, tap <strong>Test Connection</strong> (auto-fills your handle/email and registers your device), create a Passkey + save your Recovery Key, optionally verify a Recovery Email via SMTP OTP, and choose <strong>Off / Daily / Weekly</strong> incremental backups.</li>
+            <li><strong>Cloud &amp; Chat Backup (Android &amp; Desktop):</strong> Open <strong>Settings &rarr; Backup &amp; Data Management &rarr; Cloud &amp; Chat Backup</strong>, select your saved <strong>ZopHop Server</strong> credential, connect &amp; unlock using <strong>Easy Restore (Server-Managed)</strong> or <strong>Zero-Knowledge (Passphrase + Recovery Key)</strong>, optionally verify a Recovery Email via SMTP OTP, and choose <strong>Off / Daily / Weekly</strong> incremental backups.</li>
           </ol>
         </section>
 
@@ -445,7 +410,6 @@ docker compose up --build zophop-server minio</pre>
           <ul>
             <li><strong>Admin Dashboard:</strong> <code>http://localhost:8081/admin</code></li>
             <li><strong>Account Portal:</strong> <code>http://localhost:8081/account</code></li>
-            <li><strong>Note on Android Passkeys:</strong> Android Credential Manager requires <strong>HTTPS</strong> and a real domain for <code>/.well-known/assetlinks.json</code>. Testing the Android Passkey flow locally requires an HTTPS tunnel (e.g., Tailscale Funnel or Cloudflare Tunnel) with your debug keystore's SHA-256 in your local gitignored <code>deploy/.env</code>.</li>
           </ul>
         </section>
 

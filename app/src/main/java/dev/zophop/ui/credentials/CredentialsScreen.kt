@@ -587,12 +587,18 @@ fun CredentialsScreen(
                     prefs.edit()
                         .putString(dev.zophop.worker.backup.CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_ID, updated.id)
                         .apply {
-                            if (url.isNotBlank()) putString(dev.zophop.worker.backup.CloudBackupPrefs.KEY_SERVER_URL, url)
+                            if (url.isNotBlank()) {
+                                putString(dev.zophop.worker.backup.CloudBackupPrefs.KEY_SERVER_URL, url)
+                            } else {
+                                remove(dev.zophop.worker.backup.CloudBackupPrefs.KEY_SERVER_URL)
+                            }
                             if (tok.isNotBlank()) {
                                 putString(
                                     dev.zophop.worker.backup.CloudBackupPrefs.KEY_SERVER_TOKEN_ENC,
                                     dev.zophop.data.DatabaseEncryption.encrypt(tok),
                                 )
+                            } else {
+                                remove(dev.zophop.worker.backup.CloudBackupPrefs.KEY_SERVER_TOKEN_ENC)
                             }
                         }
                         .apply()

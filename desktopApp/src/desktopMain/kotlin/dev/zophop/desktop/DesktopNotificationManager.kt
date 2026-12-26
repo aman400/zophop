@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -12,7 +13,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.awt.AlphaComposite
 import java.awt.BasicStroke
+import java.awt.CheckboxMenuItem
 import java.awt.Color
+import java.awt.EventQueue
 import java.awt.MenuItem
 import java.awt.PopupMenu
 import java.awt.RenderingHints
@@ -83,6 +86,9 @@ class DesktopNotificationManager(
     private val _inAppToast = MutableStateFlow<DesktopInAppNotification?>(null)
     val inAppToast: StateFlow<DesktopInAppNotification?> = _inAppToast.asStateFlow()
 
+    private val _soundsEnabled = MutableStateFlow(runCatching { soundEnabledProvider() }.getOrDefault(true))
+    val soundsEnabled: StateFlow<Boolean> = _soundsEnabled.asStateFlow()
+
     private val callAlertLock = Any()
     private val activeIncomingCallId = MutableStateFlow("")
     private var toastDismissJob: Job? = null
@@ -116,16 +122,52 @@ class DesktopNotificationManager(
     @Volatile
     private var findMyPhoneVisible: Boolean = false
 
-    fun setFindMyPhoneVisible(visible: Boolean) {
-        if (findMyPhoneVisible == visible && trayPopupMenu != null) return
-        findMyPhoneVisible = visible
-        runCatching {
-            val menu = trayPopupMenu ?: return
-            rebuildTrayMenu(menu)
+    private fun runOnEdt(block: () -> Unit) {
+        if (EventQueue.isDispatchThread()) {
+            runCatching(block)
+        } else {
+            runCatching { EventQueue.invokeLater { runCatching(block) } }
         }
     }
 
+    fun updateSoundsEnabled(
+        enabled: Boolean,
+        notify: Boolean = false,
+    ) {
+        _soundsEnabled.value = enabled
+        if (!enabled) {
+            stopIncomingCallAlert()
+            stopOutgoingRingback()
+        }
+        val menu = trayPopupMenu
+        if (menu != null) {
+            runOnEdt { rebuildTrayMenu(menu) }
+        }
+        if (notify) {
+            emitInAppToast(
+                DesktopInAppNotification(
+                    title = if (enabled) "Sounds Enabled" else "Sounds Muted",
+                    body =
+                        if (enabled) {
+                            "Message chimes and call ringtones are now on."
+                        } else {
+                            "Message chimes and call ringtones are muted. Banners still appear."
+                        },
+                    type = DesktopNotificationType.SYSTEM,
+                ),
+            )
+        }
+    }
+
+    fun setFindMyPhoneVisible(visible: Boolean) {
+        if (findMyPhoneVisible == visible && trayPopupMenu != null) return
+        findMyPhoneVisible = visible
+        val menu = trayPopupMenu ?: return
+        runOnEdt { rebuildTrayMenu(menu) }
+    }
+
     private fun rebuildTrayMenu(menu: PopupMenu) {
+        val enabled = _soundsEnabled.value
         menu.removeAll()
         menu.add(
             MenuItem("Open ZopHop").apply {
@@ -133,8 +175,8 @@ class DesktopNotificationManager(
             },
         )
         menu.add(
-            MenuItem("Toggle Sounds").apply {
-                addActionListener { toggleSoundHandler?.invoke() }
+            CheckboxMenuItem(if (enabled) "Sounds: On" else "Sounds: Off", enabled).apply {
+                addItemListener { toggleSoundHandler?.invoke() }
             },
         )
         if (findMyPhoneVisible) {
@@ -153,6 +195,7 @@ class DesktopNotificationManager(
     }
 
     fun ensureTrayIcon() {
+        _soundsEnabled.value = runCatching { soundEnabledProvider() }.getOrDefault(true)
         if (!SystemTray.isSupported()) return
         runCatching {
             val tray = SystemTray.getSystemTray()
@@ -162,7 +205,7 @@ class DesktopNotificationManager(
                 val menu = existing.popupMenu
                 if (menu != null) {
                     trayPopupMenu = menu
-                    rebuildTrayMenu(menu)
+                    runOnEdt { rebuildTrayMenu(menu) }
                 }
                 return
             }
@@ -317,6 +360,7 @@ class DesktopNotificationManager(
         stopIncomingCallAlert()
         stopOutgoingRingback()
         toastDismissJob?.cancel()
+        scope.cancel()
         runCatching {
             val icon = trayIcon
             if (icon != null && SystemTray.isSupported()) {

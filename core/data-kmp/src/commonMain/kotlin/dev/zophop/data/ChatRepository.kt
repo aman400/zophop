@@ -566,6 +566,7 @@ class RoomChatRepository(
         chatDao.clearAllChats()
         platformSynchronized(decryptCacheLock) {
             decryptedFieldCache.clear()
+            largeDecryptFieldCache.clear()
         }
     }
 

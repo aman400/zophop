@@ -64,28 +64,35 @@ class DesktopVaultAuthManagerTest {
 
         var threw = false
         try {
-            manager.setPasscode("123")
+            manager.setPasscode("12345")
         } catch (_: IllegalArgumentException) {
             threw = true
         }
-        assertTrue("Expected short passcode to be rejected", threw)
+        assertTrue("Expected short passcode (<6 chars) to be rejected", threw)
 
-        manager.setPasscode("4321")
+        manager.setPasscode("432199")
         val storedFirst = storage.getString(DesktopVaultAuthManager.VAULT_PASSCODE_HASH_KEY, "")
         assertTrue(storedFirst.startsWith("pbkdf2$"))
-        assertFalse(storedFirst.contains("4321"))
+        assertFalse(storedFirst.contains("432199"))
         assertTrue(manager.isAuthConfigured())
 
-        manager.setPasscode("4321")
+        manager.setPasscode("432199")
         val storedSecond = storage.getString(DesktopVaultAuthManager.VAULT_PASSCODE_HASH_KEY, "")
         assertNotEquals("Salted PBKDF2 hashes must differ per call", storedFirst, storedSecond)
 
         manager.lockVault()
         assertFalse(manager.isVaultUnlocked.value)
-        assertFalse(manager.unlockWithPasscode("9999"))
+        assertFalse(manager.unlockWithPasscode("999999"))
         assertFalse(manager.isVaultUnlocked.value)
-        assertTrue(manager.unlockWithPasscode("4321"))
+        assertTrue(manager.unlockWithPasscode("432199"))
         assertTrue(manager.isVaultUnlocked.value)
+
+        // Brute-force lockout after 5 consecutive failures
+        manager.lockVault()
+        repeat(5) {
+            assertFalse(manager.unlockWithPasscode("000000"))
+        }
+        assertFalse("Expected passcode verification to be temporarily locked out", manager.unlockWithPasscode("432199"))
     }
 
     @Test

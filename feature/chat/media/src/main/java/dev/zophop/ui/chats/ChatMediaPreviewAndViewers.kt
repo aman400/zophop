@@ -560,7 +560,7 @@ fun ChatPhotoViewerDialog(
                         showChrome = showChrome,
                         onTap = { showChrome = !showChrome },
                         onPopOut = { startPosMs, speed, autoEnterPip ->
-                            context.startActivity(
+                            val intent =
                                 ChatVideoPlayerActivity.createIntent(
                                     context = context,
                                     payload = pagePayload,
@@ -568,8 +568,11 @@ fun ChatPhotoViewerDialog(
                                     startPositionMs = startPosMs,
                                     playbackSpeed = speed,
                                     autoEnterPip = autoEnterPip,
-                                ),
-                            )
+                                )
+                            if (context !is android.app.Activity) {
+                                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
                             onDismiss()
                         },
                     )

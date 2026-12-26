@@ -38,6 +38,7 @@ data class CloudSnapshotManifest(
     val messagesCount: Int = 0,
     val reactionsCount: Int = 0,
     val mediaCount: Int = 0,
+    val aadVersion: Int = 0,
 )
 
 /**
@@ -195,6 +196,9 @@ class CloudBackupSyncEngine(
                 mediaBytes = mediaResult.mediaBytes,
                 messageCount = msgDelta.messagesCount,
                 mediaCount = mediaResult.finalMediaItems.size,
+                workflowsCount = configResult.workflowsCount,
+                credentialsCount = configResult.credentialsCount,
+                preconditionsCount = configResult.preconditionsCount,
             )
         } finally {
             session.zeroKeys()
@@ -324,7 +328,8 @@ class CloudBackupSyncEngine(
             }
 
             if (previousManifest != null) {
-                val modified = bridge.getModifiedChatMessagesSince(previousManifest.lastModifiedAtMs)
+                val sinceMs = (previousManifest.lastModifiedAtMs - 1L).coerceAtLeast(0L)
+                val modified = bridge.getModifiedChatMessagesSince(sinceMs)
                 deltaMessagesCount +=
                     writeUniqueMessages(writer, modified, deltaMsgIds) { msg ->
                         newLastModifiedMs = maxOf(newLastModifiedMs, msg.editedAt, msg.deletedAt)
@@ -571,7 +576,11 @@ class CloudBackupSyncEngine(
             val deterministicDek = BackupEnvelopeCrypto.deriveSubkey(session.mediaWrapKey, item.blindKey)
             val wrappedDek =
                 Base64.getEncoder().encodeToString(
-                    BackupEnvelopeCrypto.encryptBytesWithKey(deterministicDek, session.mediaWrapKey),
+                    BackupEnvelopeCrypto.encryptBytesWithKey(
+                        deterministicDek,
+                        session.mediaWrapKey,
+                        mediaDekAad(item.blindKey),
+                    ),
                 )
             deterministicDek.fill(0)
             finalMediaItems.add(item.copy(wrappedDek = wrappedDek))
@@ -585,6 +594,14 @@ class CloudBackupSyncEngine(
         return uploadedBytes
     }
 
+    private fun requireSafeMediaId(mediaId: String): String {
+        val clean = mediaId.trim()
+        require(SAFE_MEDIA_ID_REGEX.matches(clean)) { "Unsafe mediaId rejected" }
+        return clean
+    }
+
+    private fun mediaDekAad(blindKey: String): ByteArray = "media-dek:$blindKey".toByteArray(Charsets.UTF_8)
+
     private fun uploadNewMediaItem(
         session: SnapshotSession,
         bridge: BackupBridge,
@@ -594,17 +611,22 @@ class CloudBackupSyncEngine(
         finalMediaItems: MutableList<BackupMediaItem>,
         commitObjects: MutableList<CloudCommitObjectInput>,
     ): Long {
+        val safeMediaId = requireSafeMediaId(item.mediaId)
         val fileDek = BackupEnvelopeCrypto.deriveSubkey(session.mediaWrapKey, item.blindKey)
-        val tmpPlain = File(session.scratchDir, "${session.snapshotId}-${item.mediaId}.plain")
-        val tmpEnc = File(session.scratchDir, "${session.snapshotId}-${item.mediaId}.enc")
+        val tmpPlain = File(session.scratchDir, "${session.snapshotId}-$safeMediaId.plain")
+        val tmpEnc = File(session.scratchDir, "${session.snapshotId}-$safeMediaId.enc")
         return try {
-            val exported = tmpPlain.outputStream().use { bridge.decryptMediaToStream(item.mediaId, it) }
+            val exported = tmpPlain.outputStream().use { bridge.decryptMediaToStream(safeMediaId, it) }
             if (exported && tmpPlain.length() > 0L) {
                 encryptFileWithKey(tmpPlain, tmpEnc, fileDek)
                 client.uploadObjectToTarget(session.serverUrl, session.sessionToken, target, tmpEnc)
                 val wrappedDek =
                     Base64.getEncoder().encodeToString(
-                        BackupEnvelopeCrypto.encryptBytesWithKey(fileDek, session.mediaWrapKey),
+                        BackupEnvelopeCrypto.encryptBytesWithKey(
+                            fileDek,
+                            session.mediaWrapKey,
+                            mediaDekAad(item.blindKey),
+                        ),
                     )
                 finalMediaItems.add(item.copy(wrappedDek = wrappedDek, sizeBytes = tmpEnc.length()))
                 commitObjects.add(CloudCommitObjectInput(objKey, "media", tmpEnc.length()))
@@ -666,6 +688,7 @@ class CloudBackupSyncEngine(
                 messagesCount = msgDelta.messagesCount,
                 reactionsCount = reactDelta.reactionsCount,
                 mediaCount = mediaResult.finalMediaItems.size,
+                aadVersion = 1,
             )
         val manEnc =
             BackupEnvelopeCrypto.encryptBytesWithKey(
@@ -787,8 +810,6 @@ class CloudBackupSyncEngine(
             client.downloadObjectFromTarget(serverUrl, sessionToken, manUrl, tmp)
             val plain = BackupEnvelopeCrypto.decryptBytesWithKey(tmp.readBytes(), chatKey)
             AppJson.decodeFromString(CloudSnapshotManifest.serializer(), String(plain, Charsets.UTF_8))
-        } catch (_: Exception) {
-            null
         } finally {
             tmp.delete()
         }
@@ -993,28 +1014,50 @@ class CloudBackupSyncEngine(
         urlMap: Map<String, CloudPresignedTarget>,
         strategy: ImportConflictStrategy,
     ): Int {
-        var msgCount = 0
+        val overwrite = strategy == ImportConflictStrategy.OVERWRITE
+        if (overwrite || msgChunkKeys.size <= 1) {
+            var msgCount = 0
+            for ((idx, chunkKey) in msgChunkKeys.withIndex()) {
+                val target = urlMap[chunkKey] ?: continue
+                val gzBytes = downloadAndDecryptChunk(session, target, "restore-msgs-$idx.enc")
+                val batch = ArrayList<ChatMessageEntity>(500)
+                GZIPInputStream(ByteArrayInputStream(gzBytes)).bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    for (line in lines.filter { it.isNotBlank() }) {
+                        val dto = AppJson.decodeFromString(BackupChatMessage.serializer(), line)
+                        batch.add(BackupArchiveCodec.sanitizeRestoredMessage(dto.toEntity()))
+                        if (batch.size >= 500) {
+                            bridge.saveChatMessages(batch.toList(), overwriteExisting = overwrite)
+                            msgCount += batch.size
+                            batch.clear()
+                        }
+                    }
+                }
+                if (batch.isNotEmpty()) {
+                    bridge.saveChatMessages(batch.toList(), overwriteExisting = overwrite)
+                    msgCount += batch.size
+                }
+            }
+            return msgCount
+        }
+        // For SKIP_EXISTING across multiple delta chunks: fold later snapshot chunks over earlier
+        // snapshot chunks in memory first, then insert with overwriteExisting=false so newer
+        // local messages are never clobbered while intra-snapshot edits/deletes are preserved.
+        val mergedById = LinkedHashMap<String, ChatMessageEntity>()
         for ((idx, chunkKey) in msgChunkKeys.withIndex()) {
             val target = urlMap[chunkKey] ?: continue
             val gzBytes = downloadAndDecryptChunk(session, target, "restore-msgs-$idx.enc")
-            val batch = ArrayList<ChatMessageEntity>(500)
-            // Delta chunks after chunk 0 may contain edits/deletes, so apply with overwriteExisting=true
-            val overwrite = strategy == ImportConflictStrategy.OVERWRITE || idx > 0
             GZIPInputStream(ByteArrayInputStream(gzBytes)).bufferedReader(Charsets.UTF_8).useLines { lines ->
                 for (line in lines.filter { it.isNotBlank() }) {
                     val dto = AppJson.decodeFromString(BackupChatMessage.serializer(), line)
-                    batch.add(BackupArchiveCodec.sanitizeRestoredMessage(dto.toEntity()))
-                    if (batch.size >= 500) {
-                        bridge.saveChatMessages(batch.toList(), overwriteExisting = overwrite)
-                        msgCount += batch.size
-                        batch.clear()
-                    }
+                    val entity = BackupArchiveCodec.sanitizeRestoredMessage(dto.toEntity())
+                    mergedById[entity.id] = entity
                 }
             }
-            if (batch.isNotEmpty()) {
-                bridge.saveChatMessages(batch.toList(), overwriteExisting = overwrite)
-                msgCount += batch.size
-            }
+        }
+        var msgCount = 0
+        mergedById.values.chunked(500).forEach { batch ->
+            bridge.saveChatMessages(batch, overwriteExisting = false)
+            msgCount += batch.size
         }
         return msgCount
     }
@@ -1093,17 +1136,25 @@ class CloudBackupSyncEngine(
         item: BackupMediaItem,
         target: CloudPresignedTarget,
     ): Boolean {
+        val safeMediaId = requireSafeMediaId(item.mediaId)
         val fileDek =
             if (item.wrappedDek.isNotBlank()) {
-                BackupEnvelopeCrypto.decryptBytesWithKey(
-                    Base64.getDecoder().decode(item.wrappedDek),
-                    session.mediaWrapKey,
-                )
+                val rawWrapped = Base64.getDecoder().decode(item.wrappedDek)
+                try {
+                    BackupEnvelopeCrypto.decryptBytesWithKey(
+                        rawWrapped,
+                        session.mediaWrapKey,
+                        mediaDekAad(item.blindKey),
+                    )
+                } catch (_: SecurityException) {
+                    // Backward compatibility with pre-AAD v1 snapshots
+                    BackupEnvelopeCrypto.decryptBytesWithKey(rawWrapped, session.mediaWrapKey)
+                }
             } else {
                 BackupEnvelopeCrypto.deriveSubkey(session.mediaWrapKey, item.blindKey)
             }
-        val encTmp = File(session.scratchDir, "restore-${item.mediaId}.enc")
-        val plainTmp = File(session.scratchDir, "restore-${item.mediaId}.plain")
+        val encTmp = File(session.scratchDir, "restore-$safeMediaId.enc")
+        val plainTmp = File(session.scratchDir, "restore-$safeMediaId.plain")
         return try {
             client.downloadObjectFromTarget(session.serverUrl, session.sessionToken, target, encTmp)
             val ok =
@@ -1113,7 +1164,7 @@ class CloudBackupSyncEngine(
                     }
                 }
             if (ok && plainTmp.length() > 0L) {
-                plainTmp.inputStream().use { bridge.importMediaFromStream(item.mediaId, it) }.success
+                plainTmp.inputStream().use { bridge.importMediaFromStream(safeMediaId, it) }.success
             } else {
                 false
             }
@@ -1222,4 +1273,8 @@ class CloudBackupSyncEngine(
             lastEventId = lastEventId,
             targetPeerId = targetPeerId,
         )
+
+    companion object {
+        private val SAFE_MEDIA_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
+    }
 }

@@ -4,6 +4,9 @@ package dev.zophop.ui.p2p
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -54,12 +57,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,6 +74,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,7 +98,10 @@ import dev.zophop.p2p.PendingCompanionApproval
 import dev.zophop.plugin.p2p.CompanionCapability
 import dev.zophop.plugin.p2p.P2pConstants
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Stable
 class LinkedCompanionsState(
@@ -153,31 +163,32 @@ fun LinkedCompanionsCard(
         activeSyncCountByPeer =
             activeSyncCountByPeer + (peerId to ((activeSyncCountByPeer[peerId] ?: 0) + 1))
 
-        scope.launch(Dispatchers.IO) {
-            val result = runCatching { hub.updateCompanionCapabilities(peerId, nextCaps) }
-            scope.launch {
-                val remaining = ((activeSyncCountByPeer[peerId] ?: 1) - 1).coerceAtLeast(0)
-                if (remaining == 0) {
-                    activeSyncCountByPeer = activeSyncCountByPeer - peerId
-                    pendingCapsByPeer = pendingCapsByPeer - peerId
+        scope.launch {
+            val result =
+                withContext(Dispatchers.IO) {
+                    runCatching { hub.updateCompanionCapabilities(peerId, nextCaps) }
+                }
+            val remaining = ((activeSyncCountByPeer[peerId] ?: 1) - 1).coerceAtLeast(0)
+            if (remaining == 0) {
+                activeSyncCountByPeer = activeSyncCountByPeer - peerId
+                pendingCapsByPeer = pendingCapsByPeer - peerId
+            } else {
+                activeSyncCountByPeer = activeSyncCountByPeer + (peerId to remaining)
+            }
+            val nextKeys = syncingCapKeysByPeer[peerId].orEmpty() - affectedKeys
+            syncingCapKeysByPeer =
+                if (nextKeys.isEmpty()) {
+                    syncingCapKeysByPeer - peerId
                 } else {
-                    activeSyncCountByPeer = activeSyncCountByPeer + (peerId to remaining)
+                    syncingCapKeysByPeer + (peerId to nextKeys)
                 }
-                val nextKeys = syncingCapKeysByPeer[peerId].orEmpty() - affectedKeys
-                syncingCapKeysByPeer =
-                    if (nextKeys.isEmpty()) {
-                        syncingCapKeysByPeer - peerId
-                    } else {
-                        syncingCapKeysByPeer + (peerId to nextKeys)
-                    }
-                if (result.isFailure) {
-                    Toast
-                        .makeText(
-                            context,
-                            result.exceptionOrNull()?.message ?: "Failed to update permissions",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                }
+            if (result.isFailure) {
+                Toast
+                    .makeText(
+                        context,
+                        result.exceptionOrNull()?.message ?: "Failed to update permissions",
+                        Toast.LENGTH_SHORT,
+                    ).show()
             }
         }
     }
@@ -244,7 +255,7 @@ fun LinkedCompanionsCard(
                 Text("Link Desktop", fontWeight = FontWeight.SemiBold)
             }
 
-            if (devices.isNotEmpty()) {
+            AnimatedVisibility(visible = isExpanded) {
                 LinkedCompanionsListBody(
                     devices = devices,
                     onlinePeerIds = onlinePeerIds,
@@ -252,48 +263,36 @@ fun LinkedCompanionsCard(
                     onManagePermissions = { id -> permissionsDeviceId = id },
                     onRemoveClick = { deviceToRemove = it },
                 )
-            } else {
-                AnimatedVisibility(visible = isExpanded) {
-                    LinkedCompanionsListBody(
-                        devices = devices,
-                        onlinePeerIds = onlinePeerIds,
-                        pendingCapsByPeer = pendingCapsByPeer,
-                        onManagePermissions = { id -> permissionsDeviceId = id },
-                        onRemoveClick = { deviceToRemove = it },
-                    )
-                }
             }
         }
     }
 
-    permissionsDeviceId?.let { targetId ->
-        val targetDevice = devices.firstOrNull { it.desktopPeerId == targetId && !it.isRevoked }
-        if (targetDevice == null) {
-            permissionsDeviceId = null
-        } else {
-            val persistedCaps =
-                remember(targetDevice.capabilitiesJson) {
-                    runCatching {
-                        AppJson.decodeFromString<List<String>>(targetDevice.capabilitiesJson).toSet()
-                    }.getOrDefault(CompanionCapability.DEFAULT_CAPABILITIES)
-                }
-            CompanionPermissionsSheet(
-                device = targetDevice,
-                isOnline = targetDevice.desktopPeerId in onlinePeerIds,
-                caps = pendingCapsByPeer[targetDevice.desktopPeerId] ?: persistedCaps,
-                syncingCapKeys = syncingCapKeysByPeer[targetDevice.desktopPeerId].orEmpty(),
-                onToggleCapability = { capKey ->
-                    handleCapabilityToggle(targetDevice.desktopPeerId, capKey, persistedCaps)
-                },
-                onAllowAll = {
-                    handleBatchCapabilities(targetDevice.desktopPeerId, ALL_CAPABILITY_KEYS)
-                },
-                onResetDefaults = {
-                    handleBatchCapabilities(targetDevice.desktopPeerId, CompanionCapability.DEFAULT_CAPABILITIES)
-                },
-                onDismiss = { permissionsDeviceId = null },
-            )
+    val permissionsTargetDevice =
+        permissionsDeviceId?.let { targetId ->
+            devices.firstOrNull { it.desktopPeerId == targetId && !it.isRevoked }
         }
+    LaunchedEffect(permissionsDeviceId, permissionsTargetDevice == null) {
+        if (permissionsDeviceId != null && permissionsTargetDevice == null) {
+            permissionsDeviceId = null
+        }
+    }
+    permissionsTargetDevice?.let { targetDevice ->
+        CompanionPermissionsSheet(
+            device = targetDevice,
+            isOnline = targetDevice.desktopPeerId in onlinePeerIds,
+            optimisticCaps = pendingCapsByPeer[targetDevice.desktopPeerId],
+            syncingCapKeys = syncingCapKeysByPeer[targetDevice.desktopPeerId].orEmpty(),
+            onToggleCapability = { capKey, baseCaps ->
+                handleCapabilityToggle(targetDevice.desktopPeerId, capKey, baseCaps)
+            },
+            onAllowAll = {
+                handleBatchCapabilities(targetDevice.desktopPeerId, ALL_CAPABILITY_KEYS)
+            },
+            onResetDefaults = {
+                handleBatchCapabilities(targetDevice.desktopPeerId, CompanionCapability.DEFAULT_CAPABILITIES)
+            },
+            onDismiss = { permissionsDeviceId = null },
+        )
     }
 
     if (showPairingDialog) {
@@ -411,7 +410,12 @@ private fun LinkedCompanionsHeader(
 ) {
     val cs = MaterialTheme.colorScheme
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onToggleExpand)
+                .padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -430,12 +434,7 @@ private fun LinkedCompanionsHeader(
             }
         }
         Column(
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onToggleExpand)
-                    .padding(vertical = 2.dp),
+            modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(
@@ -468,7 +467,10 @@ private fun LinkedCompanionsHeader(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = onToggleExpand, modifier = Modifier.size(32.dp)) {
+        Box(
+            modifier = Modifier.size(32.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(
                 imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                 contentDescription = if (isExpanded) "Collapse" else "Expand",
@@ -709,17 +711,39 @@ private fun CompanionDeviceRow(
 private fun CompanionPermissionsSheet(
     device: CompanionDeviceEntity,
     isOnline: Boolean,
-    caps: Set<String>,
+    optimisticCaps: Set<String>?,
     syncingCapKeys: Set<String>,
-    onToggleCapability: (String) -> Unit,
+    onToggleCapability: (String, Set<String>) -> Unit,
     onAllowAll: () -> Unit,
     onResetDefaults: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var decodedCaps by remember(device.desktopPeerId) { mutableStateOf<Set<String>?>(null) }
+    var isSheetSettled by remember(device.desktopPeerId) { mutableStateOf(false) }
+
+    LaunchedEffect(device.desktopPeerId, device.capabilitiesJson) {
+        val parsed =
+            withContext(Dispatchers.Default) {
+                runCatching {
+                    AppJson.decodeFromString<List<String>>(device.capabilitiesJson).toSet()
+                }.getOrDefault(CompanionCapability.DEFAULT_CAPABILITIES)
+            }
+        decodedCaps = parsed
+    }
+
+    LaunchedEffect(device.desktopPeerId) {
+        withTimeoutOrNull(350L) {
+            snapshotFlow { sheetState.currentValue }.first { it == SheetValue.Expanded }
+        }
+        isSheetSettled = true
+    }
+
+    val resolvedCaps = optimisticCaps ?: decodedCaps
+    val isLoading = resolvedCaps == null || !isSheetSettled
     val isSyncingAny = syncingCapKeys.isNotEmpty()
-    val allEnabled = caps.size >= ALL_CAPABILITY_KEYS.size
+    val statusPrefix = if (isOnline) "Online" else "Offline"
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -729,7 +753,7 @@ private fun CompanionPermissionsSheet(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .animateContentSize(animationSpec = tween(durationMillis = 220))
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -762,7 +786,12 @@ private fun CompanionPermissionsSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${if (isOnline) "Online" else "Offline"} • ${caps.size} of ${ALL_CAPABILITY_KEYS.size} enabled",
+                        text =
+                            if (resolvedCaps == null) {
+                                "$statusPrefix • Loading permissions…"
+                            } else {
+                                "$statusPrefix • ${resolvedCaps.size} of ${ALL_CAPABILITY_KEYS.size} enabled"
+                            },
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                     )
@@ -791,120 +820,98 @@ private fun CompanionPermissionsSheet(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onAllowAll,
-                    enabled = !allEnabled && !isSyncingAny,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Allow All", fontWeight = FontWeight.Medium)
-                }
-                OutlinedButton(
-                    onClick = onResetDefaults,
-                    enabled = !isSyncingAny,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Reset Defaults", fontWeight = FontWeight.Medium)
-                }
-            }
-
-            CAPABILITY_GROUPS.forEach { group ->
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = group.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = cs.primary,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = cs.surfaceContainerLow,
-                        border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth(),
+            Crossfade(
+                targetState = isLoading,
+                animationSpec = tween(durationMillis = 180),
+                label = "CompanionPermissionsContent",
+            ) { loading ->
+                if (loading || resolvedCaps == null) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .height(220.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            group.items.forEachIndexed { index, spec ->
-                                val enabled = spec.key in caps
-                                val isSyncing = spec.key in syncingCapKeys
-                                Row(
-                                    modifier =
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clickable(enabled = !isSyncing) {
-                                                onToggleCapability(spec.key)
-                                            }.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(28.dp),
+                                strokeWidth = 2.5.dp,
+                                color = cs.primary,
+                            )
+                            Text(
+                                text = "Loading permissions…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else {
+                    val baseCaps = decodedCaps ?: CompanionCapability.DEFAULT_CAPABILITIES
+                    val allEnabled = resolvedCaps.size >= ALL_CAPABILITY_KEYS.size
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onAllowAll,
+                                enabled = !allEnabled && !isSyncingAny,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Allow All", fontWeight = FontWeight.Medium)
+                            }
+                            OutlinedButton(
+                                onClick = onResetDefaults,
+                                enabled = !isSyncingAny,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Reset Defaults", fontWeight = FontWeight.Medium)
+                            }
+                        }
+
+                        CAPABILITY_GROUPS.forEach { group ->
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = group.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = cs.primary,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = cs.surfaceContainerLow,
+                                    border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.6f)),
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color =
-                                            if (enabled) {
-                                                cs.primaryContainer.copy(alpha = 0.7f)
-                                            } else {
-                                                cs.surfaceContainerHighest
-                                            },
-                                        modifier = Modifier.size(34.dp),
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = spec.icon,
-                                                contentDescription = null,
-                                                tint = if (enabled) cs.primary else cs.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp),
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        group.items.forEachIndexed { index, spec ->
+                                            CapabilityRow(
+                                                spec = spec,
+                                                enabled = spec.key in resolvedCaps,
+                                                isSyncing = spec.key in syncingCapKeys,
+                                                onToggle = { onToggleCapability(spec.key, baseCaps) },
                                             )
+                                            if (index < group.items.lastIndex) {
+                                                HorizontalDivider(
+                                                    modifier = Modifier.padding(start = 60.dp, end = 14.dp),
+                                                    color = cs.outlineVariant.copy(alpha = 0.45f),
+                                                )
+                                            }
                                         }
                                     }
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(1.dp),
-                                    ) {
-                                        Text(
-                                            text = spec.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Text(
-                                            text = spec.description,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = cs.onSurfaceVariant,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier.width(52.dp).height(32.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Switch(
-                                            checked = enabled,
-                                            enabled = !isSyncing,
-                                            onCheckedChange = { onToggleCapability(spec.key) },
-                                            modifier =
-                                                Modifier.graphicsLayer {
-                                                    alpha = if (isSyncing) 0.3f else 1f
-                                                },
-                                        )
-                                        if (isSyncing) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
-                                                color = cs.primary,
-                                            )
-                                        }
-                                    }
-                                }
-                                if (index < group.items.lastIndex) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 60.dp, end = 14.dp),
-                                        color = cs.outlineVariant.copy(alpha = 0.45f),
-                                    )
                                 }
                             }
                         }
@@ -915,6 +922,84 @@ private fun CompanionPermissionsSheet(
     }
 }
 
+@Composable
+private fun CapabilityRow(
+    spec: CapabilitySpec,
+    enabled: Boolean,
+    isSyncing: Boolean,
+    onToggle: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable(enabled = !isSyncing, onClick = onToggle)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color =
+                if (enabled) {
+                    cs.primaryContainer.copy(alpha = 0.7f)
+                } else {
+                    cs.surfaceContainerHighest
+                },
+            modifier = Modifier.size(34.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = spec.icon,
+                    contentDescription = null,
+                    tint = if (enabled) cs.primary else cs.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = spec.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = spec.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            modifier = Modifier.width(52.dp).height(32.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Switch(
+                checked = enabled,
+                enabled = !isSyncing,
+                onCheckedChange = { onToggle() },
+                modifier =
+                    Modifier.graphicsLayer {
+                        alpha = if (isSyncing) 0.3f else 1f
+                    },
+            )
+            if (isSyncing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = cs.primary,
+                )
+            }
+        }
+    }
+}
+
+@Immutable
 private data class CapabilitySpec(
     val key: String,
     val title: String,
@@ -922,6 +1007,7 @@ private data class CapabilitySpec(
     val icon: ImageVector,
 )
 
+@Immutable
 private data class CapabilityGroup(
     val title: String,
     val items: List<CapabilitySpec>,

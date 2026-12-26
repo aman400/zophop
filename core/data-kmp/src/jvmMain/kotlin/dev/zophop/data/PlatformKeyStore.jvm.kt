@@ -68,23 +68,32 @@ internal actual object PlatformKeyStore {
         val os = System.getProperty("os.name").orEmpty().lowercase()
         val ok =
             when {
-                os.contains("mac") ->
-                    runCommand(
-                        "/usr/bin/security",
-                        "add-generic-password",
-                        "-U",
-                        "-s",
-                        SERVICE_NAME,
-                        "-a",
-                        ACCOUNT_NAME,
-                        "-w",
-                        encodedKey,
-                    ) != null
+                os.contains("mac") -> writeMacKeychainKey(encodedKey)
                 os.contains("win") -> writeWindowsDpapiKey(encodedKey)
                 else -> writeLinuxSecretToolKey(encodedKey)
             }
         check(ok) { "Failed to persist encryption key to OS keystore" }
     }
+
+    private fun writeMacKeychainKey(encodedKey: String): Boolean =
+        runCatching {
+            // Pass secret via `security -i` stdin so it never appears in process argv (`ps` / audit logs).
+            val safeKey = encodedKey.replace("\\", "\\\\").replace("\"", "\\\"")
+            val commandLine = "add-generic-password -U -s \"$SERVICE_NAME\" -a \"$ACCOUNT_NAME\" -w \"$safeKey\"\n"
+            val proc =
+                ProcessBuilder("/usr/bin/security", "-i")
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+            proc.outputStream.bufferedWriter().use { it.write(commandLine) }
+            val finished = proc.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                false
+            } else {
+                proc.exitValue() == 0
+            }
+        }.getOrDefault(false)
 
     private fun runCommand(vararg command: String): String? =
         runCatching {
@@ -153,13 +162,28 @@ internal actual object PlatformKeyStore {
     private fun writeWindowsDpapiKey(encodedKey: String): Boolean {
         val file = windowsKeyFile()
         file.parentFile?.mkdirs()
+        // Pass the secret via environment variable so it is never embedded in PowerShell script-block logs.
         val script =
             """
             Add-Type -AssemblyName System.Security
-            ${'$'}plain = [System.Text.Encoding]::UTF8.GetBytes('${encodedKey.replace("'", "''")}')
+            ${'$'}plain = [System.Text.Encoding]::UTF8.GetBytes(${'$'}env:ZOPHOP_DPAPI_KEY)
             ${'$'}enc = [System.Security.Cryptography.ProtectedData]::Protect(${'$'}plain, ${'$'}null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
             [System.IO.File]::WriteAllBytes('${file.absolutePath.replace("'", "''")}', ${'$'}enc)
             """.trimIndent()
-        return runCommand("powershell", "-NoProfile", "-NonInteractive", "-Command", script) != null
+        return runCatching {
+            val pb =
+                ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            pb.environment()["ZOPHOP_DPAPI_KEY"] = encodedKey
+            val proc = pb.start()
+            val finished = proc.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                false
+            } else {
+                proc.exitValue() == 0
+            }
+        }.getOrDefault(false)
     }
 }

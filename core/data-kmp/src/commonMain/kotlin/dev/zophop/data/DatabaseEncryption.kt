@@ -160,8 +160,10 @@ object DatabaseEncryption {
         totalPlainBytes: Long,
         blockPlainSize: Int,
     ): Int {
-        if (totalPlainBytes <= 0L) return 0
-        return ((totalPlainBytes + blockPlainSize - 1L) / blockPlainSize.toLong()).toInt()
+        if (totalPlainBytes <= 0L || blockPlainSize <= 0) return 0
+        val bs = blockPlainSize.toLong()
+        val blocks = (totalPlainBytes - 1L) / bs + 1L
+        return blocks.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
     fun zmedia2BlockPlainLen(

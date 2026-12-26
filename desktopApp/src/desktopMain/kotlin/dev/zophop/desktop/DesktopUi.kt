@@ -2344,15 +2344,49 @@ private fun renderQrBitmap(
 
 @Composable
 private fun DesktopNotificationsSettingsCard(container: DesktopAppContainer) {
-    var soundsEnabled by remember { mutableStateOf(container.settingsRepository.getSettings().enableInChatSounds) }
+    val soundsEnabled by container.notificationManager.soundsEnabled.collectAsState()
     var testNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(container) {
+        container.notificationManager.updateSoundsEnabled(
+            container.settingsRepository.getSettings().enableInChatSounds,
+        )
+    }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Notifications", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Notifications", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color =
+                        if (soundsEnabled) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                ) {
+                    Text(
+                        text = if (soundsEnabled) "Sounds On" else "Sounds Off",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color =
+                            if (soundsEnabled) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2361,17 +2395,22 @@ private fun DesktopNotificationsSettingsCard(container: DesktopAppContainer) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Notification & call sounds", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                     Text(
-                        "Play chime for incoming messages and ringtone for incoming audio/video calls",
+                        if (soundsEnabled) {
+                            "Enabled — chimes and call ringtones will play (banners always shown)"
+                        } else {
+                            "Muted — chimes and call ringtones are silenced (banners still shown)"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Spacer(Modifier.width(12.dp))
                 Switch(
                     checked = soundsEnabled,
                     onCheckedChange = { enabled ->
-                        soundsEnabled = enabled
                         val cur = container.settingsRepository.getSettings()
                         container.settingsRepository.saveSettings(cur.copy(enableInChatSounds = enabled))
+                        container.notificationManager.updateSoundsEnabled(enabled)
                     },
                 )
             }

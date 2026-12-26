@@ -6,31 +6,43 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -64,6 +76,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.DatabaseEncryption
@@ -73,6 +86,7 @@ import dev.zophop.domain.model.AppJson
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.Workflow
+import dev.zophop.plugin.api.UrlSecurityValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -235,7 +249,20 @@ data class DesktopSnapshotRecord(
     @SerialName("media_bytes") val mediaBytes: Long = 0L,
     @SerialName("message_count") val messageCount: Int = 0,
     @SerialName("media_count") val mediaCount: Int = 0,
+    @SerialName("workflows_count") val workflowsCount: Int = 0,
+    @SerialName("credentials_count") val credentialsCount: Int = 0,
+    @SerialName("preconditions_count") val preconditionsCount: Int = 0,
     @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+@Serializable
+data class DesktopSnapshotPage(
+    @SerialName("snapshots") val snapshots: List<DesktopSnapshotRecord> = emptyList(),
+    @SerialName("total") val total: Int = 0,
+    @SerialName("page") val page: Int = 1,
+    @SerialName("page_size") val pageSize: Int = 10,
+    @SerialName("total_pages") val totalPages: Int = 1,
+    @SerialName("has_more") val hasMore: Boolean = false,
 )
 
 @Serializable
@@ -540,6 +567,7 @@ object DesktopCloudBackupCrypto {
         val iv = b64Dec.decode(if (isStandard) slot.ivBase64 else slot.ivB64)
         val wrapped = b64Dec.decode(if (isStandard) slot.wrappedBrkBase64 else slot.wrappedBrkB64)
         val iterations = if (isStandard) (if (slot.iterations > 0) slot.iterations else 600_000) else 210_000
+        require(iterations in 100_000..5_000_000) { "Invalid PBKDF2 iteration count: $iterations" }
         val kek = deriveKek(recoveryKey.trim(), salt, iterations)
         val aad =
             if (isStandard) {
@@ -547,7 +575,11 @@ object DesktopCloudBackupCrypto {
             } else {
                 ByteArray(0)
             }
-        return aesGcmDecrypt(kek, iv, wrapped, aad)
+        return try {
+            aesGcmDecrypt(kek, iv, wrapped, aad)
+        } finally {
+            kek.fill(0)
+        }
     }
 
     fun encryptBytes(brk: ByteArray, plaintext: ByteArray): ByteArray {
@@ -564,8 +596,14 @@ object DesktopCloudBackupCrypto {
     }
 
     private fun deriveKek(passphrase: String, salt: ByteArray, iterations: Int): ByteArray {
-        val spec = PBEKeySpec(passphrase.toCharArray(), salt, iterations, 256)
-        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        val chars = passphrase.toCharArray()
+        val spec = PBEKeySpec(chars, salt, iterations, 256)
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+            chars.fill('\u0000')
+        }
     }
 
     private fun aesGcmEncrypt(key: ByteArray, iv: ByteArray, plaintext: ByteArray, aad: ByteArray = ByteArray(0)): ByteArray {
@@ -590,6 +628,7 @@ class DesktopCloudBackupClient(
             .readTimeout(2, TimeUnit.MINUTES)
             .writeTimeout(5, TimeUnit.MINUTES)
             .build(),
+    private val allowInsecurePrivateHttp: () -> Boolean = { false },
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val jsonType = "application/json; charset=utf-8".toMediaType()
@@ -597,12 +636,13 @@ class DesktopCloudBackupClient(
 
     fun normalizeServerUrl(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
-        val uri = runCatching { URI.create(trimmed) }.getOrNull() ?: throw IllegalArgumentException("Invalid server URL")
-        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
-        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
-        val isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
-        require(host.isNotBlank() && (scheme == "https" || (scheme == "http" && isLoopback))) {
-            "Server URL must use https:// (http:// is only allowed for localhost/loopback)"
+        val allowPrivate = allowInsecurePrivateHttp()
+        require(UrlSecurityValidator.isValidUrl(trimmed, allowPrivate)) {
+            if (allowPrivate) {
+                "Server URL must use https:// (http:// is only allowed for localhost/loopback or private/Tailscale hosts)"
+            } else {
+                "Server URL must use https:// (http:// is only allowed for localhost/loopback; enable \"Allow Private/Local HTTP (Self-Hosted)\" in Settings for private/Tailscale hosts)"
+            }
         }
         return trimmed
     }
@@ -688,15 +728,36 @@ class DesktopCloudBackupClient(
         return execJson(req, DesktopPresignGetResponse.serializer())
     }
 
+    internal fun resolveTargetUrl(serverUrl: String, target: DesktopPresignedTarget): String {
+        val base = normalizeServerUrl(serverUrl)
+        return if (target.useRawPath) {
+            val rel = target.url
+            require(rel.startsWith("/") && !rel.startsWith("//") && !rel.contains("@") && !rel.contains("://")) {
+                "Invalid raw upload/download path"
+            }
+            "$base$rel"
+        } else {
+            val allowPrivate = allowInsecurePrivateHttp()
+            require(UrlSecurityValidator.isValidUrl(target.url, allowPrivate)) {
+                if (allowPrivate) {
+                    "Presigned target URL must use https:// (http:// only for localhost/loopback or private/Tailscale hosts)"
+                } else {
+                    "Presigned target URL must use https:// (http:// only for localhost/loopback; enable \"Allow Private/Local HTTP (Self-Hosted)\" in Settings for private/Tailscale hosts)"
+                }
+            }
+            target.url
+        }
+    }
+
     fun uploadBytes(serverUrl: String, sessionToken: String, target: DesktopPresignedTarget, bytes: ByteArray) {
-        val url = if (target.useRawPath) "${normalizeServerUrl(serverUrl)}${target.url}" else target.url
+        val url = resolveTargetUrl(serverUrl, target)
         val builder = Request.Builder().url(url).put(bytes.toRequestBody(octetType))
         if (target.useRawPath) builder.header("Authorization", "Bearer $sessionToken")
         execEmpty(builder.build())
     }
 
     fun downloadBytes(serverUrl: String, sessionToken: String, target: DesktopPresignedTarget): ByteArray {
-        val url = if (target.useRawPath) "${normalizeServerUrl(serverUrl)}${target.url}" else target.url
+        val url = resolveTargetUrl(serverUrl, target)
         val builder = Request.Builder().url(url).get()
         if (target.useRawPath) builder.header("Authorization", "Bearer $sessionToken")
         http.newCall(builder.build()).execute().use { resp ->
@@ -739,11 +800,14 @@ class DesktopCloudBackupClient(
         mediaBytes: Long,
         messageCount: Int,
         mediaCount: Int,
+        workflowsCount: Int = 0,
+        credentialsCount: Int = 0,
+        preconditionsCount: Int = 0,
     ): DesktopSnapshotRecord {
         val base = normalizeServerUrl(serverUrl)
         val objsJson = json.encodeToString(objects)
         val body =
-            """{"kind":${json.encodeToString(kind)},"manifest_object_key":${json.encodeToString(manifestKey)},"objects":$objsJson,"chat_bytes":$chatBytes,"media_bytes":$mediaBytes,"message_count":$messageCount,"media_count":$mediaCount}"""
+            """{"kind":${json.encodeToString(kind)},"manifest_object_key":${json.encodeToString(manifestKey)},"objects":$objsJson,"chat_bytes":$chatBytes,"media_bytes":$mediaBytes,"message_count":$messageCount,"media_count":$mediaCount,"workflows_count":$workflowsCount,"credentials_count":$credentialsCount,"preconditions_count":$preconditionsCount}"""
         val req = Request.Builder().url("$base/backup/v1/snapshots/commit").header("Authorization", "Bearer $sessionToken").post(body.toRequestBody(jsonType)).build()
         return execJson(req, DesktopSnapshotRecord.serializer())
     }
@@ -754,9 +818,54 @@ class DesktopCloudBackupClient(
         return execJson(req, SnapshotsWrapper.serializer()).snapshots.orEmpty()
     }
 
+    fun listSnapshotsPage(
+        serverUrl: String,
+        sessionToken: String,
+        page: Int = 1,
+        pageSize: Int = 8,
+    ): DesktopSnapshotPage {
+        val safePage = page.coerceAtLeast(1)
+        val safePageSize = pageSize.coerceIn(1, 100)
+        val base = normalizeServerUrl(serverUrl)
+        val req =
+            Request.Builder()
+                .url("$base/backup/v1/snapshots?page=$safePage&page_size=$safePageSize")
+                .header("Authorization", "Bearer $sessionToken")
+                .get()
+                .build()
+        val resp = execJson(req, SnapshotsWrapper.serializer())
+        val items = resp.snapshots.orEmpty()
+        return if (resp.total != null && resp.totalPages != null) {
+            DesktopSnapshotPage(
+                snapshots = items,
+                total = resp.total,
+                page = (resp.page ?: safePage).coerceAtLeast(1),
+                pageSize = (resp.pageSize ?: safePageSize).coerceAtLeast(1),
+                totalPages = resp.totalPages.coerceAtLeast(1),
+                hasMore = resp.hasMore ?: ((resp.page ?: safePage) < resp.totalPages),
+            )
+        } else {
+            val sorted = items.sortedWith(compareByDescending<DesktopSnapshotRecord> { it.createdAt }.thenByDescending { it.id })
+            val total = sorted.size
+            val totalPages = ((total + safePageSize - 1) / safePageSize).coerceAtLeast(1)
+            val clampedPage = safePage.coerceAtMost(totalPages)
+            val start = (clampedPage - 1) * safePageSize
+            val end = (start + safePageSize).coerceAtMost(total)
+            DesktopSnapshotPage(
+                snapshots = if (start < end) sorted.subList(start, end) else emptyList(),
+                total = total,
+                page = clampedPage,
+                pageSize = safePageSize,
+                totalPages = totalPages,
+                hasMore = end < total,
+            )
+        }
+    }
+
     fun deleteSnapshot(serverUrl: String, sessionToken: String, snapshotId: String) {
         val base = normalizeServerUrl(serverUrl)
-        val req = Request.Builder().url("$base/backup/v1/snapshots/$snapshotId").header("Authorization", "Bearer $sessionToken").delete().build()
+        val encodedId = java.net.URLEncoder.encode(snapshotId, "UTF-8").replace("+", "%20")
+        val req = Request.Builder().url("$base/backup/v1/snapshots/$encodedId").header("Authorization", "Bearer $sessionToken").delete().build()
         execEmpty(req)
     }
 
@@ -768,7 +877,12 @@ class DesktopCloudBackupClient(
 
     @Serializable
     private data class SnapshotsWrapper(
-        @SerialName("snapshots") val snapshots: List<DesktopSnapshotRecord>? = emptyList()
+        @SerialName("snapshots") val snapshots: List<DesktopSnapshotRecord>? = emptyList(),
+        @SerialName("total") val total: Int? = null,
+        @SerialName("page") val page: Int? = null,
+        @SerialName("page_size") val pageSize: Int? = null,
+        @SerialName("total_pages") val totalPages: Int? = null,
+        @SerialName("has_more") val hasMore: Boolean? = null,
     )
 
     private fun <T> execJson(req: Request, serializer: kotlinx.serialization.KSerializer<T>): T {
@@ -803,7 +917,12 @@ fun DesktopCloudBackupCard(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val prefs: SettingsStorage = container.settingsStorage
-    val client = remember { DesktopCloudBackupClient() }
+    val client =
+        remember(container) {
+            DesktopCloudBackupClient(
+                allowInsecurePrivateHttp = { container.settingsRepository.getSettings().allowInsecureHttp },
+            )
+        }
     val allCredentials by container.credentialRepository.getAllCredentialsFlow().collectAsState(emptyList())
     val serverCreds =
         remember(allCredentials) {
@@ -859,7 +978,9 @@ fun DesktopCloudBackupCard(
 
     var serverInfo by remember { mutableStateOf<DesktopCloudServerInfo?>(null) }
     var usage by remember { mutableStateOf<DesktopUsageResponse?>(null) }
-    var snapshots by remember { mutableStateOf<List<DesktopSnapshotRecord>>(emptyList()) }
+    var totalSnapshots by remember { mutableIntStateOf(0) }
+    var latestSnapshot by remember { mutableStateOf<DesktopSnapshotRecord?>(null) }
+    var showHistoryDialog by remember { mutableStateOf(false) }
     var isBusy by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
@@ -900,6 +1021,16 @@ fun DesktopCloudBackupCard(
         if (cred != null) {
             val cUrl = cred.dataMap["serverUrl"].orEmpty().trim().trimEnd('/')
             val cTok = cred.dataMap["token"].orEmpty().trim()
+            val serverChanged = serverUrl.isNotBlank() && serverUrl.trim().trimEnd('/') != cUrl
+            val credChanged = selectedCredentialId.isNotBlank() && selectedCredentialId != cred.id
+            if (serverChanged || credChanged) {
+                sessionToken = ""
+                brkB64 = ""
+                DesktopCloudBackupPrefs.putSecret(prefs, DesktopCloudBackupPrefs.KEY_SESSION_TOKEN, "")
+                DesktopCloudBackupPrefs.putSecret(prefs, DesktopCloudBackupPrefs.KEY_BRK_B64, "")
+                step = DesktopBackupSetupStep.CONNECT
+                statusMsg = "Credential changed — connect and unlock backup key for $cUrl"
+            }
             selectedCredentialId = cred.id
             serverUrl = cUrl
             userToken = cTok
@@ -916,9 +1047,12 @@ fun DesktopCloudBackupCard(
         if (serverUrl.isBlank() || sessionToken.isBlank()) return
         runCatching {
             val u = withContext(Dispatchers.IO) { client.getUsage(serverUrl, sessionToken) }
-            val s = withContext(Dispatchers.IO) { client.listSnapshots(serverUrl, sessionToken) }
+            val page = withContext(Dispatchers.IO) { client.listSnapshotsPage(serverUrl, sessionToken, page = 1, pageSize = 1) }
             usage = u
-            snapshots = s
+            totalSnapshots = page.total
+            latestSnapshot = page.snapshots.firstOrNull()
+        }.onFailure { err ->
+            statusMsg = "Could not refresh cloud backup state: ${err.message}"
         }
     }
 
@@ -1578,70 +1712,50 @@ fun DesktopCloudBackupCard(
                     )
                 }
 
-                if (snapshots.isNotEmpty()) {
-                    Text("Snapshots (${snapshots.size})", style = MaterialTheme.typography.labelLarge)
-                    snapshots.take(5).forEach { snap ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text =
+                                    if (totalSnapshots > 0) {
+                                        "Available Backups ($totalSnapshots)"
+                                    } else {
+                                        "Available Backups"
+                                    },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            val latest = latestSnapshot
+                            Text(
+                                text =
+                                    if (latest != null) {
+                                        val whenText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(desktopSnapshotCreatedAtMs(latest.createdAt)))
+                                        "Latest: ${latest.kind.uppercase()} • $whenText • ${latest.messageCount} msgs • ${formatBytesDesktop(latest.chatBytes + latest.mediaBytes)}"
+                                    } else {
+                                        "Browse backup history on server to restore"
+                                    },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        OutlinedButton(
+                            enabled = !isBusy && serverUrl.isNotBlank() && sessionToken.isNotBlank(),
+                            onClick = { showHistoryDialog = true },
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "${snap.kind.uppercase()} • ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(snap.createdAt * 1000L))}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    "${snap.messageCount} msgs • ${formatBytesDesktop(snap.chatBytes)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                OutlinedButton(
-                                    enabled = !isBusy,
-                                    onClick = {
-                                        scope.launch {
-                                            isBusy = true
-                                            statusMsg = "Restoring snapshot ${snap.id}..."
-                                            try {
-                                                val brk = Base64.getDecoder().decode(brkB64)
-                                                try {
-                                                    val msg =
-                                                        withContext(Dispatchers.IO) {
-                                                            restoreDesktopCloudSnapshot(container, client, serverUrl, sessionToken, brk, snap)
-                                                        }
-                                                    statusMsg = msg
-                                                } finally {
-                                                    brk.fill(0)
-                                                }
-                                            } catch (e: Exception) {
-                                                statusMsg = "Restore failed: ${e.message}"
-                                            } finally {
-                                                isBusy = false
-                                            }
-                                        }
-                                    },
-                                ) {
-                                    Icon(Icons.Default.Restore, contentDescription = null)
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Restore")
-                                }
-                                IconButton(
-                                    enabled = !isBusy,
-                                    onClick = {
-                                        scope.launch {
-                                            isBusy = true
-                                            runCatching { withContext(Dispatchers.IO) { client.deleteSnapshot(serverUrl, sessionToken, snap.id) } }
-                                            refreshCloudState()
-                                            isBusy = false
-                                        }
-                                    },
-                                ) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete snapshot")
-                                }
-                            }
+                            Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Restore Backup")
                         }
                     }
                 }
@@ -1652,6 +1766,33 @@ fun DesktopCloudBackupCard(
                 Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
         }
+    }
+
+    if (showHistoryDialog) {
+        DesktopSnapshotHistoryDialog(
+            loadPage = { page, pageSize ->
+                withContext(Dispatchers.IO) { client.listSnapshotsPage(serverUrl, sessionToken, page, pageSize) }
+            },
+            onRestoreSnapshot = { snap ->
+                val brk = Base64.getDecoder().decode(brkB64)
+                try {
+                    withContext(Dispatchers.IO) {
+                        restoreDesktopCloudSnapshot(container, client, serverUrl, sessionToken, brk, snap)
+                    }
+                } finally {
+                    brk.fill(0)
+                }
+            },
+            onRestoreComplete = { msg ->
+                statusMsg = msg
+                showHistoryDialog = false
+            },
+            onDeleteSnapshot = { snap ->
+                withContext(Dispatchers.IO) { client.deleteSnapshot(serverUrl, sessionToken, snap.id) }
+                refreshCloudState()
+            },
+            onDismiss = { showHistoryDialog = false },
+        )
     }
 }
 
@@ -1665,6 +1806,331 @@ private fun formatBytesDesktop(bytes: Long): String {
         idx++
     }
     return String.format(Locale.US, "%.1f %s", v, units[idx])
+}
+
+private fun desktopSnapshotCreatedAtMs(createdAt: Long): Long =
+    if (createdAt in 1L until 10_000_000_000L) createdAt * 1000L else createdAt
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DesktopSnapshotHistoryDialog(
+    loadPage: suspend (page: Int, pageSize: Int) -> DesktopSnapshotPage,
+    onRestoreSnapshot: suspend (DesktopSnapshotRecord) -> String,
+    onRestoreComplete: (String) -> Unit,
+    onDeleteSnapshot: suspend (DesktopSnapshotRecord) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val pageSize = 8
+    val scope = rememberCoroutineScope()
+    val cs = MaterialTheme.colorScheme
+    val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
+
+    var currentPage by remember { mutableIntStateOf(1) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var pageData by remember { mutableStateOf<DesktopSnapshotPage?>(null) }
+    var isLoading by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var actionSnapshotId by remember { mutableStateOf<String?>(null) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var pendingDelete by remember { mutableStateOf<DesktopSnapshotRecord?>(null) }
+
+    LaunchedEffect(currentPage, reloadKey) {
+        isLoading = true
+        errorMsg = null
+        runCatching { loadPage(currentPage, pageSize) }
+            .onSuccess { resp ->
+                pageData = resp
+                if (resp.page != currentPage) currentPage = resp.page
+            }.onFailure { err ->
+                errorMsg = err.message ?: "Failed to load snapshots"
+            }
+        isLoading = false
+    }
+
+    val total = pageData?.total ?: 0
+    val totalPages = (pageData?.totalPages ?: 1).coerceAtLeast(1)
+    val itemsList = pageData?.snapshots.orEmpty()
+    val isActionBusy = actionSnapshotId != null
+
+    Dialog(onDismissRequest = { if (!isActionBusy) onDismiss() }) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = cs.surface,
+            tonalElevation = 6.dp,
+            modifier =
+                Modifier
+                    .widthIn(min = 480.dp, max = 680.dp)
+                    .heightIn(min = 280.dp, max = 560.dp),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Default.History, contentDescription = null, tint = cs.primary)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Restore Cloud Backup",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text =
+                                if (pageData != null) {
+                                    "$total backup${if (total == 1) "" else "s"} available • newest first"
+                                } else {
+                                    "Choose a snapshot to restore"
+                                },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(enabled = !isLoading && !isActionBusy, onClick = { reloadKey++ }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh history")
+                    }
+                    IconButton(enabled = !isActionBusy, onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+
+                HorizontalDivider()
+
+                actionError?.let { err ->
+                    Surface(
+                        color = cs.errorContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onErrorContainer,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .heightIn(min = 180.dp),
+                ) {
+                    when {
+                        isLoading -> {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                                Text("Loading backup history…", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            }
+                        }
+                        errorMsg != null -> {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(errorMsg.orEmpty(), style = MaterialTheme.typography.bodySmall, color = cs.error)
+                                OutlinedButton(onClick = { reloadKey++ }) {
+                                    Text("Retry")
+                                }
+                            }
+                        }
+                        itemsList.isEmpty() -> {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("No cloud snapshots available yet.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                            }
+                        }
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                itemsIndexed(itemsList, key = { _, s -> s.id.ifBlank { "${s.createdAt}-${s.manifestObjectKey}" } }) { idx, snap ->
+                                    val isLatest = currentPage == 1 && idx == 0
+                                    val isRowBusy = actionSnapshotId == snap.id
+                                    val totalBytes = (snap.chatBytes + snap.mediaBytes).coerceAtLeast(0L)
+                                    val createdMs = desktopSnapshotCreatedAtMs(snap.createdAt)
+                                    val dateText = if (createdMs > 0L) dateFmt.format(Date(createdMs)) else snap.id.take(12)
+                                    val stats =
+                                        buildList {
+                                            add("${snap.messageCount} msgs")
+                                            if (snap.mediaCount > 0) add("${snap.mediaCount} media")
+                                            if (snap.workflowsCount > 0) add("${snap.workflowsCount} workflows")
+                                            if (snap.credentialsCount > 0) add("${snap.credentialsCount} creds")
+                                            if (snap.preconditionsCount > 0) add("${snap.preconditionsCount} preconds")
+                                            if (totalBytes > 0L) add(formatBytesDesktop(totalBytes))
+                                        }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = cs.surfaceContainerLow,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    Surface(shape = RoundedCornerShape(6.dp), color = cs.secondaryContainer) {
+                                                        Text(
+                                                            snap.kind.uppercase(Locale.US),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = cs.onSecondaryContainer,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                    if (isLatest) {
+                                                        Surface(shape = RoundedCornerShape(6.dp), color = cs.primaryContainer) {
+                                                            Text(
+                                                                "Latest",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = cs.onPrimaryContainer,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        dateText,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = stats.joinToString(" • "),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = cs.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                enabled = !isActionBusy,
+                                                onClick = {
+                                                    actionError = null
+                                                    actionSnapshotId = snap.id
+                                                    scope.launch {
+                                                        runCatching { onRestoreSnapshot(snap) }
+                                                            .onSuccess { msg -> onRestoreComplete(msg) }
+                                                            .onFailure { err -> actionError = "Restore failed: ${err.message}" }
+                                                        actionSnapshotId = null
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            ) {
+                                                if (isRowBusy) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                                } else {
+                                                    Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Restore")
+                                                }
+                                            }
+                                            IconButton(
+                                                enabled = !isActionBusy,
+                                                onClick = { pendingDelete = snap },
+                                            ) {
+                                                Icon(Icons.Default.Delete, contentDescription = "Delete snapshot")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    if (totalPages > 1 || currentPage > 1) {
+                        TextButton(
+                            enabled = !isLoading && !isActionBusy && currentPage > 1,
+                            onClick = { currentPage = (currentPage - 1).coerceAtLeast(1) },
+                        ) {
+                            Icon(Icons.Default.ChevronLeft, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("Prev")
+                        }
+                        Text(
+                            text = "Page $currentPage of $totalPages ($total total)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant,
+                        )
+                        TextButton(
+                            enabled = !isLoading && !isActionBusy && currentPage < totalPages,
+                            onClick = { currentPage = (currentPage + 1).coerceAtMost(totalPages) },
+                        ) {
+                            Text("Next")
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                        TextButton(enabled = !isActionBusy, onClick = onDismiss) {
+                            Text("Close")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingDelete?.let { delSnap ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete Backup Snapshot?") },
+            text = {
+                Text("This permanently deletes snapshot ${delSnap.id.take(12)} and any unreferenced encrypted chunks from the server.")
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = cs.error),
+                    onClick = {
+                        pendingDelete = null
+                        actionError = null
+                        actionSnapshotId = delSnap.id
+                        scope.launch {
+                            runCatching { onDeleteSnapshot(delSnap) }
+                                .onSuccess { reloadKey++ }
+                                .onFailure { err -> actionError = "Failed to delete snapshot: ${err.message}" }
+                            actionSnapshotId = null
+                        }
+                    },
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 }
 
 internal suspend fun restoreDesktopCloudSnapshot(
@@ -1767,7 +2233,10 @@ internal suspend fun restoreDesktopCloudSnapshot(
 
 internal suspend fun performDesktopCloudBackup(
     container: DesktopAppContainer,
-    client: DesktopCloudBackupClient = DesktopCloudBackupClient(),
+    client: DesktopCloudBackupClient =
+        DesktopCloudBackupClient(
+            allowInsecurePrivateHttp = { container.settingsRepository.getSettings().allowInsecureHttp },
+        ),
 ): String {
     val prefs = container.settingsStorage
     val serverUrl = prefs.getString(DesktopCloudBackupPrefs.KEY_SERVER_URL).trim()
@@ -1913,6 +2382,9 @@ internal suspend fun performDesktopCloudBackup(
                 mediaBytes = 0L,
                 messageCount = msgs.size,
                 mediaCount = 0,
+                workflowsCount = wfs.size,
+                credentialsCount = creds.size,
+                preconditionsCount = pcs.size,
             )
         }
         prefs.putString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_MS, System.currentTimeMillis().toString())
@@ -1936,13 +2408,17 @@ object DesktopCloudBackupScheduler {
     @Volatile
     private var runningJob: kotlinx.coroutines.Job? = null
 
+    @Synchronized
     fun start(container: DesktopAppContainer) {
         if (runningJob?.isActive == true) return
         runningJob =
             container.scope.launch(Dispatchers.IO) {
-                val client = DesktopCloudBackupClient()
+                val client =
+                    DesktopCloudBackupClient(
+                        allowInsecurePrivateHttp = { container.settingsRepository.getSettings().allowInsecureHttp },
+                    )
                 while (true) {
-                    runCatching {
+                    try {
                         val prefs = container.settingsStorage
                         val schedule = prefs.getString(DesktopCloudBackupPrefs.KEY_SCHEDULE, "off").lowercase(Locale.ROOT)
                         val intervalMs =
@@ -1962,7 +2438,9 @@ object DesktopCloudBackupScheduler {
                                 println("[DesktopCloudBackupScheduler] $msg")
                             }
                         }
-                    }.onFailure { err ->
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (err: Throwable) {
                         println("[DesktopCloudBackupScheduler] Automated backup failed: ${err.message}")
                     }
                     kotlinx.coroutines.delay(CHECK_INTERVAL_MS)

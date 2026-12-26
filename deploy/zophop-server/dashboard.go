@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -102,6 +103,15 @@ func bootstrapAdminFromEnv(meta *MetaStore, cfg blobConfig) error {
 	if cfg.AdminEmail == "" {
 		return nil
 	}
+	normEmail := strings.ToLower(strings.TrimSpace(cfg.AdminEmail))
+	if existing, err := meta.GetUserByEmail(normEmail); err == nil && existing != nil {
+		// Never overwrite an existing admin's password, status, or role on restart.
+		// Use the explicit `-create-admin` CLI flag to reset admin credentials.
+		return nil
+	}
+	if cfg.AdminPassword == "password" {
+		log.Printf("[SECURITY WARN] ADMIN_PASSWORD is set to the weak default 'password'; change it immediately")
+	}
 	hash := cfg.AdminPasswordHash
 	if hash == "" && cfg.AdminPassword != "" {
 		h, err := bcrypt.GenerateFromPassword([]byte(cfg.AdminPassword), bcrypt.DefaultCost)
@@ -113,7 +123,8 @@ func bootstrapAdminFromEnv(meta *MetaStore, cfg blobConfig) error {
 	if hash == "" {
 		return fmt.Errorf("ADMIN_EMAIL set without ADMIN_PASSWORD or ADMIN_PASSWORD_HASH")
 	}
-	return ensureAdminUser(meta, cfg.DefaultUserQuotaBytes, cfg.AdminEmail, hash)
+	_, err := meta.CreateProvisionedUser(normEmail, normEmail, "admin", cfg.DefaultUserQuotaBytes, hash)
+	return err
 }
 
 func (d *DashboardService) RegisterRoutes(mux *http.ServeMux) {
@@ -335,6 +346,10 @@ func (d *DashboardService) handleAdminLogin(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
 		return
 	}
+	if !globalRateLimiter.Allow("admin-login:"+clientIP(r)+":"+strings.ToLower(strings.TrimSpace(req.Email)), 10, 5*time.Minute) {
+		http.Error(w, "Too many login attempts; try again later", http.StatusTooManyRequests)
+		return
+	}
 	user, err := d.meta.GetUserByEmail(req.Email)
 	if err != nil || user.Role != "admin" || user.Status == "suspended" || user.PasswordHash == "" {
 		d.meta.AppendAuditLog(AuditLogRecord{
@@ -379,8 +394,12 @@ func (d *DashboardService) handleDashLogout(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if c, err := r.Cookie(dashCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
-		_ = d.meta.DeleteSession(c.Value)
+	if sess, user, csrf := d.sessionFromCookie(r); user != nil {
+		if !d.verifyCSRF(r, csrf) {
+			http.Error(w, "Invalid CSRF token", http.StatusForbidden)
+			return
+		}
+		_ = d.meta.DeleteSession(sess.Token)
 	}
 	d.clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -548,9 +567,19 @@ func (d *DashboardService) handleAdminUserSubroutes(w http.ResponseWriter, r *ht
 				Role          *string `json:"role"`
 				RecoveryEmail *string `json:"recovery_email"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 				http.Error(w, "Invalid JSON", http.StatusBadRequest)
 				return
+			}
+			if userID == admin.ID {
+				if req.Status != nil && *req.Status == "suspended" {
+					http.Error(w, "Cannot suspend your own active admin account", http.StatusBadRequest)
+					return
+				}
+				if req.Role != nil && *req.Role != "admin" {
+					http.Error(w, "Cannot demote your own active admin account", http.StatusBadRequest)
+					return
+				}
 			}
 			u, err := d.meta.UpdateUserAdmin(userID, req.QuotaBytes, req.Status, req.Role, req.RecoveryEmail, nil)
 			if err != nil {
@@ -602,7 +631,7 @@ func (d *DashboardService) handleAdminUserSubroutes(w http.ResponseWriter, r *ht
 				Scopes        []string `json:"scopes"`
 				ExpiresInDays int64    `json:"expires_in_days"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 				http.Error(w, "Invalid JSON", http.StatusBadRequest)
 				return
 			}
@@ -759,14 +788,23 @@ func (d *DashboardService) handleUserEmailLoginBegin(w http.ResponseWriter, r *h
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
 		return
 	}
+	if !globalRateLimiter.Allow("acct-otp-begin:"+clientIP(r)+":"+strings.ToLower(strings.TrimSpace(req.Email)), 5, 10*time.Minute) {
+		http.Error(w, "Too many requests; try again later", http.StatusTooManyRequests)
+		return
+	}
 	user, err := d.meta.GetUserByEmail(req.Email)
 	if err != nil || user.Status == "suspended" {
 		// Return 200 to avoid leaking whether an email exists
 		writeJSON(w, http.StatusOK, map[string]any{"sent": true})
 		return
 	}
-	code := generateOTPCode()
+	code, err := generateOTPCode()
+	if err != nil {
+		http.Error(w, "Internal error", http.StatusInternalServerError)
+		return
+	}
 	if err := sendRecoveryEmail(d.cfg, user.RecoveryEmail, "ZopHop Account Sign-In Code", "Your sign-in verification code is: "+code); err != nil {
+		log.Printf("[SMTP ERROR] account login OTP failed user=%s: %v", user.ID, err)
 		http.Error(w, "Failed to send email", http.StatusBadGateway)
 		return
 	}
@@ -847,15 +885,30 @@ func (d *DashboardService) handleUserTokens(w http.ResponseWriter, r *http.Reque
 			Scopes        []string `json:"scopes"`
 			ExpiresInDays int64    `json:"expires_in_days"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 			http.Error(w, "Invalid JSON", http.StatusBadRequest)
 			return
+		}
+		allowedScopes := make([]string, 0, len(req.Scopes))
+		for _, sc := range req.Scopes {
+			clean := strings.ToLower(strings.TrimSpace(sc))
+			if clean == "" {
+				continue
+			}
+			if clean != "blob" && clean != "backup" {
+				http.Error(w, "Invalid token scope; allowed: blob, backup", http.StatusBadRequest)
+				return
+			}
+			allowedScopes = append(allowedScopes, clean)
+		}
+		if len(allowedScopes) == 0 {
+			allowedScopes = []string{"blob", "backup"}
 		}
 		var exp int64
 		if req.ExpiresInDays > 0 {
 			exp = time.Now().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour).Unix()
 		}
-		plain, tok, err := d.meta.CreateUserToken(user.ID, req.Label, req.Scopes, exp)
+		plain, tok, err := d.meta.CreateUserToken(user.ID, req.Label, allowedScopes, exp)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -960,6 +1013,10 @@ func (d *DashboardService) handleUserPasswordReset(w http.ResponseWriter, r *htt
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
 		return
 	}
+	if !globalRateLimiter.Allow("pwd-reset:"+clientIP(r), 10, 10*time.Minute) {
+		http.Error(w, "Too many attempts; try again later", http.StatusTooManyRequests)
+		return
+	}
 	if len(req.Password) < 8 {
 		http.Error(w, "Password must be at least 8 characters", http.StatusBadRequest)
 		return
@@ -995,11 +1052,18 @@ func (d *DashboardService) handleUserPasswordChange(w http.ResponseWriter, r *ht
 		return
 	}
 	var req struct {
-		Password string `json:"password"`
+		CurrentPassword string `json:"current_password"`
+		Password        string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
 		return
+	}
+	if user.PasswordHash != "" {
+		if req.CurrentPassword == "" || bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.CurrentPassword)) != nil {
+			http.Error(w, "Current password is incorrect", http.StatusUnauthorized)
+			return
+		}
 	}
 	if len(req.Password) < 8 {
 		http.Error(w, "Password must be at least 8 characters", http.StatusBadRequest)
@@ -1014,6 +1078,11 @@ func (d *DashboardService) handleUserPasswordChange(w http.ResponseWriter, r *ht
 	if _, err := d.meta.UpdateUserAdmin(user.ID, nil, nil, nil, nil, &hashStr); err != nil {
 		http.Error(w, "Failed to update password", http.StatusInternalServerError)
 		return
+	}
+	// Mint a fresh session for the current browser after revoking old sessions.
+	ttl := defaultDashSessionTTL
+	if newTok, err := d.meta.CreateSession(user.ID, "account", ttl); err == nil {
+		d.setSessionCookie(w, r, newTok, ttl)
 	}
 	d.meta.AppendAuditLog(AuditLogRecord{
 		ActorType:    "user",
@@ -1037,6 +1106,10 @@ func (d *DashboardService) handleUserPasswordLogin(w http.ResponseWriter, r *htt
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
+		return
+	}
+	if !globalRateLimiter.Allow("admin-login:"+clientIP(r)+":"+strings.ToLower(strings.TrimSpace(req.Email)), 10, 5*time.Minute) {
+		http.Error(w, "Too many login attempts; try again later", http.StatusTooManyRequests)
 		return
 	}
 	user, err := d.meta.GetUserByEmail(req.Email)

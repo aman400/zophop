@@ -481,6 +481,9 @@ fun ChatDetailScreen(
     var pendingMultiPhotoCaption by remember { mutableStateOf("") }
     var pendingMultiPhotoHd by remember { mutableStateOf(false) }
     var appendMultiPhotosOnPick by remember { mutableStateOf(false) }
+    var multiPhotoPrepJob by remember(chatId) { mutableStateOf<Job?>(null) }
+    var multiPhotoPrepGeneration by remember(chatId) { mutableIntStateOf(0) }
+    var activeDropPermissions by remember(chatId) { mutableStateOf<android.view.DragAndDropPermissions?>(null) }
     var pendingContactSheet by remember { mutableStateOf<ChatRichPayload?>(null) }
     var pendingLocationSheet by remember { mutableStateOf<ChatRichPayload?>(null) }
     var pendingCameraUriAndFile by remember { mutableStateOf<Pair<Uri, File>?>(null) }
@@ -490,6 +493,10 @@ fun ChatDetailScreen(
         onDispose {
             processingAttachment?.job?.cancel()
             processingAttachment = null
+            multiPhotoPrepJob?.cancel()
+            multiPhotoPrepJob = null
+            runCatching { activeDropPermissions?.release() }
+            activeDropPermissions = null
         }
     }
 
@@ -788,40 +795,45 @@ fun ChatDetailScreen(
                 val preserveHd = pendingMultiPhotoHd
                 val baseList = if (shouldAppend) pendingMultiPhotos else emptyList()
                 val slotResults = arrayOfNulls<PreparedMediaAttachment>(cappedUris.size)
+                multiPhotoPrepJob?.cancel()
+                val myGen = ++multiPhotoPrepGeneration
                 preparingMultiPhotoCount = cappedUris.size
-                coroutineScope.launch {
-                    val prep =
-                        ChatAttachmentHelper.prepareMultiplePhotosFromUris(
-                            context = context,
-                            uris = cappedUris,
-                            preserveOriginalQuality = preserveHd,
-                            onPhotoPrepared = { idx, _, res ->
-                                coroutineScope.launch(Dispatchers.Main) {
-                                    if (res is AttachmentPrepResult.Success && idx in slotResults.indices) {
-                                        slotResults[idx] = res.value
-                                        val ready = slotResults.filterNotNull()
-                                        pendingMultiPhotos = (baseList + ready).take(30)
+                multiPhotoPrepJob =
+                    coroutineScope.launch {
+                        val prep =
+                            ChatAttachmentHelper.prepareMultiplePhotosFromUris(
+                                context = context,
+                                uris = cappedUris,
+                                preserveOriginalQuality = preserveHd,
+                                onPhotoPrepared = { idx, _, res ->
+                                    coroutineScope.launch(Dispatchers.Main) {
+                                        if (multiPhotoPrepGeneration != myGen) return@launch
+                                        if (res is AttachmentPrepResult.Success && idx in slotResults.indices) {
+                                            slotResults[idx] = res.value
+                                            val ready = slotResults.filterNotNull()
+                                            pendingMultiPhotos = (baseList + ready).take(30)
+                                        }
+                                        if (preparingMultiPhotoCount > 0) {
+                                            preparingMultiPhotoCount--
+                                        }
                                     }
-                                    if (preparingMultiPhotoCount > 0) {
-                                        preparingMultiPhotoCount--
-                                    }
-                                }
-                            },
-                        )
-                    preparingMultiPhotoCount = 0
-                    if (prep.hasPermissionError && prep.attachments.isEmpty()) {
-                        permissionControllerRef?.onPhotoAccessDenied(prep.firstErrorReason.ifBlank { null })
-                    } else if (prep.skippedCount > 0) {
-                        val suffix =
-                            prep.firstErrorReason.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
-                        Toast.makeText(context, "${prep.skippedCount} photo(s) skipped$suffix", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                        if (multiPhotoPrepGeneration != myGen) return@launch
+                        preparingMultiPhotoCount = 0
+                        if (prep.hasPermissionError && prep.attachments.isEmpty()) {
+                            permissionControllerRef?.onPhotoAccessDenied(prep.firstErrorReason.ifBlank { null })
+                        } else if (prep.skippedCount > 0) {
+                            val suffix =
+                                prep.firstErrorReason.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+                            Toast.makeText(context, "${prep.skippedCount} photo(s) skipped$suffix", Toast.LENGTH_SHORT).show()
+                        }
+                        if (prep.attachments.isNotEmpty()) {
+                            pendingMultiPhotos = (baseList + prep.attachments).take(30)
+                        } else if (baseList.isEmpty()) {
+                            pendingMultiPhotoUris = emptyList()
+                        }
                     }
-                    if (prep.attachments.isNotEmpty()) {
-                        pendingMultiPhotos = (baseList + prep.attachments).take(30)
-                    } else if (baseList.isEmpty()) {
-                        pendingMultiPhotoUris = emptyList()
-                    }
-                }
             }
         }
 
@@ -1294,119 +1306,163 @@ fun ChatDetailScreen(
 
                 override fun onDrop(event: DragAndDropEvent): Boolean {
                     isDragOverChat = false
-                    if (!latestCanDropMedia || latestOnSendRichMessage == null) return false
                     val androidEvent = event.toAndroidDragEvent()
-                    val clipData = androidEvent.clipData ?: return false
-                    if (clipData.itemCount == 0) return false
-                    val activity = context as? Activity
-                    val dropPermissions =
-                        if (activity != null) {
-                            runCatching { activity.requestDragAndDropPermissions(androidEvent) }.getOrNull()
-                        } else {
-                            null
-                        }
-                    val imageUris = mutableListOf<Uri>()
-                    val otherUris = mutableListOf<Uri>()
-                    val resolver = context.contentResolver
-                    val description = clipData.description
-                    val mimeCount = description?.mimeTypeCount ?: 0
-                    for (i in 0 until clipData.itemCount) {
-                        val uri = clipData.getItemAt(i)?.uri ?: continue
-                        val mime = resolver.getType(uri).orEmpty().lowercase()
-                        val isImg =
-                            mime.startsWith("image/") ||
-                                (
-                                    mimeCount > 0 &&
-                                        description?.getMimeType(i.coerceAtMost(mimeCount - 1))
-                                            ?.startsWith("image/", ignoreCase = true) == true
-                                )
-                        if (isImg) {
-                            imageUris += uri
-                        } else {
-                            otherUris += uri
-                        }
-                    }
-                    if (imageUris.isEmpty() && otherUris.isEmpty()) {
-                        dropPermissions?.release()
-                        return false
-                    }
-                    if (imageUris.isNotEmpty()) {
-                        val remaining = (30 - pendingMultiPhotos.size).coerceAtLeast(0)
-                        val capped = imageUris.take(remaining)
-                        if (capped.isNotEmpty()) {
-                            val baseList = pendingMultiPhotos
-                            val shouldAppend = baseList.isNotEmpty()
-                            if (!shouldAppend) {
-                                pendingMultiPhotoUris = capped
-                                pendingMultiPhotoCaption = ""
-                                pendingMultiPhotoHd = false
-                            } else {
-                                pendingMultiPhotoUris = (pendingMultiPhotoUris + capped).take(30)
-                            }
-                            val slotResults = arrayOfNulls<PreparedMediaAttachment>(capped.size)
-                            preparingMultiPhotoCount = capped.size
-                            coroutineScope.launch {
-                                try {
-                                    val prep =
-                                        ChatAttachmentHelper.prepareMultiplePhotosFromUris(
-                                            context = context,
-                                            uris = capped,
-                                            preserveOriginalQuality = pendingMultiPhotoHd,
-                                            onPhotoPrepared = { idx, _, res ->
-                                                coroutineScope.launch(Dispatchers.Main) {
-                                                    if (res is AttachmentPrepResult.Success && idx in slotResults.indices) {
-                                                        slotResults[idx] = res.value
-                                                        val ready = slotResults.filterNotNull()
-                                                        pendingMultiPhotos = (baseList + ready).take(30)
-                                                    }
-                                                    if (preparingMultiPhotoCount > 0) {
-                                                        preparingMultiPhotoCount--
-                                                    }
-                                                }
-                                            },
-                                        )
-                                    preparingMultiPhotoCount = 0
-                                    if (prep.attachments.isNotEmpty()) {
-                                        pendingMultiPhotos = (baseList + prep.attachments).take(30)
-                                    } else if (prep.skippedCount > 0) {
-                                        Toast.makeText(
-                                            context,
-                                            "${prep.skippedCount} photo(s) skipped${prep.firstErrorReason.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()}",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    }
-                                } finally {
-                                    dropPermissions?.release()
-                                }
-                            }
-                        } else {
-                            dropPermissions?.release()
-                            Toast.makeText(context, "Maximum 30 photos per album", Toast.LENGTH_SHORT).show()
-                        }
+                    val clipData = androidEvent.clipData
+                    val canHandle =
+                        latestCanDropMedia &&
+                            latestOnSendRichMessage != null &&
+                            clipData != null &&
+                            clipData.itemCount > 0
+                    return if (!canHandle) {
+                        false
                     } else {
-                        val firstFileUri = otherUris.first()
-                        startAttachmentPrep("Preparing file…", false) { onMeta, onProg ->
-                            try {
-                                when (
-                                    val res =
-                                        ChatAttachmentHelper.prepareFileFromUri(
-                                            context = context,
-                                            uri = firstFileUri,
-                                            onMetadataReady = onMeta,
-                                            onProgress = onProg,
-                                        )
-                                ) {
-                                    is AttachmentPrepResult.Success ->
-                                        pendingMediaPreview = ChatMessageType.FILE to res.value
-                                    is AttachmentPrepResult.Failure ->
-                                        Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
+                        var curCtx: android.content.Context? = context
+                        var activity: Activity? = null
+                        while (curCtx is android.content.ContextWrapper) {
+                            if (curCtx is Activity) {
+                                activity = curCtx
+                                break
+                            }
+                            curCtx = curCtx.baseContext
+                        }
+                        val dropPermissions =
+                            if (activity != null) {
+                                runCatching { activity.requestDragAndDropPermissions(androidEvent) }.getOrNull()
+                            } else {
+                                null
+                            }
+                        val imageUris = mutableListOf<Uri>()
+                        val videoUris = mutableListOf<Uri>()
+                        val otherUris = mutableListOf<Uri>()
+                        val resolver = context.contentResolver
+                        val description = clipData.description
+                        val mimeCount = description?.mimeTypeCount ?: 0
+                        for (i in 0 until clipData.itemCount) {
+                            val uri = clipData.getItemAt(i)?.uri ?: continue
+                            val mime = resolver.getType(uri).orEmpty().lowercase()
+                            val descMime =
+                                if (mimeCount > 0) {
+                                    description?.getMimeType(i.coerceAtMost(mimeCount - 1)).orEmpty().lowercase()
+                                } else {
+                                    ""
                                 }
-                            } finally {
-                                dropPermissions?.release()
+                            when {
+                                mime.startsWith("image/") || descMime.startsWith("image/") -> imageUris += uri
+                                mime.startsWith("video/") || descMime.startsWith("video/") -> videoUris += uri
+                                else -> otherUris += uri
                             }
                         }
+                        if (imageUris.isEmpty() && videoUris.isEmpty() && otherUris.isEmpty()) {
+                            runCatching { dropPermissions?.release() }
+                            false
+                        } else {
+                            if (imageUris.isNotEmpty()) {
+                                val remaining = (30 - pendingMultiPhotos.size).coerceAtLeast(0)
+                                val capped = imageUris.take(remaining)
+                                if (capped.isNotEmpty()) {
+                                    // Keep drop permissions alive until send/dismiss/replace so HD toggle can re-read URIs.
+                                    if (dropPermissions != null) {
+                                        runCatching { activeDropPermissions?.release() }
+                                        activeDropPermissions = dropPermissions
+                                    }
+                                    val baseList = pendingMultiPhotos
+                                    val shouldAppend = baseList.isNotEmpty()
+                                    if (!shouldAppend) {
+                                        pendingMultiPhotoUris = capped
+                                        pendingMultiPhotoCaption = ""
+                                        pendingMultiPhotoHd = false
+                                    } else {
+                                        pendingMultiPhotoUris = (pendingMultiPhotoUris + capped).take(30)
+                                    }
+                                    val slotResults = arrayOfNulls<PreparedMediaAttachment>(capped.size)
+                                    multiPhotoPrepJob?.cancel()
+                                    val myGen = ++multiPhotoPrepGeneration
+                                    preparingMultiPhotoCount = capped.size
+                                    multiPhotoPrepJob =
+                                        coroutineScope.launch {
+                                            val prep =
+                                                ChatAttachmentHelper.prepareMultiplePhotosFromUris(
+                                                    context = context,
+                                                    uris = capped,
+                                                    preserveOriginalQuality = pendingMultiPhotoHd,
+                                                    onPhotoPrepared = { idx, _, res ->
+                                                        coroutineScope.launch(Dispatchers.Main) {
+                                                            if (multiPhotoPrepGeneration != myGen) return@launch
+                                                            if (res is AttachmentPrepResult.Success && idx in slotResults.indices) {
+                                                                slotResults[idx] = res.value
+                                                                val ready = slotResults.filterNotNull()
+                                                                pendingMultiPhotos = (baseList + ready).take(30)
+                                                            }
+                                                            if (preparingMultiPhotoCount > 0) {
+                                                                preparingMultiPhotoCount--
+                                                            }
+                                                        }
+                                                    },
+                                                )
+                                            if (multiPhotoPrepGeneration != myGen) return@launch
+                                            preparingMultiPhotoCount = 0
+                                            if (prep.attachments.isNotEmpty()) {
+                                                pendingMultiPhotos = (baseList + prep.attachments).take(30)
+                                            } else if (prep.skippedCount > 0) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "${prep.skippedCount} photo(s) skipped${prep.firstErrorReason.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()}",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
+                                } else {
+                                    runCatching { dropPermissions?.release() }
+                                    Toast.makeText(context, "Maximum 30 photos per album", Toast.LENGTH_SHORT).show()
+                                }
+                            } else if (videoUris.isNotEmpty()) {
+                                val firstVideoUri = videoUris.first()
+                                startAttachmentPrep("Preparing video…", true) { onMeta, onProg ->
+                                    try {
+                                        when (
+                                            val res =
+                                                ChatAttachmentHelper.prepareVideoFromUri(
+                                                    context = context,
+                                                    uri = firstVideoUri,
+                                                    onMetadataReady = onMeta,
+                                                    onProgress = onProg,
+                                                )
+                                        ) {
+                                            is AttachmentPrepResult.Success ->
+                                                pendingMediaPreview = ChatMessageType.VIDEO to res.value
+                                            is AttachmentPrepResult.Failure ->
+                                                Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
+                                        }
+                                    } finally {
+                                        runCatching { dropPermissions?.release() }
+                                    }
+                                }
+                            } else {
+                                val firstFileUri = otherUris.first()
+                                startAttachmentPrep("Preparing file…", false) { onMeta, onProg ->
+                                    try {
+                                        when (
+                                            val res =
+                                                ChatAttachmentHelper.prepareFileFromUri(
+                                                    context = context,
+                                                    uri = firstFileUri,
+                                                    onMetadataReady = onMeta,
+                                                    onProgress = onProg,
+                                                )
+                                        ) {
+                                            is AttachmentPrepResult.Success ->
+                                                pendingMediaPreview = ChatMessageType.FILE to res.value
+                                            is AttachmentPrepResult.Failure ->
+                                                Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
+                                        }
+                                    } finally {
+                                        runCatching { dropPermissions?.release() }
+                                    }
+                                }
+                            }
+                            true
+                        }
                     }
-                    return true
                 }
             }
         }
@@ -2162,20 +2218,30 @@ fun ChatDetailScreen(
                     {
                         val nextHd = !pendingMultiPhotoHd
                         val urisToReencode = pendingMultiPhotoUris
-                        pendingMultiPhotoHd = nextHd
+                        multiPhotoPrepJob?.cancel()
+                        val myGen = ++multiPhotoPrepGeneration
                         preparingMultiPhotoCount = urisToReencode.size
-                        coroutineScope.launch {
-                            val prep =
-                                ChatAttachmentHelper.prepareMultiplePhotosFromUris(
-                                    context = context,
-                                    uris = urisToReencode,
-                                    preserveOriginalQuality = nextHd,
-                                )
-                            preparingMultiPhotoCount = 0
-                            if (prep.attachments.isNotEmpty()) {
-                                pendingMultiPhotos = prep.attachments
+                        multiPhotoPrepJob =
+                            coroutineScope.launch {
+                                val prep =
+                                    ChatAttachmentHelper.prepareMultiplePhotosFromUris(
+                                        context = context,
+                                        uris = urisToReencode,
+                                        preserveOriginalQuality = nextHd,
+                                    )
+                                if (multiPhotoPrepGeneration != myGen) return@launch
+                                preparingMultiPhotoCount = 0
+                                if (prep.attachments.isNotEmpty()) {
+                                    pendingMultiPhotoHd = nextHd
+                                    pendingMultiPhotos = prep.attachments
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Could not re-encode photos${prep.firstErrorReason.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()}",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
                             }
-                        }
                     }
                 } else {
                     null
@@ -2243,6 +2309,9 @@ fun ChatDetailScreen(
                 }
             },
             onSendMultiPhotos = { caption ->
+                multiPhotoPrepJob?.cancel()
+                multiPhotoPrepJob = null
+                multiPhotoPrepGeneration++
                 val toSend = pendingMultiPhotos
                 val replyMsg = replyTargetMessage
                 pendingMultiPhotos = emptyList()
@@ -2250,6 +2319,8 @@ fun ChatDetailScreen(
                 preparingMultiPhotoCount = 0
                 pendingMultiPhotoCaption = ""
                 pendingMultiPhotoHd = false
+                runCatching { activeDropPermissions?.release() }
+                activeDropPermissions = null
                 replyTargetMessage = null
                 if (toSend.isNotEmpty()) {
                     val albumId = if (toSend.size > 1) UUID.randomUUID().toString() else ""
@@ -2298,11 +2369,16 @@ fun ChatDetailScreen(
                 }
             },
             onDismissMultiPhotos = {
+                multiPhotoPrepJob?.cancel()
+                multiPhotoPrepJob = null
+                multiPhotoPrepGeneration++
                 pendingMultiPhotos = emptyList()
                 pendingMultiPhotoUris = emptyList()
                 preparingMultiPhotoCount = 0
                 pendingMultiPhotoCaption = ""
                 pendingMultiPhotoHd = false
+                runCatching { activeDropPermissions?.release() }
+                activeDropPermissions = null
             },
             onSendContact = { finalContact ->
                 val replyMsg = replyTargetMessage

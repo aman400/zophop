@@ -343,16 +343,10 @@ class DesktopAppContainer(
                                 } else {
                                     null
                                 }
-                            val stunUrls =
-                                cred?.dataMap?.get("stunUrls")?.trim()?.takeIf { it.isNotBlank() }
-                                    ?: s.p2pCallStunUrls
-                            val turnUrl =
-                                resolveRelayUrlFromCredential(cred).ifBlank { s.p2pCallTurnUrl }
-                            val turnUsername =
-                                cred?.dataMap?.get("username")?.trim()?.takeIf { it.isNotBlank() }
-                                    ?: s.p2pCallTurnUsername
-                            val turnPassword =
-                                resolveRelayTokenFromCredential(cred).ifBlank { s.p2pCallTurnPassword }
+                            val stunUrls = cred?.dataMap?.get("stunUrls")?.trim().orEmpty()
+                            val turnUrl = resolveRelayUrlFromCredential(cred)
+                            val turnUsername = cred?.dataMap?.get("username")?.trim().orEmpty()
+                            val turnPassword = resolveRelayTokenFromCredential(cred)
                             return IceServerConfigParser.buildIceConfig(
                                 enabled = s.p2pCallIceEnabled,
                                 stunUrlsRaw = stunUrls,
@@ -590,9 +584,9 @@ class DesktopAppContainer(
         val credId = settings.p2pRelayCredentialId.trim()
         if (credId.isBlank()) {
             relayClient.configure(
-                enabled = settings.p2pRelayEnabled,
-                rawUrl = settings.p2pRelayUrl,
-                authToken = settings.p2pRelayToken,
+                enabled = false,
+                rawUrl = "",
+                authToken = "",
                 localPeerId = peerId,
             )
             return
@@ -607,10 +601,10 @@ class DesktopAppContainer(
                 } else {
                     null
                 }
-            val resolvedUrl = resolveRelayUrlFromCredential(cred).ifBlank { latest.p2pRelayUrl }
-            val resolvedToken = resolveRelayTokenFromCredential(cred).ifBlank { latest.p2pRelayToken }
+            val resolvedUrl = resolveRelayUrlFromCredential(cred)
+            val resolvedToken = resolveRelayTokenFromCredential(cred)
             relayClient.configure(
-                enabled = latest.p2pRelayEnabled,
+                enabled = latest.p2pRelayEnabled && resolvedUrl.isNotBlank(),
                 rawUrl = resolvedUrl,
                 authToken = resolvedToken,
                 localPeerId = latestPeerId,
@@ -1075,12 +1069,13 @@ class DesktopAppContainer(
                 }
 
             val semaphore = Semaphore(permits = 3)
-            var firstError: Throwable? = null
+            val firstError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
             kotlinx.coroutines.coroutineScope {
                 stagedEntries.forEach { entry ->
                     launch {
                         semaphore.withPermit {
                             val cachedTarget = mediaTargetFile(entry.mediaId, entry.sourceFile.name)
+                            var activeTarget = cachedTarget
                             val stageRes =
                                 runCatching {
                                     mediaDir.mkdirs()
@@ -1101,6 +1096,7 @@ class DesktopAppContainer(
                                             } else {
                                                 cachedTarget
                                             }
+                                        activeTarget = finalTarget
                                         val built =
                                             DesktopMediaHelper.stageAndBuildPhotoPayload(
                                                 sourceFile = entry.sourceFile,
@@ -1126,10 +1122,11 @@ class DesktopAppContainer(
                                     }
                                 }
                             if (stageRes.isFailure) {
-                                cachedTarget.delete()
+                                activeTarget.delete()
+                                if (activeTarget != cachedTarget) cachedTarget.delete()
                                 val errMsg = stageRes.exceptionOrNull()?.message ?: "Failed to stage attachment"
                                 chatRepository.updateDeliveryStatus(entry.entity.id, ChatDeliveryStatus.FAILED, errMsg)
-                                if (firstError == null) firstError = stageRes.exceptionOrNull()
+                                firstError.compareAndSet(null, stageRes.exceptionOrNull())
                                 return@withPermit
                             }
                             val (finalPayload, targetFile) = stageRes.getOrThrow()
@@ -1189,15 +1186,13 @@ class DesktopAppContainer(
                                         finalPayload.copy(transferStatus = dev.zophop.data.ChatTransferState.FAILED),
                                     )
                                 chatRepository.updateMessagePayloadJson(entry.entity.id, failedPayloadJson)
-                                if (firstError == null) {
-                                    firstError = sendRes.exceptionOrNull()
-                                }
+                                firstError.compareAndSet(null, sendRes.exceptionOrNull())
                             }
                         }
                     }
                 }
             }
-            firstError?.let { Result.failure(it) } ?: Result.success(Unit)
+            firstError.get()?.let { Result.failure(it) } ?: Result.success(Unit)
         }
 
     suspend fun retryChatMessage(

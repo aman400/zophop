@@ -799,8 +799,17 @@ object ChatAttachmentHelper {
                         ?.coerceAtLeast(0L)
                         ?: 0L
                 val frame =
-                    retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        ?: retriever.getFrameAtTime()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            0L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            THUMBNAIL_MAX_DIMENSION_PX,
+                            THUMBNAIL_MAX_DIMENSION_PX,
+                        ) ?: retriever.getFrameAtTime()
+                    } else {
+                        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.getFrameAtTime()
+                    }
                 if (frame != null) {
                     val thumbB64 = encodeThumbnailBase64(frame)
                     val w = frame.width
@@ -895,7 +904,10 @@ object ChatAttachmentHelper {
                 return null
             }
             val pfd = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = PdfRenderer(pfd)
+            val renderer =
+                runCatching { PdfRenderer(pfd) }
+                    .onFailure { runCatching { pfd.close() } }
+                    .getOrThrow()
             ChatPdfViewerSession(pfd = pfd, renderer = renderer, tempFile = tempFile)
         } catch (_: Throwable) {
             runCatching { tempFile.delete() }

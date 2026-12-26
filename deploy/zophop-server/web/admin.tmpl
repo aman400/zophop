@@ -471,7 +471,7 @@
         <div class="flex items-center justify-between bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs">
           <div>
             <div class="font-medium">${esc(s.kind)} snapshot <code class="text-zinc-400 ml-1">${esc(s.id)}</code></div>
-            <div class="text-zinc-500 mt-0.5">${esc(fmtTime(s.created_at))} • Chats: ${esc(fmtBytes(s.chat_bytes))} (${esc(s.message_count)} msgs) • Media: ${esc(fmtBytes(s.media_bytes))} (${esc(s.media_count)} files)</div>
+            <div class="text-zinc-500 mt-0.5">${esc(fmtTime(s.created_at))} • Chats: ${esc(fmtBytes(s.chat_bytes))} (${esc(s.message_count)} msgs) • Media: ${esc(fmtBytes(s.media_bytes))} (${esc(s.media_count)} files) • Workflows: ${esc(s.workflows_count ?? 0)} • Credentials: ${esc(s.credentials_count ?? 0)} • Preconditions: ${esc(s.preconditions_count ?? 0)}</div>
           </div>
           <button type="button" data-action="delete-snapshot" data-uid="${esc(u.id)}" data-sid="${esc(s.id)}" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Delete</button>
         </div>`).join('') || '<div class="text-xs text-zinc-500">No backup snapshots yet.</div>';

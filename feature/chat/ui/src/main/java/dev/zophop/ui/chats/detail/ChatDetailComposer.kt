@@ -1126,18 +1126,22 @@ private class ChatMarkdownOutputTransformation(
 
 private class ChatMarkdownEnterInputTransformation : InputTransformation {
     override fun TextFieldBuffer.transformInput() {
-        if (changes.changeCount != 1) return
-        val range = changes.getRange(0)
-        if (range.length != 1) return
+        val range = if (changes.changeCount == 1) changes.getRange(0) else null
         val seq = asCharSequence()
-        if (range.start !in seq.indices || seq[range.start] != '\n') return
-
-        // Scan only the line immediately preceding the inserted newline (no full-buffer copy).
-        val newlinePos = range.start
-        var lineStart = newlinePos
-        while (lineStart > 0 && seq[lineStart - 1] != '\n') {
-            lineStart--
+        val isSingleChar = range != null && range.length == 1
+        val isNewlineInsert = isSingleChar && range.start in seq.indices && seq[range.start] == '\n'
+        if (isNewlineInsert) {
+            applyEnterTransform(seq, range.start, range.end)
         }
+    }
+
+    private fun TextFieldBuffer.applyEnterTransform(
+        seq: CharSequence,
+        newlinePos: Int,
+        rangeEnd: Int,
+    ) {
+        // Scan only the line immediately preceding the inserted newline (no full-buffer copy).
+        val lineStart = findLineStart(seq, newlinePos)
         if (lineStart >= newlinePos) return
 
         val checklistMatch = ChatMarkdownParser.matchChecklistPrefix(seq, lineStart, newlinePos)
@@ -1147,52 +1151,94 @@ private class ChatMarkdownEnterInputTransformation : InputTransformation {
             } else {
                 0
             }
-        val prefixLen =
-            when {
-                checklistMatch != null -> checklistMatch.prefixLen
-                newlinePos - lineStart >= 2 && seq[lineStart] == '>' && seq[lineStart + 1] == ' ' -> 2
-                newlinePos - lineStart >= 2 && (seq[lineStart] == '-' || seq[lineStart] == '*') && seq[lineStart + 1] == ' ' -> 2
-                numPrefixLen > 0 -> numPrefixLen
-                else -> return
-            }
+        val prefixLen = resolvePrefixLen(seq, lineStart, newlinePos, checklistMatch != null, numPrefixLen)
+        if (prefixLen == 0) return
 
-        val contentStart = lineStart + prefixLen
-        var hasContent = false
-        for (i in contentStart until newlinePos) {
-            if (!seq[i].isWhitespace()) {
-                hasContent = true
+        if (!hasNonWhitespace(seq, lineStart + prefixLen, newlinePos)) {
+            if (isRestOfLineBlank(seq, rangeEnd)) {
+                // Surgical delete of empty prefix + inserted newline (exit list).
+                replace(lineStart, rangeEnd, "")
+                selection = TextRange(lineStart)
+            }
+        } else {
+            val nextPrefix = buildNextPrefix(seq, lineStart, prefixLen, checklistMatch != null, numPrefixLen)
+            // Surgical insert right after the newline — never replaces the entire IME buffer.
+            replace(rangeEnd, rangeEnd, nextPrefix)
+            selection = TextRange(rangeEnd + nextPrefix.length)
+        }
+    }
+
+    private fun findLineStart(
+        seq: CharSequence,
+        newlinePos: Int,
+    ): Int {
+        var lineStart = newlinePos
+        while (lineStart > 0 && seq[lineStart - 1] != '\n') {
+            lineStart--
+        }
+        return lineStart
+    }
+
+    private fun resolvePrefixLen(
+        seq: CharSequence,
+        lineStart: Int,
+        newlinePos: Int,
+        isChecklist: Boolean,
+        numPrefixLen: Int,
+    ): Int {
+        val hasSpacePrefixedMarker =
+            newlinePos - lineStart >= 2 &&
+                seq[lineStart + 1] == ' ' &&
+                (seq[lineStart] == '>' || seq[lineStart] == '-' || seq[lineStart] == '*')
+        return when {
+            isChecklist -> ChatMarkdownParser.matchChecklistPrefix(seq, lineStart, newlinePos)?.prefixLen ?: 0
+            hasSpacePrefixedMarker -> 2
+            numPrefixLen > 0 -> numPrefixLen
+            else -> 0
+        }
+    }
+
+    private fun hasNonWhitespace(
+        seq: CharSequence,
+        start: Int,
+        end: Int,
+    ): Boolean = (start until end).any { !seq[it].isWhitespace() }
+
+    private fun isRestOfLineBlank(
+        seq: CharSequence,
+        from: Int,
+    ): Boolean {
+        var idx = from
+        var blank = true
+        while (idx < seq.length && seq[idx] != '\n') {
+            if (!seq[idx].isWhitespace()) {
+                blank = false
                 break
             }
+            idx++
         }
-        if (!hasContent) {
-            var lineEnd = range.end
-            while (lineEnd < seq.length && seq[lineEnd] != '\n') {
-                if (!seq[lineEnd].isWhitespace()) return
-                lineEnd++
-            }
-            // Surgical delete of empty prefix + inserted newline (exit list).
-            replace(lineStart, range.end, "")
-            selection = TextRange(lineStart)
-            return
-        }
-
-        val nextPrefix =
-            when {
-                checklistMatch != null -> "- [ ] "
-                numPrefixLen > 0 -> {
-                    var num = 0
-                    for (i in lineStart until (lineStart + numPrefixLen)) {
-                        val c = seq[i]
-                        if (c in '0'..'9') num = num * 10 + (c - '0') else break
-                    }
-                    "${(if (num > 0) num else 1) + 1}. "
-                }
-                else -> seq.subSequence(lineStart, lineStart + prefixLen).toString()
-            }
-        // Surgical insert right after the newline — never replaces the entire IME buffer.
-        replace(range.end, range.end, nextPrefix)
-        selection = TextRange(range.end + nextPrefix.length)
+        return blank
     }
+
+    private fun buildNextPrefix(
+        seq: CharSequence,
+        lineStart: Int,
+        prefixLen: Int,
+        isChecklist: Boolean,
+        numPrefixLen: Int,
+    ): String =
+        when {
+            isChecklist -> "- [ ] "
+            numPrefixLen > 0 -> {
+                var num = 0
+                for (i in lineStart until (lineStart + numPrefixLen)) {
+                    val c = seq[i]
+                    if (c in '0'..'9') num = num * 10 + (c - '0') else break
+                }
+                "${(if (num > 0) num else 1) + 1}. "
+            }
+            else -> seq.subSequence(lineStart, lineStart + prefixLen).toString()
+        }
 }
 
 private fun resolveMarkdownShortcut(event: KeyEvent): ChatMarkdownFormat? {

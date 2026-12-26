@@ -14,14 +14,61 @@ import (
 	"log"
 	"math/big"
 	"net/http"
+	"net/mail"
 	"net/smtp"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
+
+type slidingWindowLimiter struct {
+	mu      sync.Mutex
+	buckets map[string][]time.Time
+}
+
+func newSlidingWindowLimiter() *slidingWindowLimiter {
+	return &slidingWindowLimiter{buckets: make(map[string][]time.Time)}
+}
+
+func (l *slidingWindowLimiter) Allow(key string, limit int, window time.Duration) bool {
+	now := time.Now()
+	cutoff := now.Add(-window)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	hits := l.buckets[key]
+	kept := hits[:0]
+	for _, t := range hits {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= limit {
+		l.buckets[key] = kept
+		return false
+	}
+	l.buckets[key] = append(kept, now)
+	return true
+}
+
+var globalRateLimiter = newSlidingWindowLimiter()
+
+func validateEmailAddress(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00") {
+		return "", errors.New("invalid email address")
+	}
+	addr, err := mail.ParseAddress(trimmed)
+	if err != nil || !strings.EqualFold(addr.Address, trimmed) {
+		return "", errors.New("invalid email address")
+	}
+	return addr.Address, nil
+}
 
 type BackupService struct {
 	cfg       blobConfig
@@ -221,6 +268,10 @@ func (b *BackupService) handlePasswordLogin(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Invalid or revoked user token", http.StatusUnauthorized)
 		return
 	}
+	if !globalRateLimiter.Allow("backup-pwd:"+clientIP(r)+":"+user.ID, 10, 5*time.Minute) {
+		http.Error(w, "Too many attempts; try again later", http.StatusTooManyRequests)
+		return
+	}
 	var req struct {
 		Password string `json:"password"`
 	}
@@ -252,32 +303,44 @@ func (b *BackupService) handlePasswordLogin(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-func generateOTPCode() string {
+func generateOTPCode() (string, error) {
 	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
 	if err != nil {
-		return "000000"
+		return "", err
 	}
-	return fmt.Sprintf("%06d", n.Int64())
+	return fmt.Sprintf("%06d", n.Int64()), nil
 }
 
 func sendRecoveryEmail(cfg blobConfig, toEmail, subject, body string) error {
 	if cfg.SMTPHost == "" {
 		return fmt.Errorf("SMTP is not configured on this server")
 	}
+	safeTo, err := validateEmailAddress(toEmail)
+	if err != nil {
+		return err
+	}
 	port := cfg.SMTPPort
 	if port == "" {
 		port = "587"
 	}
-	from := cfg.SMTPFrom
-	if from == "" {
-		from = cfg.SMTPUser
+	rawFrom := strings.TrimSpace(cfg.SMTPFrom)
+	if rawFrom == "" {
+		rawFrom = strings.TrimSpace(cfg.SMTPUser)
 	}
-	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\n\r\n%s\r\n", from, toEmail, subject, body)
+	if strings.ContainsAny(rawFrom, "\r\n\x00") {
+		return fmt.Errorf("invalid SMTP_FROM header")
+	}
+	fromAddr, err := mail.ParseAddress(rawFrom)
+	if err != nil {
+		return fmt.Errorf("invalid SMTP_FROM address")
+	}
+	safeSubject := strings.ReplaceAll(strings.ReplaceAll(subject, "\r", ""), "\n", "")
+	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\n\r\n%s\r\n", rawFrom, safeTo, safeSubject, body)
 	var auth smtp.Auth
 	if cfg.SMTPUser != "" {
 		auth = smtp.PlainAuth("", cfg.SMTPUser, cfg.SMTPPass, cfg.SMTPHost)
 	}
-	return smtp.SendMail(cfg.SMTPHost+":"+port, auth, from, []string{toEmail}, []byte(msg))
+	return smtp.SendMail(cfg.SMTPHost+":"+port, auth, fromAddr.Address, []string{safeTo}, []byte(msg))
 }
 
 func (b *BackupService) handleSetRecoveryEmail(w http.ResponseWriter, r *http.Request, sess *SessionRecord) {
@@ -285,22 +348,35 @@ func (b *BackupService) handleSetRecoveryEmail(w http.ResponseWriter, r *http.Re
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if !globalRateLimiter.Allow("otp-set:"+sess.UserID, 5, 10*time.Minute) {
+		http.Error(w, "Too many verification emails requested; try again later", http.StatusTooManyRequests)
+		return
+	}
 	var req struct {
 		Email string `json:"email"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.Contains(req.Email, "@") {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Valid email required", http.StatusBadRequest)
 		return
 	}
-	code := generateOTPCode()
-	if err := sendRecoveryEmail(b.cfg, req.Email, "ZopHop Backup Recovery Verification", "Your verification code is: "+code); err != nil {
-		http.Error(w, "Failed to send email: "+err.Error(), http.StatusBadGateway)
+	cleanEmail, err := validateEmailAddress(req.Email)
+	if err != nil {
+		http.Error(w, "Valid email required", http.StatusBadRequest)
 		return
 	}
-	_ = b.meta.SetUserRecoveryEmail(sess.UserID, req.Email, false)
+	code, err := generateOTPCode()
+	if err != nil {
+		http.Error(w, "Internal error", http.StatusInternalServerError)
+		return
+	}
+	if err := sendRecoveryEmail(b.cfg, cleanEmail, "ZopHop Backup Recovery Verification", "Your verification code is: "+code); err != nil {
+		log.Printf("[SMTP ERROR] recovery email verify failed user=%s: %v", sess.UserID, err)
+		http.Error(w, "Failed to send verification email", http.StatusBadGateway)
+		return
+	}
 	_ = b.meta.SaveEmailOTP(EmailOTPRecord{
 		UserID:    sess.UserID,
-		Email:     strings.TrimSpace(req.Email),
+		Email:     cleanEmail,
 		Code:      code,
 		Purpose:   "verify",
 		ExpiresAt: time.Now().Add(10 * time.Minute).Unix(),
@@ -348,12 +424,21 @@ func (b *BackupService) handleRecoverEmailBegin(w http.ResponseWriter, r *http.R
 		http.Error(w, "Token does not match requested account", http.StatusForbidden)
 		return
 	}
+	if !globalRateLimiter.Allow("otp-begin:"+clientIP(r)+":"+user.ID, 5, 10*time.Minute) {
+		http.Error(w, "Too many recovery emails requested; try again later", http.StatusTooManyRequests)
+		return
+	}
 	if !user.EmailVerified || user.RecoveryEmail == "" {
 		http.Error(w, "No verified recovery email for account", http.StatusNotFound)
 		return
 	}
-	code := generateOTPCode()
+	code, err := generateOTPCode()
+	if err != nil {
+		http.Error(w, "Internal error", http.StatusInternalServerError)
+		return
+	}
 	if err := sendRecoveryEmail(b.cfg, user.RecoveryEmail, "ZopHop Account Recovery Code", "Your account recovery code is: "+code); err != nil {
+		log.Printf("[SMTP ERROR] account recovery failed user=%s: %v", user.ID, err)
 		http.Error(w, "Failed to send recovery email", http.StatusBadGateway)
 		return
 	}
@@ -387,6 +472,10 @@ func (b *BackupService) handleRecoverEmailFinish(w http.ResponseWriter, r *http.
 	}
 	if strings.TrimSpace(req.Handle) != "" && !strings.EqualFold(strings.TrimSpace(req.Handle), user.Handle) && !strings.EqualFold(strings.TrimSpace(req.Handle), user.RecoveryEmail) {
 		http.Error(w, "Token does not match requested account", http.StatusForbidden)
+		return
+	}
+	if !globalRateLimiter.Allow("otp-finish:"+clientIP(r)+":"+user.ID, 10, 10*time.Minute) {
+		http.Error(w, "Too many attempts; try again later", http.StatusTooManyRequests)
 		return
 	}
 	if _, err := b.meta.VerifyEmailOTP(user.ID, "recover", req.Code); err != nil {
@@ -515,6 +604,11 @@ func (b *BackupService) handlePresignPut(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	if len(req.Objects) > 500 {
+		http.Error(w, "Too many objects in single presign request", http.StatusBadRequest)
+		return
+	}
+
 	var neededBytes int64
 	type putTarget struct {
 		Key        string `json:"key"`
@@ -525,6 +619,10 @@ func (b *BackupService) handlePresignPut(w http.ResponseWriter, r *http.Request,
 	targets := []putTarget{}
 
 	for _, item := range req.Objects {
+		if item.SizeBytes < 0 {
+			http.Error(w, "Invalid size_bytes", http.StatusBadRequest)
+			return
+		}
 		fullKey, err := userObjectKey(sess.UserID, item.Key)
 		if err != nil {
 			http.Error(w, "Invalid object key", http.StatusBadRequest)
@@ -627,11 +725,25 @@ func (b *BackupService) handleRawObject(w http.ResponseWriter, r *http.Request, 
 	}
 	switch r.Method {
 	case http.MethodPut:
+		if b.store.BackendName() == "s3" {
+			http.Error(w, "Raw upload endpoint is disabled in S3 mode", http.StatusForbidden)
+			return
+		}
+		if r.ContentLength < 0 {
+			http.Error(w, "Content-Length header is required", http.StatusLengthRequired)
+			return
+		}
 		if err := b.meta.CheckQuotaAvailable(sess.UserID, r.ContentLength); err != nil {
 			http.Error(w, "Quota exceeded", http.StatusInsufficientStorage)
 			return
 		}
-		if err := b.store.PutObject(r.Context(), fullKey, r.Body, r.ContentLength); err != nil {
+		limited := http.MaxBytesReader(w, r.Body, r.ContentLength)
+		if err := b.store.PutObject(r.Context(), fullKey, limited, r.ContentLength); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				http.Error(w, "Payload too large", http.StatusRequestEntityTooLarge)
+				return
+			}
 			http.Error(w, "Failed to store object", http.StatusInternalServerError)
 			return
 		}
@@ -665,8 +777,11 @@ func (b *BackupService) handleCommitSnapshot(w http.ResponseWriter, r *http.Requ
 		Objects           []CommitObjectInput `json:"objects"`
 		ChatBytes         int64               `json:"chat_bytes"`
 		MediaBytes        int64               `json:"media_bytes"`
-		MessageCount      int                 `json:"message_count"`
-		MediaCount        int                 `json:"media_count"`
+		MessageCount       int                 `json:"message_count"`
+		MediaCount         int                 `json:"media_count"`
+		WorkflowsCount     int                 `json:"workflows_count"`
+		CredentialsCount   int                 `json:"credentials_count"`
+		PreconditionsCount int                 `json:"preconditions_count"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
@@ -678,16 +793,41 @@ func (b *BackupService) handleCommitSnapshot(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "Invalid manifest key", http.StatusBadRequest)
 		return
 	}
-	fullObjs := make([]CommitObjectInput, 0, len(req.Objects))
-	objKeys := make([]string, 0, len(req.Objects))
+	if req.ChatBytes < 0 || req.MediaBytes < 0 {
+		http.Error(w, "Invalid byte counts", http.StatusBadRequest)
+		return
+	}
+	fullObjs := make([]CommitObjectInput, 0, len(req.Objects)+1)
+	objKeys := make([]string, 0, len(req.Objects)+1)
+	hasManifestObj := false
 	for _, o := range req.Objects {
+		if o.SizeBytes < 0 {
+			http.Error(w, "Invalid object size_bytes", http.StatusBadRequest)
+			return
+		}
 		fk, err := userObjectKey(sess.UserID, o.ObjectKey)
 		if err != nil {
 			http.Error(w, "Invalid object key", http.StatusBadRequest)
 			return
 		}
-		fullObjs = append(fullObjs, CommitObjectInput{ObjectKey: fk, Kind: o.Kind, SizeBytes: o.SizeBytes})
+		actualSize := o.SizeBytes
+		if ok, headSize, herr := b.store.HeadObject(r.Context(), fk); herr == nil && ok && headSize >= 0 {
+			actualSize = headSize
+		} else {
+			http.Error(w, "Referenced object not found in storage", http.StatusBadRequest)
+			return
+		}
+		if fk == fullManifestKey {
+			hasManifestObj = true
+		}
+		fullObjs = append(fullObjs, CommitObjectInput{ObjectKey: fk, Kind: o.Kind, SizeBytes: actualSize})
 		objKeys = append(objKeys, fk)
+	}
+	if !hasManifestObj {
+		if ok, headSize, herr := b.store.HeadObject(r.Context(), fullManifestKey); herr == nil && ok && headSize >= 0 {
+			fullObjs = append(fullObjs, CommitObjectInput{ObjectKey: fullManifestKey, Kind: "manifest", SizeBytes: headSize})
+			objKeys = append(objKeys, fullManifestKey)
+		}
 	}
 
 	snap, err := b.meta.CommitSnapshot(SnapshotRecord{
@@ -698,19 +838,27 @@ func (b *BackupService) handleCommitSnapshot(w http.ResponseWriter, r *http.Requ
 		ObjectKeys:        objKeys,
 		ChatBytes:         req.ChatBytes,
 		MediaBytes:        req.MediaBytes,
-		MessageCount:      req.MessageCount,
-		MediaCount:        req.MediaCount,
+		MessageCount:       req.MessageCount,
+		MediaCount:         req.MediaCount,
+		WorkflowsCount:     req.WorkflowsCount,
+		CredentialsCount:   req.CredentialsCount,
+		PreconditionsCount: req.PreconditionsCount,
 	}, fullObjs)
 	if err != nil {
 		log.Printf("[BACKUP ERROR] Commit snapshot failed user=%s kind=%s: %v", sess.UserID, req.Kind, err)
-		if errors.Is(err, ErrQuotaExceeded) {
+		switch {
+		case errors.Is(err, ErrQuotaExceeded):
 			http.Error(w, "Quota exceeded", http.StatusInsufficientStorage)
-		} else {
+		case errors.Is(err, ErrVersionConflict):
+			http.Error(w, "Snapshot ID already exists", http.StatusConflict)
+		case errors.Is(err, ErrInvalidSize):
+			http.Error(w, "Invalid object size", http.StatusBadRequest)
+		default:
 			http.Error(w, "Failed to commit snapshot", http.StatusInternalServerError)
 		}
 		return
 	}
-	log.Printf("[BACKUP] Committed snapshot=%s user=%s kind=%s msgs=%d media=%d", snap.ID, sess.UserID, snap.Kind, snap.MessageCount, snap.MediaCount)
+	log.Printf("[BACKUP] Committed snapshot=%s user=%s kind=%s msgs=%d media=%d wfs=%d creds=%d precs=%d", snap.ID, sess.UserID, snap.Kind, snap.MessageCount, snap.MediaCount, snap.WorkflowsCount, snap.CredentialsCount, snap.PreconditionsCount)
 	writeJSON(w, http.StatusOK, snap)
 }
 
@@ -724,11 +872,73 @@ func (b *BackupService) handleListSnapshots(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Internal error", http.StatusInternalServerError)
 		return
 	}
-	if len(snaps) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"snapshots": []any{}})
+	if snaps == nil {
+		snaps = []SnapshotRecord{}
+	}
+	sort.Slice(snaps, func(i, j int) bool {
+		if snaps[i].CreatedAt != snaps[j].CreatedAt {
+			return snaps[i].CreatedAt > snaps[j].CreatedAt
+		}
+		return snaps[i].ID > snaps[j].ID
+	})
+
+	total := len(snaps)
+	q := r.URL.Query()
+	pageParam := strings.TrimSpace(q.Get("page"))
+	pageSizeParam := strings.TrimSpace(q.Get("page_size"))
+	if pageSizeParam == "" {
+		pageSizeParam = strings.TrimSpace(q.Get("limit"))
+	}
+	if pageParam == "" && pageSizeParam == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"snapshots":   snaps,
+			"total":       total,
+			"page":        1,
+			"page_size":   total,
+			"total_pages": 1,
+			"has_more":    false,
+		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"snapshots": snaps})
+
+	page := 1
+	if p, perr := strconv.Atoi(pageParam); perr == nil && p > 0 {
+		page = p
+	}
+	pageSize := 10
+	if ps, pserr := strconv.Atoi(pageSizeParam); pserr == nil && ps > 0 {
+		pageSize = ps
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	totalPages := (total + pageSize - 1) / pageSize
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	if page > totalPages {
+		page = totalPages
+	}
+	start := (page - 1) * pageSize
+	end := start + pageSize
+	if start > total {
+		start = total
+	}
+	if end > total {
+		end = total
+	}
+	pageSlice := snaps[start:end]
+	if pageSlice == nil {
+		pageSlice = []SnapshotRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"snapshots":   pageSlice,
+		"total":       total,
+		"page":        page,
+		"page_size":   pageSize,
+		"total_pages": totalPages,
+		"has_more":    end < total,
+	})
 }
 
 func (b *BackupService) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request, sess *SessionRecord) {
