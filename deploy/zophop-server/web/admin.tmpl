@@ -75,7 +75,7 @@
         <div id="toast" class="hidden fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl text-xs font-medium shadow-2xl border"></div>
 
         <!-- KPI Cards (Overview) -->
-        <section id="sec-overview" class="space-y-6">
+        <section id="sec-overview" class="space-y-6 scroll-mt-20">
           <div class="bg-gradient-to-r from-zinc-900 via-zinc-900/90 to-emerald-950/30 border border-zinc-800/80 rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row items-center justify-between gap-4">
             <div class="space-y-1.5">
               <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Zero-Knowledge Storage</span>
@@ -117,7 +117,7 @@
         </section>
 
         <!-- Users Table -->
-        <section id="sec-users" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl overflow-hidden">
+        <section id="sec-users" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl overflow-hidden scroll-mt-20">
           <div class="p-4 sm:p-5 border-b border-zinc-800/80 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 class="text-sm font-semibold">Users &amp; Quotas</h2>
@@ -144,7 +144,7 @@
         </section>
 
         <!-- Audit Log -->
-        <section id="sec-audit" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl overflow-hidden">
+        <section id="sec-audit" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl overflow-hidden scroll-mt-20">
           <div class="p-4 sm:p-5 border-b border-zinc-800/80 flex items-center justify-between">
             <div>
               <h2 class="text-sm font-semibold">Security Audit Trail</h2>
@@ -358,21 +358,71 @@
       showToast('Select and press Ctrl/Cmd+C to copy', false);
     }
 
-    // Sidebar navigation & mobile drawer
+    // Sidebar navigation, scroll-spy & mobile drawer
+    const NAV_ACTIVE_CLS = 'nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl bg-emerald-500/10 text-emerald-400 font-medium transition';
+    const NAV_IDLE_CLS = 'nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium transition';
+    const navButtons = Array.from(document.querySelectorAll('.nav-item'));
+    const navSections = navButtons
+      .map(btn => ({ id: btn.dataset.nav, btn, el: document.getElementById('sec-' + btn.dataset.nav) }))
+      .filter(item => item.el);
+    let activeNavId = null;
+    let navLockUntil = 0;
+
+    function setActiveNav(id) {
+      if (!id || id === activeNavId) return;
+      activeNavId = id;
+      navButtons.forEach(b => {
+        const isActive = b.dataset.nav === id;
+        b.className = isActive ? NAV_ACTIVE_CLS : NAV_IDLE_CLS;
+        b.setAttribute('aria-current', isActive ? 'true' : 'false');
+        if (isActive) {
+          document.getElementById('pageTitle').textContent = b.textContent.trim();
+        }
+      });
+    }
+
+    function updateNavOnScroll() {
+      if (Date.now() < navLockUntil || navSections.length === 0) return;
+      const scrollBottom = window.innerHeight + window.scrollY;
+      const docHeight = document.documentElement.scrollHeight;
+      if (docHeight > window.innerHeight && scrollBottom >= docHeight - 24) {
+        setActiveNav(navSections[navSections.length - 1].id);
+        return;
+      }
+      const marker = window.scrollY + 120;
+      let current = navSections[0].id;
+      for (const item of navSections) {
+        if (item.el.offsetTop <= marker) current = item.id;
+      }
+      setActiveNav(current);
+    }
+
+    let scrollRaf = 0;
+    window.addEventListener('scroll', () => {
+      if (scrollRaf) return;
+      scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = 0;
+        updateNavOnScroll();
+      });
+    }, { passive: true });
+    window.addEventListener('resize', updateNavOnScroll, { passive: true });
+
     document.getElementById('mobileNavBtn').onclick = () => {
       document.getElementById('sidebar').classList.toggle('hidden');
     };
-    document.querySelectorAll('.nav-item').forEach(btn => {
+    navButtons.forEach(btn => {
       btn.onclick = () => {
-        document.querySelectorAll('.nav-item').forEach(b => {
-          b.className = 'nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium transition';
-        });
-        btn.className = 'nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl bg-emerald-500/10 text-emerald-400 font-medium transition';
         const target = btn.dataset.nav;
-        document.getElementById('pageTitle').textContent = btn.textContent.trim();
-        document.getElementById('sec-' + (target === 'audit' ? 'audit' : target)).scrollIntoView({behavior:'smooth'});
+        const sec = document.getElementById('sec-' + target);
+        setActiveNav(target);
+        navLockUntil = Date.now() + 700;
+        if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (window.innerWidth < 768) {
+          document.getElementById('sidebar').classList.add('hidden');
+        }
       };
     });
+    updateNavOnScroll();
 
     async function api(url, opts = {}) {
       opts.headers = Object.assign({'Content-Type': 'application/json', 'X-CSRF-Token': CSRF}, opts.headers || {});
@@ -693,9 +743,17 @@
       });
     };
 
-    document.getElementById('logoutBtn').onclick = async () => {
-      await api('/api/admin/v1/logout', {method:'POST'});
-      window.location.href = '/admin';
+    document.getElementById('logoutBtn').onclick = () => {
+      openConfirmModal({
+        title: 'Sign Out?',
+        message: 'You will need to enter your admin credentials again to access the ZopHop Console.',
+        confirmLabel: 'Sign Out',
+        tone: 'warning',
+        onConfirm: async () => {
+          await api('/api/admin/v1/logout', {method:'POST'});
+          window.location.href = '/admin';
+        },
+      });
     };
 
     loadDashboard();

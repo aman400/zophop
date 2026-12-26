@@ -18,10 +18,10 @@
         </div>
       </div>
       <nav class="flex-1 p-3 space-y-1 text-sm">
-        <a href="#quota" class="flex items-center gap-3 px-3 py-2 rounded-xl bg-emerald-500/10 text-emerald-400 font-medium">Storage &amp; Quota</a>
-        <a href="#tokens" class="flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium">Server Tokens</a>
-        <a href="#devices" class="flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium">Linked Devices</a>
-        <a href="#snapshots" class="flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium">Backup Snapshots</a>
+        <a href="#quota" data-nav="quota" class="acct-nav-item flex items-center gap-3 px-3 py-2 rounded-xl bg-emerald-500/10 text-emerald-400 font-medium transition">Storage &amp; Quota</a>
+        <a href="#tokens" data-nav="tokens" class="acct-nav-item flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium transition">Server Tokens</a>
+        <a href="#devices" data-nav="devices" class="acct-nav-item flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium transition">Linked Devices</a>
+        <a href="#snapshots" data-nav="snapshots" class="acct-nav-item flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium transition">Backup Snapshots</a>
         {{if eq .User.Role "admin"}}
         <div class="px-3 pt-4 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">Administration</div>
         <a href="/admin" class="flex items-center gap-3 px-3 py-2 rounded-xl text-sky-400 hover:bg-zinc-800/60 font-medium">Admin Console →</a>
@@ -58,7 +58,7 @@
         </section>
 
         <!-- Quota -->
-        <section id="quota" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5">
+        <section id="quota" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 scroll-mt-20">
           <div class="flex items-center justify-between mb-2.5">
             <h2 class="text-sm font-semibold">Storage Quota</h2>
             <span id="quotaText" class="text-xs text-zinc-400 font-medium">—</span>
@@ -69,7 +69,7 @@
         </section>
 
         <!-- My Device Tokens -->
-        <section id="tokens" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-4">
+        <section id="tokens" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-4 scroll-mt-20">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 class="text-sm font-semibold">My Server Tokens</h2>
@@ -123,7 +123,7 @@
           <div id="tokensPager" class="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400"></div>
         </section>
 
-        <section id="devices" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-3">
+        <section id="devices" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-3 scroll-mt-20">
           <h2 class="text-sm font-semibold">Linked Devices</h2>
           <div id="devicesList" class="space-y-2"></div>
         </section>
@@ -143,7 +143,7 @@
           </form>
         </section>
 
-        <section id="snapshots" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-4">
+        <section id="snapshots" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-4 scroll-mt-20">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 class="text-sm font-semibold">Encrypted Backup Snapshots</h2>
@@ -525,9 +525,83 @@
       document.getElementById('newTokBanner').classList.remove('hidden');
       loadMe();
     };
-    document.getElementById('logoutBtn').onclick = async () => {
-      await api('/api/account/v1/logout', {method:'POST'});
-      window.location.href = '/account';
+    // Sidebar navigation & scroll-spy
+    const ACCT_NAV_ACTIVE = 'acct-nav-item flex items-center gap-3 px-3 py-2 rounded-xl bg-emerald-500/10 text-emerald-400 font-medium transition';
+    const ACCT_NAV_IDLE = 'acct-nav-item flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium transition';
+    const acctNavLinks = Array.from(document.querySelectorAll('.acct-nav-item'));
+    const acctNavSections = acctNavLinks
+      .map(link => ({ id: link.dataset.nav, link, el: document.getElementById(link.dataset.nav) }))
+      .filter(item => item.el);
+    let activeAcctNavId = null;
+    let acctNavLockUntil = 0;
+
+    function setActiveAcctNav(id) {
+      if (!id || id === activeAcctNavId) return;
+      activeAcctNavId = id;
+      acctNavLinks.forEach(link => {
+        const isActive = link.dataset.nav === id;
+        link.className = isActive ? ACCT_NAV_ACTIVE : ACCT_NAV_IDLE;
+        link.setAttribute('aria-current', isActive ? 'true' : 'false');
+      });
+    }
+
+    function updateAcctNavOnScroll() {
+      if (Date.now() < acctNavLockUntil || acctNavSections.length === 0) return;
+      const scrollBottom = window.innerHeight + window.scrollY;
+      const docHeight = document.documentElement.scrollHeight;
+      if (docHeight > window.innerHeight && scrollBottom >= docHeight - 24) {
+        setActiveAcctNav(acctNavSections[acctNavSections.length - 1].id);
+        return;
+      }
+      const marker = window.scrollY + 120;
+      let current = acctNavSections[0].id;
+      for (const item of acctNavSections) {
+        if (item.el.offsetTop <= marker) current = item.id;
+      }
+      setActiveAcctNav(current);
+    }
+
+    let acctScrollRaf = 0;
+    window.addEventListener('scroll', () => {
+      if (acctScrollRaf) return;
+      acctScrollRaf = requestAnimationFrame(() => {
+        acctScrollRaf = 0;
+        updateAcctNavOnScroll();
+      });
+    }, { passive: true });
+    window.addEventListener('resize', updateAcctNavOnScroll, { passive: true });
+
+    acctNavLinks.forEach(link => {
+      link.addEventListener('click', (e) => {
+        const id = link.dataset.nav;
+        const sec = document.getElementById(id);
+        if (!sec) return;
+        e.preventDefault();
+        setActiveAcctNav(id);
+        acctNavLockUntil = Date.now() + 700;
+        sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        history.replaceState(null, '', '#' + id);
+      });
+    });
+
+    const initialHash = location.hash.replace(/^#/, '');
+    if (initialHash && acctNavSections.some(s => s.id === initialHash)) {
+      setActiveAcctNav(initialHash);
+    } else {
+      updateAcctNavOnScroll();
+    }
+
+    document.getElementById('logoutBtn').onclick = () => {
+      openConfirmModal({
+        title: 'Sign Out?',
+        message: 'You will need to sign in again to manage your tokens, devices, and backup snapshots.',
+        confirmLabel: 'Sign Out',
+        tone: 'warning',
+        onConfirm: async () => {
+          await api('/api/account/v1/logout', {method:'POST'});
+          window.location.href = '/account';
+        },
+      });
     };
     loadMe();
   </script>
