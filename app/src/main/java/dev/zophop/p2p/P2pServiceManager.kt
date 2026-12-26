@@ -562,7 +562,7 @@ class P2pServiceManager
         }
 
         private suspend fun maybeAutoEnableForExistingPeers(settings: AppSettings): AppSettings {
-            val eligibleSettings = !settings.p2pServerEnabled && settings.globalWorkflowsEnabled
+            val eligibleSettings = !settings.p2pServerEnabled
             val canAutoEnable =
                 eligibleSettings &&
                     !p2pPrefs.getBoolean(KEY_EXPLICITLY_DISABLED, false) &&
@@ -614,15 +614,12 @@ class P2pServiceManager
             val settings = maybeAutoEnableForExistingPeers(settingsRepository.getSettings())
             val (resolvedRelayUrl, _) = resolveWssRelayConfig(settings)
             val relayActive =
-                settings.globalWorkflowsEnabled &&
-                    settings.p2pRelayEnabled &&
+                settings.p2pRelayEnabled &&
                     resolvedRelayUrl.isNotBlank()
             return settings.isEnabled ||
                 relayActive ||
-                (
-                    settings.globalWorkflowsEnabled &&
-                        (settings.p2pServerEnabled || hasActiveP2pTriggerWorkflow())
-                )
+                settings.p2pServerEnabled ||
+                hasActiveP2pTriggerWorkflow()
         }
 
         suspend fun hasActiveP2pTriggerWorkflow(): Boolean =
@@ -642,8 +639,7 @@ class P2pServiceManager
                 val endpoints = P2pNetworkUtils.detectLocalEndpoints(identity.listenPort)
                 val (resolvedRelayUrl, resolvedRelayToken) = resolveWssRelayConfig(settings)
                 val shouldRunRelay =
-                    settings.globalWorkflowsEnabled &&
-                        settings.p2pRelayEnabled &&
+                    settings.p2pRelayEnabled &&
                         resolvedRelayUrl.isNotBlank()
                 relayClient.configure(
                     enabled = shouldRunRelay,
@@ -655,7 +651,8 @@ class P2pServiceManager
                 val hasPairing = activePairingSession?.let { System.currentTimeMillis() < it.expiresAtMs } == true
                 val shouldRun =
                     hasPairing ||
-                        (settings.globalWorkflowsEnabled && (settings.p2pServerEnabled || hasActiveP2pTriggerWorkflow()))
+                        settings.p2pServerEnabled ||
+                        hasActiveP2pTriggerWorkflow()
 
                 if (!shouldRun) {
                     stopInternal(identity, endpoints)
@@ -3711,7 +3708,7 @@ class P2pServiceManager
 
             var launched = 0
             var handledByMessageSinkWorkflow = false
-            if (settings.globalWorkflowsEnabled) {
+            run {
                 BuiltInPluginRegistry.discoverBundledModules()
 
                 val p2pWorkflows =

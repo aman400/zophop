@@ -21,6 +21,14 @@
 	reverse_proxy ntfy:80
 }
 
-{$BLOB_DOMAIN} {
-	reverse_proxy blob-server:8081
+{$ZOPHOP_DOMAIN} {
+	# Route path-style S3 presigned URLs directly to MinIO when self-hosting S3
+	@s3bucket path /{$S3_BUCKET:zophop-backups}/*
+	handle @s3bucket {
+		reverse_proxy minio:9000
+	}
+
+	handle {
+		reverse_proxy zophop-server:8081
+	}
 }

@@ -305,7 +305,7 @@ Every precondition defines what happens when a check does not pass:
 | `NTFY_AUTH` | `serverUrl`, `topic`, `token` | ntfy Push Action & HTTP Webhook adapter |
 | `GOTIFY_AUTH` | `serverUrl`, `appToken` | Gotify Push Action & HTTP Webhook adapter (`X-Gotify-Key`) |
 | `P2P_PEER` / `P2P_IDENTITY` | `peerId`, `primaryEndpoint`, `fallbackEndpoint`, `pinSha256`, `sharedSecret` | Encrypted P2P Mesh triggers, actions, direct chats & local TLS listener |
-| `BLOB_AUTH` | `serverUrl`, `token` | Self-hosted encrypted Blob Server fallback for >1.5 MiB large file transfers (also accepts `BEARER_TOKEN`) |
+| `BLOB_AUTH` | `serverUrl`, `token` | **ZopHop Server** (`zophop-server`) for encrypted Cloud & Chat Backups and >1.5 MiB large file transfers (also compatible with `RELAY_AUTH` and `BEARER_TOKEN`) |
 | Plugin Specs (e.g. `TELEGRAM_AUTH`, `SMTP_AUTH`) | Defined dynamically by plugins | Discovered automatically via `CredentialSpecRegistry` |
 
 - **Hardware Encryption**: Stored via AES-256 GCM `EncryptedSharedPreferences` backed by Android KeyStore `MasterKey`.
@@ -368,8 +368,14 @@ Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated
 </p>
 
 - **Selective Export & Dependency Auto-Resolution**: Choose specific workflows, and ZopHop automatically bundles referenced Vault credentials and Precondition rules (`Auto-Include Dependencies`), or optionally exports all credentials and rules.
-- **Password-Encrypted Backups**: Toggle **Encrypt Secrets with Password** to encrypt credential secrets with PBKDF2/AES so backups can be safely transferred across devices.
-- **Import Conflict Resolution**: When restoring via **Save to File**, **Copy**, or **Share**, choose between `OVERWRITE`, `KEEP_BOTH`, or `SKIP_EXISTING`.
+- **Password-Encrypted Backups & Local Archives (`.zophopbackup`)**: Toggle **Encrypt Secrets with Password** for JSON backups, or export/import streaming `.zophopbackup` ZIP archives with **separate Chats and Media** (Photos, Videos, Audio, Documents).
+- **Encrypted Cloud & Chat Backup (Passkey + S3 / MinIO)**:
+  - Open **Settings → Backup & Data Management → Cloud & Chat Backup** (full-screen).
+  - **Vault Credential Integration**: Tap a saved **`BLOB_AUTH`** Vault credential to auto-fill **Backup Server URL** and **Server Token** (`BLOB_AUTH_TOKEN` / `BACKUP_SERVER_TOKEN`), or enter them manually.
+  - **Passkey + Recovery Key**: Create a WebAuthn passkey (requires server `/.well-known/assetlinks.json` on Android 14+ with a compatible Credential Provider) and save the generated **Recovery Key / Passphrase** (zero-knowledge fallback).
+  - **Recovery Email Verification (SMTP)**: Enter a recovery email, tap **Send Code**, and verify the 6-digit OTP so you can recover account access if you lose your passkey.
+  - **Incremental Chats & Media + Scheduling**: Toggle **Include Chat History** (delta chunks) and **Include Media** (deduplicated via per-user `HMAC-SHA256` blind keys) separately, enable **Back up over Wi-Fi only**, and choose **Off / Daily / Weekly** automatic backups.
+- **Import Conflict Resolution**: When restoring via **Save to File**, **Copy**, or **Share**, choose between `OVERWRITE`, `KEEP_BOTH`, or `SKIP_EXISTING`. On fresh devices missing `P2P_IDENTITY`, ZopHop auto-suggests restoring your peer identity so chats remain linked.
 - **App Permissions & Plugin Discovery**: View and grant built-in permissions (`RECEIVE_SMS`, `SEND_SMS`, `ACCESS_FINE_LOCATION`, `READ_PHONE_STATE`, `RECORD_AUDIO`, `CAMERA` prompted on video/photo capture, `BLUETOOTH_CONNECT`, `POST_NOTIFICATIONS`, `USE_FULL_SCREEN_INTENT`, Notification Listener, Battery Optimization) and inspect installed external node plugins.
 
 ---
@@ -431,19 +437,22 @@ services:
 ```
 In Gotify Web UI → **Apps** → **Create Application** `ZopHop` → copy the generated `X-Gotify-Key` into ZopHop's Vault (`GOTIFY_AUTH`).
 
-#### Self-Hosted STUN/TURN, WSS Signaling, Blob Server & Wake Stack (`deploy/turn-relay/`)
-For off-LAN P2P audio/video calls, CGNAT signaling, and encrypted >1.5 MiB fallback file transfers on a low-resource **1 GB RAM / 1 vCPU** server, ZopHop ships a ready-to-run Docker Compose stack in [deploy/turn-relay/README.md](deploy/turn-relay/README.md) pulling prebuilt multi-arch GHCR images (`ghcr.io/aman400/wss-relay:latest` and `ghcr.io/aman400/blob-server:latest`) alongside `coturn` (`3478/udp+tcp`, `5349/tcp` TLS, `49152-49251/udp`), `ntfy`, `caddy` for automatic Let's Encrypt certificates, and a `cert-sync` cron sidecar:
+#### Self-Hosted STUN/TURN, WSS Signaling, ZopHop Server & Wake Stack (`deploy/`)
+For off-LAN P2P audio/video calls, CGNAT signaling, encrypted >1.5 MiB fallback file transfers, and zero-knowledge **Cloud & Chat Backups** (Passkey + S3/MinIO), ZopHop ships a ready-to-run Docker Compose stack in [deploy/README.md](deploy/README.md) pulling prebuilt multi-arch GHCR images (`ghcr.io/aman400/wss-relay:latest` and `ghcr.io/aman400/zophop:latest`) alongside `coturn`, `minio` (default S3-compatible object store), `ntfy`, `caddy` for automatic Let's Encrypt certificates, and a `cert-sync` cron sidecar:
 
 ```bash
-cd deploy/turn-relay
+cd deploy
 cp .env.example .env
 cp turnserver.conf.example turnserver.conf
-# Edit TURN_DOMAIN, NTFY_DOMAIN, BLOB_DOMAIN, RELAY_AUTH_TOKEN, BLOB_AUTH_TOKEN in .env and turnserver.conf
+# Edit TURN_DOMAIN, NTFY_DOMAIN, ZOPHOP_DOMAIN, RELAY_AUTH_TOKEN, ZOPHOP_SERVER_TOKEN,
+# BACKUP_ANDROID_SHA256_FINGERPRINTS, S3_* (or use bundled MinIO), and optional SMTP_* in .env
 docker compose pull
 docker compose up -d
 ```
 
-Configure STUN/TURN/WSS settings in **Settings → P2P Voice Calls (STUN/TURN & Wake)** / **WSS Signaling Relay**, and configure your Blob Server URL & token in **Vault → Add Credential (`BLOB_AUTH`)**.
+1. **Configure Vault Credentials**: Open **Vault → Add Credential → ZopHop Server (`BLOB_AUTH`)** (or reuse an existing `RELAY_AUTH` / `BEARER_TOKEN` credential) and enter your `https://server.yourdomain.com` URL and `ZOPHOP_SERVER_TOKEN`. Both Android and Desktop (`DesktopBlobTransferClient`) use this credential for >1.5 MiB offline transfers.
+2. **Configure Cloud & Chat Backup (Android)**: Open **Settings → Backup & Data Management → Cloud & Chat Backup**, select your saved **ZopHop Server** or **Configured WSS Relay** credential from the dropdown (or tap **Save to Vault**), tap **Test Connection**, create a Passkey + save your Recovery Key, optionally verify a **Recovery Email** via SMTP OTP, and pick **Off / Daily / Weekly** incremental backups.
+3. **Configure Calls & Signaling**: Set STUN/TURN/WSS in **Settings → P2P Voice Calls (STUN/TURN & Wake)** and **WSS Signaling Relay**.
 
 ---
 

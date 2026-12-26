@@ -70,10 +70,12 @@ internal object BlobUrlSecurity {
         val scheme = uri?.scheme?.lowercase(Locale.ROOT).orEmpty()
         val host = uri?.host?.lowercase(Locale.ROOT).orEmpty()
         val isLocalHost = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        val allowDebugHttp = dev.zophop.BuildConfig.DEBUG && scheme == "http" && host.isNotBlank()
         return when {
             uri == null -> null
             scheme == "https" && host.isNotBlank() -> trimmed
             scheme == "http" && isLocalHost -> trimmed
+            allowDebugHttp -> trimmed
             else -> null
         }
     }

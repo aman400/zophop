@@ -12,6 +12,104 @@ enum class ImportConflictStrategy {
 }
 
 @Serializable
+data class MediaBackupFilter(
+    val includePhotos: Boolean = true,
+    val includeVideos: Boolean = true,
+    val includeAudio: Boolean = true,
+    val includeDocuments: Boolean = true,
+) {
+    fun matchesMessageType(messageType: String): Boolean =
+        when (messageType.uppercase()) {
+            "PHOTO" -> includePhotos
+            "VIDEO" -> includeVideos
+            "AUDIO" -> includeAudio
+            "FILE" -> includeDocuments
+            else -> false
+        }
+}
+
+@Serializable
+data class BackupMediaItem(
+    val mediaId: String,
+    val blindKey: String,
+    val sha256: String = "",
+    val fileName: String = "",
+    val mimeType: String = "",
+    val messageType: String = "",
+    val sizeBytes: Long = 0L,
+    val wrappedDek: String = "",
+)
+
+@Serializable
+data class BackupChatMessage(
+    val id: String,
+    val chatId: String,
+    val chatTitle: String,
+    val sender: String,
+    val body: String,
+    val topic: String = "",
+    val workflowId: String = "",
+    val workflowName: String = "",
+    val executionId: String = "",
+    val nodeId: String = "",
+    val sourceType: String = "WORKFLOW",
+    val direction: String = "INCOMING",
+    val isRead: Boolean = false,
+    val timestamp: Long = 0L,
+    val targetPeerId: String = "",
+    val deliveryStatus: String = "DELIVERED",
+    val errorMessage: String = "",
+    val preconditionIdsJson: String = "",
+    val messageType: String = "TEXT",
+    val payloadJson: String = "",
+    val replyToMessageId: String = "",
+    val replyToSender: String = "",
+    val replyToPreview: String = "",
+    val replyToType: String = "",
+    val isDeleted: Boolean = false,
+    val deletedAt: Long = 0L,
+    val deletedBy: String = "",
+    val isPinned: Boolean = false,
+    val pinnedAt: Long = 0L,
+    val isStarred: Boolean = false,
+    val isEdited: Boolean = false,
+    val editedAt: Long = 0L,
+)
+
+@Serializable
+data class BackupChatReaction(
+    val messageId: String,
+    val chatId: String,
+    val reactorPeerId: String,
+    val reactorName: String,
+    val emoji: String,
+    val isRemoved: Boolean = false,
+    val updatedAt: Long = 0L,
+    val lastEventId: String = "",
+    val targetPeerId: String = "",
+)
+
+@Serializable
+data class BackupArchiveManifest(
+    val version: Int = 2,
+    val type: String = "ZOPHOP_BACKUP_ARCHIVE",
+    val exportedAt: Long = 0L,
+    val includesConfig: Boolean = true,
+    val includesChats: Boolean = false,
+    val includesMedia: Boolean = false,
+    val workflowsCount: Int = 0,
+    val credentialsCount: Int = 0,
+    val preconditionsCount: Int = 0,
+    val messagesCount: Int = 0,
+    val reactionsCount: Int = 0,
+    val mediaCount: Int = 0,
+    val totalMediaBytes: Long = 0L,
+    val isEncrypted: Boolean = false,
+    val keyEnvelopeJson: String? = null,
+    val verificationToken: String? = null,
+)
+
+@Serializable
 data class BackupBundle(
     val version: Int = 1,
     val type: String = "ZOPHOP_BACKUP",
@@ -29,6 +127,7 @@ data class ParsedBackupData(
     val preconditions: List<PreconditionEntity> = emptyList(),
     val isEncrypted: Boolean = false,
     val verificationToken: String? = null,
+    val suggestP2pIdentity: Boolean = false,
 ) {
     val totalCount: Int get() = workflows.size + credentials.size + preconditions.size
     val isEmpty: Boolean get() = totalCount == 0
@@ -38,6 +137,9 @@ data class ExportOptions(
     val includeWorkflows: Boolean = true,
     val includeCredentials: Boolean = true,
     val includePreconditions: Boolean = true,
+    val includeChats: Boolean = false,
+    val includeMedia: Boolean = false,
+    val mediaFilter: MediaBackupFilter = MediaBackupFilter(),
     val selectedWorkflowIds: Set<String>? = null,
     val selectedCredentialIds: Set<String>? = null,
     val selectedPreconditionIds: Set<String>? = null,
@@ -50,6 +152,9 @@ data class ImportResult(
     val importedWorkflowsCount: Int,
     val importedCredentialsCount: Int,
     val importedPreconditionsCount: Int,
+    val importedMessagesCount: Int = 0,
+    val importedReactionsCount: Int = 0,
+    val importedMediaCount: Int = 0,
     val message: String = "",
 )
 
@@ -57,6 +162,10 @@ data class BackupCounts(
     val workflowsCount: Int = 0,
     val credentialsCount: Int = 0,
     val preconditionsCount: Int = 0,
+    val messagesCount: Int = 0,
+    val reactionsCount: Int = 0,
+    val mediaCount: Int = 0,
+    val estimatedMediaBytes: Long = 0L,
 ) {
-    val totalCount: Int get() = workflowsCount + credentialsCount + preconditionsCount
+    val totalCount: Int get() = workflowsCount + credentialsCount + preconditionsCount + messagesCount
 }

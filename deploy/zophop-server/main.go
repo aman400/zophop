@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 )
 
 const (
@@ -31,15 +31,41 @@ const (
 )
 
 type blobConfig struct {
-	DataDir              string
-	Port                 string
-	AuthToken            string
-	AllowUnauthenticated bool
-	MaxSingleUploadBytes int64
-	MaxChunkBytes        int64
-	MaxTotalChunks       int
-	MinFreeBytes         int64
-	TTLDays              int
+	DataDir                string
+	Port                   string
+	AllowUnauthenticated   bool
+	MaxSingleUploadBytes   int64
+	MaxChunkBytes          int64
+	MaxTotalChunks         int
+	MinFreeBytes           int64
+	TTLDays                int
+	BlobEnabled            bool
+	BackupEnabled          bool
+	BackupStorageBackend   string
+	BackupRPID             string
+	BackupRPDisplayName    string
+	BackupRPOrigins        []string
+	BackupMetaDBPath       string
+	BackupMasterKey        string
+	DefaultUserQuotaBytes  int64
+	AdminEmail             string
+	AdminPassword          string
+	AdminPasswordHash      string
+	S3Endpoint             string
+	S3PublicEndpoint       string
+	S3Region               string
+	S3Bucket               string
+	S3AccessKey            string
+	S3SecretKey            string
+	S3ForcePathStyle       bool
+	SMTPHost               string
+	SMTPPort               string
+	SMTPUser               string
+	SMTPPass               string
+	SMTPFrom               string
+	AssetLinksPackage      string
+	AssetLinksFingerprints []string
+	AssetLinksFile         string
 }
 
 type uploadResponse struct {
@@ -54,6 +80,21 @@ type statusResponse struct {
 	IsComplete      bool   `json:"is_complete"`
 }
 
+func splitCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
 func loadConfig() blobConfig {
 	dataDir := strings.TrimSpace(os.Getenv("BLOB_DATA_DIR"))
 	if dataDir == "" {
@@ -63,16 +104,66 @@ func loadConfig() blobConfig {
 	if port == "" {
 		port = "8081"
 	}
+	s3Bucket := strings.TrimSpace(os.Getenv("S3_BUCKET"))
+	backend := strings.TrimSpace(strings.ToLower(os.Getenv("BACKUP_STORAGE_BACKEND")))
+	if backend == "" {
+		if s3Bucket != "" {
+			backend = "s3"
+		} else {
+			backend = "local"
+		}
+	}
+	rpID := strings.TrimSpace(os.Getenv("BACKUP_RP_ID"))
+	if rpID == "" {
+		rpID = strings.TrimSpace(os.Getenv("ZOPHOP_DOMAIN"))
+	}
+	if rpID == "" {
+		rpID = strings.TrimSpace(os.Getenv("BLOB_DOMAIN"))
+	}
+	rpDisplay := strings.TrimSpace(os.Getenv("BACKUP_RP_DISPLAY_NAME"))
+	if rpDisplay == "" {
+		rpDisplay = "ZopHop Server"
+	}
+	metaDB := strings.TrimSpace(os.Getenv("BACKUP_META_DB"))
+	if metaDB == "" {
+		metaDB = filepath.Join(dataDir, "backup_meta.db")
+	}
 	return blobConfig{
-		DataDir:              dataDir,
-		Port:                 port,
-		AuthToken:            strings.TrimSpace(os.Getenv("BLOB_AUTH_TOKEN")),
-		AllowUnauthenticated: envBool("BLOB_ALLOW_UNAUTHENTICATED", false),
-		MaxSingleUploadBytes: envInt64("BLOB_MAX_SINGLE_UPLOAD_BYTES", defaultMaxSingleUploadBytes),
-		MaxChunkBytes:        envInt64("BLOB_MAX_CHUNK_BYTES", defaultMaxChunkBytes),
-		MaxTotalChunks:       int(envInt64("BLOB_MAX_TOTAL_CHUNKS", defaultMaxTotalChunks)),
-		MinFreeBytes:         envInt64("BLOB_MIN_FREE_BYTES", defaultMinFreeBytes),
-		TTLDays:              int(envInt64("BLOB_TTL_DAYS", defaultTTLDays)),
+		DataDir:                dataDir,
+		Port:                   port,
+		AllowUnauthenticated:   envBool("BLOB_ALLOW_UNAUTHENTICATED", false),
+		MaxSingleUploadBytes:   envInt64("BLOB_MAX_SINGLE_UPLOAD_BYTES", defaultMaxSingleUploadBytes),
+		MaxChunkBytes:          envInt64("BLOB_MAX_CHUNK_BYTES", defaultMaxChunkBytes),
+		MaxTotalChunks:         int(envInt64("BLOB_MAX_TOTAL_CHUNKS", defaultMaxTotalChunks)),
+		MinFreeBytes:           envInt64("BLOB_MIN_FREE_BYTES", defaultMinFreeBytes),
+		TTLDays:                int(envInt64("BLOB_TTL_DAYS", defaultTTLDays)),
+		BlobEnabled:            envBool("BLOB_ENABLED", true),
+		BackupEnabled:          envBool("BACKUP_ENABLED", true),
+		BackupStorageBackend:   backend,
+		BackupRPID:             rpID,
+		BackupRPDisplayName:    rpDisplay,
+		BackupRPOrigins:        splitCSV(os.Getenv("BACKUP_RP_ORIGINS")),
+		BackupMetaDBPath:       metaDB,
+		BackupMasterKey:        strings.TrimSpace(os.Getenv("BACKUP_MASTER_KEY")),
+		DefaultUserQuotaBytes:  envInt64("BACKUP_DEFAULT_USER_QUOTA_BYTES", 10*1024*1024*1024),
+		AdminEmail:             strings.TrimSpace(os.Getenv("ADMIN_EMAIL")),
+		AdminPassword:          strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")),
+		AdminPasswordHash:      strings.TrimSpace(os.Getenv("ADMIN_PASSWORD_HASH")),
+		S3Endpoint:             strings.TrimSpace(os.Getenv("S3_ENDPOINT")),
+		S3PublicEndpoint:       strings.TrimSpace(os.Getenv("S3_PUBLIC_ENDPOINT")),
+		S3Region:               strings.TrimSpace(os.Getenv("S3_REGION")),
+		S3Bucket:               s3Bucket,
+		S3AccessKey:            strings.TrimSpace(os.Getenv("S3_ACCESS_KEY_ID")),
+		S3SecretKey:            strings.TrimSpace(os.Getenv("S3_SECRET_ACCESS_KEY")),
+		S3ForcePathStyle:       envBool("S3_FORCE_PATH_STYLE", true),
+		SMTPHost:               strings.TrimSpace(os.Getenv("SMTP_HOST")),
+		SMTPPort:               strings.TrimSpace(os.Getenv("SMTP_PORT")),
+		SMTPUser:               strings.TrimSpace(os.Getenv("SMTP_USER")),
+		SMTPPass:               strings.TrimSpace(os.Getenv("SMTP_PASS")),
+		SMTPFrom:               strings.TrimSpace(os.Getenv("SMTP_FROM")),
+		AssetLinksPackage:      strings.TrimSpace(os.Getenv("BACKUP_ANDROID_PACKAGE")),
+		AssetLinksFingerprints: splitCSV(os.Getenv("BACKUP_ANDROID_SHA256_FINGERPRINTS")),
+		AssetLinksFile:         strings.TrimSpace(os.Getenv("BACKUP_ASSETLINKS_FILE")),
 	}
 }
 
@@ -120,7 +211,9 @@ func envBool(key string, fallback bool) bool {
 
 func main() {
 	healthcheckFlag := flag.Bool("healthcheck", false, "run local healthcheck probe and exit")
-	allowUnauthFlag := flag.Bool("allow-unauthenticated", false, "explicitly permit running without BLOB_AUTH_TOKEN")
+	allowUnauthFlag := flag.Bool("allow-unauthenticated", false, "explicitly permit unauthenticated blob requests (dev/test only)")
+	setQuotaFlag := flag.String("set-quota", "", "set per-user quota: handle:bytes")
+	createAdminFlag := flag.String("create-admin", "", "create or update admin user: email:password")
 	flag.Parse()
 
 	cfg := loadConfig()
@@ -132,20 +225,80 @@ func main() {
 		os.Exit(runHealthcheck(cfg.Port))
 	}
 
-	if cfg.AuthToken == "" && !cfg.AllowUnauthenticated {
-		log.Fatalf("Refusing to start with empty BLOB_AUTH_TOKEN (set BLOB_AUTH_TOKEN or pass -allow-unauthenticated / BLOB_ALLOW_UNAUTHENTICATED=true)")
-	}
-
 	if err := os.MkdirAll(cfg.DataDir, 0755); err != nil {
 		log.Fatalf("Failed to create data dir: %v", err)
 	}
 
+	meta, err := OpenMetaStore(cfg.BackupMetaDBPath)
+	if err != nil {
+		log.Fatalf("Failed to open meta store: %v", err)
+	}
+	defer meta.Close()
+
+	if *createAdminFlag != "" {
+		parts := strings.SplitN(*createAdminFlag, ":", 2)
+		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+			log.Fatalf("Invalid -create-admin format; expected email:password")
+		}
+		hashBytes, err := bcrypt.GenerateFromPassword([]byte(parts[1]), bcrypt.DefaultCost)
+		if err != nil {
+			log.Fatalf("Failed to hash admin password: %v", err)
+		}
+		if err := ensureAdminUser(meta, cfg.DefaultUserQuotaBytes, parts[0], string(hashBytes)); err != nil {
+			log.Fatalf("Failed to create/update admin: %v", err)
+		}
+		log.Printf("Admin account ready for %s", strings.ToLower(strings.TrimSpace(parts[0])))
+		return
+	}
+
+	if *setQuotaFlag != "" {
+		parts := strings.SplitN(*setQuotaFlag, ":", 2)
+		if len(parts) != 2 {
+			log.Fatalf("Invalid -set-quota format; expected handle:bytes")
+		}
+		bytesVal, err := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
+		if err != nil || bytesVal < 0 {
+			log.Fatalf("Invalid quota bytes: %v", err)
+		}
+		if err := meta.SetUserQuota(parts[0], bytesVal); err != nil {
+			log.Fatalf("Failed to update quota: %v", err)
+		}
+		log.Printf("Updated quota for %s to %d bytes", parts[0], bytesVal)
+		return
+	}
+
+	if err := bootstrapAdminFromEnv(meta, cfg); err != nil {
+		log.Printf("[WARN] Admin bootstrap skipped: %v", err)
+	}
+
+	var store ObjectStore
+	if cfg.BackupStorageBackend == "s3" {
+		s3Store, err := NewS3ObjectStore(cfg)
+		if err != nil {
+			log.Fatalf("Failed to initialize S3 object store: %v", err)
+		}
+		store = s3Store
+	} else {
+		store = &LocalObjectStore{RootDir: cfg.DataDir}
+	}
+
+	var backupSvc *BackupService
+	if cfg.BackupEnabled {
+		svc, err := NewBackupService(cfg, store, meta)
+		if err != nil {
+			log.Fatalf("Failed to initialize backup service: %v", err)
+		}
+		backupSvc = svc
+	}
+
 	stopCleaner := make(chan struct{})
-	go cleanupLoop(cfg, stopCleaner)
+	if cfg.BlobEnabled {
+		go cleanupLoop(cfg, stopCleaner)
+	}
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           newBlobMux(cfg),
+		Handler:           newBlobMuxWithBackup(cfg, meta, store, backupSvc),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -157,7 +310,8 @@ func main() {
 		_ = server.Close()
 	}()
 
-	log.Printf("Starting lightweight resumable blob server on port %s, data dir: %s (auth=%v)", cfg.Port, cfg.DataDir, cfg.AuthToken != "")
+	log.Printf("Starting ZopHop Server on port %s, data dir: %s (blob=%v, backup=%v, backend=%s, s3_public=%s)",
+		cfg.Port, cfg.DataDir, cfg.BlobEnabled, cfg.BackupEnabled, cfg.BackupStorageBackend, cfg.S3PublicEndpoint)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("Server failed: %v", err)
 	}
@@ -176,40 +330,114 @@ func runHealthcheck(port string) int {
 	return 1
 }
 
-func newBlobMux(cfg blobConfig) http.Handler {
+func newBlobMux(cfg blobConfig, meta *MetaStore) http.Handler {
+	cfg.BlobEnabled = true
+	return newBlobMuxWithBackup(cfg, meta, nil, nil)
+}
+
+func newBlobMuxWithBackup(cfg blobConfig, meta *MetaStore, store ObjectStore, backupSvc *BackupService) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/upload", func(w http.ResponseWriter, r *http.Request) {
-		handleUpload(cfg, w, r)
-	})
-	mux.HandleFunc("/upload/chunk", func(w http.ResponseWriter, r *http.Request) {
-		handleUploadChunk(cfg, w, r)
-	})
-	mux.HandleFunc("/upload/complete", func(w http.ResponseWriter, r *http.Request) {
-		handleUploadComplete(cfg, w, r)
-	})
-	mux.HandleFunc("/upload/status/", func(w http.ResponseWriter, r *http.Request) {
-		handleUploadStatus(cfg, w, r)
-	})
-	mux.HandleFunc("/download/", func(w http.ResponseWriter, r *http.Request) {
-		handleDownload(cfg, w, r)
-	})
+	if cfg.BlobEnabled {
+		mux.HandleFunc("/upload", func(w http.ResponseWriter, r *http.Request) {
+			handleUpload(cfg, meta, w, r)
+		})
+		mux.HandleFunc("/upload/chunk", func(w http.ResponseWriter, r *http.Request) {
+			handleUploadChunk(cfg, meta, w, r)
+		})
+		mux.HandleFunc("/upload/complete", func(w http.ResponseWriter, r *http.Request) {
+			handleUploadComplete(cfg, meta, w, r)
+		})
+		mux.HandleFunc("/upload/status/", func(w http.ResponseWriter, r *http.Request) {
+			handleUploadStatus(cfg, meta, w, r)
+		})
+		mux.HandleFunc("/download/", func(w http.ResponseWriter, r *http.Request) {
+			handleDownload(cfg, meta, w, r)
+		})
+	}
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	return mux
+	if backupSvc != nil {
+		backupSvc.RegisterRoutes(mux)
+	}
+	if meta != nil {
+		if store == nil {
+			store = &LocalObjectStore{RootDir: cfg.DataDir}
+		}
+		NewDashboardService(cfg, meta, store, backupSvc).RegisterRoutes(mux)
+	}
+	return withRequestLogging(mux)
 }
 
-func checkAuth(cfg blobConfig, r *http.Request) bool {
-	if cfg.AuthToken == "" {
-		return cfg.AllowUnauthenticated
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+	bytes  int64
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Write(p []byte) (int, error) {
+	if sr.status == 0 {
+		sr.status = http.StatusOK
 	}
-	expected := "Bearer " + cfg.AuthToken
-	actual := r.Header.Get("Authorization")
-	if len(actual) != len(expected) {
+	n, err := sr.ResponseWriter.Write(p)
+	sr.bytes += int64(n)
+	return n, err
+}
+
+func (sr *statusRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
+}
+
+func withRequestLogging(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		path := r.URL.Path
+		if rec.status == http.StatusOK && (path == "/health" || strings.HasPrefix(path, "/static/")) {
+			return
+		}
+		level := "HTTP"
+		if rec.status >= 500 {
+			level = "HTTP ERROR"
+		} else if rec.status >= 400 {
+			level = "HTTP WARN"
+		}
+		log.Printf("[%s] %s %s -> %d (%dB in %s) from %s",
+			level, r.Method, path, rec.status, rec.bytes, time.Since(start).Round(time.Millisecond), clientIP(r))
+	})
+}
+
+func checkAuth(cfg blobConfig, meta *MetaStore, r *http.Request) bool {
+	if cfg.AllowUnauthenticated {
+		return true
+	}
+	if meta == nil {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) == 1
+	token := extractBearerOrServerToken(r)
+	if token == "" {
+		return false
+	}
+	_, _, err := meta.AuthenticateUserToken(token, "blob")
+	return err == nil
+}
+
+func extractBearerOrServerToken(r *http.Request) string {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if strings.HasPrefix(auth, "Bearer ") {
+		return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	}
+	if strings.HasPrefix(auth, "Server ") {
+		return strings.TrimSpace(strings.TrimPrefix(auth, "Server "))
+	}
+	return strings.TrimSpace(r.Header.Get("X-Server-Token"))
 }
 
 func isValidBlobID(blobID string) bool {
@@ -223,13 +451,13 @@ func isValidBlobID(blobID string) bool {
 	return strings.EqualFold(parsed.String(), blobID)
 }
 
-func handleUpload(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
+func handleUpload(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !checkAuth(cfg, r) {
+	if !checkAuth(cfg, meta, r) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -277,13 +505,13 @@ func handleUpload(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(uploadResponse{BlobID: blobID, Size: size})
 }
 
-func handleUploadChunk(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
+func handleUploadChunk(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !checkAuth(cfg, r) {
+	if !checkAuth(cfg, meta, r) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -342,13 +570,13 @@ func handleUploadChunk(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(uploadResponse{BlobID: blobID, Size: size})
 }
 
-func handleUploadComplete(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
+func handleUploadComplete(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !checkAuth(cfg, r) {
+	if !checkAuth(cfg, meta, r) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -446,13 +674,13 @@ func handleUploadComplete(cfg blobConfig, w http.ResponseWriter, r *http.Request
 	})
 }
 
-func handleUploadStatus(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
+func handleUploadStatus(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !checkAuth(cfg, r) {
+	if !checkAuth(cfg, meta, r) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -496,13 +724,13 @@ func handleUploadStatus(cfg blobConfig, w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-func handleDownload(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
+func handleDownload(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if !checkAuth(cfg, r) {
+	if !checkAuth(cfg, meta, r) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -539,8 +767,31 @@ func handleDownload(cfg blobConfig, w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, file)
 }
 
-func cleanupLoop(cfg blobConfig, stopCh <-chan struct{}) {
+func cleanupExpiredEphemeralFiles(cfg blobConfig, now time.Time) {
 	ttlDuration := time.Duration(cfg.TTLDays) * 24 * time.Hour
+	entries, err := os.ReadDir(cfg.DataDir)
+	if err != nil {
+		log.Printf("Cleanup error: failed to read dir: %v", err)
+		return
+	}
+
+	cutoff := now.Add(-ttlDuration)
+	for _, entry := range entries {
+		name := entry.Name()
+		// Never delete durable backups, subdirectories (e.g. backups/), or metadata DB files.
+		if entry.IsDir() || name == "backups" || strings.HasPrefix(name, "backup_meta.db") {
+			continue
+		}
+		info, err := entry.Info()
+		if err == nil && info.ModTime().Before(cutoff) {
+			path := filepath.Join(cfg.DataDir, name)
+			_ = os.Remove(path)
+			log.Printf("Cleanup: removed expired file/part %s", name)
+		}
+	}
+}
+
+func cleanupLoop(cfg blobConfig, stopCh <-chan struct{}) {
 	ticker := time.NewTicker(1 * time.Hour)
 	defer ticker.Stop()
 
@@ -549,21 +800,7 @@ func cleanupLoop(cfg blobConfig, stopCh <-chan struct{}) {
 		case <-stopCh:
 			return
 		case <-ticker.C:
-			entries, err := os.ReadDir(cfg.DataDir)
-			if err != nil {
-				log.Printf("Cleanup error: failed to read dir: %v", err)
-				continue
-			}
-
-			cutoff := time.Now().Add(-ttlDuration)
-			for _, entry := range entries {
-				info, err := entry.Info()
-				if err == nil && info.ModTime().Before(cutoff) {
-					path := filepath.Join(cfg.DataDir, entry.Name())
-					_ = os.Remove(path)
-					log.Printf("Cleanup: removed expired file/part %s", entry.Name())
-				}
-			}
+			cleanupExpiredEphemeralFiles(cfg, time.Now())
 		}
 	}
 }

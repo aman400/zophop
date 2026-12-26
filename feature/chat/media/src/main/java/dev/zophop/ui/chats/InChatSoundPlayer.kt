@@ -18,7 +18,9 @@ class InChatSoundPlayer(
     context: Context,
 ) {
     private val appContext = context.applicationContext ?: context
-    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val audioManager by lazy {
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
     private val soundScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     @Volatile

@@ -92,7 +92,10 @@ class ComposeUiScreensComprehensiveTest {
             )
         }
 
-        composeTestRule.onNodeWithText("Global Automations Switch").assertExists()
+        composeTestRule.onNodeWithText("Automation & Engine").assertExists()
+        composeTestRule.onNodeWithText("Appearance & Display").assertExists()
+        composeTestRule.onNodeWithText("Automation & Engine").performClick()
+        composeTestRule.onNodeWithText("Workflow Execution Alerts").assertExists()
     }
 
     @Test

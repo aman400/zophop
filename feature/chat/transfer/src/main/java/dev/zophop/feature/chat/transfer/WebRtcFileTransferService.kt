@@ -188,13 +188,8 @@ class WebRtcFileTransferService : Service() {
             NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle(title)
                 .setContentText(text)
-                .setSmallIcon(
-                    if (primary?.isSender == false) {
-                        android.R.drawable.stat_sys_download
-                    } else {
-                        android.R.drawable.stat_sys_upload
-                    },
-                )
+                .setSmallIcon(R.drawable.ic_notification)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setProgress(progressMax, progressVal, progressMax == 0)
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)

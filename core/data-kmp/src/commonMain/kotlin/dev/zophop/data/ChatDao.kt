@@ -559,6 +559,71 @@ interface ChatDao {
     @Query("DELETE FROM chat_messages")
     suspend fun clearAllChats()
 
+    @Query("SELECT COUNT(*) FROM chat_messages")
+    suspend fun getMessagesCount(): Int
+
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE timestamp > :afterTimestamp
+           OR (timestamp = :afterTimestamp AND id > :afterId)
+        ORDER BY timestamp ASC, id ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getMessagesPageAfter(
+        afterTimestamp: Long,
+        afterId: String,
+        limit: Int,
+    ): List<ChatMessageEntity>
+
+    @Query("SELECT COUNT(*) FROM chat_message_reactions")
+    suspend fun getReactionsCount(): Int
+
+    @Query(
+        """
+        SELECT * FROM chat_message_reactions
+        WHERE messageId > :afterMessageId
+           OR (messageId = :afterMessageId AND reactorPeerId > :afterReactorPeerId)
+        ORDER BY messageId ASC, reactorPeerId ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getReactionsPageAfter(
+        afterMessageId: String,
+        afterReactorPeerId: String,
+        limit: Int,
+    ): List<ChatReactionEntity>
+
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE editedAt > :sinceMs OR deletedAt > :sinceMs
+        ORDER BY timestamp ASC, id ASC
+        """,
+    )
+    suspend fun getModifiedMessagesSince(sinceMs: Long): List<ChatMessageEntity>
+
+    @Query(
+        """
+        SELECT * FROM chat_message_reactions
+        WHERE updatedAt > :sinceMs
+        ORDER BY updatedAt ASC, messageId ASC, reactorPeerId ASC
+        """,
+    )
+    suspend fun getReactionsUpdatedSince(sinceMs: Long): List<ChatReactionEntity>
+
+    @Transaction
+    suspend fun upsertReactionsIfNewer(reactions: List<ChatReactionEntity>): Int {
+        var applied = 0
+        for (reaction in reactions) {
+            if (upsertReactionIfNewer(reaction)) {
+                applied++
+            }
+        }
+        return applied
+    }
+
     @Query(
         """
         SELECT * FROM chat_message_reactions

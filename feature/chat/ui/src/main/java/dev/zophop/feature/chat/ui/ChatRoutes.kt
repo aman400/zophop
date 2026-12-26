@@ -144,17 +144,11 @@ fun NewChatDevicesRoute(
 
 @Composable
 private fun rememberMapLibreStyleConfig(chatsViewModel: ChatsViewModel): MapLibreStyleConfig {
-    val chatSettings by chatsViewModel.settings.collectAsState()
     LaunchedEffect(Unit) {
         chatsViewModel.refreshSettings()
     }
-    val allCredentials by chatsViewModel.credentials.collectAsState()
-    return remember(chatSettings, allCredentials) {
-        val cred =
-            chatSettings.mapLibreStyleCredentialId.takeIf { it.isNotBlank() }?.let { id ->
-                allCredentials.firstOrNull { it.id == id }
-            }
-        MapLibreStyleResolver.resolve(chatSettings, cred)
+    return remember {
+        MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL)
     }
 }
 
@@ -192,21 +186,38 @@ fun ChatDetailRoute(
     val isLoadingInitialMessages = chatMessagesNullable == null
     val chatMessages = chatMessagesNullable.orEmpty()
     val chatReactions by
-        remember(effectiveChatId) {
-            chatsViewModel.getChatReactions(effectiveChatId)
+        remember(effectiveChatId, isLoadingInitialMessages) {
+            if (isLoadingInitialMessages) {
+                flowOf(emptyList())
+            } else {
+                chatsViewModel.getChatReactions(effectiveChatId)
+            }
         }.collectAsState(initial = emptyList())
     val pinnedMessage by
-        remember(effectiveChatId) {
-            chatsViewModel.getPinnedMessage(effectiveChatId)
+        remember(effectiveChatId, isLoadingInitialMessages) {
+            if (isLoadingInitialMessages) {
+                flowOf(null)
+            } else {
+                chatsViewModel.getPinnedMessage(effectiveChatId)
+            }
         }.collectAsState(initial = null)
     val starredMessages by
-        remember(effectiveChatId) {
-            chatsViewModel.getStarredMessages(effectiveChatId)
+        remember(effectiveChatId, isLoadingInitialMessages) {
+            if (isLoadingInitialMessages) {
+                flowOf(emptyList())
+            } else {
+                chatsViewModel.getStarredMessages(effectiveChatId)
+            }
         }.collectAsState(initial = emptyList())
 
+    val shouldCountMessages = chatMessages.size >= 50
     val totalMessageCount by
-        remember(effectiveChatId) {
-            chatsViewModel.getChatMessageCount(effectiveChatId)
+        remember(effectiveChatId, shouldCountMessages) {
+            if (!shouldCountMessages) {
+                flowOf(-1)
+            } else {
+                chatsViewModel.getChatMessageCount(effectiveChatId)
+            }
         }.collectAsState(initial = -1)
 
     val hasMoreHistory =
@@ -251,15 +262,7 @@ fun ChatDetailRoute(
         chatsViewModel.refreshSettings()
         chatsViewModel.ensureLocalIdentity()
     }
-    val allCredentials by chatsViewModel.credentials.collectAsState()
-    val mapLibreStyleConfig =
-        remember(chatSettings, allCredentials) {
-            val cred =
-                chatSettings.mapLibreStyleCredentialId.takeIf { it.isNotBlank() }?.let { id ->
-                    allCredentials.firstOrNull { it.id == id }
-                }
-            MapLibreStyleResolver.resolve(chatSettings, cred)
-        }
+    val mapLibreStyleConfig = remember { MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL) }
     val mentionCandidates =
         remember(connectedDevice, localIdentity) {
             buildChatMentionCandidates(connectedDevice, localIdentity)

@@ -191,7 +191,7 @@ class ServiceAndReceiverIntegrationTest {
     @Test
     fun testBootReceiverHandlesBootCompletedSafelyWithoutThrowing() {
         val repo = dev.zophop.data.EncryptedSettingsRepository(context)
-        repo.saveSettings(dev.zophop.data.AppSettings(isEnabled = false, globalWorkflowsEnabled = true))
+        repo.saveSettings(dev.zophop.data.AppSettings(isEnabled = false))
 
         val receiver = dev.zophop.receiver.BootReceiver()
         val intent = Intent(Intent.ACTION_BOOT_COMPLETED)

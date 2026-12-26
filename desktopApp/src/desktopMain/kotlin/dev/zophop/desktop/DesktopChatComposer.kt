@@ -202,7 +202,7 @@ private val EMOJI_CATEGORIES =
         ),
     )
 
-private val PHOTO_VIDEO_EXTENSIONS =
+internal val PHOTO_VIDEO_EXTENSIONS =
     setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "mp4", "mov", "mkv", "avi", "webm")
 
 @Composable
@@ -234,7 +234,10 @@ internal fun DesktopChatComposer(
         textFieldValue = TextFieldValue(text = draft, selection = TextRange(draft.length))
     }
     val hasSelection = !textFieldValue.selection.collapsed
-    val hasMarkdownSyntax = remember(textFieldValue.text) { ChatMarkdownParser.mightContainMarkdown(textFieldValue.text) }
+    val hasMarkdownSyntax =
+        remember(textFieldValue.text, showFormatBar) {
+            showFormatBar && ChatMarkdownParser.mightContainMarkdown(textFieldValue.text)
+        }
     val showIntegratedPreview = showFormatBar && showMarkdownPreview && hasMarkdownSyntax
     val activeMarkdownFormats =
         remember(textFieldValue.text, textFieldValue.selection, showFormatBar) {
@@ -442,6 +445,15 @@ internal fun DesktopChatComposer(
                                                         val cmd = event.isCtrlPressed || event.isMetaPressed
                                                         val shortcut = resolveDesktopMarkdownShortcut(event)
                                                         when {
+                                                            cmd && event.key == Key.V -> {
+                                                                val pasted = readClipboardMediaFiles()
+                                                                if (pasted.isNotEmpty()) {
+                                                                    onSendMediaFiles(pasted)
+                                                                    true
+                                                                } else {
+                                                                    false
+                                                                }
+                                                            }
                                                             shortcut != null -> {
                                                                 applyFormat(shortcut)
                                                                 true
@@ -853,7 +865,7 @@ private fun pickSingleDesktopFile(
     return File(dir, file).takeIf { it.exists() && it.isFile }
 }
 
-private fun pickMultipleDesktopFiles(
+internal fun pickMultipleDesktopFiles(
     title: String,
     allowedExtensions: Set<String>?,
 ): List<File> {
@@ -867,6 +879,45 @@ private fun pickMultipleDesktopFiles(
     dialog.isVisible = true
     return dialog.files?.filter { it.exists() && it.isFile }.orEmpty()
 }
+
+private fun readClipboardMediaFiles(): List<File> =
+    runCatching {
+        val clipboard = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+        val transferable = clipboard.getContents(null) ?: return@runCatching emptyList()
+        when {
+            transferable.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.javaFileListFlavor) -> {
+                @Suppress("UNCHECKED_CAST")
+                val files =
+                    transferable.getTransferData(java.awt.datatransfer.DataFlavor.javaFileListFlavor) as? List<File>
+                files.orEmpty().filter {
+                    it.exists() &&
+                        it.isFile &&
+                        it.extension.lowercase(Locale.ROOT) in PHOTO_VIDEO_EXTENSIONS
+                }
+            }
+            transferable.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.imageFlavor) -> {
+                val img =
+                    transferable.getTransferData(java.awt.datatransfer.DataFlavor.imageFlavor) as? java.awt.Image
+                        ?: return@runCatching emptyList()
+                val w = img.getWidth(null)
+                val h = img.getHeight(null)
+                if (w <= 0 || h <= 0) return@runCatching emptyList()
+                val buffered =
+                    java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+                val g = buffered.createGraphics()
+                try {
+                    g.drawImage(img, 0, 0, null)
+                } finally {
+                    g.dispose()
+                }
+                val tempDir = File(System.getProperty("java.io.tmpdir"), "zophop_clipboard").apply { mkdirs() }
+                val outFile = File(tempDir, "pasted_${System.currentTimeMillis()}.png")
+                javax.imageio.ImageIO.write(buffered, "png", outFile)
+                listOf(outFile)
+            }
+            else -> emptyList()
+        }
+    }.getOrDefault(emptyList())
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1070,39 +1121,60 @@ private fun desktopMarkdownVisualTransformation(
     markerColor: Color,
     accentColor: Color,
     codeBgColor: Color,
-): VisualTransformation =
-    VisualTransformation { text ->
+): VisualTransformation {
+    val markerStyle = SpanStyle(color = markerColor)
+    val boldStyle = SpanStyle(fontWeight = FontWeight.Bold)
+    val italicStyle = SpanStyle(fontStyle = FontStyle.Italic)
+    val strikeStyle = SpanStyle(textDecoration = TextDecoration.LineThrough)
+    val codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = codeBgColor)
+    val listMarkerStyle = SpanStyle(color = accentColor, fontWeight = FontWeight.Bold)
+    var cachedRaw = ""
+    var cachedResult: TransformedText? = null
+
+    return VisualTransformation { text ->
         val raw = text.text
-        val spans = ChatMarkdownParser.parseForRawEditor(raw)
-        if (spans.isEmpty()) {
+        if (raw.isEmpty() || !ChatMarkdownParser.mightContainMarkdown(raw)) {
             return@VisualTransformation TransformedText(text, OffsetMapping.Identity)
         }
-        val transformed =
-            buildAnnotatedString {
-                append(raw)
-                spans.forEach { span ->
-                    val start = span.start.coerceIn(0, raw.length)
-                    val end = span.end.coerceIn(start, raw.length)
-                    if (end <= start) return@forEach
-                    val style =
-                        when (span.role) {
-                            ChatMarkdownEditorRole.MARKER -> SpanStyle(color = markerColor)
-                            ChatMarkdownEditorRole.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
-                            ChatMarkdownEditorRole.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
-                            ChatMarkdownEditorRole.STRIKETHROUGH -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                            // Keep identical fontSize so line height never jumps while typing.
-                            ChatMarkdownEditorRole.INLINE_CODE,
-                            ChatMarkdownEditorRole.CODE_BLOCK,
-                            -> SpanStyle(fontFamily = FontFamily.Monospace, background = codeBgColor)
-                            ChatMarkdownEditorRole.QUOTE -> SpanStyle(fontStyle = FontStyle.Italic)
-                            ChatMarkdownEditorRole.LIST_MARKER ->
-                                SpanStyle(color = accentColor, fontWeight = FontWeight.Bold)
+        if (raw == cachedRaw) {
+            cachedResult?.let { return@VisualTransformation it }
+        }
+        val spans = ChatMarkdownParser.parseForRawEditor(raw)
+        val result =
+            if (spans.isEmpty()) {
+                TransformedText(text, OffsetMapping.Identity)
+            } else {
+                val transformed =
+                    buildAnnotatedString {
+                        append(raw)
+                        for (i in spans.indices) {
+                            val span = spans[i]
+                            val start = span.start.coerceIn(0, raw.length)
+                            val end = span.end.coerceIn(start, raw.length)
+                            if (end <= start) continue
+                            val style =
+                                when (span.role) {
+                                    ChatMarkdownEditorRole.MARKER -> markerStyle
+                                    ChatMarkdownEditorRole.BOLD -> boldStyle
+                                    ChatMarkdownEditorRole.ITALIC,
+                                    ChatMarkdownEditorRole.QUOTE,
+                                    -> italicStyle
+                                    ChatMarkdownEditorRole.STRIKETHROUGH -> strikeStyle
+                                    ChatMarkdownEditorRole.INLINE_CODE,
+                                    ChatMarkdownEditorRole.CODE_BLOCK,
+                                    -> codeStyle
+                                    ChatMarkdownEditorRole.LIST_MARKER -> listMarkerStyle
+                                }
+                            addStyle(style, start, end)
                         }
-                    addStyle(style, start, end)
-                }
+                    }
+                TransformedText(transformed, OffsetMapping.Identity)
             }
-        TransformedText(transformed, OffsetMapping.Identity)
+        cachedRaw = raw
+        cachedResult = result
+        result
     }
+}
 
 private fun resolveDesktopMarkdownShortcut(event: androidx.compose.ui.input.key.KeyEvent): ChatMarkdownFormat? {
     val cmd = event.isCtrlPressed || event.isMetaPressed

@@ -1,12 +1,18 @@
 package dev.zophop.feature.backup
 
+import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.PreconditionEntity
+import dev.zophop.data.StreamMediaSaveResult
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.Workflow
+import java.io.InputStream
+import java.io.OutputStream
 
 /**
  * Bridge interface allowing the host application to provide workflows, credentials,
- * and preconditions to the backup feature, and to persist restored entities back to storage.
+ * preconditions, chat history, and media to the backup feature, and to persist restored
+ * entities back to storage.
  *
  * This decouples the backup module from specific Room repositories or local database layers.
  */
@@ -22,6 +28,49 @@ interface BackupBridge {
     suspend fun saveCredentials(credentials: List<Credential>)
 
     suspend fun savePreconditions(preconditions: List<PreconditionEntity>)
+
+    suspend fun getChatMessagesCount(): Int = 0
+
+    suspend fun getChatMessagesPageAfter(
+        afterTimestamp: Long = Long.MIN_VALUE,
+        afterId: String = "",
+        limit: Int = 500,
+    ): List<ChatMessageEntity> = emptyList()
+
+    suspend fun saveChatMessages(
+        messages: List<ChatMessageEntity>,
+        overwriteExisting: Boolean = false,
+    ) {}
+
+    suspend fun getChatReactionsCount(): Int = 0
+
+    suspend fun getChatReactionsPageAfter(
+        afterMessageId: String = "",
+        afterReactorPeerId: String = "",
+        limit: Int = 500,
+    ): List<ChatReactionEntity> = emptyList()
+
+    suspend fun getModifiedChatMessagesSince(sinceMs: Long): List<ChatMessageEntity> = emptyList()
+
+    suspend fun getChatReactionsUpdatedSince(sinceMs: Long): List<ChatReactionEntity> = emptyList()
+
+    suspend fun saveChatReactions(reactions: List<ChatReactionEntity>) {}
+
+    fun hasMediaFile(mediaId: String): Boolean = false
+
+    fun getMediaFileSizeBytes(mediaId: String): Long = 0L
+
+    fun decryptMediaToStream(
+        mediaId: String,
+        outputStream: OutputStream,
+    ): Boolean = false
+
+    fun importMediaFromStream(
+        mediaId: String,
+        inputStream: InputStream,
+    ): StreamMediaSaveResult = StreamMediaSaveResult(success = false)
+
+    suspend fun hasLocalP2pIdentity(): Boolean = false
 
     /**
      * Decrypts values that were encrypted by local database storage (e.g. AndroidKeyStore)

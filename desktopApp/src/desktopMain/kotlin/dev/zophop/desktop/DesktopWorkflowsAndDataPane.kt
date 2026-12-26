@@ -640,7 +640,7 @@ internal fun friendlyCredentialTypeLabel(type: String): String =
         CredentialType.BASIC_AUTH -> "Basic Auth"
         CredentialType.HEADER_SET -> "Header Set"
         CredentialType.RELAY_AUTH -> "Relay Auth"
-        CredentialType.BLOB_AUTH -> "Blob Storage"
+        CredentialType.BLOB_AUTH -> "ZopHop Server"
         CredentialType.MAPLIBRE_STYLE -> "Map Style"
         CredentialType.P2P_IDENTITY -> "Local P2P Identity"
         CredentialType.P2P_PEER -> "Paired Peer"

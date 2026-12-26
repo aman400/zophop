@@ -1,5 +1,6 @@
 package dev.zophop.desktop
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -11,9 +12,12 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.TooltipArea
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,21 +37,32 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Visibility
@@ -59,6 +74,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -68,6 +86,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -98,6 +117,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -113,8 +133,11 @@ import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.core.ui.ZopHopTheme
 import dev.zophop.core.ui.components.ZopHopSpriteBackdrop
 import dev.zophop.data.AppSettings
+import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
 import dev.zophop.feature.calls.domain.CallPhase
 import dev.zophop.feature.calls.domain.CallSessionState
+import dev.zophop.feature.calls.domain.IceServerConfigParser
 import dev.zophop.plugin.p2p.CompanionCallEventType
 import dev.zophop.plugin.p2p.P2pPairingPayload
 import dev.zophop.plugin.p2p.QrCodeCodec
@@ -146,9 +169,19 @@ fun DesktopApp(
     var pairDialogInitialTab by remember { mutableIntStateOf(0) }
     var replaceCompanionName by remember { mutableStateOf<String?>(null) }
     var showProfileDialog by remember { mutableStateOf(false) }
+    var isFindMyPhoneBusy by remember { mutableStateOf(false) }
     val localIdentity by container.localIdentity.collectAsState()
     val callState by container.callCoordinator.sessionState.collectAsState()
     val companionState by container.companionClient.state.collectAsState()
+    val canViewCredentials =
+        companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CREDENTIALS_VIEW)
+    val canViewSettings =
+        companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.SETTINGS_VIEW)
+    LaunchedEffect(selectedTab, canViewCredentials) {
+        if (selectedTab == DesktopTab.CREDENTIALS && !canViewCredentials) {
+            selectedTab = DesktopTab.CHATS
+        }
+    }
     val mirrorCall by container.companionClient.activeMirrorCall.collectAsState()
     val inAppToast by container.notificationManager.inAppToast.collectAsState()
     val totalUnread by container.chatRepository.getUnreadCountFlow().collectAsState(0)
@@ -282,10 +315,52 @@ fun DesktopApp(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
                 Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    val isCompanionLinked =
+                        companionState.operatingMode == AppSettings.DESKTOP_MODE_COMPANION &&
+                            companionState.primaryPeerId.isNotBlank()
                     DesktopNavigationRail(
                         selectedTab = selectedTab,
                         totalUnread = totalUnread,
                         localIdentity = localIdentity,
+                        showCredentials = canViewCredentials,
+                        showFindMyPhone = isCompanionLinked,
+                        isPhoneRinging = isRingingPrimary,
+                        isFindMyPhoneBusy = isFindMyPhoneBusy,
+                        onFindMyPhoneClick = {
+                            if (!isFindMyPhoneBusy) {
+                                isFindMyPhoneBusy = true
+                                scope.launch {
+                                    try {
+                                        val phoneName =
+                                            companionState.primaryDeviceName.ifBlank { "your phone" }
+                                        val res =
+                                            if (isRingingPrimary) {
+                                                container.companionClient.stopRingingPrimaryDevice()
+                                            } else {
+                                                container.companionClient.ringPrimaryDevice()
+                                            }
+                                        res.onSuccess {
+                                            container.notificationManager.notifySystem(
+                                                title = "Find My Phone",
+                                                body =
+                                                    if (isRingingPrimary) {
+                                                        "Stopped ringing on $phoneName."
+                                                    } else {
+                                                        "Ringing $phoneName…"
+                                                    },
+                                            )
+                                        }.onFailure { err ->
+                                            container.notificationManager.notifySystem(
+                                                title = "Find My Phone",
+                                                body = err.message ?: "Could not reach $phoneName.",
+                                            )
+                                        }
+                                    } finally {
+                                        isFindMyPhoneBusy = false
+                                    }
+                                }
+                            }
+                        },
                         onOpenProfile = { showProfileDialog = true },
                         onSelectTab = { selectedTab = it },
                     )
@@ -300,16 +375,38 @@ fun DesktopApp(
                                         replaceCompanionName = null
                                         showPairDialog = true
                                     },
-                                    onOpenSettings = { selectedTab = DesktopTab.SETTINGS },
+                                    onOpenSettings = {
+                                        selectedTab = DesktopTab.SETTINGS
+                                    },
                                 )
                             DesktopTab.CALLS -> DesktopCallsPane(container, onOpenChat = { selectedTab = DesktopTab.CHATS })
-                            DesktopTab.CREDENTIALS -> DesktopCredentialsPane(container)
+                            DesktopTab.CREDENTIALS ->
+                                if (canViewCredentials) {
+                                    DesktopCredentialsPane(container)
+                                } else {
+                                    DesktopChatsPane(
+                                        container = container,
+                                        onOpenPairDialog = {
+                                            pairDialogInitialTab = 0
+                                            replaceCompanionName = null
+                                            showPairDialog = true
+                                        },
+                                        onOpenSettings = {},
+                                    )
+                                }
                             DesktopTab.SETTINGS ->
                                 DesktopSettingsPane(
                                     container = container,
                                     themeMode = themeMode,
                                     themePalette = themePalette,
                                     timeFormat = timeFormat,
+                                    canViewSharedSettings = canViewSettings,
+                                    onOpenCredentials =
+                                        if (canViewCredentials) {
+                                            { selectedTab = DesktopTab.CREDENTIALS }
+                                        } else {
+                                            null
+                                        },
                                     onOpenPairDialog = {
                                         pairDialogInitialTab = 0
                                         replaceCompanionName = null
@@ -506,11 +603,17 @@ fun DesktopApp(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DesktopNavigationRail(
     selectedTab: DesktopTab,
     totalUnread: Int,
     localIdentity: dev.zophop.plugin.p2p.P2pIdentity?,
+    showCredentials: Boolean,
+    showFindMyPhone: Boolean,
+    isPhoneRinging: Boolean,
+    isFindMyPhoneBusy: Boolean,
+    onFindMyPhoneClick: () -> Unit,
     onOpenProfile: () -> Unit,
     onSelectTab: (DesktopTab) -> Unit,
 ) {
@@ -546,12 +649,90 @@ private fun DesktopNavigationRail(
             onClick = { onSelectTab(DesktopTab.CALLS) },
             icon = { Icon(Icons.Default.Call, contentDescription = "Calls") },
         )
-        NavigationRailItem(
-            selected = selectedTab == DesktopTab.CREDENTIALS,
-            onClick = { onSelectTab(DesktopTab.CREDENTIALS) },
-            icon = { Icon(Icons.Default.Lock, contentDescription = "Credentials") },
-        )
+        if (showCredentials) {
+            NavigationRailItem(
+                selected = selectedTab == DesktopTab.CREDENTIALS,
+                onClick = { onSelectTab(DesktopTab.CREDENTIALS) },
+                icon = { Icon(Icons.Default.Lock, contentDescription = "Credentials") },
+            )
+        }
         Spacer(Modifier.weight(1f))
+        if (showFindMyPhone) {
+            val tooltipText = if (isPhoneRinging) "Stop ringing phone" else "Find My Phone (ring)"
+            TooltipArea(
+                tooltip = {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.inverseSurface,
+                        shadowElevation = 4.dp,
+                    ) {
+                        Text(
+                            text = tooltipText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.inverseOnSurface,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                },
+                modifier = Modifier.padding(bottom = 8.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color =
+                        if (isPhoneRinging) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                    border =
+                        BorderStroke(
+                            1.dp,
+                            if (isPhoneRinging) {
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
+                        ),
+                    modifier =
+                        Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = !isFindMyPhoneBusy, onClick = onFindMyPhoneClick),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isFindMyPhoneBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color =
+                                    if (isPhoneRinging) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                            )
+                        } else {
+                            Icon(
+                                imageVector =
+                                    if (isPhoneRinging) {
+                                        Icons.Default.NotificationsOff
+                                    } else {
+                                        Icons.Default.NotificationsActive
+                                    },
+                                contentDescription = tooltipText,
+                                tint =
+                                    if (isPhoneRinging) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
         Box(
             modifier =
                 Modifier
@@ -641,6 +822,86 @@ private fun ActiveCallBanner(
     }
 }
 
+private enum class DesktopSettingsGroup(
+    val title: String,
+    val subtitle: String,
+    val requiresSharedSettings: Boolean = false,
+) {
+    DEVICE_COMPANION(
+        title = "Device & Companion",
+        subtitle = "Operating mode, linked phone, pairing & P2P identity",
+    ),
+    APPEARANCE_DISPLAY(
+        title = "Appearance & Display",
+        subtitle = "Theme mode, color palette & 12h/24h time format",
+    ),
+    CHATS_NOTIFICATIONS(
+        title = "Chats & Notifications",
+        subtitle = "Smart actions, Enter key, alerts & audio/video devices",
+    ),
+    NETWORK_RELAY(
+        title = "Network & Relay",
+        subtitle = "WSS relay fallback, mDNS & STUN/TURN call traversal",
+        requiresSharedSettings = true,
+    ),
+    BACKUP_DATA(
+        title = "Backup & Data",
+        subtitle = "Cloud & Chat Backup (ZopHop Server + S3)",
+        requiresSharedSettings = true,
+    ),
+    STORAGE_ABOUT(
+        title = "Storage & About",
+        subtitle = "Media cache, app version & updates",
+    ),
+}
+
+@Composable
+private fun DesktopSettingsNavigationCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    OutlinedCard(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DesktopSettingsPane(
@@ -648,6 +909,8 @@ private fun DesktopSettingsPane(
     themeMode: AppThemeMode,
     themePalette: AppThemePalette,
     timeFormat: AppTimeFormat,
+    canViewSharedSettings: Boolean = true,
+    onOpenCredentials: (() -> Unit)? = null,
     onOpenPairDialog: () -> Unit,
     onReplaceCompanion: (String) -> Unit,
     onOpenProfileDialog: () -> Unit,
@@ -656,198 +919,403 @@ private fun DesktopSettingsPane(
     onTimeFormatChange: (AppTimeFormat) -> Unit,
 ) {
     val identity by container.localIdentity.collectAsState()
+    var activeGroup by remember { mutableStateOf<DesktopSettingsGroup?>(null) }
+
+    LaunchedEffect(canViewSharedSettings, activeGroup) {
+        if (!canViewSharedSettings && activeGroup?.requiresSharedSettings == true) {
+            activeGroup = null
+        }
+    }
+
+    AnimatedContent(
+        targetState = activeGroup,
+        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
+        modifier = Modifier.fillMaxSize(),
+    ) { group ->
+        if (group == null) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 780.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        "Settings",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+
+                    DesktopMyProfileSettingsCard(
+                        localIdentity = identity,
+                        onClick = onOpenProfileDialog,
+                    )
+
+                    DesktopSettingsNavigationCard(
+                        icon = Icons.Default.Devices,
+                        title = DesktopSettingsGroup.DEVICE_COMPANION.title,
+                        subtitle = DesktopSettingsGroup.DEVICE_COMPANION.subtitle,
+                        onClick = { activeGroup = DesktopSettingsGroup.DEVICE_COMPANION },
+                    )
+                    DesktopSettingsNavigationCard(
+                        icon = Icons.Default.Palette,
+                        title = DesktopSettingsGroup.APPEARANCE_DISPLAY.title,
+                        subtitle = DesktopSettingsGroup.APPEARANCE_DISPLAY.subtitle,
+                        onClick = { activeGroup = DesktopSettingsGroup.APPEARANCE_DISPLAY },
+                    )
+                    DesktopSettingsNavigationCard(
+                        icon = Icons.AutoMirrored.Filled.Chat,
+                        title = DesktopSettingsGroup.CHATS_NOTIFICATIONS.title,
+                        subtitle = DesktopSettingsGroup.CHATS_NOTIFICATIONS.subtitle,
+                        onClick = { activeGroup = DesktopSettingsGroup.CHATS_NOTIFICATIONS },
+                    )
+
+                    if (canViewSharedSettings) {
+                        DesktopSettingsNavigationCard(
+                            icon = Icons.Default.Router,
+                            title = DesktopSettingsGroup.NETWORK_RELAY.title,
+                            subtitle = DesktopSettingsGroup.NETWORK_RELAY.subtitle,
+                            onClick = { activeGroup = DesktopSettingsGroup.NETWORK_RELAY },
+                        )
+                        DesktopSettingsNavigationCard(
+                            icon = Icons.Default.CloudUpload,
+                            title = DesktopSettingsGroup.BACKUP_DATA.title,
+                            subtitle = DesktopSettingsGroup.BACKUP_DATA.subtitle,
+                            onClick = { activeGroup = DesktopSettingsGroup.BACKUP_DATA },
+                        )
+                    }
+
+                    DesktopSettingsNavigationCard(
+                        icon = Icons.Default.Info,
+                        title = DesktopSettingsGroup.STORAGE_ABOUT.title,
+                        subtitle = DesktopSettingsGroup.STORAGE_ABOUT.subtitle,
+                        onClick = { activeGroup = DesktopSettingsGroup.STORAGE_ABOUT },
+                    )
+
+                    if (!canViewSharedSettings) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "Shared phone settings hidden",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        "Network & Relay and Backup & Data are hidden by your linked phone's permissions. Local desktop settings, pairing, switching to Independent mode, and app updates remain available.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        IconButton(onClick = { activeGroup = null }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to Settings",
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = group.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = group.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 780.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        when (group) {
+                            DesktopSettingsGroup.DEVICE_COMPANION -> {
+                                DesktopCompanionModeCard(
+                                    container = container,
+                                    onOpenPairDialog = onOpenPairDialog,
+                                    onReplaceCompanion = onReplaceCompanion,
+                                )
+                                DesktopP2pIdentityCard(
+                                    container = container,
+                                    onOpenPairDialog = onOpenPairDialog,
+                                )
+                            }
+                            DesktopSettingsGroup.APPEARANCE_DISPLAY -> {
+                                DesktopAppearanceSettingsCard(
+                                    themeMode = themeMode,
+                                    themePalette = themePalette,
+                                    timeFormat = timeFormat,
+                                    onThemeModeChange = onThemeModeChange,
+                                    onThemePaletteChange = onThemePaletteChange,
+                                    onTimeFormatChange = onTimeFormatChange,
+                                )
+                            }
+                            DesktopSettingsGroup.CHATS_NOTIFICATIONS -> {
+                                DesktopNotificationsSettingsCard(container = container)
+                                DesktopChatPreferencesCard(container)
+                                DesktopAudioVideoDevicesCard(container)
+                            }
+                            DesktopSettingsGroup.NETWORK_RELAY -> {
+                                if (canViewSharedSettings) {
+                                    DesktopNetworkAndRelaySettingsCard(
+                                        container = container,
+                                        onOpenCredentials = onOpenCredentials,
+                                    )
+                                }
+                            }
+                            DesktopSettingsGroup.BACKUP_DATA -> {
+                                if (canViewSharedSettings) {
+                                    DesktopCloudBackupCard(
+                                        container = container,
+                                        onOpenCredentials = onOpenCredentials,
+                                    )
+                                }
+                            }
+                            DesktopSettingsGroup.STORAGE_ABOUT -> {
+                                DesktopStorageAndCacheCard(container)
+                                DesktopAboutCard(container)
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DesktopAppearanceSettingsCard(
+    themeMode: AppThemeMode,
+    themePalette: AppThemePalette,
+    timeFormat: AppTimeFormat,
+    onThemeModeChange: (AppThemeMode) -> Unit,
+    onThemePaletteChange: (AppThemePalette) -> Unit,
+    onTimeFormatChange: (AppTimeFormat) -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Appearance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppThemeMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = themeMode == mode,
+                        onClick = { onThemeModeChange(mode) },
+                        label = { Text(mode.label) },
+                    )
+                }
+            }
+            Text("Color Palette", style = MaterialTheme.typography.labelLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppThemePalette.availablePalettes().forEach { palette ->
+                    val selected = themePalette == palette
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color =
+                            if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            },
+                        modifier =
+                            Modifier
+                                .border(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color =
+                                        if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant
+                                        },
+                                    shape = RoundedCornerShape(12.dp),
+                                ).clickable { onThemePaletteChange(palette) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.previewPrimary),
+                            )
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.previewSecondary),
+                            )
+                            Text(palette.displayName, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+            Text("Time Format", style = MaterialTheme.typography.labelLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppTimeFormat.entries.forEach { fmt ->
+                    FilterChip(
+                        selected = timeFormat == fmt,
+                        onClick = { onTimeFormatChange(fmt) },
+                        label = { Text(fmt.label) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopP2pIdentityCard(
+    container: DesktopAppContainer,
+    onOpenPairDialog: () -> Unit,
+) {
+    val identity by container.localIdentity.collectAsState()
     val port by container.serverPort.collectAsState()
     var serverEnabled by remember { mutableStateOf(container.settingsRepository.getSettings().p2pServerEnabled) }
     val scope = rememberCoroutineScope()
 
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-
-        DesktopMyProfileSettingsCard(
-            localIdentity = identity,
-            onClick = onOpenProfileDialog,
-        )
-
-        DesktopCompanionModeCard(
-            container = container,
-            onOpenPairDialog = onOpenPairDialog,
-            onReplaceCompanion = onReplaceCompanion,
-        )
-
-        DesktopNotificationsSettingsCard(container = container)
-
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Appearance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppThemeMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = themeMode == mode,
-                            onClick = { onThemeModeChange(mode) },
-                            label = { Text(mode.label) },
-                        )
-                    }
-                }
-                Text("Color Palette", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppThemePalette.availablePalettes().forEach { palette ->
-                        val selected = themePalette == palette
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color =
-                                if (selected) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainer
-                                },
-                            modifier =
-                                Modifier
-                                    .border(
-                                        width = if (selected) 2.dp else 1.dp,
-                                        color =
-                                            if (selected) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.outlineVariant
-                                            },
-                                        shape = RoundedCornerShape(12.dp),
-                                    ).clickable { onThemePaletteChange(palette) },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Box(
-                                    modifier =
-                                        Modifier
-                                            .size(14.dp)
-                                            .clip(CircleShape)
-                                            .background(palette.previewPrimary),
-                                )
-                                Box(
-                                    modifier =
-                                        Modifier
-                                            .size(14.dp)
-                                            .clip(CircleShape)
-                                            .background(palette.previewSecondary),
-                                )
-                                Text(palette.displayName, style = MaterialTheme.typography.labelMedium)
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("P2P Identity & Security", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("Device Name: ${identity?.deviceName ?: "Loading..."}")
+            Text("Peer ID: ${identity?.peerId ?: "Loading..."}", fontFamily = FontFamily.Monospace)
+            Text(
+                "Cert PIN (SHA-256): ${identity?.pinSha256 ?: "Loading..."}",
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text("Listening Port: ${if (port > 0) port else "Stopped"}")
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Enable Inbound P2P mTLS Server")
+                Switch(
+                    checked = serverEnabled,
+                    onCheckedChange = { enabled ->
+                        serverEnabled = enabled
+                        val current = container.settingsRepository.getSettings()
+                        container.settingsRepository.saveSettings(current.copy(p2pServerEnabled = enabled))
+                        scope.launch {
+                            if (enabled) {
+                                container.start()
+                            } else {
+                                container.p2pServer.stop()
                             }
                         }
-                    }
-                }
-                Text("Time Format", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppTimeFormat.entries.forEach { fmt ->
-                        FilterChip(
-                            selected = timeFormat == fmt,
-                            onClick = { onTimeFormatChange(fmt) },
-                            label = { Text(fmt.label) },
-                        )
-                    }
-                }
-            }
-        }
-
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("P2P Identity & Security", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("Device Name: ${identity?.deviceName ?: "Loading..."}")
-                Text("Peer ID: ${identity?.peerId ?: "Loading..."}", fontFamily = FontFamily.Monospace)
-                Text(
-                    "Cert PIN (SHA-256): ${identity?.pinSha256 ?: "Loading..."}",
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
+                    },
                 )
-                Text("Listening Port: ${if (port > 0) port else "Stopped"}")
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Enable Inbound P2P mTLS Server")
-                    Switch(
-                        checked = serverEnabled,
-                        onCheckedChange = { enabled ->
-                            serverEnabled = enabled
-                            val current = container.settingsRepository.getSettings()
-                            container.settingsRepository.saveSettings(current.copy(p2pServerEnabled = enabled))
-                            scope.launch {
-                                if (enabled) {
-                                    container.start()
-                                } else {
-                                    container.p2pServer.stop()
-                                }
-                            }
-                        },
-                    )
+            }
+            Spacer(Modifier.height(6.dp))
+            var showRotateConfirm by remember { mutableStateOf(false) }
+            var rotateStatus by remember { mutableStateOf<String?>(null) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onOpenPairDialog) {
+                    Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Pair New Device (QR / URI)")
                 }
-                Spacer(Modifier.height(6.dp))
-                var showRotateConfirm by remember { mutableStateOf(false) }
-                var rotateStatus by remember { mutableStateOf<String?>(null) }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onOpenPairDialog) {
-                        Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Pair New Device (QR / URI)")
-                    }
-                    OutlinedButton(onClick = { showRotateConfirm = true }) {
-                        Text("Rotate TLS Certificate")
-                    }
-                }
-                rotateStatus?.let { msg ->
-                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                }
-                if (showRotateConfirm) {
-                    AlertDialog(
-                        onDismissRequest = { showRotateConfirm = false },
-                        title = { Text("Rotate Device TLS Certificate?") },
-                        text = {
-                            Text("Generates a new TLS certificate and increments key version. Already-paired devices will need to trust the rotated certificate.")
-                        },
-                        confirmButton = {
-                            Button(onClick = {
-                                showRotateConfirm = false
-                                scope.launch {
-                                    val rotated =
-                                        dev.zophop.plugin.p2p.P2pIdentityStore
-                                            .rotateLocalIdentityCert(container.credentialRepository)
-                                    container.p2pServer.stop()
-                                    if (serverEnabled) container.start()
-                                    rotateStatus = "Rotated TLS cert to v${rotated.keyVersion}."
-                                }
-                            }) {
-                                Text("Rotate")
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showRotateConfirm = false }) { Text("Cancel") }
-                        },
-                    )
+                OutlinedButton(onClick = { showRotateConfirm = true }) {
+                    Text("Rotate TLS Certificate")
                 }
             }
+            rotateStatus?.let { msg ->
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+            if (showRotateConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showRotateConfirm = false },
+                    title = { Text("Rotate Device TLS Certificate?") },
+                    text = {
+                        Text("Generates a new TLS certificate and increments key version. Already-paired devices will need to trust the rotated certificate.")
+                    },
+                    confirmButton = {
+                        Button(onClick = {
+                            showRotateConfirm = false
+                            scope.launch {
+                                val rotated =
+                                    dev.zophop.plugin.p2p.P2pIdentityStore
+                                        .rotateLocalIdentityCert(container.credentialRepository)
+                                container.p2pServer.stop()
+                                if (serverEnabled) container.start()
+                                rotateStatus = "Rotated TLS cert to v${rotated.keyVersion}."
+                            }
+                        }) {
+                            Text("Rotate")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showRotateConfirm = false }) { Text("Cancel") }
+                    },
+                )
+            }
         }
-
-        DesktopChatPreferencesCard(container)
-
-        DesktopNetworkAndRelaySettingsCard(container)
-
-        DesktopAudioVideoDevicesCard(container)
-
-        DesktopStorageAndCacheCard(container)
-
-        DesktopAboutCard(container)
     }
 }
 
@@ -1147,57 +1615,72 @@ private fun formatDesktopByteSize(bytes: Long): String =
         else -> "${"%.2f".format(bytes / (1024.0 * 1024.0 * 1024.0))} GB"
     }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DesktopNetworkAndRelaySettingsCard(container: DesktopAppContainer) {
+private fun DesktopNetworkAndRelaySettingsCard(
+    container: DesktopAppContainer,
+    onOpenCredentials: (() -> Unit)? = null,
+) {
     val initial = remember { container.settingsRepository.getSettings() }
     val relayState by container.relayClient.state.collectAsState()
     val mdnsPeers by container.mdnsManager.discoveredPeers.collectAsState()
     val companionState by container.companionClient.state.collectAsState()
+    val credentials by container.credentialRepository.getAllCredentialsFlow().collectAsState(initial = emptyList())
     val isCompanion = companionState.operatingMode == AppSettings.DESKTOP_MODE_COMPANION
 
     var allowInsecureHttp by remember { mutableStateOf(initial.allowInsecureHttp) }
     var relayEnabled by remember { mutableStateOf(initial.p2pRelayEnabled) }
-    var relayUrl by remember { mutableStateOf(initial.p2pRelayUrl) }
-    var relayToken by remember { mutableStateOf(initial.p2pRelayToken) }
+    var selectedRelayCredentialId by remember { mutableStateOf(initial.p2pRelayCredentialId) }
     var iceEnabled by remember { mutableStateOf(initial.p2pCallIceEnabled) }
-    var stunUrls by remember { mutableStateOf(initial.p2pCallStunUrls) }
-    var turnUrl by remember { mutableStateOf(initial.p2pCallTurnUrl) }
-    var turnUsername by remember { mutableStateOf(initial.p2pCallTurnUsername) }
-    var turnPassword by remember { mutableStateOf(initial.p2pCallTurnPassword) }
+    var selectedTurnCredentialId by remember { mutableStateOf(initial.p2pCallTurnCredentialId) }
     var forceRelay by remember { mutableStateOf(initial.p2pCallForceRelay) }
-    val authManager = container.vaultAuthManager
-    val isVaultUnlocked by authManager.isVaultUnlocked.collectAsState()
-    var showRelayToken by remember { mutableStateOf(false) }
-    var showTurnPassword by remember { mutableStateOf(false) }
-    LaunchedEffect(isVaultUnlocked) {
-        if (!isVaultUnlocked) {
-            showRelayToken = false
-            showTurnPassword = false
-        }
-    }
-    var pendingRevealReason by remember { mutableStateOf<String?>(null) }
-    var pendingRevealAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var showVaultSecuritySetup by remember { mutableStateOf(false) }
+    var wakeNodeId by remember { mutableStateOf(initial.p2pCallWakeNodeId) }
+    var showRelayMenu by remember { mutableStateOf(false) }
+    var showTurnMenu by remember { mutableStateOf(false) }
 
-    val requestSecretReveal: (reason: String, onReveal: () -> Unit) -> Unit = { reason, onReveal ->
-        when {
-            !authManager.isAuthConfigured() -> {
-                onReveal()
-                showVaultSecuritySetup = true
-            }
-            isVaultUnlocked -> onReveal()
-            else -> {
-                pendingRevealReason = reason
-                pendingRevealAction = onReveal
+    val compatibleRelayCreds =
+        remember(credentials) {
+            credentials.filter {
+                CredentialType.isCompatibleWith(it.type, CredentialType.RELAY_AUTH)
             }
         }
+    val selectedRelayCred =
+        remember(compatibleRelayCreds, selectedRelayCredentialId) {
+            compatibleRelayCreds.firstOrNull { it.id == selectedRelayCredentialId }
+        }
+    val selectedTurnCred =
+        remember(compatibleRelayCreds, selectedTurnCredentialId) {
+            compatibleRelayCreds.firstOrNull { it.id == selectedTurnCredentialId }
+        }
+    val ntfyCredentials =
+        remember(credentials) {
+            credentials.filter { it.type.equals(CredentialType.NTFY_AUTH, ignoreCase = true) }
+        }
+    val effectiveRelayUrl = resolveRelayUrlFromCredential(selectedRelayCred)
+    val hasTurnUri =
+        IceServerConfigParser
+            .parseUrlList(resolveRelayUrlFromCredential(selectedTurnCred))
+            .any(IceServerConfigParser::isValidTurnUrl)
+
+    LaunchedEffect(initial) {
+        selectedRelayCredentialId = container.settingsRepository.getSettings().p2pRelayCredentialId
+        selectedTurnCredentialId = container.settingsRepository.getSettings().p2pCallTurnCredentialId
     }
+
+    val relayStatusText =
+        when {
+            !relayEnabled -> "Disabled • Direct LAN & VPN endpoints only"
+            compatibleRelayCreds.isEmpty() -> "Enabled • Add a Relay Server credential in Vault"
+            effectiveRelayUrl.isBlank() -> "Enabled • Select a Vault Relay credential"
+            relayState.isConnected -> "Connected • $effectiveRelayUrl"
+            else -> "Connecting • $effectiveRelayUrl"
+        }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("WSS Relay, mDNS & Call Traversal", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(
                 "LAN mDNS Peers Discovered: ${mdnsPeers.size} • Relay: ${if (relayState.isConnected) "Connected" else "Disconnected"}",
@@ -1211,7 +1694,7 @@ private fun DesktopNetworkAndRelaySettingsCard(container: DesktopAppContainer) {
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        "Companion Mode: Relay & call traversal settings are synced from your linked Android phone and may be overwritten on the next sync.",
+                        "Companion Mode: Relay & call traversal settings are synced from your linked Android phone as Vault credentials and may be updated on the next sync.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1233,158 +1716,260 @@ private fun DesktopNetworkAndRelaySettingsCard(container: DesktopAppContainer) {
                     },
                 )
             }
+
+            HorizontalDivider()
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Enable WSS Relay Fallback")
-                Switch(checked = relayEnabled, onCheckedChange = { relayEnabled = it })
-            }
-            OutlinedTextField(
-                value = relayUrl,
-                onValueChange = { relayUrl = it },
-                label = { Text("WSS Relay URL") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
-            OutlinedTextField(
-                value = relayToken,
-                onValueChange = { relayToken = it },
-                label = { Text("Relay Bearer Token") },
-                visualTransformation = if (showRelayToken) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(
-                        onClick = {
-                            if (showRelayToken) {
-                                showRelayToken = false
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("WSS Signaling Relay", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        relayStatusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color =
+                            if (relayEnabled && relayState.isConnected) {
+                                MaterialTheme.colorScheme.primary
                             } else {
-                                requestSecretReveal("Authenticate to view the WSS Relay Bearer Token.") {
-                                    showRelayToken = true
-                                }
-                            }
-                        },
-                    ) {
-                        Icon(
-                            imageVector = if (showRelayToken) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = if (showRelayToken) "Hide relay token" else "Show relay token",
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Enable Call STUN/TURN ICE")
-                Switch(checked = iceEnabled, onCheckedChange = { iceEnabled = it })
-            }
-            OutlinedTextField(
-                value = stunUrls,
-                onValueChange = { stunUrls = it },
-                label = { Text("STUN URLs (comma-separated)") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
-            OutlinedTextField(
-                value = turnUrl,
-                onValueChange = { turnUrl = it },
-                label = { Text("TURN URL (optional)") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = turnUsername,
-                    onValueChange = { turnUsername = it },
-                    label = { Text("TURN Username") },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = turnPassword,
-                    onValueChange = { turnPassword = it },
-                    label = { Text("TURN Password") },
-                    visualTransformation = if (showTurnPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(
-                            onClick = {
-                                if (showTurnPassword) {
-                                    showTurnPassword = false
-                                } else {
-                                    requestSecretReveal("Authenticate to view the TURN server password.") {
-                                        showTurnPassword = true
-                                    }
-                                }
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             },
+                    )
+                }
+                Switch(
+                    checked = relayEnabled,
+                    onCheckedChange = { checked ->
+                        relayEnabled = checked
+                        val cur = container.settingsRepository.getSettings()
+                        container.settingsRepository.saveSettings(cur.copy(p2pRelayEnabled = checked))
+                        container.configureRelayFromSettings()
+                    },
+                )
+            }
+
+            AnimatedVisibility(visible = relayEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Configure your Relay URL and bearer token in Vault Credentials (no manual override).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (compatibleRelayCreds.isEmpty()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(
-                                imageVector = if (showTurnPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = if (showTurnPassword) "Hide TURN password" else "Show TURN password",
+                            Text(
+                                "No Relay Server credential found in Vault yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp),
                             )
                         }
-                    },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                )
+                        if (onOpenCredentials != null) {
+                            OutlinedButton(
+                                onClick = onOpenCredentials,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Set Up Credential in Vault")
+                            }
+                        }
+                    } else {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { showRelayMenu = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text =
+                                        selectedRelayCred?.let { cred ->
+                                            val url = resolveRelayUrlFromCredential(cred)
+                                            if (url.isNotBlank()) "${cred.name} ($url)" else cred.name
+                                        } ?: "Select Relay Credential",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(20.dp))
+                            }
+                            DropdownMenu(
+                                expanded = showRelayMenu,
+                                onDismissRequest = { showRelayMenu = false },
+                            ) {
+                                compatibleRelayCreds.forEach { cred ->
+                                    val url = resolveRelayUrlFromCredential(cred)
+                                    DropdownMenuItem(
+                                        text = { Text(if (url.isNotBlank()) "${cred.name} — $url" else cred.name) },
+                                        onClick = {
+                                            showRelayMenu = false
+                                            selectedRelayCredentialId = cred.id
+                                            val cur = container.settingsRepository.getSettings()
+                                            container.settingsRepository.saveSettings(cur.copy(p2pRelayCredentialId = cred.id))
+                                            container.configureRelayFromSettings()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
+
+            HorizontalDivider()
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Force TURN Relay for Calls")
-                Switch(checked = forceRelay, onCheckedChange = { forceRelay = it })
-            }
-            Button(onClick = {
-                val cur = container.settingsRepository.getSettings()
-                container.settingsRepository.saveSettings(
-                    cur.copy(
-                        p2pRelayEnabled = relayEnabled,
-                        p2pRelayUrl = relayUrl.trim(),
-                        p2pRelayToken = relayToken.trim(),
-                        p2pCallIceEnabled = iceEnabled,
-                        p2pCallStunUrls = stunUrls.trim(),
-                        p2pCallTurnUrl = turnUrl.trim(),
-                        p2pCallTurnUsername = turnUsername.trim(),
-                        p2pCallTurnPassword = turnPassword.trim(),
-                        p2pCallForceRelay = forceRelay,
-                    ),
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Call STUN/TURN Traversal", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (iceEnabled) {
+                            selectedTurnCred?.let { "Using ${it.name}" } ?: "Enabled • Select a Vault STUN/TURN credential"
+                        } else {
+                            "Disabled • Direct peer connection only"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = iceEnabled,
+                    onCheckedChange = { checked ->
+                        iceEnabled = checked
+                        val cur = container.settingsRepository.getSettings()
+                        container.settingsRepository.saveSettings(cur.copy(p2pCallIceEnabled = checked))
+                    },
                 )
-                container.configureRelayFromSettings()
-            }) {
-                Text("Save Relay & Traversal Settings")
+            }
+
+            AnimatedVisibility(visible = iceEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Configure STUN/TURN servers, username, and password in Vault Credentials (no manual override).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (compatibleRelayCreds.isEmpty()) {
+                        if (onOpenCredentials != null) {
+                            OutlinedButton(
+                                onClick = onOpenCredentials,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Add STUN/TURN Credential in Vault")
+                            }
+                        }
+                    } else {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { showTurnMenu = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text =
+                                        selectedTurnCred?.let { cred ->
+                                            val url = resolveRelayUrlFromCredential(cred)
+                                            if (url.isNotBlank()) "${cred.name} ($url)" else cred.name
+                                        } ?: "Select STUN/TURN Credential",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(20.dp))
+                            }
+                            DropdownMenu(
+                                expanded = showTurnMenu,
+                                onDismissRequest = { showTurnMenu = false },
+                            ) {
+                                compatibleRelayCreds.forEach { cred ->
+                                    val url = resolveRelayUrlFromCredential(cred)
+                                    DropdownMenuItem(
+                                        text = { Text(if (url.isNotBlank()) "${cred.name} — $url" else cred.name) },
+                                        onClick = {
+                                            showTurnMenu = false
+                                            selectedTurnCredentialId = cred.id
+                                            val cur = container.settingsRepository.getSettings()
+                                            container.settingsRepository.saveSettings(cur.copy(p2pCallTurnCredentialId = cred.id))
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Force TURN Relay for Calls", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Route media strictly through TURN to mask peer IP addresses",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = forceRelay && hasTurnUri,
+                            enabled = hasTurnUri,
+                            onCheckedChange = { checked ->
+                                forceRelay = checked
+                                val cur = container.settingsRepository.getSettings()
+                                container.settingsRepository.saveSettings(cur.copy(p2pCallForceRelay = checked))
+                            },
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Call Wake Ping Relay (Optional)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "When direct invite fails, use an ntfy credential to wake the peer and retry",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (ntfyCredentials.isEmpty()) {
+                    Text(
+                        "No ntfy credentials found. Add an ntfy credential in Vault to enable call wake pings.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilterChip(
+                            selected = wakeNodeId.isBlank(),
+                            onClick = {
+                                wakeNodeId = ""
+                                val cur = container.settingsRepository.getSettings()
+                                container.settingsRepository.saveSettings(cur.copy(p2pCallWakeNodeId = ""))
+                            },
+                            label = { Text("Disabled") },
+                        )
+                        ntfyCredentials.forEach { cred ->
+                            FilterChip(
+                                selected = wakeNodeId == cred.id,
+                                onClick = {
+                                    wakeNodeId = cred.id
+                                    val cur = container.settingsRepository.getSettings()
+                                    container.settingsRepository.saveSettings(cur.copy(p2pCallWakeNodeId = cred.id))
+                                },
+                                label = { Text(cred.name.ifBlank { "ntfy Relay" }) },
+                            )
+                        }
+                    }
+                }
             }
         }
-    }
-
-    pendingRevealReason?.let { reason ->
-        DesktopVaultAuthPromptDialog(
-            authManager = authManager,
-            reason = reason,
-            onAuthenticated = {
-                pendingRevealAction?.invoke()
-                pendingRevealReason = null
-                pendingRevealAction = null
-            },
-            onDismiss = {
-                pendingRevealReason = null
-                pendingRevealAction = null
-            },
-        )
-    }
-
-    if (showVaultSecuritySetup) {
-        DesktopVaultSecurityDialog(
-            authManager = authManager,
-            onDismiss = { showVaultSecuritySetup = false },
-        )
     }
 }
 

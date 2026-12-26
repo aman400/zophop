@@ -20,6 +20,25 @@ import kotlin.math.abs
 
 internal const val PHOTO_CLUB_WINDOW_MS = 120_000L
 
+private const val MAX_PARSED_PAYLOAD_CACHE = 256
+private val parsedPayloadCache: MutableMap<String, ChatRichPayload?> =
+    java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, ChatRichPayload?>(MAX_PARSED_PAYLOAD_CACHE, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ChatRichPayload?>?): Boolean =
+                size > MAX_PARSED_PAYLOAD_CACHE
+        },
+    )
+
+internal fun parsePayloadCached(payloadJson: String): ChatRichPayload? {
+    if (payloadJson.isBlank()) return null
+    parsedPayloadCache[payloadJson]?.let { return it }
+    val parsed = ChatRichContentCodec.parsePayload(payloadJson)
+    if (parsed != null) {
+        parsedPayloadCache[payloadJson] = parsed
+    }
+    return parsed
+}
+
 internal class RefHolder<T>(
     var value: T,
 )
@@ -105,7 +124,7 @@ internal fun buildChatTimelineItems(messages: List<ChatMessageEntity>): List<Cha
         }
         val photoPayload =
             if (!msg.isDeleted && msg.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true)) {
-                ChatRichContentCodec.parsePayload(msg.payloadJson)
+                parsePayloadCached(msg.payloadJson)
             } else {
                 null
             }

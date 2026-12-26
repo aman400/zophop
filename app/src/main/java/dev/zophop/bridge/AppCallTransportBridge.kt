@@ -149,6 +149,7 @@ class AppCallTransportBridge
 
         override suspend fun getIceConfig(): CallIceConfig {
             val settings = settingsRepository.getSettings()
+            var stunUrls = settings.p2pCallStunUrls
             var turnUrl = settings.p2pCallTurnUrl
             var turnUser = settings.p2pCallTurnUsername
             var turnPass = settings.p2pCallTurnPassword
@@ -156,6 +157,9 @@ class AppCallTransportBridge
             if (credId.isNotBlank()) {
                 val cred = credentialRepository.getCredentialById(credId)
                 if (cred != null) {
+                    stunUrls =
+                        cred.dataMap["stunUrls"]?.trim()?.takeIf { it.isNotBlank() }
+                            ?: stunUrls
                     turnUrl =
                         cred.dataMap["relayUrl"]?.trim()?.takeIf { it.isNotBlank() }
                             ?: cred.dataMap["serverUrl"]?.trim()?.takeIf { it.isNotBlank() }
@@ -172,7 +176,7 @@ class AppCallTransportBridge
             }
             return IceServerConfigParser.buildIceConfig(
                 enabled = settings.p2pCallIceEnabled,
-                stunUrlsRaw = settings.p2pCallStunUrls,
+                stunUrlsRaw = stunUrls,
                 turnUrlRaw = turnUrl,
                 turnUsername = turnUser,
                 turnPassword = turnPass,

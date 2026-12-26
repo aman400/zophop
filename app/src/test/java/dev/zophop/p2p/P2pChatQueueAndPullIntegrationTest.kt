@@ -47,7 +47,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 
 private class FakeSettingsRepository(
-    initial: AppSettings = AppSettings(globalWorkflowsEnabled = true, p2pServerEnabled = true),
+    initial: AppSettings = AppSettings(p2pServerEnabled = true),
 ) : SettingsRepository {
     private var current: AppSettings = initial
 
@@ -121,7 +121,6 @@ class P2pChatQueueAndPullIntegrationTest {
             val settingsRepo =
                 FakeSettingsRepository(
                     AppSettings(
-                        globalWorkflowsEnabled = true,
                         p2pServerEnabled = true,
                         p2pChatRequireVpn = true,
                         p2pChatRequireHealthCheck = false,
@@ -455,7 +454,6 @@ class P2pChatQueueAndPullIntegrationTest {
             val settingsRepoA =
                 FakeSettingsRepository(
                     AppSettings(
-                        globalWorkflowsEnabled = true,
                         p2pServerEnabled = true,
                         p2pChatRequireVpn = true,
                         p2pChatPreconditionIds = listOf("prec_pull_gate"),
@@ -656,7 +654,6 @@ class P2pChatQueueAndPullIntegrationTest {
             val settingsRepoA =
                 FakeSettingsRepository(
                     AppSettings(
-                        globalWorkflowsEnabled = true,
                         p2pServerEnabled = true,
                         p2pChatRequireVpn = true,
                     ),
@@ -749,7 +746,6 @@ class P2pChatQueueAndPullIntegrationTest {
             val settingsRepoA =
                 FakeSettingsRepository(
                     AppSettings(
-                        globalWorkflowsEnabled = true,
                         p2pServerEnabled = true,
                         p2pChatRequireVpn = false,
                     ),
@@ -852,7 +848,7 @@ class P2pChatQueueAndPullIntegrationTest {
         runBlocking {
             val credRepo = RoomCredentialRepository(dbA.credentialDao())
             val wfRepo = RoomWorkflowRepository(dbA.workflowDao(), dbA.preconditionDao())
-            val settingsRepo = FakeSettingsRepository(AppSettings(globalWorkflowsEnabled = false, p2pServerEnabled = false))
+            val settingsRepo = FakeSettingsRepository(AppSettings(p2pServerEnabled = false))
             var now = 1_700_000_000_000L
             val manager =
                 P2pServiceManager(
@@ -902,7 +898,7 @@ class P2pChatQueueAndPullIntegrationTest {
             val chatRepoA = RoomChatRepository(dbA.chatDao())
             val credRepoA = RoomCredentialRepository(dbA.credentialDao())
             val wfRepoA = RoomWorkflowRepository(dbA.workflowDao(), dbA.preconditionDao())
-            val settingsRepoA = FakeSettingsRepository(AppSettings(globalWorkflowsEnabled = false, p2pServerEnabled = false))
+            val settingsRepoA = FakeSettingsRepository(AppSettings(p2pServerEnabled = false))
 
             val credRepoB = RoomCredentialRepository(dbB.credentialDao())
             val idB = P2pIdentityStore.ensureLocalIdentity(credRepoB, defaultDeviceName = "Phone B")

@@ -15,25 +15,49 @@ data class StreamMediaSaveResult(
     val sha256: String = "",
     val sizeExceeded: Boolean = false,
     val insufficientStorage: Boolean = false,
+    val cancelled: Boolean = false,
 )
 
 object ChatMediaStore {
     private const val MEDIA_DIR_NAME = "chat_media"
     private const val SHARE_CACHE_DIR_NAME = "chat_share"
+    private const val PROGRESS_EMIT_INTERVAL_NS = 60_000_000L
 
     private class SizeExceededException : RuntimeException()
+
+    private class MediaSaveCancelledException : RuntimeException()
 
     private class CountingDigestInputStream(
         delegate: InputStream,
         private val maxBytes: Long,
+        private val expectedBytes: Long = 0L,
+        private val onProgress: ((copiedBytes: Long, totalBytes: Long) -> Unit)? = null,
+        private val isCancelled: (() -> Boolean)? = null,
     ) : FilterInputStream(delegate) {
         val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
         var totalBytes: Long = 0L
             private set
         var exceededLimit: Boolean = false
             private set
+        private var lastProgressEmitNs: Long = 0L
+
+        private fun checkCancelled() {
+            if (isCancelled?.invoke() == true) {
+                throw MediaSaveCancelledException()
+            }
+        }
+
+        private fun emitProgressIfDue(force: Boolean = false) {
+            val cb = onProgress ?: return
+            val now = System.nanoTime()
+            if (force || lastProgressEmitNs == 0L || (now - lastProgressEmitNs) >= PROGRESS_EMIT_INTERVAL_NS) {
+                lastProgressEmitNs = now
+                cb(totalBytes, expectedBytes)
+            }
+        }
 
         override fun read(): Int {
+            checkCancelled()
             val b = super.read()
             if (b != -1) {
                 totalBytes += 1L
@@ -42,11 +66,13 @@ object ChatMediaStore {
                     throw SizeExceededException()
                 }
                 digest.update(b.toByte())
+                emitProgressIfDue()
             }
             return b
         }
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
+            checkCancelled()
             val count = super.read(b, off, len)
             if (count > 0) {
                 totalBytes += count
@@ -55,8 +81,13 @@ object ChatMediaStore {
                     throw SizeExceededException()
                 }
                 digest.update(b, off, count)
+                emitProgressIfDue()
             }
             return count
+        }
+
+        fun emitFinalProgress() {
+            emitProgressIfDue(force = true)
         }
     }
 
@@ -127,8 +158,13 @@ object ChatMediaStore {
         inputStream: InputStream,
         maxBytes: Long = ChatRichLimits.MAX_ATTACHMENT_BYTES,
         expectedBytes: Long = 0L,
+        onProgress: ((copiedBytes: Long, totalBytes: Long) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null,
     ): StreamMediaSaveResult {
         val target = encryptedFileFor(context, mediaId) ?: return StreamMediaSaveResult(success = false)
+        if (isCancelled?.invoke() == true) {
+            return StreamMediaSaveResult(success = false, cancelled = true)
+        }
         val usable = target.parentFile?.usableSpace ?: 0L
         val requiredFree =
             if (expectedBytes > 0L && expectedBytes <= Long.MAX_VALUE - ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES) {
@@ -140,7 +176,14 @@ object ChatMediaStore {
             return StreamMediaSaveResult(success = false, insufficientStorage = true)
         }
         val temp = File(target.parentFile, "${target.name}.tmp")
-        val counting = CountingDigestInputStream(inputStream, maxBytes)
+        val counting =
+            CountingDigestInputStream(
+                delegate = inputStream,
+                maxBytes = maxBytes,
+                expectedBytes = expectedBytes,
+                onProgress = onProgress,
+                isCancelled = isCancelled,
+            )
         return runCatching {
             val blockSize = DatabaseEncryption.ZMEDIA2_DEFAULT_BLOCK_SIZE
             val buf = ByteArray(blockSize)
@@ -164,6 +207,9 @@ object ChatMediaStore {
                         }
                     }
                 }
+            if (isCancelled?.invoke() == true) {
+                throw MediaSaveCancelledException()
+            }
             if (!encrypted || counting.totalBytes <= 0L || counting.exceededLimit) {
                 temp.delete()
                 StreamMediaSaveResult(
@@ -171,6 +217,7 @@ object ChatMediaStore {
                     sizeExceeded = counting.exceededLimit,
                 )
             } else {
+                counting.emitFinalProgress()
                 replaceTargetAtomically(temp, target)
                 val shaHex = counting.digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
                 StreamMediaSaveResult(
@@ -181,10 +228,14 @@ object ChatMediaStore {
             }
         }.getOrElse { err ->
             temp.delete()
-            StreamMediaSaveResult(
-                success = false,
-                sizeExceeded = counting.exceededLimit || err is SizeExceededException,
-            )
+            if (err is MediaSaveCancelledException) {
+                StreamMediaSaveResult(success = false, cancelled = true)
+            } else {
+                StreamMediaSaveResult(
+                    success = false,
+                    sizeExceeded = counting.exceededLimit || err is SizeExceededException,
+                )
+            }
         }
     }
 

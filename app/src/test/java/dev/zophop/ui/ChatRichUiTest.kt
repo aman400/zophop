@@ -595,16 +595,16 @@ class ChatRichUiTest {
         composeTestRule.onNodeWithTag("chat_multi_photo_send_sheet").assertIsDisplayed()
         composeTestRule.onNodeWithText("Send 3 Photos").assertIsDisplayed()
         composeTestRule.onNodeWithText("1 / 3").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Send (3)").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Send (3)").assertIsDisplayed()
 
         // Remove photo 2
-        composeTestRule.onNodeWithContentDescription("Remove photo 2").performScrollTo().performClick()
+        composeTestRule.onNodeWithContentDescription("Remove photo 2").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Send 2 Photos").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("Send (2)").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Send 2 Photos").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Send (2)").assertIsDisplayed()
 
-        composeTestRule.onNodeWithText("Add a caption (optional)").performScrollTo().performTextInput("Beach day")
-        composeTestRule.onNodeWithText("Send (2)").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("Add a caption (optional)").performTextInput("Beach day")
+        composeTestRule.onNodeWithText("Send (2)").performClick()
 
         assertEquals("Beach day", sentCaption)
         assertEquals(2, sentCount)

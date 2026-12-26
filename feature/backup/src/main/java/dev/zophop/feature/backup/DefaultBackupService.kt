@@ -1,15 +1,19 @@
 package dev.zophop.feature.backup
 
+import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.PreconditionEntity
 import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.Workflow
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import javax.inject.Inject
 
 /**
- * Default implementation of [BackupService] backed by [BackupBridge] and [BackupSerializer].
+ * Default implementation of [BackupService] backed by [BackupBridge], [BackupSerializer],
+ * and [BackupArchiveCodec].
  */
 class DefaultBackupService(
     private val bridge: BackupBridge,
@@ -19,10 +23,40 @@ class DefaultBackupService(
     constructor(bridge: BackupBridge) : this(bridge = bridge, dispatcher = Dispatchers.IO)
 
     override suspend fun getAvailableCounts(): BackupCounts = withContext(dispatcher) {
+        val messagesCount = bridge.getChatMessagesCount()
+        val reactionsCount = bridge.getChatReactionsCount()
+        var mediaCount = 0
+        var estimatedMediaBytes = 0L
+        if (messagesCount > 0) {
+            val seenMedia = HashSet<String>()
+            var afterTs = Long.MIN_VALUE
+            var afterId = ""
+            while (true) {
+                val page = bridge.getChatMessagesPageAfter(afterTs, afterId, 500)
+                if (page.isEmpty()) break
+                for (msg in page) {
+                    if (msg.isDeleted || msg.payloadJson.isBlank()) continue
+                    val payload = ChatRichContentCodec.parsePayload(msg.payloadJson) ?: continue
+                    val mediaId = payload.mediaId.trim()
+                    if (mediaId.isNotBlank() && seenMedia.add(mediaId) && bridge.hasMediaFile(mediaId)) {
+                        mediaCount++
+                        estimatedMediaBytes += bridge.getMediaFileSizeBytes(mediaId)
+                    }
+                }
+                val last = page.last()
+                afterTs = last.timestamp
+                afterId = last.id
+                if (page.size < 500) break
+            }
+        }
         BackupCounts(
             workflowsCount = bridge.getWorkflows().size,
             credentialsCount = bridge.getCredentials().size,
             preconditionsCount = bridge.getPreconditions().size,
+            messagesCount = messagesCount,
+            reactionsCount = reactionsCount,
+            mediaCount = mediaCount,
+            estimatedMediaBytes = estimatedMediaBytes,
         )
     }
 
@@ -63,21 +97,6 @@ class DefaultBackupService(
             WorkflowDependencies(preconditionIds = emptySet(), credentialIds = emptySet())
         }
 
-        val credentials = if (!options.includeCredentials) {
-            if (options.autoIncludeDependencies) {
-                allCredentials.filter { it.id in relatedDeps.credentialIds }
-            } else {
-                emptyList()
-            }
-        } else if (options.selectedCredentialIds != null) {
-            allCredentials.filter {
-                it.id in options.selectedCredentialIds ||
-                    (options.autoIncludeDependencies && it.id in relatedDeps.credentialIds)
-            }
-        } else {
-            allCredentials
-        }
-
         val preconditions = if (!options.includePreconditions) {
             if (options.autoIncludeDependencies) {
                 allPreconditions.filter { it.id in relatedDeps.preconditionIds }
@@ -93,6 +112,28 @@ class DefaultBackupService(
             allPreconditions
         }
 
+        val preconditionCredIds = if (options.autoIncludeDependencies && preconditions.isNotEmpty()) {
+            BackupDependencyResolver.findRelatedCredentialIdsForPreconditions(preconditions)
+        } else {
+            emptySet()
+        }
+        val effectiveRelatedCredIds = relatedDeps.credentialIds + preconditionCredIds
+
+        val credentials = if (!options.includeCredentials) {
+            if (options.autoIncludeDependencies) {
+                allCredentials.filter { it.id in effectiveRelatedCredIds }
+            } else {
+                emptyList()
+            }
+        } else if (options.selectedCredentialIds != null) {
+            allCredentials.filter {
+                it.id in options.selectedCredentialIds ||
+                    (options.autoIncludeDependencies && it.id in effectiveRelatedCredIds)
+            }
+        } else {
+            allCredentials
+        }
+
         val password = if (options.encryptSecrets && !options.password.isNullOrBlank()) options.password else null
 
         BackupSerializer.createBackupJson(
@@ -104,8 +145,62 @@ class DefaultBackupService(
         )
     }
 
+    override suspend fun exportArchive(
+        options: ExportOptions,
+        outFile: File,
+    ): BackupArchiveManifest = withContext(dispatcher) {
+        val includesConfig = options.includeWorkflows || options.includeCredentials || options.includePreconditions
+        val configJson =
+            if (includesConfig) {
+                // Inside an encrypted .zophopbackup archive, the archive's BRK envelope already encrypts config.json.enc,
+                // while unencrypted exports keep local-only secret filtering.
+                exportBackup(options.copy(encryptSecrets = false, password = null))
+            } else {
+                null
+            }
+        BackupArchiveCodec.exportArchiveToFile(
+            bridge = bridge,
+            options = options,
+            outFile = outFile,
+            configJson = configJson,
+        )
+    }
+
+    override suspend fun inspectArchive(archiveFile: File): BackupArchiveManifest = withContext(dispatcher) {
+        BackupArchiveCodec.readArchiveManifest(archiveFile)
+    }
+
+    override suspend fun importArchive(
+        archiveFile: File,
+        passphrase: CharSequence?,
+        strategy: ImportConflictStrategy,
+        restoreConfig: Boolean,
+        restoreChats: Boolean,
+        restoreMedia: Boolean,
+        restoreWorkflows: Boolean,
+        restorePreconditions: Boolean,
+        restoreCredentials: Boolean,
+    ): ImportResult = withContext(dispatcher) {
+        BackupArchiveCodec.importArchiveFromFile(
+            bridge = bridge,
+            archiveFile = archiveFile,
+            passphrase = passphrase,
+            strategy = strategy,
+            restoreConfig = restoreConfig,
+            restoreChats = restoreChats,
+            restoreMedia = restoreMedia,
+            restoreWorkflows = restoreWorkflows,
+            restorePreconditions = restorePreconditions,
+            restoreCredentials = restoreCredentials,
+        )
+    }
+
     override suspend fun parseImport(jsonText: String): ParsedBackupData = withContext(dispatcher) {
-        BackupSerializer.parseImport(jsonText)
+        val parsed = BackupSerializer.parseImport(jsonText)
+        val hasRemoteIdentity =
+            parsed.credentials.any { it.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true) }
+        val suggestIdentity = hasRemoteIdentity && !bridge.hasLocalP2pIdentity()
+        parsed.copy(suggestP2pIdentity = suggestIdentity)
     }
 
     override suspend fun decryptImport(

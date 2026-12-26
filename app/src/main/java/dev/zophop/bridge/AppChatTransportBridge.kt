@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -293,31 +294,40 @@ class AppChatTransportBridge
             }
 
             backgroundScope.launch {
+                val semaphore = kotlinx.coroutines.sync.Semaphore(permits = 3)
                 attachments.forEachIndexed { idx, item ->
-                    val msg = messages[idx]
-                    val mediaId = item.payload.mediaId
-                    if (mediaId.isNotBlank() && !item.isStoredInMediaStore && item.mediaBytes.isNotEmpty()) {
-                        val saved = ChatMediaStore.saveEncryptedMedia(appContext, mediaId, item.mediaBytes)
-                        if (!saved) {
-                            chatRepository.updateQueueState(msg.id, ChatDeliveryStatus.FAILED, errorMessage = "Failed to save photo")
-                            return@forEachIndexed
+                    launch {
+                        semaphore.withPermit {
+                            val msg = messages[idx]
+                            val mediaId = item.payload.mediaId
+                            if (mediaId.isNotBlank() && !item.isStoredInMediaStore && item.mediaBytes.isNotEmpty()) {
+                                val saved = ChatMediaStore.saveEncryptedMedia(appContext, mediaId, item.mediaBytes)
+                                if (!saved) {
+                                    chatRepository.updateQueueState(msg.id, ChatDeliveryStatus.FAILED, errorMessage = "Failed to save photo")
+                                    return@withPermit
+                                }
+                            } else if (mediaId.isNotBlank() && !ChatMediaStore.hasMedia(appContext, mediaId)) {
+                                chatRepository.updateQueueState(
+                                    msg.id,
+                                    ChatDeliveryStatus.FAILED,
+                                    errorMessage = "Photo attachment unavailable",
+                                )
+                                return@withPermit
+                            }
+                            val completedPayloadJson =
+                                ChatRichContentCodec.encodePayload(
+                                    item.payload.copy(
+                                        albumId = albumId,
+                                        albumIndex = idx,
+                                        albumTotal = attachments.size,
+                                        transferStatus = "COMPLETED",
+                                    ),
+                                )
+                            chatRepository.updateMessagePayloadJson(msg.id, completedPayloadJson)
+                            val completedMsg = msg.copy(payloadJson = completedPayloadJson)
+                            p2pServiceManager.enqueueAndSyncOutgoingMessage(completedMsg)
                         }
-                    } else if (mediaId.isNotBlank() && !ChatMediaStore.hasMedia(appContext, mediaId)) {
-                        chatRepository.updateQueueState(msg.id, ChatDeliveryStatus.FAILED, errorMessage = "Photo attachment unavailable")
-                        return@forEachIndexed
                     }
-                    val completedPayloadJson =
-                        ChatRichContentCodec.encodePayload(
-                            item.payload.copy(
-                                albumId = albumId,
-                                albumIndex = idx,
-                                albumTotal = attachments.size,
-                                transferStatus = "COMPLETED",
-                            ),
-                        )
-                    chatRepository.updateMessagePayloadJson(msg.id, completedPayloadJson)
-                    val completedMsg = msg.copy(payloadJson = completedPayloadJson)
-                    p2pServiceManager.enqueueAndSyncOutgoingMessage(completedMsg)
                 }
             }
         }

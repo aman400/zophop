@@ -57,6 +57,9 @@ class SettingsNotificationUiTest {
             )
         }
 
+        composeTestRule.onNodeWithTag("settings_group_automation").performClick()
+        composeTestRule.waitForIdle()
+
         composeTestRule
             .onNodeWithTag("workflow_execution_alerts_switch")
             .assertIsOff()
@@ -91,6 +94,9 @@ class SettingsNotificationUiTest {
             )
         }
 
+        composeTestRule.onNodeWithTag("settings_group_automation").performClick()
+        composeTestRule.waitForIdle()
+
         composeTestRule
             .onNodeWithTag("workflow_execution_alerts_switch")
             .assertIsOff()
@@ -121,6 +127,9 @@ class SettingsNotificationUiTest {
                 onRequestNotificationPermission = { nativePermissionRequests++ },
             )
         }
+
+        composeTestRule.onNodeWithTag("settings_group_automation").performClick()
+        composeTestRule.waitForIdle()
 
         // First tap: triggers native permission dialog (user denies)
         composeTestRule
@@ -162,6 +171,9 @@ class SettingsNotificationUiTest {
                 onRequestNotificationPermission = { nativePermissionRequests++ },
             )
         }
+
+        composeTestRule.onNodeWithTag("settings_group_automation").performClick()
+        composeTestRule.waitForIdle()
 
         composeTestRule
             .onNodeWithTag("workflow_execution_alerts_switch")

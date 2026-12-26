@@ -56,7 +56,7 @@ Pair your own Android devices over Tailscale/WireGuard VPN or local Wi-Fi withou
 ### Security, Customization & Plugins
 - **Encrypted Credential Vault**: Store API tokens, passwords, and peer keys in Android KeyStore–backed storage, locked with biometrics/device PIN and protected against screenshots (`FLAG_SECURE`).
 - **Backups & Themes**: Export selective, password-encrypted `.zophop` backups, pick 12-hour or 24-hour timestamps, and choose from 7 themes including **Material You**.
-- **Self-Hosted Container Stack**: Deploy prebuilt multi-arch GHCR images (`ghcr.io/aman400/blob-server:latest`, `ghcr.io/aman400/wss-relay:latest`) alongside `coturn`, `ntfy`, and `caddy` on a 1 GB VPS via [`deploy/turn-relay/docker-compose.yml`](deploy/turn-relay/docker-compose.yml).
+- **Self-Hosted Container Stack**: Deploy prebuilt multi-arch GHCR images (`ghcr.io/aman400/zophop:latest`, `ghcr.io/aman400/wss-relay:latest`) alongside `coturn`, `ntfy`, and `caddy` on a 1 GB VPS via [`deploy/docker-compose.yml`](deploy/docker-compose.yml).
 - **External Plugin SDK**: Install standalone plugin APKs (`ZopHop-Telegram-Plugin-v4.3.0.apk`, `ZopHop-SMTP-Plugin-v4.3.0.apk`) or build your own using `com.github.aman400.zophop:plugin-api:v4.3.0` via JitPack.
 
 ---
@@ -68,7 +68,7 @@ Pair your own Android devices over Tailscale/WireGuard VPN or local Wi-Fi withou
   - [User & Feature Manual](https://aman400.github.io/zophop/manual.html) ([docs/manual.html](docs/manual.html))
   - [Plugin SDK & Tutorial](https://aman400.github.io/zophop/plugins.html) ([docs/plugins.html](docs/plugins.html))
   - [Release & Publishing Guide](https://aman400.github.io/zophop/releases.html) ([docs/releases.html](docs/releases.html))
-- **Markdown Guides**: [Full Manual](DOCUMENTATION.md) | [Release Guide](RELEASE_GUIDE.md) | [Self-Hosted TURN, WSS & Blob Relay](deploy/turn-relay/README.md)
+- **Markdown Guides**: [Full Manual](DOCUMENTATION.md) | [Release Guide](RELEASE_GUIDE.md) | [Self-Hosted ZopHop Server & Relays](deploy/README.md)
 
 ---
 

@@ -944,16 +944,36 @@ class DesktopCompanionClient(
 
     private fun applyConfigSync(config: CompanionConfigSyncPayload) {
         val current = container.settingsRepository.getSettings()
+        val syncedRelayUrl = config.relayUrl.trim()
+        val syncedRelayToken = config.relayToken.trim()
+        val syncedStunUrls = config.callStunUrls.trim()
+        val syncedTurnUrl = config.callTurnUrl.trim()
+        val syncedTurnUser = config.callTurnUsername.trim()
+        val syncedTurnPass = config.callTurnPassword
+        val nextRelayCredId =
+            if (syncedRelayUrl.isNotBlank()) {
+                COMPANION_SYNCED_RELAY_CRED_ID
+            } else {
+                current.p2pRelayCredentialId.takeUnless { it == COMPANION_SYNCED_RELAY_CRED_ID }.orEmpty()
+            }
+        val nextTurnCredId =
+            if (syncedTurnUrl.isNotBlank() || syncedStunUrls.isNotBlank()) {
+                COMPANION_SYNCED_TURN_CRED_ID
+            } else {
+                current.p2pCallTurnCredentialId.takeUnless { it == COMPANION_SYNCED_TURN_CRED_ID }.orEmpty()
+            }
         container.settingsRepository.saveSettings(
             current.copy(
                 p2pRelayEnabled = config.relayEnabled,
-                p2pRelayUrl = config.relayUrl.ifBlank { current.p2pRelayUrl },
-                p2pRelayToken = config.relayToken.ifBlank { current.p2pRelayToken },
+                p2pRelayUrl = syncedRelayUrl.ifBlank { current.p2pRelayUrl },
+                p2pRelayToken = syncedRelayToken.ifBlank { current.p2pRelayToken },
+                p2pRelayCredentialId = nextRelayCredId,
                 p2pCallIceEnabled = config.callIceEnabled,
-                p2pCallStunUrls = config.callStunUrls.ifBlank { current.p2pCallStunUrls },
-                p2pCallTurnUrl = config.callTurnUrl,
-                p2pCallTurnUsername = config.callTurnUsername,
-                p2pCallTurnPassword = config.callTurnPassword,
+                p2pCallStunUrls = syncedStunUrls.ifBlank { current.p2pCallStunUrls },
+                p2pCallTurnUrl = syncedTurnUrl,
+                p2pCallTurnUsername = syncedTurnUser,
+                p2pCallTurnPassword = syncedTurnPass,
+                p2pCallTurnCredentialId = nextTurnCredId,
                 p2pCallForceRelay = config.callForceRelay,
                 mapLibreStyleUrl = config.mapLibreStyleUrl.ifBlank { current.mapLibreStyleUrl },
             ),
@@ -970,6 +990,40 @@ class DesktopCompanionClient(
         val blobUrlBlank = config.blobServerUrl.isBlank()
         scope.launch {
             configSyncMutex.withLock {
+                if (syncedRelayUrl.isNotBlank()) {
+                    container.credentialRepository.saveCredential(
+                        Credential(
+                            id = COMPANION_SYNCED_RELAY_CRED_ID,
+                            name = COMPANION_SYNCED_RELAY_CRED_NAME,
+                            type = CredentialType.RELAY_AUTH,
+                            dataMap =
+                                buildMap {
+                                    put("relayUrl", syncedRelayUrl)
+                                    if (syncedRelayToken.isNotBlank()) put("token", syncedRelayToken)
+                                },
+                        ),
+                    )
+                } else {
+                    container.credentialRepository.deleteCredential(COMPANION_SYNCED_RELAY_CRED_ID)
+                }
+                if (syncedTurnUrl.isNotBlank() || syncedStunUrls.isNotBlank()) {
+                    container.credentialRepository.saveCredential(
+                        Credential(
+                            id = COMPANION_SYNCED_TURN_CRED_ID,
+                            name = COMPANION_SYNCED_TURN_CRED_NAME,
+                            type = CredentialType.RELAY_AUTH,
+                            dataMap =
+                                buildMap {
+                                    if (syncedTurnUrl.isNotBlank()) put("relayUrl", syncedTurnUrl)
+                                    if (syncedStunUrls.isNotBlank()) put("stunUrls", syncedStunUrls)
+                                    if (syncedTurnUser.isNotBlank()) put("username", syncedTurnUser)
+                                    if (syncedTurnPass.isNotBlank()) put("token", syncedTurnPass)
+                                },
+                        ),
+                    )
+                } else {
+                    container.credentialRepository.deleteCredential(COMPANION_SYNCED_TURN_CRED_ID)
+                }
                 if (safeBlobUrl != null) {
                     container.credentialRepository.saveCredential(
                         Credential(
@@ -987,8 +1041,8 @@ class DesktopCompanionClient(
                     container.credentialRepository.deleteCredential(DesktopBlobTransferClient.COMPANION_SYNCED_BLOB_CRED_ID)
                 }
             }
+            container.configureRelayFromSettings()
         }
-        container.configureRelayFromSettings()
     }
 
     private fun handleDecodedMediaChunk(

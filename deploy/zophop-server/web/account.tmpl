@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ZopHop Account Portal</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/app-icon.svg" />
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="min-h-screen bg-zinc-950 text-zinc-100 antialiased selection:bg-emerald-500/30">
+  <div class="min-h-screen flex">
+    <aside class="hidden md:flex md:w-64 md:flex-col fixed inset-y-0 left-0 z-30 bg-zinc-900/95 border-r border-zinc-800/80 backdrop-blur">
+      <div class="h-16 px-5 flex items-center gap-3 border-b border-zinc-800/80">
+        <img src="/assets/app-icon.svg" alt="ZopHop" class="w-8 h-8 rounded-xl shadow-lg shadow-emerald-500/20" />
+        <div>
+          <div class="text-sm font-bold tracking-tight">ZopHop Account</div>
+          <div class="text-[11px] text-zinc-400">Self-Service Portal</div>
+        </div>
+      </div>
+      <nav class="flex-1 p-3 space-y-1 text-sm">
+        <a href="#quota" class="flex items-center gap-3 px-3 py-2 rounded-xl bg-emerald-500/10 text-emerald-400 font-medium">Storage &amp; Quota</a>
+        <a href="#tokens" class="flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium">Server Tokens</a>
+        <a href="#security" class="flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium">Passkeys &amp; Devices</a>
+        <a href="#snapshots" class="flex items-center gap-3 px-3 py-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 font-medium">Backup Snapshots</a>
+        {{if eq .User.Role "admin"}}
+        <div class="px-3 pt-4 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">Administration</div>
+        <a href="/admin" class="flex items-center gap-3 px-3 py-2 rounded-xl text-sky-400 hover:bg-zinc-800/60 font-medium">Admin Console →</a>
+        {{end}}
+      </nav>
+      <div class="p-3 border-t border-zinc-800/80 space-y-2">
+        <div class="px-3 py-2 rounded-xl bg-zinc-950/70 border border-zinc-800/80 text-xs font-medium truncate">{{.User.RecoveryEmail}}</div>
+        <button id="logoutBtn" class="w-full px-3 py-2 rounded-xl text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/20 transition">Sign Out</button>
+      </div>
+    </aside>
+
+    <div class="flex-1 md:pl-64 flex flex-col min-w-0">
+      <header class="h-16 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur sticky top-0 z-20 px-4 sm:px-6 flex items-center justify-between">
+        <div>
+          <h1 class="text-base font-semibold tracking-tight">My Account</h1>
+          <p class="text-xs text-zinc-500">{{.User.RecoveryEmail}}</p>
+        </div>
+        <div class="flex md:hidden items-center gap-2">
+          {{if eq .User.Role "admin"}}<a href="/admin" class="px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs">Admin</a>{{end}}
+          <button onclick="document.getElementById('logoutBtn').click()" class="px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-300 text-xs">Sign Out</button>
+        </div>
+      </header>
+
+      <main class="flex-1 p-4 sm:p-6 max-w-5xl w-full mx-auto space-y-6">
+        <div id="statusMsg" class="hidden rounded-xl px-4 py-2.5 text-xs border"></div>
+
+        <section class="bg-gradient-to-r from-zinc-900 via-zinc-900/90 to-emerald-950/25 border border-zinc-800/80 rounded-2xl p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div class="space-y-1">
+            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Personal Vault</span>
+            <h2 class="text-base font-bold">Manage Tokens &amp; Encrypted Backups</h2>
+            <p class="text-xs text-zinc-400 max-w-md">Issue per-device tokens for Android &amp; Desktop and unlink lost devices anytime.</p>
+          </div>
+          <img src="/assets/hero-vault.svg" alt="ZopHop Vault" class="w-48 h-24 object-contain shrink-0" />
+        </section>
+
+        <!-- Quota -->
+        <section id="quota" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5">
+          <div class="flex items-center justify-between mb-2.5">
+            <h2 class="text-sm font-semibold">Storage Quota</h2>
+            <span id="quotaText" class="text-xs text-zinc-400 font-medium">—</span>
+          </div>
+          <div class="w-full h-2.5 bg-zinc-950 rounded-full overflow-hidden border border-zinc-800">
+            <div id="quotaBar" class="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all" style="width: 0%"></div>
+          </div>
+        </section>
+
+        <!-- My Device Tokens -->
+        <section id="tokens" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-semibold">My Server Tokens</h2>
+              <p class="text-xs text-zinc-400 mt-0.5">Generate one token per device so any lost device can be revoked individually.</p>
+            </div>
+            <div class="flex gap-2">
+              <input id="tokLabel" type="text" placeholder="e.g. Pixel 9" class="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs focus:outline-none focus:border-emerald-500" />
+              <button id="genTokBtn" class="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs">+ Generate Token</button>
+            </div>
+          </div>
+          <div id="newTokBanner" class="hidden rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 space-y-2 text-xs">
+            <div class="font-semibold text-emerald-300">Copy your new token now (shown once):</div>
+            <div class="flex gap-2">
+              <input id="newTokVal" readonly class="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-1.5 font-mono text-emerald-300" />
+              <button type="button" onclick="copyField('newTokVal')" class="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 font-medium">Copy</button>
+            </div>
+            <div class="flex gap-2">
+              <input id="newTokUri" readonly class="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-1.5 font-mono text-sky-300" />
+              <button type="button" onclick="copyField('newTokUri')" class="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 font-medium">Copy</button>
+            </div>
+          </div>
+          <div id="tokensList" class="space-y-2"></div>
+        </section>
+
+        <div id="security" class="grid md:grid-cols-2 gap-6">
+          <section class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-3">
+            <h2 class="text-sm font-semibold">Linked Devices</h2>
+            <div id="devicesList" class="space-y-2"></div>
+          </section>
+        </div>
+
+        <!-- Account Password -->
+        <section class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-3">
+          <h2 class="text-sm font-semibold">Account Password</h2>
+          <form id="changePwdForm" class="flex flex-wrap items-center gap-2">
+            <div class="relative flex-1 min-w-[220px]">
+              <input id="newAcctPwd" type="password" minlength="8" required placeholder="New password (min 8 chars)"
+                class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 pr-14 text-xs focus:outline-none focus:border-emerald-500" />
+              <button id="toggleAcctPwd" type="button" class="absolute inset-y-0 right-0 px-3 text-xs text-zinc-400 hover:text-emerald-400">Show</button>
+            </div>
+            <button type="submit" class="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold">Update Password</button>
+          </form>
+        </section>
+
+        <section id="snapshots" class="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 space-y-3">
+          <h2 class="text-sm font-semibold">Encrypted Backup Snapshots</h2>
+          <div id="snapshotsList" class="space-y-2"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    const CSRF = {{.CSRFToken}};
+    function fmtBytes(b) {
+      if (!b) return '0 B';
+      const u = ['B','KiB','MiB','GiB','TiB']; let i = 0; let n = b;
+      while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+      return (i === 0 ? n : n.toFixed(1)) + ' ' + u[i];
+    }
+    function fmtTime(ts) { return ts ? new Date(ts * 1000).toISOString().replace('T',' ').slice(0,16) : '—'; }
+    function b64uToBuf(s) {
+      const pad = s.replace(/-/g, '+').replace(/_/g, '/');
+      const bin = atob(pad + '='.repeat((4 - pad.length % 4) % 4));
+      return Uint8Array.from(bin, c => c.charCodeAt(0)).buffer;
+    }
+    function bufToB64u(buf) {
+      return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+    function flash(msg, ok = true) {
+      const el = document.getElementById('statusMsg');
+      el.textContent = msg;
+      el.className = ok
+        ? 'rounded-xl px-4 py-2.5 text-xs border bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+        : 'rounded-xl px-4 py-2.5 text-xs border bg-rose-500/10 border-rose-500/30 text-rose-300';
+    }
+    async function copyField(id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.focus();
+      el.select();
+      el.setSelectionRange(0, el.value.length);
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(el.value);
+          return flash('Copied to clipboard');
+        }
+        if (document.execCommand('copy')) {
+          return flash('Copied to clipboard');
+        }
+      } catch (_) {}
+      flash('Select and press Ctrl/Cmd+C to copy', false);
+    }
+    async function api(url, opts = {}) {
+      opts.headers = Object.assign({'Content-Type': 'application/json', 'X-CSRF-Token': CSRF}, opts.headers || {});
+      const res = await fetch(url, opts);
+      if (!res.ok) throw new Error(await res.text() || res.statusText);
+      return res.json();
+    }
+
+    async function loadMe() {
+      const d = await api('/api/account/v1/me');
+      const u = d.user;
+      const pct = u.quota_bytes > 0 ? Math.min(100, Math.round((u.used_bytes * 100) / u.quota_bytes)) : 0;
+      document.getElementById('quotaText').textContent = `${fmtBytes(u.used_bytes)} of ${u.quota_bytes ? fmtBytes(u.quota_bytes) : 'Unlimited'} (${pct}%)`;
+      document.getElementById('quotaBar').style.width = pct + '%';
+
+      document.getElementById('tokensList').innerHTML = (d.tokens || []).map(t => `
+        <div class="flex items-center justify-between bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs">
+          <div>
+            <div class="font-medium">${t.label || 'Token'} <code class="text-zinc-400 ml-1">${t.prefix}…</code> ${t.revoked_at ? '<span class="text-rose-400">(revoked)</span>' : ''}</div>
+            <div class="text-zinc-500 mt-0.5">Last used: ${fmtTime(t.last_used_at)}</div>
+          </div>
+          ${t.revoked_at ? '' : `<button onclick="revokeTok('${t.id}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Revoke</button>`}
+        </div>`).join('') || '<div class="text-xs text-zinc-500">No tokens yet.</div>';
+
+      document.getElementById('devicesList').innerHTML = (d.devices || []).map(dv => `
+        <div class="flex items-center justify-between bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs">
+          <div>
+            <div class="font-medium">${dv.device_name || dv.device_id} <span class="text-zinc-400">(${dv.platform || 'unknown'})</span> ${dv.revoked_at ? '<span class="text-rose-400">(revoked)</span>' : ''}</div>
+            <div class="text-zinc-500 mt-0.5">Last seen: ${fmtTime(dv.last_seen_at)}</div>
+          </div>
+          ${dv.revoked_at ? '' : `<button onclick="revokeDev('${dv.device_id}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Unlink</button>`}
+        </div>`).join('') || '<div class="text-xs text-zinc-500">No linked devices reported.</div>';
+
+      document.getElementById('snapshotsList').innerHTML = (d.snapshots || []).map(s => `
+        <div class="flex items-center justify-between bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs">
+          <div>
+            <div class="font-medium">${s.kind} <code class="text-zinc-400 ml-1">${s.id}</code></div>
+            <div class="text-zinc-500 mt-0.5">${fmtTime(s.created_at)} • Chats: ${fmtBytes(s.chat_bytes)} • Media: ${fmtBytes(s.media_bytes)}</div>
+          </div>
+          <button onclick="delSnap('${s.id}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Delete</button>
+        </div>`).join('') || '<div class="text-xs text-zinc-500">No snapshots yet.</div>';
+    }
+
+    async function revokeTok(id) { await api('/api/account/v1/tokens/' + id, {method:'DELETE'}); loadMe(); }
+    async function revokeDev(id) { await api('/api/account/v1/devices/' + id, {method:'DELETE'}); loadMe(); }
+    async function delSnap(id) { await api('/api/account/v1/snapshots/' + id, {method:'DELETE'}); loadMe(); }
+
+    const tAcct = document.getElementById('toggleAcctPwd'), pAcct = document.getElementById('newAcctPwd');
+    tAcct.onclick = () => { const s = pAcct.type === 'text'; pAcct.type = s ? 'password' : 'text'; tAcct.textContent = s ? 'Show' : 'Hide'; };
+    document.getElementById('changePwdForm').onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await api('/api/account/v1/password/change', {method:'POST', body: JSON.stringify({password: pAcct.value})});
+        pAcct.value = '';
+        flash('Account password updated.');
+      } catch (err) { flash(err.message, false); }
+    };
+
+    document.getElementById('genTokBtn').onclick = async () => {
+      const res = await api('/api/account/v1/tokens', {
+        method: 'POST',
+        body: JSON.stringify({label: document.getElementById('tokLabel').value || 'Device Token', scopes: ['blob','backup']})
+      });
+      document.getElementById('newTokVal').value = res.plaintext_token;
+      document.getElementById('newTokUri').value = res.enroll_uri || '';
+      document.getElementById('newTokBanner').classList.remove('hidden');
+      loadMe();
+    };
+    document.getElementById('logoutBtn').onclick = async () => {
+      await api('/api/account/v1/logout', {method:'POST'});
+      window.location.href = '/account';
+    };
+    loadMe();
+  </script>
+</body>
+</html>

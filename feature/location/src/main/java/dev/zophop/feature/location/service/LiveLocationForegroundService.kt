@@ -19,6 +19,7 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zophop.data.LiveLocationMode
+import dev.zophop.feature.location.R
 import dev.zophop.feature.location.engine.LiveLocationCoordinator
 import dev.zophop.feature.location.engine.LocationProviderHelper
 import dev.zophop.feature.location.engine.toLocationFix
@@ -231,9 +232,10 @@ class LiveLocationForegroundService : Service() {
                 "Sharing your live location"
             }
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("ZopHop Live Location")
             .setContentText(contentText)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPendingIntent)

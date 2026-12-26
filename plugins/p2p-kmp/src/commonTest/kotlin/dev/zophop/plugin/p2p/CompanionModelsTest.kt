@@ -59,6 +59,9 @@ class CompanionModelsTest {
         assertFalse(CompanionTopicHelper.isCompanionTopic(P2pConstants.DIRECT_CHAT_TOPIC))
         assertTrue(CompanionCapability.WORKFLOW_SINK_READ in CompanionCapability.DEFAULT_CAPABILITIES)
         assertTrue(CompanionCapability.CALL_MEDIA in CompanionCapability.DEFAULT_CAPABILITIES)
+        assertTrue(CompanionCapability.CALL_HISTORY_READ in CompanionCapability.DEFAULT_CAPABILITIES)
+        assertTrue(CompanionCapability.CREDENTIALS_VIEW in CompanionCapability.DEFAULT_CAPABILITIES)
+        assertTrue(CompanionCapability.SETTINGS_VIEW in CompanionCapability.DEFAULT_CAPABILITIES)
         assertEquals(5, P2pConstants.MAX_ACTIVE_COMPANION_DEVICES)
     }
 

@@ -342,7 +342,7 @@ class AllTabsSearchFilterSortUiTest {
         composeTestRule.onNodeWithText("Settings").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("Global Automations Switch").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Automation & Engine").assertIsDisplayed()
 
         // Search for "biometrics" filters down to Vault Security & Lock
         composeTestRule.onNodeWithContentDescription("Search settings").performClick()
@@ -350,7 +350,7 @@ class AllTabsSearchFilterSortUiTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithText("Vault Security & Lock").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Global Automations Switch").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Automation & Engine").assertDoesNotExist()
 
         // Query matching nothing renders empty card with Clear Search button
         composeTestRule.onNodeWithContentDescription("Clear search").performClick()
@@ -361,7 +361,7 @@ class AllTabsSearchFilterSortUiTest {
         composeTestRule.onNodeWithText("Clear Search").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("Global Automations Switch").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Automation & Engine").assertIsDisplayed()
 
         viewModel.cancelViewModelScopeForTest()
     }

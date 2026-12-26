@@ -63,7 +63,7 @@ private class DesktopFileChunkRequestBody(
 }
 
 /**
- * Desktop client for ZopHop's self-hosted resumable encrypted Blob Server (`deploy/turn-relay/blob/`).
+ * Desktop client for ZopHop's self-hosted resumable encrypted ZopHop Server (`deploy/zophop-server/`).
  * Uses the exact same ZMEDIA1 AES-256-GCM transfer stream format and HTTP routes as Android's
  * BlobUploadWorker and BlobDownloadWorker.
  */

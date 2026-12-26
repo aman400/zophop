@@ -51,15 +51,15 @@ import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.feature.calls.domain.IceServerConfigParser
 
-@Suppress("LongParameterList", "LongMethod")
+@Suppress("LongParameterList", "LongMethod", "UNUSED_PARAMETER")
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun P2pCallTraversalSettingsCard(
     iceEnabled: Boolean,
-    stunUrls: String,
-    turnUrl: String,
-    turnUsername: String,
-    turnPassword: String,
+    stunUrls: String = "",
+    turnUrl: String = "",
+    turnUsername: String = "",
+    turnPassword: String = "",
     forceRelay: Boolean,
     wakeNodeId: String,
     credentials: List<dev.zophop.domain.model.Credential>,
@@ -71,12 +71,6 @@ fun P2pCallTraversalSettingsCard(
     onSelectTurnCredentialId: (String) -> Unit = {},
     onOpenCredentials: (() -> Unit)? = null,
 ) {
-    val context = LocalContext.current
-    var stunInput by remember(stunUrls) { mutableStateOf(stunUrls) }
-    var turnUrlInput by remember(turnUrl) { mutableStateOf(turnUrl) }
-    var turnUserInput by remember(turnUsername) { mutableStateOf(turnUsername) }
-    var turnPassInput by remember(turnPassword) { mutableStateOf(turnPassword) }
-    var forceRelayInput by remember(forceRelay) { mutableStateOf(forceRelay) }
     var showTurnCredMenu by remember { mutableStateOf(false) }
 
     val compatibleTurnCreds =
@@ -89,18 +83,11 @@ fun P2pCallTraversalSettingsCard(
         remember(compatibleTurnCreds, selectedTurnCredentialId) {
             compatibleTurnCreds.firstOrNull { it.id == selectedTurnCredentialId }
         }
-
-    val validation = remember(stunInput, turnUrlInput) { IceServerConfigParser.validate(stunInput, turnUrlInput) }
-    val hasTurnUri = IceServerConfigParser.parseUrlList(turnUrlInput).any(IceServerConfigParser::isValidTurnUrl)
-    val missingTurnCredentials = hasTurnUri && (turnUserInput.isBlank() || turnPassInput.isBlank())
-    val turnSecretsModified =
-        turnUrlInput.trim() != turnUrl.trim() ||
-            turnUserInput.trim() != turnUsername.trim() ||
-            turnPassInput != turnPassword
-    val configDirty =
-        stunInput.trim() != stunUrls.trim() ||
-            turnSecretsModified ||
-            forceRelayInput != forceRelay
+    val credRelayUrl =
+        selectedTurnCred?.dataMap?.get("relayUrl")?.trim()?.takeIf { it.isNotBlank() }
+            ?: selectedTurnCred?.dataMap?.get("serverUrl")?.trim()?.takeIf { it.isNotBlank() }
+            ?: selectedTurnCred?.dataMap?.get("url")?.trim().orEmpty()
+    val hasTurnUri = IceServerConfigParser.parseUrlList(credRelayUrl).any(IceServerConfigParser::isValidTurnUrl)
 
     OutlinedCard(
         modifier =
@@ -155,26 +142,34 @@ fun P2pCallTraversalSettingsCard(
 
             AnimatedVisibility(visible = iceEnabled) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = stunInput,
-                        onValueChange = { stunInput = it },
-                        label = { Text("STUN Servers (comma-separated)") },
-                        placeholder = { Text("stun:stun.l.google.com:19302") },
-                        keyboardOptions =
-                            KeyboardOptions(
-                                keyboardType = KeyboardType.Uri,
-                                autoCorrectEnabled = false,
-                            ),
-                        singleLine = false,
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth(),
+                    Text(
+                        text = "STUN/TURN servers, relay URI, username, and password are configured via Relay Server Auth credentials in Vault.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
+
+                    if (compatibleTurnCreds.isEmpty()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "No Relay Server credential found in Vault yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                        if (onOpenCredentials != null) {
+                            OutlinedButton(
+                                onClick = onOpenCredentials,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Set Up Credential in Vault")
+                            }
+                        }
+                    } else {
+                        Box(modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
                                 onClick = { showTurnCredMenu = true },
                                 modifier = Modifier.fillMaxWidth(),
@@ -187,8 +182,9 @@ fun P2pCallTraversalSettingsCard(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text =
-                                        selectedTurnCred?.let { "TURN Vault: ${it.name}" }
-                                            ?: "TURN Credential: Manual / Custom",
+                                        selectedTurnCred?.let { cred ->
+                                            if (credRelayUrl.isNotBlank()) "${cred.name} ($credRelayUrl)" else cred.name
+                                        } ?: "Select STUN/TURN Credential",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
@@ -204,16 +200,13 @@ fun P2pCallTraversalSettingsCard(
                                 expanded = showTurnCredMenu,
                                 onDismissRequest = { showTurnCredMenu = false },
                             ) {
-                                DropdownMenuItem(
-                                    text = { Text("Manual / Custom") },
-                                    onClick = {
-                                        showTurnCredMenu = false
-                                        onSelectTurnCredentialId("")
-                                    },
-                                )
                                 compatibleTurnCreds.forEach { cred ->
+                                    val cUrl =
+                                        cred.dataMap["relayUrl"]?.trim()?.takeIf { it.isNotBlank() }
+                                            ?: cred.dataMap["serverUrl"]?.trim()?.takeIf { it.isNotBlank() }
+                                            ?: cred.dataMap["url"]?.trim().orEmpty()
                                     DropdownMenuItem(
-                                        text = { Text("${cred.name} (${cred.type})") },
+                                        text = { Text(if (cUrl.isNotBlank()) "${cred.name} — $cUrl" else cred.name) },
                                         onClick = {
                                             showTurnCredMenu = false
                                             onSelectTurnCredentialId(cred.id)
@@ -221,81 +214,6 @@ fun P2pCallTraversalSettingsCard(
                                     )
                                 }
                             }
-                        }
-                        if (onOpenCredentials != null) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            TextButton(onClick = onOpenCredentials) {
-                                Text("Vault")
-                            }
-                        }
-                    }
-
-                    if (selectedTurnCred != null) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = "Using Vault credential '${selectedTurnCred.name}' for TURN relay server",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(10.dp),
-                            )
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = turnUrlInput,
-                        onValueChange = { turnUrlInput = it },
-                        label = { Text("Optional TURN Relay URI") },
-                        placeholder = { Text("turns:turn.example.com:5349?transport=tcp") },
-                        keyboardOptions =
-                            KeyboardOptions(
-                                keyboardType = KeyboardType.Uri,
-                                autoCorrectEnabled = false,
-                            ),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (selectedTurnCred == null) {
-                        OutlinedTextField(
-                            value = turnUserInput,
-                            onValueChange = { turnUserInput = it },
-                            label = { Text("TURN Username") },
-                            keyboardOptions =
-                                KeyboardOptions(
-                                    keyboardType = KeyboardType.Text,
-                                    autoCorrectEnabled = false,
-                                ),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        ProtectedRelaySecretField(
-                            value = turnPassInput,
-                            onValueChange = { turnPassInput = it },
-                            label = "TURN Password",
-                            visibilityContentDescription = "Toggle TURN Password Visibility",
-                            isLockEnabled = isLockEnabled,
-                            unlockTitle = "Unlock TURN Password",
-                            unlockSubtitle = "Authenticate using biometrics or device lock to view TURN password.",
-                            modifier = Modifier.fillMaxWidth(),
-                            fieldTestTag = "p2p_turn_password_field",
-                        )
-                    }
-
-                    if (missingTurnCredentials) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = "TURN relay URI configured without username & password — private coturn servers require credentials.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(10.dp),
-                            )
                         }
                     }
 
@@ -317,62 +235,12 @@ fun P2pCallTraversalSettingsCard(
                             )
                         }
                         Switch(
-                            checked = forceRelayInput && hasTurnUri,
+                            checked = forceRelay && hasTurnUri,
                             enabled = hasTurnUri,
-                            onCheckedChange = { forceRelayInput = it },
+                            onCheckedChange = { enabled ->
+                                onApplyIceConfig(stunUrls, turnUrl, turnUsername, turnPassword, enabled)
+                            },
                         )
-                    }
-
-                    if (!validation.isValid) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = validation.errorMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(10.dp),
-                            )
-                        }
-                    }
-
-                    if (configDirty) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                        ) {
-                            OutlinedButton(
-                                enabled = validation.isValid,
-                                onClick = {
-                                    val applyConfig = {
-                                        onApplyIceConfig(
-                                            stunInput,
-                                            turnUrlInput,
-                                            turnUserInput,
-                                            turnPassInput,
-                                            forceRelayInput && hasTurnUri,
-                                        )
-                                    }
-                                    if (isLockEnabled && turnPassword.isNotBlank() && turnSecretsModified) {
-                                        BiometricAuthHelper.requestBiometricUnlock(
-                                            context = context,
-                                            title = "Update TURN Credentials",
-                                            subtitle = "Authenticate using biometrics or device lock to update saved TURN server settings.",
-                                            onSuccess = applyConfig,
-                                            onError = { message ->
-                                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                                            },
-                                        )
-                                    } else {
-                                        applyConfig()
-                                    }
-                                },
-                            ) {
-                                Text("Apply STUN/TURN Config")
-                            }
-                        }
                     }
                 }
             }

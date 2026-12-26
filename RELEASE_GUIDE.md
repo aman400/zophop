@@ -83,7 +83,7 @@ GitHub Actions will automatically:
 4. Build release AAR libraries (`zophop-plugin-api-v4.3.0.aar` and `zophop-core-model-v4.3.0.aar`).
 5. Create a GitHub Release and attach all `.apk` and `.aar` assets.
 6. Run [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) to build unsigned open-source desktop installers (`.dmg`, `.msi`, `.deb`) + `SHA256SUMS-desktop.txt` and attach them to the same GitHub Release (no desktop signing secrets required).
-7. Run [`.github/workflows/wss-relay-release.yml`](.github/workflows/wss-relay-release.yml) and [`.github/workflows/blob-server-release.yml`](.github/workflows/blob-server-release.yml) to test and publish the multi-arch `ghcr.io/aman400/wss-relay` and `ghcr.io/aman400/blob-server` container images (`:latest` and version tags) to GitHub Packages (GHCR).
+7. Run [`.github/workflows/wss-relay-release.yml`](.github/workflows/wss-relay-release.yml) and [`.github/workflows/zophop-server-release.yml`](.github/workflows/zophop-server-release.yml) to test and publish the multi-arch `ghcr.io/aman400/wss-relay` and `ghcr.io/aman400/zophop` container images (`:latest` and version tags) to GitHub Packages (GHCR).
 
 Once the release tag is pushed, **JitPack** (`jitpack.yml`) builds and serves `com.github.aman400.zophop:plugin-api` and `com.github.aman400.zophop:core-model` publicly without authentication.
 
@@ -114,16 +114,16 @@ To test the exact JitPack publication locally in `~/.m2`:
 
 ---
 
-## 4. Multi-Arch GHCR Container Images (`wss-relay` & `blob-server`)
+## 4. Multi-Arch GHCR Container Images (`wss-relay` & `zophop`)
 
 Every `v*` tag push (or manual `workflow_dispatch`) also publishes `linux/amd64` and `linux/arm64` Docker images to GitHub Packages:
 - `ghcr.io/aman400/wss-relay:latest` (and `vX.Y.Z`) — WebSocket signaling relay for off-LAN / CGNAT P2P calls & chats.
-- `ghcr.io/aman400/blob-server:latest` (and `vX.Y.Z`) — Resumable encrypted blob server for >1.5 MiB hybrid file transfers.
+- `ghcr.io/aman400/zophop:latest` (and `vX.Y.Z`) — ZopHop Server (ephemeral >1.5 MiB hybrid file transfers, Passkey + S3/MinIO encrypted backups).
 
-Deploy or upgrade the full self-hosted VPS stack using [`deploy/turn-relay/docker-compose.yml`](deploy/turn-relay/docker-compose.yml):
+Deploy or upgrade the full self-hosted VPS stack using [`deploy/docker-compose.yml`](deploy/docker-compose.yml):
 
 ```bash
-cd deploy/turn-relay
+cd deploy
 docker compose pull && docker compose up -d
 ```
 

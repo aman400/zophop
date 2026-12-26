@@ -667,7 +667,7 @@ internal fun WhatsAppMessageBubble(
             if (isDeleted || message.messageType.equals(ChatMessageType.TEXT, ignoreCase = true) || message.payloadJson.isBlank()) {
                 null
             } else {
-                ChatRichContentCodec.parsePayload(message.payloadJson)
+                parsePayloadCached(message.payloadJson)
             }
         }
     val isActiveTransfer = !isDeleted && ChatTransferState.isActiveTransfer(richPayload)

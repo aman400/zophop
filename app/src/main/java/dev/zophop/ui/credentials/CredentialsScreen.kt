@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
@@ -44,12 +45,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -59,12 +56,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,6 +81,7 @@ import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.MainViewModel
 import dev.zophop.ui.p2p.LinkedCompanionsCard
+import dev.zophop.ui.p2p.rememberLinkedCompanionsState
 import dev.zophop.ui.p2p.P2pMeshDevicesCard
 import dev.zophop.ui.p2p.P2pMeshDevicesSummary
 import dev.zophop.ui.p2p.P2pPairingBottomSheet
@@ -93,7 +89,9 @@ import dev.zophop.ui.p2p.P2pPeerDeliveryPolicyBottomSheet
 import dev.zophop.ui.p2p.P2pPingTerminalDialog
 import dev.zophop.ui.p2p.PAIRING_MODE_CONNECT
 import dev.zophop.ui.p2p.PAIRING_MODE_MY_QR
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Suppress("LongParameterList", "CyclomaticComplexMethod", "LongMethod")
 @OptIn(ExperimentalLayoutApi::class)
@@ -137,7 +135,9 @@ fun CredentialsScreen(
     }
     var availableCredentialTypeIds by remember { mutableStateOf<Set<String>?>(null) }
     LaunchedEffect(pluginRefreshTick) {
-        val specs = CredentialSpecRegistry(context).getAllCredentialSpecs()
+        val specs = withContext(Dispatchers.IO) {
+            CredentialSpecRegistry(context).getAllCredentialSpecs()
+        }
         availableCredentialTypeIds = specs.map { it.typeId }.toSet()
     }
 
@@ -193,13 +193,40 @@ fun CredentialsScreen(
         remember(credentials) {
             credentials.filterNot { it.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true) }
         }
+    val linkedWorkflowCounts =
+        remember(workflows) {
+            val counts = mutableMapOf<String, Int>()
+            workflows.forEach { wf ->
+                val seenInWf = mutableSetOf<String>()
+                wf.nodes.forEach { node ->
+                    val credId =
+                        runCatching {
+                            parseJsonObjectSafe(node.configJson).optString("credentialId")
+                        }.getOrDefault("")
+                    if (credId.isNotBlank() && seenInWf.add(credId)) {
+                        counts[credId] = (counts[credId] ?: 0) + 1
+                    }
+                }
+            }
+            counts
+        }
+    val linkedPreconditionCounts =
+        remember(preconditions) {
+            val counts = mutableMapOf<String, Int>()
+            preconditions.forEach { prec ->
+                val credId = prec.credentialId
+                if (!credId.isNullOrBlank()) {
+                    counts[credId] = (counts[credId] ?: 0) + 1
+                }
+            }
+            counts
+        }
     val linkedCredentialIds =
-        remember(visibleCredentials, workflows, preconditions) {
+        remember(visibleCredentials, linkedWorkflowCounts, linkedPreconditionCounts) {
             visibleCredentials
-                .filter { cred ->
-                    findLinkedWorkflows(workflows, cred.id).isNotEmpty() ||
-                        preconditions.any { it.credentialId == cred.id }
-                }.map { it.id }
+                .asSequence()
+                .map { it.id }
+                .filter { id -> (linkedWorkflowCounts[id] ?: 0) > 0 || (linkedPreconditionCounts[id] ?: 0) > 0 }
                 .toSet()
         }
     val availableTypes =
@@ -271,19 +298,24 @@ fun CredentialsScreen(
                 )
             }
 
+            val listState = rememberLazyListState()
             LazyColumn(
+                state = listState,
                 modifier =
                     Modifier
                         .fillMaxWidth()
                         .weight(1f)
                         .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(bottom = 88.dp),
             ) {
-                item { Spacer(modifier = Modifier.height(if (visibleCredentials.isNotEmpty()) 4.dp else 12.dp)) }
+                item(key = "cred_top_spacer", contentType = "spacer") {
+                    Spacer(modifier = Modifier.height(if (visibleCredentials.isNotEmpty()) 4.dp else 12.dp))
+                }
 
                 // Biometric Security Lock Suggestion Banner
                 if (!hasActiveControls && !uiState.lockCredentialsWithBiometric && !uiState.dismissedBiometricBanner) {
-                    item {
+                    item(key = "cred_biometric_banner", contentType = "banner") {
                         BiometricSecuritySuggestionBanner(
                             onEnableClick = { requestEnableSecurity() },
                             onDismissClick = { viewModel.dismissBiometricBanner() },
@@ -292,7 +324,7 @@ fun CredentialsScreen(
                 }
 
                 if (!hasActiveControls) {
-                    item {
+                    item(key = "cred_p2p_mesh", contentType = "p2p_mesh") {
                         P2pMeshDevicesCard(
                             summary = meshSummary,
                             onPairDevice = {
@@ -319,13 +351,13 @@ fun CredentialsScreen(
                             },
                         )
                     }
-                    item {
-                        LinkedCompanionsCard()
+                    item(key = "cred_linked_companions", contentType = "linked_companions") {
+                        LinkedCompanionsSection(context = context)
                     }
                 }
 
                 if (visibleCredentials.isEmpty()) {
-                    item {
+                    item(key = "cred_empty", contentType = "empty") {
                         OutlinedCard(
                             modifier = Modifier.fillMaxWidth(),
                             colors =
@@ -349,19 +381,17 @@ fun CredentialsScreen(
                         }
                     }
                 } else if (filteredCredentials.isEmpty()) {
-                    item {
+                    item(key = "cred_filtered_empty", contentType = "empty") {
                         CredentialFilteredEmptyCard(onResetFilters = resetAllControls)
                     }
                 } else {
-                    items(filteredCredentials, key = { it.id }) { cred ->
-                        val linkedWorkflows =
-                            remember(workflows, cred.id) {
-                                findLinkedWorkflows(workflows, cred.id)
-                            }
-                        val linkedPreconditions =
-                            remember(preconditions, cred.id) {
-                                preconditions.filter { it.credentialId == cred.id }
-                            }
+                    items(
+                        items = filteredCredentials,
+                        key = { it.id },
+                        contentType = { if (it.type == CredentialType.P2P_PEER) "credential_p2p" else "credential_generic" },
+                    ) { cred ->
+                        val linkedWorkflowCount = linkedWorkflowCounts[cred.id] ?: 0
+                        val linkedPreconditionCount = linkedPreconditionCounts[cred.id] ?: 0
 
                         val isMissingPlugin =
                             remember(cred.type, availableCredentialTypeIds) {
@@ -373,8 +403,8 @@ fun CredentialsScreen(
 
                         CredentialCardItem(
                             credential = cred,
-                            linkedWorkflowCount = linkedWorkflows.size,
-                            linkedPreconditionCount = linkedPreconditions.size,
+                            linkedWorkflowCount = linkedWorkflowCount,
+                            linkedPreconditionCount = linkedPreconditionCount,
                             isMissingPlugin = isMissingPlugin,
                             isP2pActionBusy = busyP2pCredId == cred.id,
                             onEdit = { editingCredential = cred },
@@ -435,7 +465,9 @@ fun CredentialsScreen(
                     }
                 }
 
-                item { Spacer(modifier = Modifier.height(80.dp)) }
+                item(key = "cred_bottom_spacer", contentType = "spacer") {
+                    Spacer(modifier = Modifier.height(80.dp))
+                }
             }
         }
 
@@ -461,7 +493,33 @@ fun CredentialsScreen(
             onDismiss = { showAddDialog = false },
             onSave = { newCred ->
                 viewModel.saveCredential(newCred)
+                if (newCred.type.equals(CredentialType.BLOB_AUTH, ignoreCase = true)) {
+                    val prefs = context.getSharedPreferences(dev.zophop.worker.backup.CloudBackupPrefs.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                    val url = resolveBackupServerUrl(newCred)
+                    val tok = resolveBackupServerToken(newCred)
+                    prefs.edit()
+                        .putString(dev.zophop.worker.backup.CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_ID, newCred.id)
+                        .apply {
+                            if (url.isNotBlank()) putString(dev.zophop.worker.backup.CloudBackupPrefs.KEY_SERVER_URL, url)
+                            if (tok.isNotBlank()) {
+                                putString(
+                                    dev.zophop.worker.backup.CloudBackupPrefs.KEY_SERVER_TOKEN_ENC,
+                                    dev.zophop.data.DatabaseEncryption.encrypt(tok),
+                                )
+                            }
+                        }
+                        .apply()
+                }
                 showAddDialog = false
+            },
+            extraContent = { selectedTypeId, dataMap, onDataChanged ->
+                if (selectedTypeId.equals(CredentialType.BLOB_AUTH, ignoreCase = true)) {
+                    ZopHopServerCredentialSection(
+                        credentialId = null,
+                        credentialDataMap = dataMap,
+                        onDataChanged = onDataChanged,
+                    )
+                }
             },
         )
     }
@@ -522,7 +580,33 @@ fun CredentialsScreen(
             onDismiss = { editingCredential = null },
             onSave = { updated ->
                 viewModel.saveCredential(updated)
+                if (updated.type.equals(CredentialType.BLOB_AUTH, ignoreCase = true)) {
+                    val prefs = context.getSharedPreferences(dev.zophop.worker.backup.CloudBackupPrefs.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                    val url = resolveBackupServerUrl(updated)
+                    val tok = resolveBackupServerToken(updated)
+                    prefs.edit()
+                        .putString(dev.zophop.worker.backup.CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_ID, updated.id)
+                        .apply {
+                            if (url.isNotBlank()) putString(dev.zophop.worker.backup.CloudBackupPrefs.KEY_SERVER_URL, url)
+                            if (tok.isNotBlank()) {
+                                putString(
+                                    dev.zophop.worker.backup.CloudBackupPrefs.KEY_SERVER_TOKEN_ENC,
+                                    dev.zophop.data.DatabaseEncryption.encrypt(tok),
+                                )
+                            }
+                        }
+                        .apply()
+                }
                 editingCredential = null
+            },
+            extraContent = { selectedTypeId, dataMap, onDataChanged ->
+                if (selectedTypeId.equals(CredentialType.BLOB_AUTH, ignoreCase = true)) {
+                    ZopHopServerCredentialSection(
+                        credentialId = cred.id,
+                        credentialDataMap = dataMap,
+                        onDataChanged = onDataChanged,
+                    )
+                }
             },
         )
     }
@@ -736,6 +820,11 @@ fun BiometricSecuritySuggestionBanner(
     }
 }
 
+private val CredentialCardShape = RoundedCornerShape(14.dp)
+private val CredentialIconShape = RoundedCornerShape(10.dp)
+private val CredentialBannerShape = RoundedCornerShape(8.dp)
+private val CredentialBadgeShape = RoundedCornerShape(4.dp)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CredentialCardItem(
@@ -753,328 +842,241 @@ fun CredentialCardItem(
     onP2pRepair: () -> Unit = {},
     onP2pDeliveryPolicy: () -> Unit = {},
 ) {
-    val dismissState = rememberSwipeToDismissBoxState()
-    val currentOnEdit by rememberUpdatedState(onEdit)
-    val currentOnDelete by rememberUpdatedState(onDelete)
-
-    LaunchedEffect(dismissState.settledValue) {
-        when (dismissState.settledValue) {
-            SwipeToDismissBoxValue.EndToStart -> {
-                currentOnDelete()
-                dismissState.reset()
-            }
-            SwipeToDismissBoxValue.StartToEnd -> {
-                currentOnEdit()
-                dismissState.reset()
-            }
-            SwipeToDismissBoxValue.Settled -> Unit
-        }
-    }
-
-    SwipeToDismissBox(
-        state = dismissState,
-        modifier = modifier,
-        backgroundContent = {
-            val direction = dismissState.dismissDirection
-            val color =
-                when (direction) {
-                    SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.secondaryContainer
-                    SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.errorContainer
-                    else -> Color.Transparent
-                }
-            val alignment = if (direction == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd
-            val icon = if (direction == SwipeToDismissBoxValue.StartToEnd) Icons.Default.Edit else Icons.Default.Delete
-            val text = if (direction == SwipeToDismissBoxValue.StartToEnd) "Edit" else "Delete"
-            val tint =
-                if (direction ==
-                    SwipeToDismissBoxValue.StartToEnd
-                ) {
-                    MaterialTheme.colorScheme.onSecondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onErrorContainer
-                }
-
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .background(color, shape = RoundedCornerShape(14.dp))
-                        .padding(horizontal = 20.dp),
-                contentAlignment = alignment,
+    val cs = MaterialTheme.colorScheme
+    OutlinedCard(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clickable(onClick = onEdit),
+        shape = CredentialCardShape,
+        colors = CardDefaults.outlinedCardColors(containerColor = cs.surface),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(36.dp)
+                                .background(cs.primaryContainer.copy(alpha = 0.7f), CredentialIconShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = cs.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+
+                    Column {
+                        Text(
+                            text = credential.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = credential.type.replace("_", " "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Edit",
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete",
+                            tint = cs.error,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+
+            if (isMissingPlugin) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .background(cs.tertiaryContainer.copy(alpha = 0.65f), CredentialBannerShape)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(imageVector = icon, contentDescription = text, tint = tint, modifier = Modifier.size(16.dp))
-                    Text(text = text, color = tint, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = cs.tertiary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = "Plugin not installed (${credential.type})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onTertiaryContainer,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
-        },
-    ) {
-        OutlinedCard(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onEdit),
-            shape = RoundedCornerShape(14.dp),
-            colors =
-                CardDefaults.outlinedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+
+            // Usage Badges
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-
-                        Column {
-                            Text(
-                                text = credential.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = credential.type.replace("_", " "),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 11.sp,
-                            )
-                        }
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Edit",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                        IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = "Delete",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                }
-
                 if (isMissingPlugin) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                    Row(
+                        modifier =
+                            Modifier
+                                .background(cs.tertiaryContainer, CredentialBadgeShape)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Warning,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = "Plugin not installed (${credential.type})",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = cs.onTertiaryContainer, modifier = Modifier.size(11.dp))
+                        Text(
+                            text = "Missing Plugin",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onTertiaryContainer,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
-
-                // Usage Badges
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                val wfBg = if (linkedWorkflowCount > 0) cs.primaryContainer.copy(alpha = 0.8f) else cs.surfaceContainerLow
+                val wfFg = if (linkedWorkflowCount > 0) cs.onPrimaryContainer else cs.onSurfaceVariant
+                Row(
+                    modifier =
+                        Modifier
+                            .background(wfBg, CredentialBadgeShape)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    if (isMissingPlugin) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            shape = RoundedCornerShape(4.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(11.dp))
-                                Text(
-                                    text = "Missing Plugin",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-                    }
-                    Surface(
-                        color =
-                            if (linkedWorkflowCount >
-                                0
-                            ) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)
+                    Icon(Icons.Default.AccountTree, contentDescription = null, tint = wfFg, modifier = Modifier.size(11.dp))
+                    Text(
+                        text =
+                            if (linkedWorkflowCount > 0) {
+                                "$linkedWorkflowCount Workflow${if (linkedWorkflowCount > 1) "s" else ""}"
                             } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
+                                "No Workflows"
                             },
-                        contentColor =
-                            if (linkedWorkflowCount >
-                                0
-                            ) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        shape = RoundedCornerShape(4.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(11.dp))
-                            Text(
-                                text =
-                                    if (linkedWorkflowCount >
-                                        0
-                                    ) {
-                                        "$linkedWorkflowCount Workflow${if (linkedWorkflowCount > 1) "s" else ""}"
-                                    } else {
-                                        "No Workflows"
-                                    },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-
-                    Surface(
-                        color =
-                            if (linkedPreconditionCount >
-                                0
-                            ) {
-                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
-                            },
-                        contentColor =
-                            if (linkedPreconditionCount >
-                                0
-                            ) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        shape = RoundedCornerShape(4.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(11.dp))
-                            Text(
-                                text =
-                                    if (linkedPreconditionCount >
-                                        0
-                                    ) {
-                                        "$linkedPreconditionCount Precondition${if (linkedPreconditionCount > 1) "s" else ""}"
-                                    } else {
-                                        "No Preconditions"
-                                    },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
+                        style = MaterialTheme.typography.labelSmall,
+                        color = wfFg,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
 
-                if (credential.type == CredentialType.P2P_PEER) {
-                    val username = credential.dataMap["username"].orEmpty().trim()
-                    if (username.isNotBlank()) {
-                        Text(
-                            text = "@$username",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                val pcBg = if (linkedPreconditionCount > 0) cs.secondaryContainer.copy(alpha = 0.8f) else cs.surfaceContainerLow
+                val pcFg = if (linkedPreconditionCount > 0) cs.onSecondaryContainer else cs.onSurfaceVariant
+                Row(
+                    modifier =
+                        Modifier
+                            .background(pcBg, CredentialBadgeShape)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(Icons.Default.Shield, contentDescription = null, tint = pcFg, modifier = Modifier.size(11.dp))
+                    Text(
+                        text =
+                            if (linkedPreconditionCount > 0) {
+                                "$linkedPreconditionCount Precondition${if (linkedPreconditionCount > 1) "s" else ""}"
+                            } else {
+                                "No Preconditions"
+                            },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = pcFg,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            if (credential.type == CredentialType.P2P_PEER) {
+                val username = credential.dataMap["username"].orEmpty().trim()
+                if (username.isNotBlank()) {
+                    Text(
+                        text = "@$username",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val ep = credential.dataMap["primaryEndpoint"].orEmpty().ifBlank { credential.dataMap["fallbackEndpoint"].orEmpty() }
+                val kv = credential.dataMap["keyVersion"].orEmpty().ifBlank { "1" }
+                if (ep.isNotBlank()) {
+                    Text(
+                        text = "Endpoint: $ep (v$kv)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    OutlinedButton(onClick = onP2pPing, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
+                        Text("Ping", fontSize = 11.sp)
                     }
-                    val ep = credential.dataMap["primaryEndpoint"].orEmpty().ifBlank { credential.dataMap["fallbackEndpoint"].orEmpty() }
-                    val kv = credential.dataMap["keyVersion"].orEmpty().ifBlank { "1" }
-                    if (ep.isNotBlank()) {
-                        Text(
-                            text = "Endpoint: $ep (v$kv)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    OutlinedButton(onClick = onP2pHello, enabled = !isP2pActionBusy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
+                        if (isP2pActionBusy) {
+                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp)
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        Text("Hello", fontSize = 11.sp)
                     }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        OutlinedButton(onClick = onP2pPing, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
-                            Text("Ping", fontSize = 11.sp)
-                        }
-                        OutlinedButton(onClick = onP2pHello, enabled = !isP2pActionBusy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
-                            if (isP2pActionBusy) {
-                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp)
-                                Spacer(modifier = Modifier.width(4.dp))
-                            }
-                            Text("Hello", fontSize = 11.sp)
-                        }
-                        OutlinedButton(onClick = onP2pRotateSecret, enabled = !isP2pActionBusy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
-                            Text("Rotate Secret", fontSize = 11.sp)
-                        }
-                        OutlinedButton(onClick = onP2pRepair, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
-                            Text("Re-pair QR", fontSize = 11.sp)
-                        }
-                        OutlinedButton(onClick = onP2pDeliveryPolicy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
-                            Text("Queue Rules", fontSize = 11.sp)
-                        }
+                    OutlinedButton(onClick = onP2pRotateSecret, enabled = !isP2pActionBusy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
+                        Text("Rotate Secret", fontSize = 11.sp)
+                    }
+                    OutlinedButton(onClick = onP2pRepair, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
+                        Text("Re-pair QR", fontSize = 11.sp)
+                    }
+                    OutlinedButton(onClick = onP2pDeliveryPolicy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.heightIn(min = 30.dp)) {
+                        Text("Queue Rules", fontSize = 11.sp)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LinkedCompanionsSection(context: android.content.Context) {
+    val linkedCompanionsState = rememberLinkedCompanionsState()
+    if (linkedCompanionsState != null) {
+        LinkedCompanionsCard(
+            state = linkedCompanionsState,
+            context = context,
+        )
     }
 }

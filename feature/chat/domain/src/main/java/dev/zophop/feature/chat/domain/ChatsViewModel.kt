@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -66,8 +67,12 @@ class ChatsViewModel @Inject constructor(
     private val settingsRepo: SettingsRepository,
     private val chatTransportBridge: ChatTransportBridge,
 ) : AndroidViewModel(application) {
-    private val _settings = MutableStateFlow(settingsRepo.getSettings())
+    private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    init {
+        refreshSettings()
+    }
 
     private val _isInitialThreadsLoaded = MutableStateFlow(false)
     val isInitialThreadsLoaded: StateFlow<Boolean> = _isInitialThreadsLoaded.asStateFlow()
@@ -129,7 +134,8 @@ class ChatsViewModel @Inject constructor(
                     it.id == P2pConstants.LOCAL_IDENTITY_CREDENTIAL_ID ||
                         it.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true)
                 }?.let(P2pIdentityStore::credentialToIdentity)
-            }.stateIn(
+            }.flowOn(Dispatchers.Default)
+            .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000),
                 initialValue = null,
@@ -173,7 +179,8 @@ class ChatsViewModel @Inject constructor(
                 peerReachability = reachability,
                 chatThreads = threads,
             )
-        }.stateIn(
+        }.flowOn(Dispatchers.Default)
+            .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList(),

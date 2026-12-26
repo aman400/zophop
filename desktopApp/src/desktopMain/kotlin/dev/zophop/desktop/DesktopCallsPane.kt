@@ -159,9 +159,15 @@ fun DesktopCallsPane(
     val canCallMedia =
         companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_CONTROL) &&
             companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_MEDIA)
+    val canReadCallHistory =
+        companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_HISTORY_READ)
     val use24Hour = rememberUse24HourTime()
 
-    LaunchedEffect(threads) {
+    LaunchedEffect(threads, canReadCallHistory) {
+        if (!canReadCallHistory) {
+            callHistory = emptyList()
+            return@LaunchedEffect
+        }
         val history =
             withContext(Dispatchers.IO) {
                 threads
@@ -244,21 +250,23 @@ fun DesktopCallsPane(
                         ),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
                 )
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = !showMissedOnly,
-                        onClick = { showMissedOnly = false },
-                        label = { Text("All") },
-                    )
-                    FilterChip(
-                        selected = showMissedOnly,
-                        onClick = { showMissedOnly = true },
-                        label = { Text("Missed") },
-                    )
+                if (canReadCallHistory) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = !showMissedOnly,
+                            onClick = { showMissedOnly = false },
+                            label = { Text("All") },
+                        )
+                        FilterChip(
+                            selected = showMissedOnly,
+                            onClick = { showMissedOnly = true },
+                            label = { Text("Missed") },
+                        )
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))

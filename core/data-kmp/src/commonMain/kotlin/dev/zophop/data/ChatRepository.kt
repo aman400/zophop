@@ -187,6 +187,28 @@ interface ChatRepository {
         eventIds: List<String>,
     ): Int = 0
 
+    suspend fun getMessagesCount(): Int = 0
+
+    suspend fun getMessagesPageAfter(
+        afterTimestamp: Long = Long.MIN_VALUE,
+        afterId: String = "",
+        limit: Int = 500,
+    ): List<ChatMessageEntity> = emptyList()
+
+    suspend fun getReactionsCount(): Int = 0
+
+    suspend fun getReactionsPageAfter(
+        afterMessageId: String = "",
+        afterReactorPeerId: String = "",
+        limit: Int = 500,
+    ): List<ChatReactionEntity> = emptyList()
+
+    suspend fun getModifiedMessagesSince(sinceMs: Long): List<ChatMessageEntity> = emptyList()
+
+    suspend fun getReactionsUpdatedSince(sinceMs: Long): List<ChatReactionEntity> = emptyList()
+
+    suspend fun upsertReactionsIfNewer(reactions: List<ChatReactionEntity>): Int = 0
+
     companion object
 }
 
@@ -580,6 +602,43 @@ class RoomChatRepository(
         }
     }
 
+    override suspend fun getMessagesCount(): Int = chatDao.getMessagesCount()
+
+    override suspend fun getMessagesPageAfter(
+        afterTimestamp: Long,
+        afterId: String,
+        limit: Int,
+    ): List<ChatMessageEntity> =
+        if (limit <= 0) {
+            emptyList()
+        } else {
+            chatDao.getMessagesPageAfter(afterTimestamp, afterId, limit).map { it.decryptedForDomain() }
+        }
+
+    override suspend fun getReactionsCount(): Int = chatDao.getReactionsCount()
+
+    override suspend fun getReactionsPageAfter(
+        afterMessageId: String,
+        afterReactorPeerId: String,
+        limit: Int,
+    ): List<ChatReactionEntity> =
+        if (limit <= 0) {
+            emptyList()
+        } else {
+            chatDao.getReactionsPageAfter(afterMessageId, afterReactorPeerId, limit).map { it.decryptedForDomain() }
+        }
+
+    override suspend fun getModifiedMessagesSince(sinceMs: Long): List<ChatMessageEntity> =
+        chatDao.getModifiedMessagesSince(sinceMs).map { it.decryptedForDomain() }
+
+    override suspend fun getReactionsUpdatedSince(sinceMs: Long): List<ChatReactionEntity> =
+        chatDao.getReactionsUpdatedSince(sinceMs).map { it.decryptedForDomain() }
+
+    override suspend fun upsertReactionsIfNewer(reactions: List<ChatReactionEntity>): Int {
+        if (reactions.isEmpty()) return 0
+        return chatDao.upsertReactionsIfNewer(reactions.map { it.encryptedForStorage() })
+    }
+
     private fun ChatMessageEntity.encryptedForStorage(): ChatMessageEntity =
         copy(
             body = encryptField(body),
@@ -616,19 +675,15 @@ class RoomChatRepository(
     private fun decryptField(value: String): String =
         if (!DatabaseEncryption.isEncrypted(value)) {
             value
-        } else {
+        } else if (value.length <= MAX_CACHED_CIPHERTEXT_CHARS) {
             val cached =
-                if (value.length <= MAX_CACHED_CIPHERTEXT_CHARS) {
-                    platformSynchronized(decryptCacheLock) {
-                        decryptedFieldCache.remove(value)?.also {
-                            decryptedFieldCache[value] = it
-                        }
+                platformSynchronized(decryptCacheLock) {
+                    decryptedFieldCache.remove(value)?.also {
+                        decryptedFieldCache[value] = it
                     }
-                } else {
-                    null
                 }
             cached ?: DatabaseEncryption.decrypt(value).also { decrypted ->
-                if (value.length <= MAX_CACHED_CIPHERTEXT_CHARS && decrypted != value) {
+                if (decrypted != value) {
                     platformSynchronized(decryptCacheLock) {
                         decryptedFieldCache.remove(value)
                         decryptedFieldCache[value] = decrypted
@@ -639,15 +694,39 @@ class RoomChatRepository(
                     }
                 }
             }
+        } else if (value.length <= MAX_LARGE_CACHED_CIPHERTEXT_CHARS) {
+            val cached =
+                platformSynchronized(decryptCacheLock) {
+                    largeDecryptFieldCache.remove(value)?.also {
+                        largeDecryptFieldCache[value] = it
+                    }
+                }
+            cached ?: DatabaseEncryption.decrypt(value).also { decrypted ->
+                if (decrypted != value) {
+                    platformSynchronized(decryptCacheLock) {
+                        largeDecryptFieldCache.remove(value)
+                        largeDecryptFieldCache[value] = decrypted
+                        if (largeDecryptFieldCache.size > LARGE_DECRYPT_CACHE_CAPACITY) {
+                            val oldestKey = largeDecryptFieldCache.keys.firstOrNull()
+                            if (oldestKey != null) largeDecryptFieldCache.remove(oldestKey)
+                        }
+                    }
+                }
+            }
+        } else {
+            DatabaseEncryption.decrypt(value)
         }
 
     private val decryptCacheLock = platformCreateSynchronizedLock()
     private val decryptedFieldCache = LinkedHashMap<String, String>(DECRYPT_CACHE_CAPACITY)
+    private val largeDecryptFieldCache = LinkedHashMap<String, String>(LARGE_DECRYPT_CACHE_CAPACITY)
 
     private companion object {
         private const val SQLITE_IN_CHUNK_SIZE = 500
         private const val SEARCH_SCAN_LIMIT = 500
         private const val DECRYPT_CACHE_CAPACITY = 512
         private const val MAX_CACHED_CIPHERTEXT_CHARS = 8_192
+        private const val LARGE_DECRYPT_CACHE_CAPACITY = 64
+        private const val MAX_LARGE_CACHED_CIPHERTEXT_CHARS = 65_536
     }
 }

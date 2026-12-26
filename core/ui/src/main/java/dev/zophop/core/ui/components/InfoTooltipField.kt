@@ -1,5 +1,6 @@
 package dev.zophop.core.ui.components
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -76,9 +78,26 @@ fun InfoTooltipField(
 
     OutlinedTextField(
         state = textFieldState,
-        label = { Text(label) },
+        label = {
+            Text(
+                text = label,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            )
+        },
         labelPosition = TextFieldLabelPosition.Cutout(isAlwaysMinimized = true),
-        placeholder = placeholder?.let { { Text(it) } },
+        placeholder =
+            placeholder?.let {
+                {
+                    Text(
+                        text = it,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    )
+                }
+            },
         supportingText = supportingText?.let { { Text(it, fontSize = 10.sp) } },
         readOnly = readOnly,
         enabled = enabled,

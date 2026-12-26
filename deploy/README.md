@@ -3,7 +3,8 @@
 This directory provides a lightweight **Docker Compose** setup for running:
 - **`coturn`** as a private **STUN/TURN/TURNS media relay server** for ZopHop P2P audio and video calls,
 - **`wss-relay`** as a tiny zero-knowledge **E2EE WebSocket signaling relay** (`/p2p/v1/relay`) behind Caddy for off-LAN / CGNAT call & chat signaling without Tailscale or 3rd-party push apps,
-- **`blob-server`** as a lightweight resumable **encrypted blob server** behind Caddy for hybrid P2P large file transfers, and
+- **`zophop-server`** (`deploy/zophop-server/`) behind Caddy — modular ZopHop Server with feature toggles (`BLOB_ENABLED`, `BACKUP_ENABLED`) for resumable encrypted P2P file transfers and zero-knowledge **Cloud & Chat Backups** (Passkeys, S3/MinIO presigned URLs, per-user quotas, SMTP email recovery),
+- **`minio`** as the default self-hosted S3-compatible object store for backups (or point `S3_ENDPOINT`/`S3_BUCKET` at AWS S3, Cloudflare R2, or Backblaze B2), and
 - **`caddy`** + **`cert-sync`** for automatic Let's Encrypt TLS provisioning and `coturn` certificate renewal restarts.
 
 It is tuned specifically for **1 GB RAM / 1 vCPU** servers (steady-state RSS across all 4 containers is typically **~45–70 MB**, capped at `320 MB` combined with rotated logs and a narrow UDP relay port range).
@@ -68,7 +69,7 @@ sudo ufw allow 49152:49251/udp
 
 ## Step 2: Configure `.env` and `turnserver.conf`
 
-From this directory (`deploy/turn-relay/`):
+From this directory (`deploy/`):
 
 ```bash
 cp .env.example .env
@@ -79,12 +80,21 @@ cp turnserver.conf.example turnserver.conf
    ```ini
    TURN_DOMAIN=turn.yourdomain.com
    NTFY_DOMAIN=ntfy.yourdomain.com
-   BLOB_DOMAIN=blob.yourdomain.com
+   ZOPHOP_DOMAIN=server.yourdomain.com
    ACME_EMAIL=admin@yourdomain.com
    RELAY_AUTH_TOKEN=your-random-shared-secret
-   BLOB_AUTH_TOKEN=your-random-blob-secret
+   ZOPHOP_SERVER_TOKEN=your-random-zophop-server-secret
+
+   # Modular ZopHop Server feature toggles
+   BLOB_ENABLED=true
+   BACKUP_ENABLED=true
+
+   # Bundled MinIO S3 credentials (change before first boot)
+   S3_BUCKET=zophop-backups
+   S3_ACCESS_KEY_ID=zophopminio
+   S3_SECRET_ACCESS_KEY=change-me-to-a-strong-minio-password
    ```
-   *(Generate tokens with `openssl rand -hex 24`. Leaving `RELAY_AUTH_TOKEN` blank allows unauthenticated WebSocket relay registration; `blob-server` requires a non-empty `BLOB_AUTH_TOKEN` unless `BLOB_ALLOW_UNAUTHENTICATED=true` is explicitly set.)*
+   *(Generate tokens with `openssl rand -hex 24`. Leaving `RELAY_AUTH_TOKEN` blank allows unauthenticated WebSocket relay registration; `zophop-server` requires a non-empty `ZOPHOP_SERVER_TOKEN` — or legacy `BLOB_AUTH_TOKEN` — unless `BLOB_ALLOW_UNAUTHENTICATED=true` is explicitly set.)*
 2. **Edit `turnserver.conf`:**
    - Set `realm` to match `TURN_DOMAIN` (`realm=turn.yourdomain.com`).
    - Change `user=zophop:CHANGE_THIS_TO_A_STRONG_PASSWORD` to a strong password.
@@ -96,7 +106,7 @@ cp turnserver.conf.example turnserver.conf
 
 ## Step 3: Start & Monitor
 
-`wss-relay` (`ghcr.io/aman400/wss-relay:latest`) and `blob-server` (`ghcr.io/aman400/blob-server:latest`) use prebuilt multi-arch images (`linux/amd64` & `linux/arm64`) published to GitHub Packages on every release tag, so no Go toolchain or image build is needed on your 1 GB VPS:
+`wss-relay` (`ghcr.io/aman400/wss-relay:latest`) and `zophop-server` (`ghcr.io/aman400/zophop:latest`) use prebuilt multi-arch images (`linux/amd64` & `linux/arm64`) published to GitHub Packages on every release tag, so no Go toolchain or image build is needed on your 1 GB VPS:
 
 ```bash
 docker compose pull
@@ -175,13 +185,13 @@ To ensure calls ring reliably even when devices are in aggressive Android Doze m
      - **Access Token:** (paste the token from Step 1).
    - Go to **Settings → Call Wake Ping Relay (Optional)** and select your `ntfy` node.
 
-### Optional: Enable Self-Hosted Encrypted Blob Server for Large Files (>1.5 MiB)
-When sending files larger than 1.5 MiB while a peer is offline, ZopHop encrypts chunks client-side with AES-256-GCM and uploads them to `blob-server` (`https://BLOB_DOMAIN`):
-
-1. Open **Vault → Add Credential → Blob Auth Token (`BLOB_AUTH`)** on each ZopHop device.
-2. **Blob Server URL:** `https://blob.yourdomain.com`
-3. **Auth Token:** enter `BLOB_AUTH_TOKEN` from `.env`.
-4. Save the credential — ZopHop automatically uses it whenever an offline peer requires Blob Server fallback (and streams directly over WebRTC DataChannel whenever the peer is online).
+### Optional: Configure ZopHop Apps Using Server Credentials
+1. Open **Vault → Add Credential → ZopHop Server (`BLOB_AUTH`)** on each Android or Desktop ZopHop device.
+2. **ZopHop Server URL:** `https://server.yourdomain.com`
+3. **Server Token:** enter `ZOPHOP_SERVER_TOKEN` from `.env`.
+4. Save the credential:
+   - **Large File Transfers (>1.5 MiB)**: ZopHop automatically uses this credential whenever an offline peer requires server fallback (and streams directly over WebRTC DataChannel whenever the peer is online).
+   - **Cloud & Chat Backups (Android)**: Open **Settings → Backup & Data Management → Cloud & Chat Backup**, choose your saved **ZopHop Server** (or **Configured WSS Relay**) credential from the dropdown, tap **Test Connection**, create a Passkey + save your Recovery Key, and optionally verify your Recovery Email via SMTP OTP.
 
 ---
 
@@ -201,3 +211,81 @@ When sending files larger than 1.5 MiB while a peer is offline, ZopHop encrypts 
   - Make sure `external-ip=YOUR_PUBLIC_IP` is uncommented in `turnserver.conf` and restart with `docker compose restart coturn`.
 - **`error 401` / Unauthorized in `coturn` logs:**
   - Ensure `realm` has no URI scheme (`turn.yourdomain.com`, not `turn:turn.yourdomain.com`) and your username/password in ZopHop match `user=` in `turnserver.conf`.
+
+---
+
+## ZopHop Server: Detailed Setup (Backups, Passkeys, S3 & Feature Toggles)
+
+`zophop-server` (`deploy/zophop-server/`) is a modular Go service whose features can be enabled or disabled independently via `.env`:
+- **`BLOB_ENABLED=true|false`**: Resumable encrypted blob relay for >1.5 MiB P2P offline file transfers (`/upload*`, `/download/*`) with 7-day TTL cleanup.
+- **`BACKUP_ENABLED=true|false`**: Zero-knowledge encrypted chat & media backup API (`/backup/v1/*`) with Passkeys, S3/MinIO presigning, and per-user quotas.
+
+### 1. DNS, TLS & Server Token
+1. Point a DNS `A` (and optional `AAAA`) record for `ZOPHOP_DOMAIN` (e.g. `server.yourdomain.com`) to your VPS IP.
+2. In `.env`, set `ZOPHOP_DOMAIN=server.yourdomain.com` and `ZOPHOP_SERVER_TOKEN=<random-hex>` (`openssl rand -hex 24`).
+   - `ZOPHOP_SERVER_TOKEN` gates new user registration (`POST /backup/v1/auth/register/begin`) and blob transfers so strangers cannot consume your S3/MinIO storage.
+   - *(Legacy `BLOB_AUTH_TOKEN` and `BLOB_DOMAIN` env vars continue to work as fallbacks.)*
+
+### 2. Android Passkeys (`/.well-known/assetlinks.json`)
+Android Credential Manager requires Digital Asset Links on `https://<BACKUP_RP_ID>/.well-known/assetlinks.json`:
+1. Find your APK signing certificate's SHA-256 fingerprint:
+   ```bash
+   apksigner verify --print-certs ZopHop-vX.Y.Z.apk | grep "SHA-256"
+   # or for your local keystore:
+   keytool -list -v -keystore your-release.jks | grep "SHA256:"
+   ```
+2. Set in `.env` (comma-separated if supporting debug + release + Play App Signing):
+   ```ini
+   BACKUP_RP_ID=server.yourdomain.com
+   BACKUP_RP_ORIGINS=https://server.yourdomain.com
+   BACKUP_ANDROID_PACKAGE=dev.zophop
+   BACKUP_ANDROID_SHA256_FINGERPRINTS=AA:BB:CC:...
+   ```
+3. Verify `zophop-server` logs `Digital Asset Links validated` on startup and test:
+   ```bash
+   curl -s https://server.yourdomain.com/.well-known/assetlinks.json
+   curl -s https://server.yourdomain.com/health
+   ```
+
+### 3. S3 Storage: Bundled MinIO (Default) vs. External S3
+By default, `docker-compose.yml` starts `minio` + `minio-init` (auto-creating `S3_BUCKET`) and Caddy routes `https://$ZOPHOP_DOMAIN/$S3_BUCKET/*` directly to MinIO so presigned URLs bypass `zophop-server` over HTTPS.
+
+To use an external S3-compatible provider (AWS S3, Cloudflare R2, Backblaze B2, Wasabi), update `.env`:
+```ini
+BACKUP_STORAGE_BACKEND=s3
+S3_ENDPOINT=https://<provider-endpoint>
+S3_PUBLIC_ENDPOINT=https://<provider-endpoint>
+S3_REGION=us-east-1
+S3_BUCKET=zophop-backups
+S3_ACCESS_KEY_ID=<your-access-key>
+S3_SECRET_ACCESS_KEY=<your-secret-key>
+S3_FORCE_PATH_STYLE=true
+```
+*(You can also disable the local `minio` container if using external S3, or set `BACKUP_STORAGE_BACKEND=local` to store backups directly in `./blob_data` without S3.)*
+
+#### Required IAM / Bucket Permissions
+Grant the configured S3 access key minimal permissions scoped to `arn:aws:s3:::<S3_BUCKET>` and `arn:aws:s3:::<S3_BUCKET>/*`:
+- `s3:PutObject`
+- `s3:GetObject`
+- `s3:DeleteObject`
+- `s3:ListBucket`
+- `s3:AbortMultipartUpload`
+- `s3:ListMultipartUploadParts`
+
+### 4. Optional SMTP Email Recovery
+To let users verify a recovery email and receive 6-digit OTPs if they lose their passkeys:
+```ini
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USER=backup@yourdomain.com
+SMTP_PASS=your-smtp-password
+SMTP_FROM=ZopHop Backup <backup@yourdomain.com>
+```
+
+### 5. Per-User Quotas
+- Set the default per-user quota in `.env` via `BACKUP_DEFAULT_USER_QUOTA_BYTES` (default `10737418240` = 10 GiB).
+- Adjust an individual user's quota at any time:
+  ```bash
+  docker exec zophop-server /zophop-server -set-quota alice:21474836480
+  ```
+

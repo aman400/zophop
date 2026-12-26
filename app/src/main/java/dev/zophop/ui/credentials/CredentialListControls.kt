@@ -67,7 +67,6 @@ private val CREDENTIAL_TYPE_ORDER =
         CredentialType.NTFY_AUTH,
         CredentialType.GOTIFY_AUTH,
         CredentialType.P2P_PEER,
-        CredentialType.MAPLIBRE_STYLE,
     )
 
 fun filterAndSortCredentials(
@@ -168,7 +167,7 @@ fun CredentialFilterStrip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        item(key = "cred_all") {
+        item(key = "cred_all", contentType = "pill") {
             CredentialCompactPill(
                 label = "All ($totalCount)",
                 selected = !inUseOnly && typeFilter == null,
@@ -180,7 +179,7 @@ fun CredentialFilterStrip(
         }
 
         if (inUseCount > 0 || inUseOnly) {
-            item(key = "cred_in_use") {
+            item(key = "cred_in_use", contentType = "pill") {
                 CredentialCompactPill(
                     label = "In Use ($inUseCount)",
                     selected = inUseOnly,
@@ -190,7 +189,7 @@ fun CredentialFilterStrip(
         }
 
         if (availableTypes.size > 1 || typeFilter != null) {
-            item(key = "cred_divider") {
+            item(key = "cred_divider", contentType = "divider") {
                 Box(
                     modifier =
                         Modifier
@@ -200,7 +199,11 @@ fun CredentialFilterStrip(
                             .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                 )
             }
-            items(availableTypes, key = { "cred_type_$it" }) { type ->
+            items(
+                items = availableTypes,
+                key = { "cred_type_$it" },
+                contentType = { "pill" },
+            ) { type ->
                 val selected = typeFilter.equals(type, ignoreCase = true)
                 CredentialCompactPill(
                     label = formatCompactCredentialTypeLabel(type),
@@ -211,7 +214,7 @@ fun CredentialFilterStrip(
         }
 
         if (onSortOptionChange != null && sortOption != CredentialSortOption.NAME_ASC) {
-            item(key = "cred_sort_pill") {
+            item(key = "cred_sort_pill", contentType = "pill") {
                 Box {
                     CredentialCompactPill(
                         label = "Sort: ${sortOption.shortLabel}",
@@ -233,7 +236,7 @@ fun CredentialFilterStrip(
         }
 
         if (hasActiveControls) {
-            item(key = "cred_reset_pill") {
+            item(key = "cred_reset_pill", contentType = "pill") {
                 CredentialCompactPill(
                     label = "Reset",
                     selected = false,

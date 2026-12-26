@@ -228,17 +228,10 @@
             </intent-filter>
         </service>
 
-        <!-- Quick Settings Tile Service for Workflows Master Switch -->
         <service
-            android:name=".service.WorkflowsTileService"
-            android:icon="@mipmap/ic_launcher"
-            android:label="SMS Automations"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE" />
-            </intent-filter>
-        </service>
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

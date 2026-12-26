@@ -1,6 +1,7 @@
 package dev.zophop.core.ui.components
 
 import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,6 +82,7 @@ fun CredentialBottomSheet(
     isLockEnabled: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (Credential) -> Unit,
+    extraContent: (@Composable (selectedTypeId: String, credentialDataMap: Map<String, String>, onDataChanged: (Map<String, String>) -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -107,7 +109,9 @@ fun CredentialBottomSheet(
     var availableCredentialTypeIds by remember { mutableStateOf<Set<String>?>(null) }
 
     LaunchedEffect(pluginRefreshTick) {
-        val specs = specRegistry.getAllCredentialSpecs()
+        val specs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            specRegistry.getAllCredentialSpecs()
+        }
         credentialSpecs = specs
         availableCredentialTypeIds = specs.map { it.typeId }.toSet()
     }
@@ -253,13 +257,20 @@ fun CredentialBottomSheet(
                 }
 
                 if (activeSpec != null) {
+                    val hideTokenForCustomAuth =
+                        extraContent != null && activeSpec.typeId.equals(CredentialType.BLOB_AUTH, ignoreCase = true)
                     CredentialFieldsList(
                         activeSpec = activeSpec,
                         credentialDataMap = credentialDataMap,
                         isLockEnabled = isLockEnabled,
                         isEditingExisting = credential != null,
+                        excludedFieldKeys = if (hideTokenForCustomAuth) setOf("token") else emptySet(),
                         onDataChanged = { credentialDataMap = it },
                     )
+                }
+
+                extraContent?.invoke(selectedTypeId, credentialDataMap) { updated ->
+                    credentialDataMap = updated
                 }
 
                 Spacer(modifier = Modifier.height(36.dp))
@@ -439,6 +450,7 @@ private fun CredentialFieldsList(
     credentialDataMap: Map<String, String>,
     isLockEnabled: Boolean,
     isEditingExisting: Boolean,
+    excludedFieldKeys: Set<String> = emptySet(),
     onDataChanged: (Map<String, String>) -> Unit,
 ) {
     val isP2pIdentityType =
@@ -448,7 +460,7 @@ private fun CredentialFieldsList(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        activeSpec.fields.forEach { field ->
+        activeSpec.fields.filterNot { it.key in excludedFieldKeys }.forEach { field ->
             key(activeSpec.typeId, field.key) {
                 val currentVal = credentialDataMap[field.key] ?: ""
                 val isLockedPeerId = isEditingExisting && isP2pIdentityType && field.key == "peerId"
@@ -557,7 +569,14 @@ fun SensitiveTextField(
 
     OutlinedSecureTextField(
         state = textFieldState,
-        label = { Text(label) },
+        label = {
+            Text(
+                text = label,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            )
+        },
         modifier = modifier,
         textObfuscationMode =
             if (passwordVisible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,

@@ -28,6 +28,7 @@
         <a href="desktop.html" class="nav-link">Desktop</a>
         <a href="manual.html" class="nav-link active">Manual</a>
         <a href="plugins.html" class="nav-link">Plugin SDK</a>
+        <a href="server.html" class="nav-link">Server</a>
         <a href="releases.html" class="nav-link">Downloads</a>
       </nav>
       <div class="nav-actions">
@@ -69,7 +70,7 @@
         <ul class="sidebar-nav">
           <li><a href="#vault-backups" class="sidebar-link" data-keywords="vault secret biometric password backup export import">Vault &amp; Encrypted Backups</a></li>
           <li><a href="#themes-permissions" class="sidebar-link" data-keywords="theme dark light material you time format battery xiaomi samsung oneplus pixel">Themes, Battery &amp; Permissions</a></li>
-          <li><a href="#self-hosting" class="sidebar-link" data-keywords="docker self host ntfy gotify coturn turn wss relay blob server">Self-Hosted Relays (Optional)</a></li>
+          <li><a href="#self-hosting" class="sidebar-link" data-keywords="docker self host ntfy gotify coturn turn wss relay zophop server minio s3 passkey backup">Self-Hosted Server &amp; Relays</a></li>
           <li><a href="#privacy-security" class="sidebar-link" data-keywords="security encryption flag_secure privacy ssrf adb">Security &amp; Troubleshooting</a></li>
         </ul>
       </aside>
@@ -162,7 +163,7 @@
           <p>Share photos, videos, PDFs, contacts, locations, GIFs, and stickers securely between paired devices. Everything saved on your phone is encrypted at rest.</p>
           <ul>
             <li><strong>No tiny attachment cap:</strong> Small files (up to <strong>1.5 MiB</strong>) ride straight inside the encrypted chat message. Larger files stream automatically with <strong>no hard app size cap</strong> (bounded by your available disk space).</li>
-            <li><strong>Hybrid delivery:</strong> When both devices are online, large files stream directly peer-to-peer over a WebRTC DataChannel with checksum verification. When the other device is offline and you've configured a self-hosted Blob Server, files upload encrypted and wait until they come back online.</li>
+            <li><strong>Hybrid delivery:</strong> When both devices are online, large files stream directly peer-to-peer over a WebRTC DataChannel with checksum verification. When the other device is offline and you've configured a self-hosted ZopHop Server, files upload encrypted and wait until they come back online.</li>
             <li><strong>Pause, resume &amp; cancel:</strong> Transfer bubbles show live progress with working <strong>Pause</strong>, <strong>Resume</strong>, and <strong>Cancel</strong> buttons. Files stay locked from opening or forwarding until the transfer finishes cleanly.</li>
             <li><strong>Keyboard GIFs &amp; stickers:</strong> Pick a GIF or animated sticker straight from your Android keyboard and it drops right into the active chat instead of opening a share sheet.</li>
             <li><strong>In-app viewers &amp; Android Bubbles:</strong> View zoomable photos and multi-page PDFs without leaving ZopHop. On Android 11+, pop any chat into a floating resizable Conversation Bubble.</li>
@@ -422,8 +423,17 @@
           </div>
 
           <ul>
-            <li><strong>Built-in secret types:</strong> Bearer Token, Basic Auth, Custom Header Set, ntfy, Gotify, Blob Server, Paired P2P Peers, plus custom forms added by plugins like Telegram and SMTP.</li>
-            <li><strong>Password-protected backups:</strong> Export archives encrypted with your password (PBKDF2-HMAC-SHA256 + AES-256-GCM). When importing, pick <em>Overwrite</em>, <em>Keep Both</em>, or <em>Skip Existing</em>.</li>
+            <li><strong>Built-in secret types:</strong> Bearer Token, Basic Auth, Custom Header Set, ntfy, Gotify, ZopHop Server (<code>BLOB_AUTH</code>), Relay Auth (<code>RELAY_AUTH</code>), Paired P2P Peers, plus custom forms added by plugins like Telegram and SMTP.</li>
+            <li><strong>Password-protected &amp; local <code>.zophopbackup</code> archives:</strong> Export JSON backups or streaming <code>.zophopbackup</code> archives with separate Chats and Media (Photos, Videos, Audio, Documents) encrypted with PBKDF2-HMAC-SHA256 + AES-256-GCM. When importing, pick <em>Overwrite</em>, <em>Keep Both</em>, or <em>Skip Existing</em>.</li>
+            <li><strong>Encrypted Cloud &amp; Chat Backup (ZopHop Server + Passkey + S3 / MinIO):</strong>
+              <ol>
+                <li><strong>Deploy the server:</strong> Run <code>docker compose up -d</code> in <code>deploy/</code> (runs <code>zophop-server</code> + <code>minio</code> by default, or point <code>S3_ENDPOINT</code>/<code>S3_BUCKET</code> at AWS S3, Cloudflare R2, or Backblaze B2). Set <code>ZOPHOP_DOMAIN</code>, <code>ADMIN_EMAIL</code>, <code>ADMIN_PASSWORD</code>, <code>BACKUP_ANDROID_PACKAGE</code>, <code>BACKUP_ANDROID_SHA256_FINGERPRINTS</code>, and optional <code>SMTP_*</code> variables in <code>.env</code>.</li>
+                <li><strong>Reuse or save Vault credentials:</strong> Add a <strong>ZopHop Server</strong> (<code>BLOB_AUTH</code>) credential in Vault (used for both >1.5 MiB file transfers on Android/Desktop and backups), then open <strong>Settings &rarr; Backup &amp; Data Management &rarr; Cloud &amp; Chat Backup</strong> and pick it (or your <strong>Configured WSS Relay</strong>) from the credential dropdown and tap <strong>Test Connection</strong>.</li>
+                <li><strong>Create Passkey &amp; save Recovery Key:</strong> Enter a User Handle, tap <strong>Create Passkey</strong>, and store the generated Recovery Key safely (required zero-knowledge fallback).</li>
+                <li><strong>Verify Recovery Email (optional):</strong> Enter your email, tap <strong>Send Code</strong>, and enter the 6-digit SMTP OTP to enable email-based passkey recovery.</li>
+                <li><strong>Configure Incremental Sync &amp; Schedule:</strong> Toggle <strong>Include Chat History</strong> and <strong>Include Media</strong> separately, enable <strong>Wi-Fi only</strong>, and pick <strong>Daily</strong> or <strong>Weekly</strong> automatic backups.</li>
+              </ol>
+            </li>
           </ul>
         </section>
 
@@ -494,8 +504,8 @@
 
         <!-- Self-Hosted Relays -->
         <section class="doc-section" id="self-hosting">
-          <h2>Self-Hosted Relays (Optional)</h2>
-          <p>On the same Wi-Fi or a VPN like Tailscale/WireGuard, ZopHop works completely direct with zero servers. If you want off-LAN calls, wake pings, or offline large-file uploads, you can run ZopHop's lightweight Docker stack on a small VPS (1 GB RAM / 1 vCPU).</p>
+          <h2>Self-Hosted Server &amp; Relays (Optional)</h2>
+          <p>On the same Wi-Fi or a VPN like Tailscale/WireGuard, ZopHop works completely direct with zero servers. If you want off-LAN calls, wake pings, offline large-file uploads, or encrypted cloud chat &amp; media backups, you can run ZopHop's lightweight Docker stack on a small VPS (1 GB RAM / 1 vCPU).</p>
           <div class="table-wrap">
             <table>
               <thead>
@@ -508,16 +518,41 @@
               <tbody>
                 <tr><td><strong>coturn</strong></td><td>Helps WebRTC voice &amp; video calls punch through strict firewalls.</td><td>Ports <code>3478</code>, <code>5349</code> TLS, <code>49152–49251/udp</code></td></tr>
                 <tr><td><strong>wss-relay</strong></td><td>Lightweight encrypted signaling relay when devices aren't on the same network.</td><td><code>ghcr.io/aman400/wss-relay:latest</code></td></tr>
-                <tr><td><strong>blob-server</strong></td><td>Holds encrypted large-file chunks while the recipient is offline.</td><td><code>ghcr.io/aman400/blob-server:latest</code></td></tr>
+                <tr><td><strong>zophop-server</strong></td><td>Holds encrypted offline large-file chunks (<code>BLOB_ENABLED</code>) and serves Passkey-authenticated encrypted chat &amp; media backups (<code>BACKUP_ENABLED</code>) with per-user quotas.</td><td><code>ghcr.io/aman400/zophop:latest</code></td></tr>
+                <tr><td><strong>minio</strong></td><td>Default bundled S3-compatible object store for ZopHop Server (swappable for AWS S3, Cloudflare R2, Backblaze B2, or Wasabi).</td><td><code>minio/minio:latest</code></td></tr>
                 <tr><td><strong>ntfy / Gotify</strong></td><td>Optional push notification &amp; call wake-ping server.</td><td><code>binwiederhier/ntfy</code> or <code>gotify/server</code></td></tr>
               </tbody>
             </table>
           </div>
 
+          <details class="doc-details" open>
+            <summary>ZopHop Server setup (Docker Compose, Passkeys, S3/MinIO &amp; App Configuration)</summary>
+            <div class="details-body">
+              <ol>
+                <li><strong>Prepare DNS &amp; environment:</strong> Point your domain (e.g. <code>server.yourdomain.com</code>) to your VPS, copy <code>deploy/.env.example</code> to <code>.env</code>, and set:
+                  <div class="code-wrap">
+                    <div class="code-head"><span>.env (core ZopHop Server settings)</span><button type="button" class="copy-btn">Copy</button></div>
+                    <pre>ZOPHOP_DOMAIN=server.yourdomain.com
+ADMIN_EMAIL=admin@yourdomain.com
+ADMIN_PASSWORD=change-me-to-a-strong-admin-password
+BLOB_ENABLED=true
+BACKUP_ENABLED=true
+BACKUP_ANDROID_SHA256_FINGERPRINTS=AA:BB:CC:...   # signing cert SHA-256 for Passkeys</pre>
+                  </div>
+                </li>
+                <li><strong>Storage backend (MinIO or external S3):</strong> MinIO starts automatically with Docker Compose. To use an external S3-compatible provider instead, set <code>S3_ENDPOINT</code>, <code>S3_PUBLIC_ENDPOINT</code>, <code>S3_BUCKET</code>, <code>S3_ACCESS_KEY_ID</code>, <code>S3_SECRET_ACCESS_KEY</code>, and <code>S3_FORCE_PATH_STYLE=true</code>. Grant the bucket policy <code>s3:PutObject</code>, <code>s3:GetObject</code>, <code>s3:DeleteObject</code>, <code>s3:ListBucket</code>, <code>s3:AbortMultipartUpload</code>, and <code>s3:ListMultipartUploadParts</code>.</li>
+                <li><strong>Optional SMTP recovery &amp; quotas:</strong> Configure <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, <code>SMTP_USER</code>, <code>SMTP_PASS</code>, and <code>SMTP_FROM</code> to enable email OTP recovery alongside your mandatory Recovery Key. Manage per-user storage quotas and tokens in <code>https://$ZOPHOP_DOMAIN/admin</code> or via <code>-set-quota</code>.</li>
+                <li><strong>Launch the stack:</strong> Run <code>docker compose up -d</code> inside <code>deploy/</code>. Caddy automatically provisions HTTPS and serves <code>/.well-known/assetlinks.json</code> (validated at startup for Android Passkeys).</li>
+                <li><strong>Configure Android &amp; Desktop apps:</strong> Provision a user &amp; token in <code>/admin</code>, save the server URL and user token in <strong>Vault</strong> as a <strong>ZopHop Server</strong> (<code>BLOB_AUTH</code>) credential, then select it in <strong>Settings &rarr; Cloud &amp; Chat Backup (Passkey + S3)</strong> or <strong>Settings &rarr; WSS Signaling Relay</strong>.</li>
+              </ol>
+              <p><a href="server.html" class="btn btn-secondary btn-sm">Open Full Server Setup Guide →</a></p>
+            </div>
+          </details>
+
           <details class="doc-details">
             <summary>Minimal ntfy &amp; Gotify Docker Compose examples</summary>
             <div class="details-body">
-              <p>For the full all-in-one stack with automatic HTTPS via Caddy and cert rotation, see <code>deploy/turn-relay/README.md</code> in the repository.</p>
+              <p>For the full all-in-one stack with automatic HTTPS via Caddy and cert rotation, see <code>deploy/README.md</code> in the repository.</p>
               <div class="code-wrap">
                 <div class="code-head"><span>docker-compose.yml (ntfy + Gotify)</span><button type="button" class="copy-btn">Copy</button></div>
                 <pre>services:
@@ -600,6 +635,7 @@ adb logcat -s ExternalPluginRegistry:W ExternalPluginExecutor:W</pre>
         <a href="desktop.html">Desktop</a>
         <a href="manual.html">Manual</a>
         <a href="plugins.html">Plugin SDK</a>
+        <a href="server.html">Server</a>
         <a href="releases.html">Downloads</a>
         <a href="https://github.com/aman400/zophop" target="_blank" rel="noopener">GitHub</a>
       </div>

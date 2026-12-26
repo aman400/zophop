@@ -25,7 +25,6 @@ data class AppSettings(
     val autoClearEnabled: Boolean = false,
     val autoClearMinutes: Int = 1440,
     val lockCredentialsWithBiometric: Boolean = false,
-    val globalWorkflowsEnabled: Boolean = true,
     val dismissedBiometricBanner: Boolean = false,
     val themeMode: String = "SYSTEM",
     val themePalette: String = "EMERALD_AMBER",
@@ -116,7 +115,6 @@ class EncryptedSettingsRepository(
             autoClearEnabled = storage.getBoolean(KEY_AUTO_CLEAR_ENABLED, false),
             autoClearMinutes = storage.getInt(KEY_AUTO_CLEAR_MINUTES, 1440),
             lockCredentialsWithBiometric = storage.getBoolean(KEY_LOCK_CREDENTIALS_WITH_BIOMETRIC, false),
-            globalWorkflowsEnabled = storage.getBoolean(KEY_GLOBAL_WORKFLOWS_ENABLED, true),
             dismissedBiometricBanner = storage.getBoolean(KEY_DISMISSED_BIOMETRIC_BANNER, false),
             themeMode = getNonBlankString(KEY_THEME_MODE, "SYSTEM"),
             themePalette = getNonBlankString(KEY_THEME_PALETTE, "EMERALD_AMBER"),
@@ -240,7 +238,6 @@ class EncryptedSettingsRepository(
             putBoolean(KEY_AUTO_CLEAR_ENABLED, settings.autoClearEnabled)
             putInt(KEY_AUTO_CLEAR_MINUTES, settings.autoClearMinutes)
             putBoolean(KEY_LOCK_CREDENTIALS_WITH_BIOMETRIC, settings.lockCredentialsWithBiometric)
-            putBoolean(KEY_GLOBAL_WORKFLOWS_ENABLED, settings.globalWorkflowsEnabled)
             putBoolean(KEY_DISMISSED_BIOMETRIC_BANNER, settings.dismissedBiometricBanner)
             putString(KEY_THEME_MODE, settings.themeMode)
             putString(KEY_THEME_PALETTE, settings.themePalette)
@@ -330,7 +327,6 @@ class EncryptedSettingsRepository(
         private const val KEY_AUTO_CLEAR_ENABLED = "auto_clear_enabled"
         private const val KEY_AUTO_CLEAR_MINUTES = "auto_clear_minutes"
         private const val KEY_LOCK_CREDENTIALS_WITH_BIOMETRIC = "lock_credentials_with_biometric"
-        private const val KEY_GLOBAL_WORKFLOWS_ENABLED = "global_workflows_enabled"
         private const val KEY_DISMISSED_BIOMETRIC_BANNER = "dismissed_biometric_banner"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_THEME_PALETTE = "theme_palette"

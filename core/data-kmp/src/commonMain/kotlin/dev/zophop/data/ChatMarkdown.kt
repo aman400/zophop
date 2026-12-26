@@ -95,7 +95,7 @@ object ChatMarkdownParser {
     private const val MAX_EDITOR_HIGHLIGHT_LENGTH = 8_192
     private const val MAX_PREVIEW_INPUT_LENGTH = 512
 
-    fun mightContainMarkdown(raw: String): Boolean {
+    fun mightContainMarkdown(raw: CharSequence): Boolean {
         if (raw.isEmpty()) return false
         for (i in raw.indices) {
             when (raw[i]) {
@@ -164,11 +164,12 @@ object ChatMarkdownParser {
         if (raw.isEmpty() || raw.length > MAX_EDITOR_HIGHLIGHT_LENGTH || !mightContainMarkdown(raw)) {
             return emptyList()
         }
+        val hasFence = raw.contains("```")
         val spans = mutableListOf<ChatMarkdownEditorSpan>()
         var i = 0
         var atLineStart = true
         while (i < raw.length) {
-            val fenceClose = if (raw.startsWith("```", i)) raw.indexOf("```", i + 3) else -1
+            val fenceClose = if (hasFence && raw.startsWith("```", i)) raw.indexOf("```", i + 3) else -1
             if (fenceClose != -1) {
                 spans.add(ChatMarkdownEditorSpan(i, i + 3, ChatMarkdownEditorRole.MARKER))
                 val contentStart = if (i + 3 < fenceClose && raw[i + 3] == '\n') i + 4 else i + 3
@@ -191,7 +192,7 @@ object ChatMarkdownParser {
                 }
                 atLineStart = false
             }
-            val nextFence = raw.indexOf("```", i).let { if (it == -1) raw.length else it }
+            val nextFence = if (hasFence) raw.indexOf("```", i).let { if (it == -1) raw.length else it } else raw.length
             val nextNl = raw.indexOf('\n', i).let { if (it == -1) raw.length else it }
             val segEnd = minOf(nextFence, nextNl)
             parseEditorInlineRange(raw, i, segEnd, spans, 0)
@@ -219,8 +220,8 @@ object ChatMarkdownParser {
             .trim()
     }
 
-    internal fun matchNumberedListPrefix(
-        raw: String,
+    fun matchNumberedListPrefix(
+        raw: CharSequence,
         start: Int,
         limit: Int,
     ): Int {
@@ -347,8 +348,8 @@ object ChatMarkdownParser {
         return blocks
     }
 
-    internal fun matchChecklistPrefix(
-        raw: String,
+    fun matchChecklistPrefix(
+        raw: CharSequence,
         start: Int,
         lineEnd: Int,
     ): ChecklistPrefixMatch? {

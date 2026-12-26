@@ -32,8 +32,6 @@ class LiveLocationSettingsCardUiTest {
             MaterialTheme {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     LiveLocationSettingsCard(
-                        styleCredentialId = "",
-                        styleUrl = "",
                         idleMode = AppSettings.LONG_TERM_IDLE_ON_DEMAND,
                         periodicMinutes = 30,
                         minDistanceMeters = 200,
@@ -47,8 +45,6 @@ class LiveLocationSettingsCardUiTest {
                                 ),
                             ),
                         hasBackgroundPermissionWarning = true,
-                        onSelectStyleCredentialId = {},
-                        onSaveStyleUrl = {},
                         onUpdateLongTermConfig = { mode, _, _ -> updatedMode = mode },
                     )
                 }

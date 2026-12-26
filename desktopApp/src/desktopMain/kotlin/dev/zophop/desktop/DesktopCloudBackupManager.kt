@@ -1,0 +1,1749 @@
+package dev.zophop.desktop
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.zophop.data.ChatMessageEntity
+import dev.zophop.data.ChatReactionEntity
+import dev.zophop.data.PreconditionEntity
+import dev.zophop.data.SettingsStorage
+import dev.zophop.domain.model.AppJson
+import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
+import dev.zophop.domain.model.Workflow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import com.sun.net.httpserver.HttpServer
+import java.awt.Desktop
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.security.SecureRandom
+import java.util.concurrent.CompletableFuture
+import java.text.SimpleDateFormat
+import java.util.Base64
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+private object DesktopCloudBackupPrefs {
+    const val KEY_CREDENTIAL_ID = "cloud_backup_credential_id"
+    const val KEY_SERVER_URL = "cloud_backup_server_url"
+    const val KEY_USER_TOKEN = "cloud_backup_user_token"
+    const val KEY_HANDLE = "cloud_backup_handle"
+    const val KEY_SESSION_TOKEN = "cloud_backup_session_token"
+    const val KEY_BRK_B64 = "cloud_backup_brk_b64"
+    const val KEY_MODE = "cloud_backup_key_mode"
+    const val KEY_ENVELOPE_VERSION = "cloud_backup_envelope_version"
+    const val KEY_SCHEDULE = "cloud_backup_schedule"
+    const val KEY_LAST_SYNC_MS = "cloud_backup_last_sync_ms"
+    const val KEY_LAST_SYNC_MESSAGES = "cloud_backup_last_sync_messages"
+    const val KEY_LAST_SYNC_WORKFLOWS = "cloud_backup_last_sync_workflows"
+    const val KEY_LAST_SYNC_BYTES = "cloud_backup_last_sync_bytes"
+    const val KEY_DEVICE_ID = "cloud_backup_device_id"
+}
+
+@Serializable
+data class DesktopCloudServerInfo(
+    @SerialName("storage_backend") val storageBackend: String = "",
+    @SerialName("rp_id") val rpId: String = "",
+    @SerialName("default_user_quota_bytes") val defaultUserQuotaBytes: Long = 0L,
+    @SerialName("smtp_recovery_enabled") val smtpRecoveryEnabled: Boolean = false,
+    @SerialName("server_managed_keys_enabled") val serverManagedKeysEnabled: Boolean = false,
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("handle") val handle: String = "",
+    @SerialName("email") val email: String = "",
+    @SerialName("quota_bytes") val quotaBytes: Long = 0L,
+    @SerialName("used_bytes") val usedBytes: Long = 0L,
+)
+
+@Serializable
+data class DesktopCloudAuthResponse(
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("handle") val handle: String = "",
+    @SerialName("session_token") val sessionToken: String = "",
+    @SerialName("quota_bytes") val quotaBytes: Long = 0L,
+)
+
+@Serializable
+data class DesktopCloudEnvelopeResponse(
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("version") val version: Int = 0,
+    @SerialName("key_mode") val keyMode: String = KEY_MODE_PASSPHRASE,
+    @SerialName("envelope_json") val envelopeJson: String = "",
+    @SerialName("server_brk_base64") val serverBrkBase64: String = "",
+) {
+    companion object {
+        const val KEY_MODE_PASSPHRASE = "passphrase"
+        const val KEY_MODE_SERVER_MANAGED = "server_managed"
+    }
+}
+
+@Serializable
+data class DesktopKeySlot(
+    val slotId: String = "",
+    val slotType: String = "",
+    val saltBase64: String = "",
+    val ivBase64: String = "",
+    val wrappedBrkBase64: String = "",
+    val iterations: Int = 0,
+    // Legacy Desktop envelope fields for backward compatibility
+    val type: String = "",
+    val saltB64: String = "",
+    val ivB64: String = "",
+    val wrappedBrkB64: String = "",
+)
+
+@Serializable
+data class DesktopKeyEnvelope(
+    val version: Int = 1,
+    val slots: List<DesktopKeySlot> = emptyList(),
+)
+
+@Serializable
+data class DesktopPresignPutItem(
+    @SerialName("key") val key: String,
+    @SerialName("size_bytes") val sizeBytes: Long,
+)
+
+@Serializable
+data class DesktopPresignedTarget(
+    @SerialName("key") val key: String,
+    @SerialName("url") val url: String,
+    @SerialName("use_raw_path") val useRawPath: Boolean = false,
+)
+
+@Serializable
+data class DesktopPresignPutResponse(
+    @SerialName("existing_keys") val existingKeys: List<String> = emptyList(),
+    @SerialName("upload_urls") val uploadUrls: List<DesktopPresignedTarget> = emptyList(),
+)
+
+@Serializable
+data class DesktopPresignGetResponse(
+    @SerialName("download_urls") val downloadUrls: List<DesktopPresignedTarget> = emptyList(),
+)
+
+@Serializable
+data class DesktopSnapshotRecord(
+    @SerialName("id") val id: String = "",
+    @SerialName("kind") val kind: String = "full",
+    @SerialName("manifest_object_key") val manifestObjectKey: String = "",
+    @SerialName("object_keys") val objectKeys: List<String> = emptyList(),
+    @SerialName("chat_bytes") val chatBytes: Long = 0L,
+    @SerialName("media_bytes") val mediaBytes: Long = 0L,
+    @SerialName("message_count") val messageCount: Int = 0,
+    @SerialName("media_count") val mediaCount: Int = 0,
+    @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+@Serializable
+data class DesktopUsageResponse(
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("handle") val handle: String = "",
+    @SerialName("quota_bytes") val quotaBytes: Long = 0L,
+    @SerialName("used_bytes") val usedBytes: Long = 0L,
+)
+
+@Serializable
+private data class DesktopChatMessageDto(
+    val id: String,
+    val chatId: String,
+    val chatTitle: String,
+    val sender: String,
+    val body: String,
+    val topic: String = "",
+    val workflowId: String = "",
+    val workflowName: String = "",
+    val executionId: String = "",
+    val nodeId: String = "",
+    val sourceType: String = "WORKFLOW",
+    val direction: String = "INCOMING",
+    val isRead: Boolean = false,
+    val timestamp: Long = 0L,
+    val targetPeerId: String = "",
+    val deliveryStatus: String = "DELIVERED",
+    val messageType: String = "TEXT",
+    val payloadJson: String = "",
+    val replyToMessageId: String = "",
+    val replyToSender: String = "",
+    val replyToPreview: String = "",
+    val replyToType: String = "",
+    val isDeleted: Boolean = false,
+    val deletedAt: Long = 0L,
+    val deletedBy: String = "",
+    val isPinned: Boolean = false,
+    val pinnedAt: Long = 0L,
+    val isStarred: Boolean = false,
+    val isEdited: Boolean = false,
+    val editedAt: Long = 0L,
+)
+
+@Serializable
+private data class DesktopChatReactionDto(
+    val messageId: String,
+    val chatId: String,
+    val reactorPeerId: String,
+    val reactorName: String,
+    val emoji: String,
+    val isRemoved: Boolean = false,
+    val updatedAt: Long = 0L,
+    val lastEventId: String = "",
+    val targetPeerId: String = "",
+)
+
+private fun ChatMessageEntity.toDto() =
+    DesktopChatMessageDto(
+        id = id,
+        chatId = chatId,
+        chatTitle = chatTitle,
+        sender = sender,
+        body = body,
+        topic = topic,
+        workflowId = workflowId,
+        workflowName = workflowName,
+        executionId = executionId,
+        nodeId = nodeId,
+        sourceType = sourceType,
+        direction = direction,
+        isRead = isRead,
+        timestamp = timestamp,
+        targetPeerId = targetPeerId,
+        deliveryStatus = deliveryStatus,
+        messageType = messageType,
+        payloadJson = payloadJson,
+        replyToMessageId = replyToMessageId,
+        replyToSender = replyToSender,
+        replyToPreview = replyToPreview,
+        replyToType = replyToType,
+        isDeleted = isDeleted,
+        deletedAt = deletedAt,
+        deletedBy = deletedBy,
+        isPinned = isPinned,
+        pinnedAt = pinnedAt,
+        isStarred = isStarred,
+        isEdited = isEdited,
+        editedAt = editedAt,
+    )
+
+private fun DesktopChatMessageDto.toEntity() =
+    ChatMessageEntity(
+        id = id,
+        chatId = chatId,
+        chatTitle = chatTitle,
+        sender = sender,
+        body = body,
+        topic = topic,
+        workflowId = workflowId,
+        workflowName = workflowName,
+        executionId = executionId,
+        nodeId = nodeId,
+        sourceType = sourceType,
+        direction = direction,
+        isRead = isRead,
+        timestamp = timestamp,
+        targetPeerId = targetPeerId,
+        deliveryStatus = deliveryStatus,
+        messageType = messageType,
+        payloadJson = payloadJson,
+        replyToMessageId = replyToMessageId,
+        replyToSender = replyToSender,
+        replyToPreview = replyToPreview,
+        replyToType = replyToType,
+        isDeleted = isDeleted,
+        deletedAt = deletedAt,
+        deletedBy = deletedBy,
+        isPinned = isPinned,
+        pinnedAt = pinnedAt,
+        isStarred = isStarred,
+        isEdited = isEdited,
+        editedAt = editedAt,
+    )
+
+private fun ChatReactionEntity.toDto() =
+    DesktopChatReactionDto(
+        messageId = messageId,
+        chatId = chatId,
+        reactorPeerId = reactorPeerId,
+        reactorName = reactorName,
+        emoji = emoji,
+        isRemoved = isRemoved,
+        updatedAt = updatedAt,
+        lastEventId = lastEventId,
+        targetPeerId = targetPeerId,
+    )
+
+private fun DesktopChatReactionDto.toEntity() =
+    ChatReactionEntity(
+        messageId = messageId,
+        chatId = chatId,
+        reactorPeerId = reactorPeerId,
+        reactorName = reactorName,
+        emoji = emoji,
+        isRemoved = isRemoved,
+        updatedAt = updatedAt,
+        lastEventId = lastEventId,
+        targetPeerId = targetPeerId,
+    )
+
+@Serializable
+private data class DesktopBackupPayload(
+    val exportedAtMs: Long = System.currentTimeMillis(),
+    val messages: List<DesktopChatMessageDto> = emptyList(),
+    val reactions: List<DesktopChatReactionDto> = emptyList(),
+    val workflows: List<Workflow> = emptyList(),
+    val preconditions: List<PreconditionEntity> = emptyList(),
+)
+
+@Serializable
+private data class DesktopBackupManifest(
+    val version: Int = 1,
+    val payloadObjectKey: String,
+    val createdAtMs: Long,
+    val messageCount: Int,
+)
+
+object DesktopCloudBackupCrypto {
+    private val rng = SecureRandom()
+    private val b64Enc = Base64.getEncoder()
+    private val b64Dec = Base64.getDecoder()
+
+    fun generateRecoveryKey(): String {
+        val raw = ByteArray(24)
+        rng.nextBytes(raw)
+        return raw.joinToString("") { "%02x".format(it) }.chunked(6).joinToString("-")
+    }
+
+    fun randomBrk(): ByteArray = ByteArray(32).also(rng::nextBytes)
+
+    fun createEnvelope(brk: ByteArray, recoveryKey: String): DesktopKeyEnvelope {
+        val salt = ByteArray(16).also(rng::nextBytes)
+        val iterations = 600_000
+        val kek = deriveKek(recoveryKey.trim(), salt, iterations)
+        val iv = ByteArray(12).also(rng::nextBytes)
+        val slotId = "recovery"
+        val slotType = "recovery"
+        val aad = "$slotId:$slotType".toByteArray(Charsets.UTF_8)
+        val wrapped = aesGcmEncrypt(kek, iv, brk, aad)
+        return DesktopKeyEnvelope(
+            version = 1,
+            slots =
+                listOf(
+                    DesktopKeySlot(
+                        slotId = slotId,
+                        slotType = slotType,
+                        saltBase64 = b64Enc.encodeToString(salt),
+                        ivBase64 = b64Enc.encodeToString(iv),
+                        wrappedBrkBase64 = b64Enc.encodeToString(wrapped),
+                        iterations = iterations,
+                    ),
+                ),
+        )
+    }
+
+    fun unwrapBrk(envelope: DesktopKeyEnvelope, recoveryKey: String): ByteArray {
+        val slot =
+            envelope.slots.firstOrNull {
+                val t = it.slotType.ifBlank { it.type }
+                t == "recovery" || t == "passphrase"
+            } ?: throw IllegalStateException("No recovery key slot in backup envelope")
+        val isStandard = slot.saltBase64.isNotBlank() && slot.wrappedBrkBase64.isNotBlank()
+        val salt = b64Dec.decode(if (isStandard) slot.saltBase64 else slot.saltB64)
+        val iv = b64Dec.decode(if (isStandard) slot.ivBase64 else slot.ivB64)
+        val wrapped = b64Dec.decode(if (isStandard) slot.wrappedBrkBase64 else slot.wrappedBrkB64)
+        val iterations = if (isStandard) (if (slot.iterations > 0) slot.iterations else 600_000) else 210_000
+        val kek = deriveKek(recoveryKey.trim(), salt, iterations)
+        val aad =
+            if (isStandard) {
+                "${slot.slotId}:${slot.slotType}".toByteArray(Charsets.UTF_8)
+            } else {
+                ByteArray(0)
+            }
+        return aesGcmDecrypt(kek, iv, wrapped, aad)
+    }
+
+    fun encryptBytes(brk: ByteArray, plaintext: ByteArray): ByteArray {
+        val iv = ByteArray(12).also(rng::nextBytes)
+        val ct = aesGcmEncrypt(brk, iv, plaintext)
+        return iv + ct
+    }
+
+    fun decryptBytes(brk: ByteArray, packed: ByteArray): ByteArray {
+        require(packed.size > 12) { "Corrupt encrypted backup payload" }
+        val iv = packed.copyOfRange(0, 12)
+        val ct = packed.copyOfRange(12, packed.size)
+        return aesGcmDecrypt(brk, iv, ct)
+    }
+
+    private fun deriveKek(passphrase: String, salt: ByteArray, iterations: Int): ByteArray {
+        val spec = PBEKeySpec(passphrase.toCharArray(), salt, iterations, 256)
+        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+    }
+
+    private fun aesGcmEncrypt(key: ByteArray, iv: ByteArray, plaintext: ByteArray, aad: ByteArray = ByteArray(0)): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+        if (aad.isNotEmpty()) cipher.updateAAD(aad)
+        return cipher.doFinal(plaintext)
+    }
+
+    private fun aesGcmDecrypt(key: ByteArray, iv: ByteArray, ciphertext: ByteArray, aad: ByteArray = ByteArray(0)): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+        if (aad.isNotEmpty()) cipher.updateAAD(aad)
+        return cipher.doFinal(ciphertext)
+    }
+}
+
+class DesktopCloudBackupClient(
+    private val http: OkHttpClient =
+        OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.MINUTES)
+            .writeTimeout(5, TimeUnit.MINUTES)
+            .build(),
+) {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private val octetType = "application/octet-stream".toMediaType()
+
+    fun normalizeServerUrl(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        val uri = runCatching { URI.create(trimmed) }.getOrNull() ?: throw IllegalArgumentException("Invalid server URL")
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        require((scheme == "https" || scheme == "http") && host.isNotBlank()) {
+            "Server URL must use https:// (or http:// for local testing)"
+        }
+        return trimmed
+    }
+
+    fun verifyServerInfo(serverUrl: String, userToken: String): DesktopCloudServerInfo {
+        val base = normalizeServerUrl(serverUrl)
+        val req = Request.Builder().url("$base/backup/v1/server-info").header("X-Server-Token", userToken).get().build()
+        return execJson(req, DesktopCloudServerInfo.serializer())
+    }
+
+    fun passwordLogin(serverUrl: String, userToken: String, password: String): DesktopCloudAuthResponse {
+        val base = normalizeServerUrl(serverUrl)
+        val body = """{"password":${json.encodeToString(password)}}""".toRequestBody(jsonType)
+        val req = Request.Builder().url("$base/backup/v1/auth/password").header("X-Server-Token", userToken).post(body).build()
+        return execJson(req, DesktopCloudAuthResponse.serializer())
+    }
+
+    fun recoverEmailBegin(serverUrl: String, userToken: String, handle: String) {
+        val base = normalizeServerUrl(serverUrl)
+        val body = """{"handle":${json.encodeToString(handle)}}""".toRequestBody(jsonType)
+        val req = Request.Builder().url("$base/backup/v1/auth/recover/email/begin").header("X-Server-Token", userToken).post(body).build()
+        execEmpty(req)
+    }
+
+    fun recoverEmailFinish(serverUrl: String, userToken: String, handle: String, code: String): DesktopCloudAuthResponse {
+        val base = normalizeServerUrl(serverUrl)
+        val body = """{"handle":${json.encodeToString(handle)},"code":${json.encodeToString(code)}}""".toRequestBody(jsonType)
+        val req = Request.Builder().url("$base/backup/v1/auth/recover/email/finish").header("X-Server-Token", userToken).post(body).build()
+        return execJson(req, DesktopCloudAuthResponse.serializer())
+    }
+
+    fun sendDeviceHeartbeat(serverUrl: String, userToken: String, deviceId: String, deviceName: String, platform: String) {
+        val base = normalizeServerUrl(serverUrl)
+        val body = """{"device_id":${json.encodeToString(deviceId)},"device_name":${json.encodeToString(deviceName)},"platform":${json.encodeToString(platform)}}""".toRequestBody(jsonType)
+        val req = Request.Builder().url("$base/backup/v1/devices/heartbeat").header("X-Server-Token", userToken).put(body).build()
+        execEmpty(req)
+    }
+
+    fun getEnvelope(serverUrl: String, sessionToken: String): DesktopCloudEnvelopeResponse? {
+        val base = normalizeServerUrl(serverUrl)
+        val req = Request.Builder().url("$base/backup/v1/envelope").header("Authorization", "Bearer $sessionToken").get().build()
+        http.newCall(req).execute().use { resp ->
+            if (resp.code == 404) return null
+            val raw = resp.body.string()
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}: $raw")
+            return json.decodeFromString(DesktopCloudEnvelopeResponse.serializer(), raw)
+        }
+    }
+
+    fun putEnvelope(
+        serverUrl: String,
+        sessionToken: String,
+        version: Int,
+        envelopeJson: String,
+        keyMode: String = DesktopCloudEnvelopeResponse.KEY_MODE_PASSPHRASE,
+        serverBrkBase64: String? = null,
+    ): DesktopCloudEnvelopeResponse {
+        val base = normalizeServerUrl(serverUrl)
+        val brkPart =
+            if (!serverBrkBase64.isNullOrBlank()) {
+                ""","server_brk_base64":${json.encodeToString(serverBrkBase64)}"""
+            } else {
+                ""
+            }
+        val body =
+            """{"version":$version,"key_mode":${json.encodeToString(keyMode)},"envelope_json":${json.encodeToString(envelopeJson)}$brkPart}"""
+                .toRequestBody(jsonType)
+        val req = Request.Builder().url("$base/backup/v1/envelope").header("Authorization", "Bearer $sessionToken").put(body).build()
+        return execJson(req, DesktopCloudEnvelopeResponse.serializer())
+    }
+
+    fun presignPut(serverUrl: String, sessionToken: String, items: List<DesktopPresignPutItem>): DesktopPresignPutResponse {
+        val base = normalizeServerUrl(serverUrl)
+        val body = """{"objects":${json.encodeToString(items)}}""".toRequestBody(jsonType)
+        val req = Request.Builder().url("$base/backup/v1/objects/presign-put").header("Authorization", "Bearer $sessionToken").post(body).build()
+        return execJson(req, DesktopPresignPutResponse.serializer())
+    }
+
+    fun presignGet(serverUrl: String, sessionToken: String, keys: List<String>): DesktopPresignGetResponse {
+        val base = normalizeServerUrl(serverUrl)
+        val body = """{"keys":${json.encodeToString(keys)}}""".toRequestBody(jsonType)
+        val req = Request.Builder().url("$base/backup/v1/objects/presign-get").header("Authorization", "Bearer $sessionToken").post(body).build()
+        return execJson(req, DesktopPresignGetResponse.serializer())
+    }
+
+    fun uploadBytes(serverUrl: String, sessionToken: String, target: DesktopPresignedTarget, bytes: ByteArray) {
+        val url = if (target.useRawPath) "${normalizeServerUrl(serverUrl)}${target.url}" else target.url
+        val builder = Request.Builder().url(url).put(bytes.toRequestBody(octetType))
+        if (target.useRawPath) builder.header("Authorization", "Bearer $sessionToken")
+        execEmpty(builder.build())
+    }
+
+    fun downloadBytes(serverUrl: String, sessionToken: String, target: DesktopPresignedTarget): ByteArray {
+        val url = if (target.useRawPath) "${normalizeServerUrl(serverUrl)}${target.url}" else target.url
+        val builder = Request.Builder().url(url).get()
+        if (target.useRawPath) builder.header("Authorization", "Bearer $sessionToken")
+        http.newCall(builder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}: ${resp.message}")
+            return resp.body.bytes()
+        }
+    }
+
+    fun commitSnapshot(
+        serverUrl: String,
+        sessionToken: String,
+        manifestKey: String,
+        payloadKey: String,
+        chatBytes: Long,
+        messageCount: Int,
+    ): DesktopSnapshotRecord {
+        val base = normalizeServerUrl(serverUrl)
+        val body =
+            """{"kind":"chats","manifest_object_key":${json.encodeToString(manifestKey)},"objects":[{"object_key":${json.encodeToString(manifestKey)},"kind":"manifest","size_bytes":256},{"object_key":${json.encodeToString(payloadKey)},"kind":"chats","size_bytes":$chatBytes}],"chat_bytes":$chatBytes,"media_bytes":0,"message_count":$messageCount,"media_count":0}"""
+        val req = Request.Builder().url("$base/backup/v1/snapshots/commit").header("Authorization", "Bearer $sessionToken").post(body.toRequestBody(jsonType)).build()
+        return execJson(req, DesktopSnapshotRecord.serializer())
+    }
+
+    fun listSnapshots(serverUrl: String, sessionToken: String): List<DesktopSnapshotRecord> {
+        val base = normalizeServerUrl(serverUrl)
+        val req = Request.Builder().url("$base/backup/v1/snapshots").header("Authorization", "Bearer $sessionToken").get().build()
+        return execJson(req, SnapshotsWrapper.serializer()).snapshots.orEmpty()
+    }
+
+    fun deleteSnapshot(serverUrl: String, sessionToken: String, snapshotId: String) {
+        val base = normalizeServerUrl(serverUrl)
+        val req = Request.Builder().url("$base/backup/v1/snapshots/$snapshotId").header("Authorization", "Bearer $sessionToken").delete().build()
+        execEmpty(req)
+    }
+
+    fun getUsage(serverUrl: String, sessionToken: String): DesktopUsageResponse {
+        val base = normalizeServerUrl(serverUrl)
+        val req = Request.Builder().url("$base/backup/v1/usage").header("Authorization", "Bearer $sessionToken").get().build()
+        return execJson(req, DesktopUsageResponse.serializer())
+    }
+
+    @Serializable
+    private data class SnapshotsWrapper(@SerialName("snapshots") val snapshots: List<DesktopSnapshotRecord>? = emptyList())
+
+    private fun <T> execJson(req: Request, serializer: kotlinx.serialization.KSerializer<T>): T {
+        http.newCall(req).execute().use { resp ->
+            val raw = resp.body.string()
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}: ${raw.ifBlank { resp.message }}")
+            return json.decodeFromString(serializer, raw)
+        }
+    }
+
+    private fun execEmpty(req: Request) {
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}: ${resp.body.string().ifBlank { resp.message }}")
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+private enum class DesktopBackupSetupStep {
+    CONNECT,
+    SETUP_MODE,
+    UNLOCK_EXISTING,
+    CONNECTED,
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DesktopCloudBackupCard(
+    container: DesktopAppContainer,
+    onOpenCredentials: (() -> Unit)? = null,
+) {
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val prefs: SettingsStorage = container.settingsStorage
+    val client = remember { DesktopCloudBackupClient() }
+    val allCredentials by container.credentialRepository.getAllCredentialsFlow().collectAsState(emptyList())
+    val serverCreds =
+        remember(allCredentials) {
+            allCredentials.filter {
+                it.type == CredentialType.BLOB_AUTH &&
+                    !it.dataMap["serverUrl"].isNullOrBlank()
+            }
+        }
+
+    var selectedCredentialId by remember { mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_CREDENTIAL_ID)) }
+    var showCredMenu by remember { mutableStateOf(false) }
+    var serverUrl by remember { mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_SERVER_URL)) }
+    var userToken by remember { mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_USER_TOKEN)) }
+    var handle by remember { mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_HANDLE)) }
+    var sessionToken by remember { mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_SESSION_TOKEN)) }
+    var brkB64 by remember { mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_BRK_B64)) }
+    var activeKeyMode by remember {
+        mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_MODE, DesktopCloudEnvelopeResponse.KEY_MODE_PASSPHRASE))
+    }
+    var envelopeVersion by remember {
+        mutableIntStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_ENVELOPE_VERSION).toIntOrNull() ?: 0)
+    }
+    var serverSupportsServerManaged by remember { mutableStateOf(true) }
+    var schedule by remember { mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_SCHEDULE, "off")) }
+
+    val selectedCredential =
+        remember(serverCreds, selectedCredentialId, serverUrl, userToken) {
+            serverCreds.firstOrNull { it.id == selectedCredentialId }
+                ?: serverCreds.firstOrNull {
+                    it.dataMap["serverUrl"]?.trim()?.trimEnd('/') == serverUrl.trim().trimEnd('/') &&
+                        it.dataMap["token"]?.trim() == userToken.trim()
+                }
+                ?: serverCreds.firstOrNull()
+        }
+
+    var step by remember {
+        mutableStateOf(
+            if (sessionToken.isNotBlank() && brkB64.isNotBlank()) {
+                DesktopBackupSetupStep.CONNECTED
+            } else {
+                DesktopBackupSetupStep.CONNECT
+            },
+        )
+    }
+    var pendingEnvelope by remember { mutableStateOf<DesktopCloudEnvelopeResponse?>(null) }
+    var selectedSetupMode by remember { mutableStateOf(DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED) }
+    var passphraseInput by remember { mutableStateOf("") }
+    var passphraseConfirm by remember { mutableStateOf("") }
+    var showPassphrase by remember { mutableStateOf(false) }
+    var generatedRecoveryKey by remember { mutableStateOf("") }
+    var showPassphraseSwitchForm by remember { mutableStateOf(false) }
+    var showResetKeyConfirm by remember { mutableStateOf(false) }
+
+    var serverInfo by remember { mutableStateOf<DesktopCloudServerInfo?>(null) }
+    var usage by remember { mutableStateOf<DesktopUsageResponse?>(null) }
+    var snapshots by remember { mutableStateOf<List<DesktopSnapshotRecord>>(emptyList()) }
+    var isBusy by remember { mutableStateOf(false) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+
+    fun clearPassphraseFields() {
+        passphraseInput = ""
+        passphraseConfirm = ""
+        generatedRecoveryKey = ""
+        showPassphraseSwitchForm = false
+    }
+
+    fun persistConnectedState(
+        tok: String,
+        brk: ByteArray,
+        mode: String,
+        version: Int,
+    ) {
+        val normUrl = serverUrl.trim().trimEnd('/')
+        val normTok = userToken.trim()
+        val encodedBrk = Base64.getEncoder().encodeToString(brk)
+        sessionToken = tok
+        brkB64 = encodedBrk
+        activeKeyMode = mode
+        envelopeVersion = version
+        prefs.putString(DesktopCloudBackupPrefs.KEY_SERVER_URL, normUrl)
+        prefs.putString(DesktopCloudBackupPrefs.KEY_USER_TOKEN, normTok)
+        prefs.putString(DesktopCloudBackupPrefs.KEY_HANDLE, handle)
+        prefs.putString(DesktopCloudBackupPrefs.KEY_SESSION_TOKEN, tok)
+        prefs.putString(DesktopCloudBackupPrefs.KEY_BRK_B64, encodedBrk)
+        prefs.putString(DesktopCloudBackupPrefs.KEY_MODE, mode)
+        prefs.putString(DesktopCloudBackupPrefs.KEY_ENVELOPE_VERSION, version.toString())
+        clearPassphraseFields()
+        pendingEnvelope = null
+        step = DesktopBackupSetupStep.CONNECTED
+    }
+
+    LaunchedEffect(selectedCredential) {
+        val cred = selectedCredential
+        if (cred != null) {
+            val cUrl = cred.dataMap["serverUrl"].orEmpty().trim().trimEnd('/')
+            val cTok = cred.dataMap["token"].orEmpty().trim()
+            selectedCredentialId = cred.id
+            serverUrl = cUrl
+            userToken = cTok
+            prefs.putString(DesktopCloudBackupPrefs.KEY_CREDENTIAL_ID, cred.id)
+            prefs.putString(DesktopCloudBackupPrefs.KEY_SERVER_URL, cUrl)
+            prefs.putString(DesktopCloudBackupPrefs.KEY_USER_TOKEN, cTok)
+        } else {
+            serverUrl = ""
+            userToken = ""
+        }
+    }
+
+    suspend fun refreshCloudState() {
+        if (serverUrl.isBlank() || sessionToken.isBlank()) return
+        runCatching {
+            val u = withContext(Dispatchers.IO) { client.getUsage(serverUrl, sessionToken) }
+            val s = withContext(Dispatchers.IO) { client.listSnapshots(serverUrl, sessionToken) }
+            usage = u
+            snapshots = s
+        }
+    }
+
+    LaunchedEffect(sessionToken) {
+        if (sessionToken.isNotBlank()) refreshCloudState()
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Cloud & Chat Backup (ZopHop Server + S3)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                }
+                if (step == DesktopBackupSetupStep.CONNECTED && sessionToken.isNotBlank() && brkB64.isNotBlank()) {
+                    val isEasy = activeKeyMode == DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            if (isEasy) "Connected • Easy Restore" else "Connected • Zero-Knowledge",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                }
+            }
+
+            Text(
+                "Select a ZopHop Server credential from Vault to back up Desktop chats, workflows, and preconditions using Easy Restore (token-only) or Zero-Knowledge Passphrase (E2EE).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (serverCreds.isEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "No ZopHop Server credential found in Vault yet. Add one in Credentials to configure backups (no manual override).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+                if (onOpenCredentials != null) {
+                    Button(
+                        onClick = onOpenCredentials,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Set Up Credential in Vault")
+                    }
+                }
+            } else {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { showCredMenu = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text =
+                                selectedCredential?.let { cred ->
+                                    val cUrl = cred.dataMap["serverUrl"].orEmpty().trim().trimEnd('/')
+                                    if (cUrl.isNotBlank()) "${cred.name} ($cUrl)" else cred.name
+                                } ?: "Select ZopHop Server Credential",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(20.dp))
+                    }
+                    DropdownMenu(
+                        expanded = showCredMenu,
+                        onDismissRequest = { showCredMenu = false },
+                    ) {
+                        serverCreds.forEach { cred ->
+                            val cUrl = cred.dataMap["serverUrl"].orEmpty().trim().trimEnd('/')
+                            DropdownMenuItem(
+                                text = { Text(if (cUrl.isNotBlank()) "${cred.name} — $cUrl" else cred.name) },
+                                onClick = {
+                                    showCredMenu = false
+                                    selectedCredentialId = cred.id
+                                    serverUrl = cUrl
+                                    userToken = cred.dataMap["token"].orEmpty().trim()
+                                    prefs.putString(DesktopCloudBackupPrefs.KEY_CREDENTIAL_ID, cred.id)
+                                    prefs.putString(DesktopCloudBackupPrefs.KEY_SERVER_URL, serverUrl)
+                                    prefs.putString(DesktopCloudBackupPrefs.KEY_USER_TOKEN, userToken)
+                                    statusMsg = "Selected Vault credential: ${cred.name}"
+                                },
+                            )
+                        }
+                    }
+                }
+
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = !isBusy && serverUrl.isNotBlank() && userToken.isNotBlank(),
+                        onClick = {
+                            scope.launch {
+                                isBusy = true
+                                statusMsg = "Testing server connection..."
+                                try {
+                                    val info = withContext(Dispatchers.IO) { client.verifyServerInfo(serverUrl, userToken) }
+                                    serverInfo = info
+                                    if (info.handle.isNotBlank()) handle = info.handle
+                                    prefs.putString(DesktopCloudBackupPrefs.KEY_SERVER_URL, serverUrl.trim().trimEnd('/'))
+                                    prefs.putString(DesktopCloudBackupPrefs.KEY_USER_TOKEN, userToken.trim())
+                                    prefs.putString(DesktopCloudBackupPrefs.KEY_HANDLE, handle)
+                                    val devId = prefs.getString(DesktopCloudBackupPrefs.KEY_DEVICE_ID).ifBlank {
+                                        UUID.randomUUID().toString().also { prefs.putString(DesktopCloudBackupPrefs.KEY_DEVICE_ID, it) }
+                                    }
+                                    val hostName = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("ZopHop Desktop")
+                                    val osName = System.getProperty("os.name").lowercase(Locale.ROOT)
+                                    val platform = when {
+                                        osName.contains("mac") -> "macos"
+                                        osName.contains("win") -> "windows"
+                                        else -> "linux"
+                                    }
+                                    runCatching { withContext(Dispatchers.IO) { client.sendDeviceHeartbeat(serverUrl, userToken, devId, hostName, platform) } }
+                                    statusMsg = "Connected (${info.handle}) • Backend: ${info.storageBackend.uppercase()} • Quota: ${formatBytesDesktop(info.quotaBytes)}"
+                                } catch (e: Exception) {
+                                    statusMsg = "Connection failed: ${e.message}"
+                                } finally {
+                                    isBusy = false
+                                }
+                            }
+                        },
+                    ) {
+                        Text("Test Connection")
+                    }
+
+                    OutlinedButton(
+                        enabled = serverUrl.isNotBlank(),
+                        onClick = {
+                            val dashUrl = "${serverUrl.trimEnd('/')}/account"
+                            runCatching {
+                                java.awt.Desktop.getDesktop().browse(URI(dashUrl))
+                            }.onFailure {
+                                statusMsg = "Could not open browser: ${it.message}"
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Dashboard")
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            // 2-Step Hybrid Backup Setup / Status
+            when (step) {
+                DesktopBackupSetupStep.CONNECT -> {
+                    Text(
+                        "Step 1: Connect with your Server URL & User Token. We'll check your server before asking for any encryption key.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        enabled = !isBusy && serverUrl.isNotBlank() && userToken.isNotBlank(),
+                        onClick = {
+                            scope.launch {
+                                isBusy = true
+                                statusMsg = "Connecting to server..."
+                                try {
+                                    val info = withContext(Dispatchers.IO) { client.verifyServerInfo(serverUrl, userToken) }
+                                    serverInfo = info
+                                    serverSupportsServerManaged = info.serverManagedKeysEnabled
+                                    if (info.handle.isNotBlank()) handle = info.handle
+                                    val tok = userToken.trim()
+                                    val existingEnv = withContext(Dispatchers.IO) { client.getEnvelope(serverUrl, tok) }
+                                    if (existingEnv == null || existingEnv.envelopeJson.isBlank()) {
+                                        selectedSetupMode =
+                                            if (info.serverManagedKeysEnabled) {
+                                                DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED
+                                            } else {
+                                                DesktopCloudEnvelopeResponse.KEY_MODE_PASSPHRASE
+                                            }
+                                        clearPassphraseFields()
+                                        step = DesktopBackupSetupStep.SETUP_MODE
+                                        statusMsg = "Connected! Choose how to protect your backups."
+                                    } else if (
+                                        existingEnv.keyMode == DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED &&
+                                        existingEnv.serverBrkBase64.isNotBlank()
+                                    ) {
+                                        val brk = Base64.getDecoder().decode(existingEnv.serverBrkBase64)
+                                        persistConnectedState(
+                                            tok = tok,
+                                            brk = brk,
+                                            mode = DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED,
+                                            version = existingEnv.version,
+                                        )
+                                        brk.fill(0)
+                                        refreshCloudState()
+                                        statusMsg = "Connected & unlocked automatically (Easy Restore)."
+                                    } else {
+                                        pendingEnvelope = existingEnv
+                                        clearPassphraseFields()
+                                        step = DesktopBackupSetupStep.UNLOCK_EXISTING
+                                        statusMsg = "Existing encrypted backup found. Enter your passphrase or recovery key."
+                                    }
+                                } catch (e: Exception) {
+                                    statusMsg = "Connect failed: ${e.message}"
+                                } finally {
+                                    isBusy = false
+                                }
+                            }
+                        },
+                    ) {
+                        Text(if (isBusy) "Connecting..." else "Connect")
+                    }
+                }
+
+                DesktopBackupSetupStep.SETUP_MODE -> {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Step 2: Choose Backup Encryption", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (serverSupportsServerManaged) {
+                        DesktopKeyModeOptionCard(
+                            selected = selectedSetupMode == DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED,
+                            title = "Easy Restore (Server-Managed)",
+                            badge = "Recommended",
+                            description = "No passphrase or recovery key to save. Your User Token unlocks backups on any device. Server stores an encrypted copy of the key.",
+                            onClick = { selectedSetupMode = DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED },
+                        )
+                    }
+                    DesktopKeyModeOptionCard(
+                        selected = selectedSetupMode == DesktopCloudEnvelopeResponse.KEY_MODE_PASSPHRASE,
+                        title = "Zero-Knowledge Passphrase (E2EE)",
+                        badge = "Strict",
+                        description = "Only you can decrypt backups. The server never sees your key. Losing your passphrase permanently locks backups.",
+                        onClick = { selectedSetupMode = DesktopCloudEnvelopeResponse.KEY_MODE_PASSPHRASE },
+                    )
+                    if (selectedSetupMode == DesktopCloudEnvelopeResponse.KEY_MODE_PASSPHRASE) {
+                        DesktopPassphraseEditorBlock(
+                            passphrase = passphraseInput,
+                            confirmPassphrase = passphraseConfirm,
+                            showPassphrase = showPassphrase,
+                            generatedRecoveryKey = generatedRecoveryKey,
+                            onPassphraseChange = { passphraseInput = it },
+                            onConfirmChange = { passphraseConfirm = it },
+                            onToggleShow = { showPassphrase = !showPassphrase },
+                            onGenerateKey = {
+                                val rec = DesktopCloudBackupCrypto.generateRecoveryKey()
+                                generatedRecoveryKey = rec
+                                passphraseInput = rec
+                                passphraseConfirm = rec
+                            },
+                            onCopyGenerated = {
+                                clipboard.setText(AnnotatedString(generatedRecoveryKey))
+                                statusMsg = "Recovery key copied to clipboard."
+                            },
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            enabled = !isBusy,
+                            onClick = {
+                                clearPassphraseFields()
+                                step = DesktopBackupSetupStep.CONNECT
+                            },
+                        ) { Text("Back") }
+                        Button(
+                            enabled =
+                                !isBusy &&
+                                    (
+                                        selectedSetupMode == DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED ||
+                                            (passphraseInput.isNotBlank() && passphraseInput == passphraseConfirm)
+                                    ),
+                            onClick = {
+                                scope.launch {
+                                    isBusy = true
+                                    try {
+                                        val tok = userToken.trim()
+                                        val newBrk = DesktopCloudBackupCrypto.randomBrk()
+                                        if (selectedSetupMode == DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED) {
+                                            val brkStr = Base64.getEncoder().encodeToString(newBrk)
+                                            val emptyEnvJson = AppJson.encodeToString(DesktopKeyEnvelope(version = 1))
+                                            val saved =
+                                                withContext(Dispatchers.IO) {
+                                                    client.putEnvelope(
+                                                        serverUrl = serverUrl,
+                                                        sessionToken = tok,
+                                                        version = 0,
+                                                        envelopeJson = emptyEnvJson,
+                                                        keyMode = DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED,
+                                                        serverBrkBase64 = brkStr,
+                                                    )
+                                                }
+                                            persistConnectedState(tok, newBrk, DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED, saved.version)
+                                            statusMsg = "Backup ready! Easy Restore is enabled."
+                                        } else {
+                                            val secret = passphraseInput.trim()
+                                            val envJson =
+                                                withContext(Dispatchers.Default) {
+                                                    val env = DesktopCloudBackupCrypto.createEnvelope(newBrk, secret)
+                                                    AppJson.encodeToString(env)
+                                                }
+                                            val saved =
+                                                withContext(Dispatchers.IO) {
+                                                    client.putEnvelope(
+                                                        serverUrl = serverUrl,
+                                                        sessionToken = tok,
+                                                        version = 0,
+                                                        envelopeJson = envJson,
+                                                        keyMode = DesktopCloudEnvelopeResponse.KEY_MODE_PASSPHRASE,
+                                                    )
+                                                }
+                                            persistConnectedState(tok, newBrk, DesktopCloudEnvelopeResponse.KEY_MODE_PASSPHRASE, saved.version)
+                                            statusMsg = "Zero-Knowledge E2EE backup enabled."
+                                        }
+                                        newBrk.fill(0)
+                                        refreshCloudState()
+                                    } catch (e: Exception) {
+                                        statusMsg = "Setup failed: ${e.message}"
+                                    } finally {
+                                        isBusy = false
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(
+                                if (selectedSetupMode == DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED) {
+                                    "Enable Easy Restore"
+                                } else {
+                                    "Encrypt & Connect"
+                                },
+                            )
+                        }
+                    }
+                }
+
+                DesktopBackupSetupStep.UNLOCK_EXISTING -> {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Step 2: Unlock Existing Backup", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    }
+                    Text(
+                        "An encrypted backup already exists on this server. Enter your Backup Passphrase or Recovery Key to unlock it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = passphraseInput,
+                        onValueChange = { passphraseInput = it },
+                        label = { Text("Backup Passphrase / Recovery Key") },
+                        visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassphrase = !showPassphrase }) {
+                                Icon(if (showPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = "Toggle passphrase")
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            enabled = !isBusy,
+                            onClick = {
+                                clearPassphraseFields()
+                                pendingEnvelope = null
+                                step = DesktopBackupSetupStep.CONNECT
+                            },
+                        ) { Text("Back") }
+                        Button(
+                            enabled = !isBusy && passphraseInput.isNotBlank(),
+                            onClick = {
+                                val existingEnv = pendingEnvelope ?: return@Button
+                                val secret = passphraseInput.trim()
+                                scope.launch {
+                                    isBusy = true
+                                    try {
+                                        val brk =
+                                            withContext(Dispatchers.Default) {
+                                                val env =
+                                                    AppJson.decodeFromString(
+                                                        DesktopKeyEnvelope.serializer(),
+                                                        existingEnv.envelopeJson,
+                                                    )
+                                                DesktopCloudBackupCrypto.unwrapBrk(env, secret)
+                                            }
+                                        persistConnectedState(
+                                            tok = userToken.trim(),
+                                            brk = brk,
+                                            mode = DesktopCloudEnvelopeResponse.KEY_MODE_PASSPHRASE,
+                                            version = existingEnv.version,
+                                        )
+                                        brk.fill(0)
+                                        refreshCloudState()
+                                        statusMsg = "Backup encryption unlocked."
+                                    } catch (e: Exception) {
+                                        statusMsg = "Unlock failed: ${e.message}"
+                                    } finally {
+                                        isBusy = false
+                                    }
+                                }
+                            },
+                        ) { Text(if (isBusy) "Unlocking..." else "Unlock Backup") }
+                        TextButton(enabled = !isBusy, onClick = { showResetKeyConfirm = true }) {
+                            Text("Forgot passphrase? Reset Key")
+                        }
+                    }
+                }
+
+                DesktopBackupSetupStep.CONNECTED -> {
+                    val isEasy = activeKeyMode == DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            enabled = !isBusy,
+                            onClick = { showPassphraseSwitchForm = !showPassphraseSwitchForm },
+                        ) {
+                            Text(if (isEasy) "Switch to Passphrase E2EE" else "Change Passphrase")
+                        }
+                        if (!isEasy && serverSupportsServerManaged) {
+                            OutlinedButton(
+                                enabled = !isBusy,
+                                onClick = {
+                                    scope.launch {
+                                        isBusy = true
+                                        try {
+                                            val brk = Base64.getDecoder().decode(brkB64)
+                                            val latest = withContext(Dispatchers.IO) { client.getEnvelope(serverUrl, sessionToken) }
+                                            val emptyEnvJson = AppJson.encodeToString(DesktopKeyEnvelope(version = 1))
+                                            val saved =
+                                                withContext(Dispatchers.IO) {
+                                                    client.putEnvelope(
+                                                        serverUrl = serverUrl,
+                                                        sessionToken = sessionToken,
+                                                        version = latest?.version ?: envelopeVersion,
+                                                        envelopeJson = emptyEnvJson,
+                                                        keyMode = DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED,
+                                                        serverBrkBase64 = Base64.getEncoder().encodeToString(brk),
+                                                    )
+                                                }
+                                            persistConnectedState(sessionToken, brk, DesktopCloudEnvelopeResponse.KEY_MODE_SERVER_MANAGED, saved.version)
+                                            brk.fill(0)
+                                            statusMsg = "Switched to Easy Restore. Existing backups remain intact."
+                                        } catch (e: Exception) {
+                                            statusMsg = "Switch failed: ${e.message}"
+                                        } finally {
+                                            isBusy = false
+                                        }
+                                    }
+                                },
+                            ) { Text("Switch to Easy Restore") }
+                        }
+                        TextButton(
+                            enabled = !isBusy,
+                            onClick = {
+                                clearPassphraseFields()
+                                step = DesktopBackupSetupStep.CONNECT
+                            },
+                        ) { Text("Reconnect") }
+                        TextButton(enabled = !isBusy, onClick = { showResetKeyConfirm = true }) {
+                            Text("Reset Key")
+                        }
+                    }
+
+                    if (showPassphraseSwitchForm) {
+                        DesktopPassphraseEditorBlock(
+                            passphrase = passphraseInput,
+                            confirmPassphrase = passphraseConfirm,
+                            showPassphrase = showPassphrase,
+                            generatedRecoveryKey = generatedRecoveryKey,
+                            onPassphraseChange = { passphraseInput = it },
+                            onConfirmChange = { passphraseConfirm = it },
+                            onToggleShow = { showPassphrase = !showPassphrase },
+                            onGenerateKey = {
+                                val rec = DesktopCloudBackupCrypto.generateRecoveryKey()
+                                generatedRecoveryKey = rec
+                                passphraseInput = rec
+                                passphraseConfirm = rec
+                            },
+                            onCopyGenerated = {
+                                clipboard.setText(AnnotatedString(generatedRecoveryKey))
+                                statusMsg = "Recovery key copied to clipboard."
+                            },
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { clearPassphraseFields() }) { Text("Cancel") }
+                            Button(
+                                enabled = !isBusy && passphraseInput.isNotBlank() && passphraseInput == passphraseConfirm,
+                                onClick = {
+                                    val secret = passphraseInput.trim()
+                                    scope.launch {
+                                        isBusy = true
+                                        try {
+                                            val brk = Base64.getDecoder().decode(brkB64)
+                                            val latest = withContext(Dispatchers.IO) { client.getEnvelope(serverUrl, sessionToken) }
+                                            val envJson =
+                                                withContext(Dispatchers.Default) {
+                                                    val env = DesktopCloudBackupCrypto.createEnvelope(brk, secret)
+                                                    AppJson.encodeToString(env)
+                                                }
+                                            val saved =
+                                                withContext(Dispatchers.IO) {
+                                                    client.putEnvelope(
+                                                        serverUrl = serverUrl,
+                                                        sessionToken = sessionToken,
+                                                        version = latest?.version ?: envelopeVersion,
+                                                        envelopeJson = envJson,
+                                                        keyMode = DesktopCloudEnvelopeResponse.KEY_MODE_PASSPHRASE,
+                                                    )
+                                                }
+                                            persistConnectedState(sessionToken, brk, DesktopCloudEnvelopeResponse.KEY_MODE_PASSPHRASE, saved.version)
+                                            brk.fill(0)
+                                            statusMsg = "Switched to Zero-Knowledge E2EE. Server key copy deleted."
+                                        } catch (e: Exception) {
+                                            statusMsg = "Update failed: ${e.message}"
+                                        } finally {
+                                            isBusy = false
+                                        }
+                                    }
+                                },
+                            ) { Text("Save Passphrase") }
+                        }
+                    }
+                }
+            }
+
+            if (showResetKeyConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showResetKeyConfirm = false },
+                    title = { Text("Reset Cloud Backup Key?") },
+                    text = {
+                        Text("This replaces your backup encryption key on the server. Previously uploaded snapshots encrypted with your old key will no longer be decryptable.")
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showResetKeyConfirm = false
+                                clearPassphraseFields()
+                                step = DesktopBackupSetupStep.SETUP_MODE
+                                statusMsg = "Choose a new encryption mode to replace your backup key."
+                            },
+                        ) { Text("Continue") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showResetKeyConfirm = false }) { Text("Cancel") }
+                    },
+                )
+            }
+
+            if (step == DesktopBackupSetupStep.CONNECTED && sessionToken.isNotBlank() && brkB64.isNotBlank()) {
+                HorizontalDivider()
+
+                usage?.let { u ->
+                    val frac = if (u.quotaBytes > 0L) (u.usedBytes.toFloat() / u.quotaBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "Cloud Storage: ${formatBytesDesktop(u.usedBytes)} / ${if (u.quotaBytes > 0L) formatBytesDesktop(u.quotaBytes) else "Unlimited"}",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        if (u.quotaBytes > 0L) {
+                            LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+
+                val lastSyncMs = prefs.getString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_MS).toLongOrNull() ?: 0L
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text =
+                            if (lastSyncMs > 0L) {
+                                val whenText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(lastSyncMs))
+                                val lastBytes = prefs.getString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_BYTES).toLongOrNull() ?: 0L
+                                val lastMsgs = prefs.getString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_MESSAGES).toIntOrNull() ?: 0
+                                val lastWfs = prefs.getString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_WORKFLOWS).toIntOrNull() ?: 0
+                                val details =
+                                    if (lastBytes > 0L) {
+                                        " • ${formatBytesDesktop(lastBytes)} ($lastMsgs messages, $lastWfs workflows)"
+                                    } else {
+                                        ""
+                                    }
+                                "Last backup: $whenText$details"
+                            } else {
+                                "Last backup: No backup completed yet"
+                            },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Schedule:", style = MaterialTheme.typography.labelMedium)
+                    listOf("off" to "Off", "daily" to "Daily", "weekly" to "Weekly").forEach { (id, label) ->
+                        FilterChip(
+                            selected = schedule == id,
+                            onClick = {
+                                schedule = id
+                                prefs.putString(DesktopCloudBackupPrefs.KEY_SCHEDULE, id)
+                                if (id != "off") {
+                                    DesktopCloudBackupScheduler.start(container)
+                                }
+                            },
+                            label = { Text(label) },
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        enabled = !isBusy,
+                        onClick = {
+                            scope.launch {
+                                isBusy = true
+                                statusMsg = "Encrypting & uploading backup..."
+                                try {
+                                    val summary = performDesktopCloudBackup(container, client)
+                                    refreshCloudState()
+                                    statusMsg = summary
+                                } catch (e: Exception) {
+                                    statusMsg = "Backup failed: ${e.message}"
+                                } finally {
+                                    isBusy = false
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Default.CloudUpload, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Back Up Now")
+                    }
+                }
+                if (schedule != "off") {
+                    val lastMs = prefs.getString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_MS).toLongOrNull() ?: 0L
+                    val intervalMs = if (schedule == "daily") 86_400_000L else 7L * 86_400_000L
+                    val nextMs = if (lastMs > 0L) lastMs + intervalMs else 0L
+                    val schedText =
+                        if (nextMs > System.currentTimeMillis()) {
+                            "Next automatic backup: ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(nextMs))}"
+                        } else {
+                            "Automatic backup due soon (checks every 15 min)"
+                        }
+                    Text(
+                        text = schedText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                if (snapshots.isNotEmpty()) {
+                    Text("Snapshots (${snapshots.size})", style = MaterialTheme.typography.labelLarge)
+                    snapshots.take(5).forEach { snap ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${snap.kind.uppercase()} • ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(snap.createdAt * 1000L))}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    "${snap.messageCount} msgs • ${formatBytesDesktop(snap.chatBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                OutlinedButton(
+                                    enabled = !isBusy,
+                                    onClick = {
+                                        scope.launch {
+                                            isBusy = true
+                                            statusMsg = "Restoring snapshot ${snap.id}..."
+                                            try {
+                                                val brk = Base64.getDecoder().decode(brkB64)
+                                                val targetKey = snap.objectKeys.firstOrNull { it.startsWith("chats/") } ?: snap.manifestObjectKey
+                                                val dl = withContext(Dispatchers.IO) { client.presignGet(serverUrl, sessionToken, listOf(targetKey)) }.downloadUrls.first()
+                                                val rawEnc = withContext(Dispatchers.IO) { client.downloadBytes(serverUrl, sessionToken, dl) }
+                                                val plain = DesktopCloudBackupCrypto.decryptBytes(brk, rawEnc).toString(Charsets.UTF_8)
+                                                brk.fill(0)
+                                                val payload = AppJson.decodeFromString(DesktopBackupPayload.serializer(), plain)
+                                                container.chatRepository.saveMessagesIfAbsent(payload.messages.map { it.toEntity() })
+                                                container.chatRepository.upsertReactionsIfNewer(payload.reactions.map { it.toEntity() })
+                                                payload.workflows.forEach { container.workflowRepository.saveWorkflow(it) }
+                                                payload.preconditions.forEach { container.preconditionRepository.savePrecondition(it) }
+                                                statusMsg = "Restored ${payload.messages.size} messages & ${payload.workflows.size} workflows"
+                                            } catch (e: Exception) {
+                                                statusMsg = "Restore failed: ${e.message}"
+                                            } finally {
+                                                isBusy = false
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Icon(Icons.Default.Restore, contentDescription = null)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Restore")
+                                }
+                                IconButton(
+                                    enabled = !isBusy,
+                                    onClick = {
+                                        scope.launch {
+                                            isBusy = true
+                                            runCatching { withContext(Dispatchers.IO) { client.deleteSnapshot(serverUrl, sessionToken, snap.id) } }
+                                            refreshCloudState()
+                                            isBusy = false
+                                        }
+                                    },
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete snapshot")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            statusMsg?.let { msg ->
+                Spacer(Modifier.height(2.dp))
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+private fun formatBytesDesktop(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val units = arrayOf("KiB", "MiB", "GiB", "TiB")
+    var v = bytes.toDouble() / 1024.0
+    var idx = 0
+    while (v >= 1024.0 && idx < units.lastIndex) {
+        v /= 1024.0
+        idx++
+    }
+    return String.format(Locale.US, "%.1f %s", v, units[idx])
+}
+
+internal suspend fun performDesktopCloudBackup(
+    container: DesktopAppContainer,
+    client: DesktopCloudBackupClient = DesktopCloudBackupClient(),
+): String {
+    val prefs = container.settingsStorage
+    val serverUrl = prefs.getString(DesktopCloudBackupPrefs.KEY_SERVER_URL).trim()
+    val sessionToken = prefs.getString(DesktopCloudBackupPrefs.KEY_SESSION_TOKEN).trim()
+    val brkB64 = prefs.getString(DesktopCloudBackupPrefs.KEY_BRK_B64).trim()
+    require(serverUrl.isNotBlank() && sessionToken.isNotBlank() && brkB64.isNotBlank()) {
+        "Desktop cloud backup is not configured or unlocked"
+    }
+    val brk = Base64.getDecoder().decode(brkB64)
+    val msgs = container.chatRepository.getModifiedMessagesSince(0L)
+    val reacts = container.chatRepository.getReactionsUpdatedSince(0L)
+    val wfs = container.workflowRepository.getAllWorkflowsFlow().first()
+    val pcs = container.preconditionRepository.getAllPreconditionsFlow().first()
+    val payloadJson =
+        AppJson.encodeToString(
+            DesktopBackupPayload(
+                messages = msgs.map { it.toDto() },
+                reactions = reacts.map { it.toDto() },
+                workflows = wfs,
+                preconditions = pcs,
+            ),
+        )
+    val encryptedPayload = DesktopCloudBackupCrypto.encryptBytes(brk, payloadJson.toByteArray(Charsets.UTF_8))
+
+    val snapId = UUID.randomUUID().toString().take(12)
+    val payloadKey = "chats/desktop_$snapId.enc"
+    val manifestKey = "manifests/desktop_$snapId.json"
+    val manifestBytes =
+        AppJson.encodeToString(
+            DesktopBackupManifest(
+                payloadObjectKey = payloadKey,
+                createdAtMs = System.currentTimeMillis(),
+                messageCount = msgs.size,
+            ),
+        ).toByteArray(Charsets.UTF_8)
+    val encryptedManifest = DesktopCloudBackupCrypto.encryptBytes(brk, manifestBytes)
+    brk.fill(0)
+
+    withContext(Dispatchers.IO) {
+        val presign =
+            client.presignPut(
+                serverUrl,
+                sessionToken,
+                listOf(
+                    DesktopPresignPutItem(payloadKey, encryptedPayload.size.toLong()),
+                    DesktopPresignPutItem(manifestKey, encryptedManifest.size.toLong()),
+                ),
+            )
+        presign.uploadUrls.forEach { t ->
+            val data = if (t.key == payloadKey) encryptedPayload else encryptedManifest
+            client.uploadBytes(serverUrl, sessionToken, t, data)
+        }
+        client.commitSnapshot(serverUrl, sessionToken, manifestKey, payloadKey, encryptedPayload.size.toLong(), msgs.size)
+    }
+    prefs.putString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_MS, System.currentTimeMillis().toString())
+    prefs.putString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_BYTES, encryptedPayload.size.toString())
+    prefs.putString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_MESSAGES, msgs.size.toString())
+    prefs.putString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_WORKFLOWS, wfs.size.toString())
+    return "Backed up ${msgs.size} messages & ${wfs.size} workflows"
+}
+
+object DesktopCloudBackupScheduler {
+    private const val CHECK_INTERVAL_MS = 15L * 60_000L
+    private const val DAY_MS = 86_400_000L
+    private const val WEEK_MS = 7L * DAY_MS
+
+    @Volatile
+    private var runningJob: kotlinx.coroutines.Job? = null
+
+    fun start(container: DesktopAppContainer) {
+        if (runningJob?.isActive == true) return
+        runningJob =
+            container.scope.launch(Dispatchers.IO) {
+                val client = DesktopCloudBackupClient()
+                while (true) {
+                    runCatching {
+                        val prefs = container.settingsStorage
+                        val schedule = prefs.getString(DesktopCloudBackupPrefs.KEY_SCHEDULE, "off").lowercase(Locale.ROOT)
+                        val intervalMs =
+                            when (schedule) {
+                                "daily" -> DAY_MS
+                                "weekly" -> WEEK_MS
+                                else -> 0L
+                            }
+                        val hasCreds =
+                            prefs.getString(DesktopCloudBackupPrefs.KEY_SERVER_URL).isNotBlank() &&
+                                prefs.getString(DesktopCloudBackupPrefs.KEY_SESSION_TOKEN).isNotBlank() &&
+                                prefs.getString(DesktopCloudBackupPrefs.KEY_BRK_B64).isNotBlank()
+                        if (intervalMs > 0L && hasCreds) {
+                            val lastSyncMs = prefs.getString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_MS).toLongOrNull() ?: 0L
+                            if (System.currentTimeMillis() - lastSyncMs >= intervalMs) {
+                                val msg = performDesktopCloudBackup(container, client)
+                                println("[DesktopCloudBackupScheduler] $msg")
+                            }
+                        }
+                    }.onFailure { err ->
+                        println("[DesktopCloudBackupScheduler] Automated backup failed: ${err.message}")
+                    }
+                    kotlinx.coroutines.delay(CHECK_INTERVAL_MS)
+                }
+            }
+    }
+}
+
+@Composable
+private fun DesktopKeyModeOptionCard(
+    selected: Boolean,
+    title: String,
+    badge: String,
+    description: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color =
+            if (selected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+            },
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            RadioButton(selected = selected, onClick = onClick)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Surface(
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopPassphraseEditorBlock(
+    passphrase: String,
+    confirmPassphrase: String,
+    showPassphrase: Boolean,
+    generatedRecoveryKey: String,
+    onPassphraseChange: (String) -> Unit,
+    onConfirmChange: (String) -> Unit,
+    onToggleShow: () -> Unit,
+    onGenerateKey: () -> Unit,
+    onCopyGenerated: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = passphrase,
+                onValueChange = onPassphraseChange,
+                label = { Text("Backup Passphrase") },
+                visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = onToggleShow) {
+                        Icon(
+                            imageVector = if (showPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = "Toggle passphrase",
+                        )
+                    }
+                },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+                value = confirmPassphrase,
+                onValueChange = onConfirmChange,
+                label = { Text("Confirm Passphrase") },
+                isError = confirmPassphrase.isNotEmpty() && passphrase != confirmPassphrase,
+                supportingText =
+                    if (confirmPassphrase.isNotEmpty() && passphrase != confirmPassphrase) {
+                        { Text("Passphrases do not match") }
+                    } else {
+                        null
+                    },
+                visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        TextButton(onClick = onGenerateKey) {
+            Text("Generate random Recovery Key instead")
+        }
+        if (generatedRecoveryKey.isNotBlank()) {
+            Surface(color = MaterialTheme.colorScheme.tertiaryContainer, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
+                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Save this Recovery Key:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        Text(generatedRecoveryKey, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                    }
+                    IconButton(onClick = onCopyGenerated) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy recovery key")
+                    }
+                }
+            }
+        }
+    }
+}
+

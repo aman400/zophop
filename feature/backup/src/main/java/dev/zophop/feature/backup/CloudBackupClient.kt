@@ -1,0 +1,379 @@
+package dev.zophop.feature.backup
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.io.IOException
+import java.net.URI
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+@Serializable
+data class CloudServerInfo(
+    @SerialName("storage_backend") val storageBackend: String = "",
+    @SerialName("rp_id") val rpId: String = "",
+    @SerialName("default_user_quota_bytes") val defaultUserQuotaBytes: Long = 0L,
+    @SerialName("smtp_recovery_enabled") val smtpRecoveryEnabled: Boolean = false,
+    @SerialName("server_managed_keys_enabled") val serverManagedKeysEnabled: Boolean = false,
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("handle") val handle: String = "",
+    @SerialName("email") val email: String = "",
+    @SerialName("quota_bytes") val quotaBytes: Long = 0L,
+    @SerialName("used_bytes") val usedBytes: Long = 0L,
+)
+
+@Serializable
+data class CloudAuthSessionResponse(
+    @SerialName("user_id") val userId: String,
+    @SerialName("handle") val handle: String = "",
+    @SerialName("session_token") val sessionToken: String,
+    @SerialName("quota_bytes") val quotaBytes: Long = 0L,
+)
+
+@Serializable
+data class CloudEnvelopeResponse(
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("version") val version: Int = 0,
+    @SerialName("key_mode") val keyMode: String = KEY_MODE_PASSPHRASE,
+    @SerialName("envelope_json") val envelopeJson: String = "",
+    @SerialName("server_brk_base64") val serverBrkBase64: String = "",
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+) {
+    companion object {
+        const val KEY_MODE_PASSPHRASE = "passphrase"
+        const val KEY_MODE_SERVER_MANAGED = "server_managed"
+    }
+}
+
+@Serializable
+data class CloudPresignPutItem(
+    @SerialName("key") val key: String,
+    @SerialName("size_bytes") val sizeBytes: Long,
+)
+
+@Serializable
+data class CloudPresignedTarget(
+    @SerialName("key") val key: String,
+    @SerialName("url") val url: String,
+    @SerialName("use_raw_path") val useRawPath: Boolean = false,
+)
+
+@Serializable
+data class CloudPresignPutResponse(
+    @SerialName("existing_keys") val existingKeys: List<String> = emptyList(),
+    @SerialName("upload_urls") val uploadUrls: List<CloudPresignedTarget> = emptyList(),
+)
+
+@Serializable
+data class CloudPresignGetResponse(
+    @SerialName("download_urls") val downloadUrls: List<CloudPresignedTarget> = emptyList(),
+)
+
+@Serializable
+data class CloudCommitObjectInput(
+    @SerialName("object_key") val objectKey: String,
+    @SerialName("kind") val kind: String,
+    @SerialName("size_bytes") val sizeBytes: Long,
+)
+
+@Serializable
+data class CloudSnapshotRecord(
+    @SerialName("id") val id: String = "",
+    @SerialName("kind") val kind: String = "full",
+    @SerialName("manifest_object_key") val manifestObjectKey: String = "",
+    @SerialName("object_keys") val objectKeys: List<String> = emptyList(),
+    @SerialName("chat_bytes") val chatBytes: Long = 0L,
+    @SerialName("media_bytes") val mediaBytes: Long = 0L,
+    @SerialName("message_count") val messageCount: Int = 0,
+    @SerialName("media_count") val mediaCount: Int = 0,
+    @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+@Serializable
+data class CloudUsageResponse(
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("handle") val handle: String = "",
+    @SerialName("quota_bytes") val quotaBytes: Long = 0L,
+    @SerialName("used_bytes") val usedBytes: Long = 0L,
+)
+
+/**
+ * HTTP client for ZopHop's upgraded blob-server backup API (`/backup/v1`)
+ * and direct S3/MinIO presigned URL transfers.
+ */
+class CloudBackupClient(
+    private val httpClient: OkHttpClient =
+        OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.MINUTES)
+            .writeTimeout(5, TimeUnit.MINUTES)
+            .build(),
+) {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val octetStreamType = "application/octet-stream".toMediaType()
+
+    fun normalizeServerUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        val uri = runCatching { URI.create(trimmed) }.getOrNull()
+            ?: throw IllegalArgumentException("Invalid backup server URL")
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        val isLocal = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        val allowCleartext = BuildConfig.DEBUG && scheme == "http" && host.isNotBlank()
+        require((scheme == "https" && host.isNotBlank()) || (scheme == "http" && isLocal) || allowCleartext) {
+            "Backup server URL must use HTTPS (or localhost HTTP for testing)"
+        }
+        return trimmed
+    }
+
+    fun verifyServerInfo(serverUrl: String, serverToken: String): CloudServerInfo {
+        val base = normalizeServerUrl(serverUrl)
+        val req =
+            Request.Builder()
+                .url("$base/backup/v1/server-info")
+                .header("X-Server-Token", serverToken)
+                .get()
+                .build()
+        return executeJson(req, CloudServerInfo.serializer())
+    }
+
+    fun getEnvelope(serverUrl: String, sessionToken: String): CloudEnvelopeResponse {
+        val base = normalizeServerUrl(serverUrl)
+        val req =
+            Request.Builder()
+                .url("$base/backup/v1/envelope")
+                .header("Authorization", "Bearer $sessionToken")
+                .get()
+                .build()
+        return executeJson(req, CloudEnvelopeResponse.serializer())
+    }
+
+    fun getEnvelopeOrNull(serverUrl: String, sessionToken: String): CloudEnvelopeResponse? {
+        val base = normalizeServerUrl(serverUrl)
+        val req =
+            Request.Builder()
+                .url("$base/backup/v1/envelope")
+                .header("Authorization", "Bearer $sessionToken")
+                .get()
+                .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (resp.code == 404) return null
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code}: ${raw.ifBlank { resp.message }}")
+            }
+            return json.decodeFromString(CloudEnvelopeResponse.serializer(), raw)
+        }
+    }
+
+    fun putEnvelope(
+        serverUrl: String,
+        sessionToken: String,
+        version: Int,
+        envelopeJson: String,
+        keyMode: String = CloudEnvelopeResponse.KEY_MODE_PASSPHRASE,
+        serverBrkBase64: String? = null,
+    ): CloudEnvelopeResponse {
+        val base = normalizeServerUrl(serverUrl)
+        val brkPart =
+            if (!serverBrkBase64.isNullOrBlank()) {
+                ""","server_brk_base64":${json.encodeToString(serverBrkBase64)}"""
+            } else {
+                ""
+            }
+        val payload =
+            """{"version":$version,"key_mode":${json.encodeToString(keyMode)},"envelope_json":${json.encodeToString(envelopeJson)}$brkPart}"""
+        val req =
+            Request.Builder()
+                .url("$base/backup/v1/envelope")
+                .header("Authorization", "Bearer $sessionToken")
+                .put(payload.toRequestBody(jsonMediaType))
+                .build()
+        return executeJson(req, CloudEnvelopeResponse.serializer())
+    }
+
+    fun presignPut(
+        serverUrl: String,
+        sessionToken: String,
+        items: List<CloudPresignPutItem>,
+    ): CloudPresignPutResponse {
+        val base = normalizeServerUrl(serverUrl)
+        val body = """{"objects":${json.encodeToString(items)}}""".toRequestBody(jsonMediaType)
+        val req =
+            Request.Builder()
+                .url("$base/backup/v1/objects/presign-put")
+                .header("Authorization", "Bearer $sessionToken")
+                .post(body)
+                .build()
+        return executeJson(req, CloudPresignPutResponse.serializer())
+    }
+
+    fun presignGet(
+        serverUrl: String,
+        sessionToken: String,
+        keys: List<String>,
+    ): CloudPresignGetResponse {
+        val base = normalizeServerUrl(serverUrl)
+        val body = """{"keys":${json.encodeToString(keys)}}""".toRequestBody(jsonMediaType)
+        val req =
+            Request.Builder()
+                .url("$base/backup/v1/objects/presign-get")
+                .header("Authorization", "Bearer $sessionToken")
+                .post(body)
+                .build()
+        return executeJson(req, CloudPresignGetResponse.serializer())
+    }
+
+    fun uploadObjectToTarget(
+        serverUrl: String,
+        sessionToken: String,
+        target: CloudPresignedTarget,
+        file: File,
+    ) {
+        val base = normalizeServerUrl(serverUrl)
+        val fullUrl = if (target.useRawPath) "$base${target.url}" else target.url
+        val builder = Request.Builder().url(fullUrl).put(file.asRequestBody(octetStreamType))
+        if (target.useRawPath) {
+            builder.header("Authorization", "Bearer $sessionToken")
+        }
+        executeEmpty(builder.build())
+    }
+
+    fun downloadObjectFromTarget(
+        serverUrl: String,
+        sessionToken: String,
+        target: CloudPresignedTarget,
+        outFile: File,
+    ) {
+        val base = normalizeServerUrl(serverUrl)
+        val fullUrl = if (target.useRawPath) "$base${target.url}" else target.url
+        val builder = Request.Builder().url(fullUrl).get()
+        if (target.useRawPath) {
+            builder.header("Authorization", "Bearer $sessionToken")
+        }
+        httpClient.newCall(builder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("Download failed (${resp.code})")
+            }
+            val body = resp.body ?: throw IOException("Empty download body")
+            outFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+            body.byteStream().use { inStream ->
+                outFile.outputStream().use { outStream ->
+                    inStream.copyTo(outStream)
+                }
+            }
+        }
+    }
+
+    fun commitSnapshot(
+        serverUrl: String,
+        sessionToken: String,
+        kind: String,
+        manifestObjectKey: String,
+        objects: List<CloudCommitObjectInput>,
+        chatBytes: Long,
+        mediaBytes: Long,
+        messageCount: Int,
+        mediaCount: Int,
+    ): CloudSnapshotRecord {
+        val base = normalizeServerUrl(serverUrl)
+        val payload =
+            """{"kind":${json.encodeToString(kind)},"manifest_object_key":${json.encodeToString(manifestObjectKey)},"objects":${json.encodeToString(objects)},"chat_bytes":$chatBytes,"media_bytes":$mediaBytes,"message_count":$messageCount,"media_count":$mediaCount}"""
+        val req =
+            Request.Builder()
+                .url("$base/backup/v1/snapshots/commit")
+                .header("Authorization", "Bearer $sessionToken")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+        return executeJson(req, CloudSnapshotRecord.serializer())
+    }
+
+    fun listSnapshots(serverUrl: String, sessionToken: String): List<CloudSnapshotRecord> {
+        val base = normalizeServerUrl(serverUrl)
+        val req =
+            Request.Builder()
+                .url("$base/backup/v1/snapshots")
+                .header("Authorization", "Bearer $sessionToken")
+                .get()
+                .build()
+        val resp = executeJson(req, SnapshotsListWrapper.serializer())
+        return resp.snapshots.orEmpty()
+    }
+
+    fun deleteSnapshot(serverUrl: String, sessionToken: String, snapshotId: String) {
+        val base = normalizeServerUrl(serverUrl)
+        val req =
+            Request.Builder()
+                .url("$base/backup/v1/snapshots/$snapshotId")
+                .header("Authorization", "Bearer $sessionToken")
+                .delete()
+                .build()
+        executeEmpty(req)
+    }
+
+    fun getUsage(serverUrl: String, sessionToken: String): CloudUsageResponse {
+        val base = normalizeServerUrl(serverUrl)
+        val req =
+            Request.Builder()
+                .url("$base/backup/v1/usage")
+                .header("Authorization", "Bearer $sessionToken")
+                .get()
+                .build()
+        return executeJson(req, CloudUsageResponse.serializer())
+    }
+
+    fun sendDeviceHeartbeat(
+        serverUrl: String,
+        userToken: String,
+        deviceId: String,
+        deviceName: String,
+        platform: String,
+        spkiFingerprint: String = "",
+        appVersion: String = "",
+    ) {
+        val base = normalizeServerUrl(serverUrl)
+        val payload =
+            """{"device_id":${json.encodeToString(deviceId)},"device_name":${json.encodeToString(deviceName)},"platform":${json.encodeToString(platform)},"spki_fingerprint":${json.encodeToString(spkiFingerprint)},"app_version":${json.encodeToString(appVersion)}}"""
+        val req =
+            Request.Builder()
+                .url("$base/backup/v1/devices/heartbeat")
+                .header("X-Server-Token", userToken)
+                .put(payload.toRequestBody(jsonMediaType))
+                .build()
+        executeEmpty(req)
+    }
+
+    @Serializable
+    private data class SnapshotsListWrapper(
+        @SerialName("snapshots") val snapshots: List<CloudSnapshotRecord>? = emptyList(),
+    )
+
+    private fun <T> executeJson(
+        request: Request,
+        serializer: kotlinx.serialization.KSerializer<T>,
+    ): T {
+        httpClient.newCall(request).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code}: ${raw.ifBlank { resp.message }}")
+            }
+            return json.decodeFromString(serializer, raw)
+        }
+    }
+
+    private fun executeEmpty(request: Request) {
+        httpClient.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val raw = resp.body?.string().orEmpty()
+                throw IOException("HTTP ${resp.code}: ${raw.ifBlank { resp.message }}")
+            }
+        }
+    }
+}

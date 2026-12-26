@@ -590,8 +590,10 @@ class CredentialBiometricUnlockTest {
         }
 
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Permissions & Security").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule
-            .onAllNodes(hasScrollToIndexAction())[0]
+            .onAllNodes(hasScrollToIndexAction())[1]
             .performScrollToNode(hasText("Lock Credentials with Device Lock"))
         composeTestRule.waitForIdle()
         assertNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
@@ -608,108 +610,6 @@ class CredentialBiometricUnlockTest {
             activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG),
         )
         assertFalse(viewModel.uiState.value.lockCredentialsWithBiometric)
-    }
-
-    @Test
-    fun testP2pCallTraversalCard_turnPasswordEyeIconRevealsWhenLockDisabled() {
-        val secret = "turn-secret-pass-987"
-        composeTestRule.setContent {
-            P2pCallTraversalSettingsCard(
-                iceEnabled = true,
-                stunUrls = "stun:turn.example.com:3478",
-                turnUrl = "turns:turn.example.com:5349?transport=tcp",
-                turnUsername = "zophop",
-                turnPassword = secret,
-                forceRelay = false,
-                wakeNodeId = "",
-                credentials = emptyList(),
-                onToggleIceEnabled = {},
-                onApplyIceConfig = { _, _, _, _, _ -> },
-                onSelectWakeNodeId = {},
-                isLockEnabled = false,
-            )
-        }
-
-        composeTestRule.waitForIdle()
-        val toggleNode = composeTestRule.onNodeWithContentDescription("Toggle TURN Password Visibility")
-        toggleNode.assertIsDisplayed()
-        assertNotEquals(secret, renderedText("TURN Password"))
-
-        toggleNode.performClick()
-        composeTestRule.waitForIdle()
-        assertEquals(secret, renderedText("TURN Password"))
-
-        toggleNode.performClick()
-        composeTestRule.waitForIdle()
-        assertNotEquals(secret, renderedText("TURN Password"))
-    }
-
-    @Test
-    fun testP2pCallTraversalCard_turnPasswordEyeIconLaunchesBiometricPromptWhenLockEnabled() {
-        val activity = composeTestRule.activity
-        configureBiometricEnvironment(isDeviceSecure = true, canAuthenticate = true)
-        val secret = "turn-secret-pass-987"
-
-        composeTestRule.setContent {
-            P2pCallTraversalSettingsCard(
-                iceEnabled = true,
-                stunUrls = "stun:turn.example.com:3478",
-                turnUrl = "turns:turn.example.com:5349?transport=tcp",
-                turnUsername = "zophop",
-                turnPassword = secret,
-                forceRelay = false,
-                wakeNodeId = "",
-                credentials = emptyList(),
-                onToggleIceEnabled = {},
-                onApplyIceConfig = { _, _, _, _, _ -> },
-                onSelectWakeNodeId = {},
-                isLockEnabled = true,
-            )
-        }
-
-        composeTestRule.waitForIdle()
-        assertNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
-
-        composeTestRule.onNodeWithContentDescription("Toggle TURN Password Visibility").performClick()
-        composeTestRule.waitForIdle()
-
-        assertNotEquals(secret, renderedText("TURN Password"))
-        assertNotNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
-    }
-
-    @Test
-    @Config(qualifiers = "w411dp-h915dp")
-    fun testP2pCallTraversalCard_modifyingSavedTurnCredentialsLaunchesBiometricPromptWhenLockEnabled() {
-        val activity = composeTestRule.activity
-        configureBiometricEnvironment(isDeviceSecure = true, canAuthenticate = true)
-        var applied = false
-
-        composeTestRule.setContent {
-            P2pCallTraversalSettingsCard(
-                iceEnabled = true,
-                stunUrls = "stun:turn.example.com:3478",
-                turnUrl = "turns:turn.example.com:5349?transport=tcp",
-                turnUsername = "zophop",
-                turnPassword = "saved-turn-password",
-                forceRelay = false,
-                wakeNodeId = "",
-                credentials = emptyList(),
-                onToggleIceEnabled = {},
-                onApplyIceConfig = { _, _, _, _, _ -> applied = true },
-                onSelectWakeNodeId = {},
-                isLockEnabled = true,
-            )
-        }
-
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("TURN Username").performTextReplacement("attacker")
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithText("Apply STUN/TURN Config").performClick()
-        composeTestRule.waitForIdle()
-
-        assertFalse(applied)
-        assertNotNull(activity.supportFragmentManager.findFragmentByTag(BIOMETRIC_FRAGMENT_TAG))
     }
 
     @Test

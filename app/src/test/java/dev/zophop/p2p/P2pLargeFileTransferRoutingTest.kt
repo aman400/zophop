@@ -45,7 +45,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 
 private class RoutingTestSettingsRepository(
-    initial: AppSettings = AppSettings(globalWorkflowsEnabled = true, p2pServerEnabled = true),
+    initial: AppSettings = AppSettings(p2pServerEnabled = true),
 ) : SettingsRepository {
     private var current: AppSettings = initial
 

@@ -18,7 +18,8 @@ services:
     environment:
       TURN_DOMAIN: ${TURN_DOMAIN:-}
       NTFY_DOMAIN: ${NTFY_DOMAIN:-}
-      BLOB_DOMAIN: ${BLOB_DOMAIN:-}
+      ZOPHOP_DOMAIN: ${ZOPHOP_DOMAIN:-${BLOB_DOMAIN:-}}
+      S3_BUCKET: ${S3_BUCKET:-zophop-backups}
       ACME_EMAIL: ${ACME_EMAIL:-}
       TZ: ${TZ:-UTC}
     ports:
@@ -185,26 +186,70 @@ services:
         max-size: "5m"
         max-file: "2"
 
-  # 6. Ultra-Lightweight ZopHop Blob Server for Hybrid P2P Large File Transfers
-  blob-server:
-    image: ghcr.io/aman400/blob-server:latest
-    container_name: blob-server
+  # 6. ZopHop Server (Ephemeral P2P Blobs, Encrypted Backups, Passkeys, S3 Presign)
+  zophop-server:
+    image: ghcr.io/aman400/zophop:latest
+    container_name: zophop-server
     restart: unless-stopped
-    mem_limit: 32m
-    cpus: "0.20"
+    mem_limit: 48m
+    cpus: "0.25"
     depends_on:
       - caddy
+      - minio
     environment:
-      BLOB_AUTH_TOKEN: ${BLOB_AUTH_TOKEN:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:-}
       BLOB_ALLOW_UNAUTHENTICATED: ${BLOB_ALLOW_UNAUTHENTICATED:-false}
+      BLOB_ENABLED: ${BLOB_ENABLED:-true}
+      BACKUP_ENABLED: ${BACKUP_ENABLED:-true}
+      BACKUP_STORAGE_BACKEND: ${BACKUP_STORAGE_BACKEND:-s3}
+      BACKUP_RP_ID: ${BACKUP_RP_ID:-${ZOPHOP_DOMAIN:-${BLOB_DOMAIN:-localhost}}}
+      BACKUP_RP_ORIGINS: ${BACKUP_RP_ORIGINS:-https://${ZOPHOP_DOMAIN:-${BLOB_DOMAIN:-localhost}}}
+      BACKUP_MASTER_KEY: ${BACKUP_MASTER_KEY:-}
+      BACKUP_DEFAULT_USER_QUOTA_BYTES: ${BACKUP_DEFAULT_USER_QUOTA_BYTES:-10737418240}
+      BACKUP_ANDROID_PACKAGE: ${BACKUP_ANDROID_PACKAGE:-dev.zophop}
+      BACKUP_ANDROID_SHA256_FINGERPRINTS: ${BACKUP_ANDROID_SHA256_FINGERPRINTS:-}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-https://${ZOPHOP_DOMAIN:-${BLOB_DOMAIN:-localhost}}}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-zophop-backups}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-zophopminio}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-change-me-minio-secret}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
       TZ: ${TZ:-UTC}
     volumes:
       - ./blob_data:/data
     healthcheck:
-      test: ["CMD", "/blob-server", "-healthcheck"]
+      test: ["CMD", "/zophop-server", "-healthcheck"]
       interval: 30s
       timeout: 3s
       retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "2"
+
+  # 7. Default Self-Hosted S3-Compatible Object Storage (MinIO) for Backups
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: minio
+    restart: unless-stopped
+    mem_limit: 192m
+    cpus: "0.35"
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:-zophopminio}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:-change-me-minio-secret}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./minio_data:/data
     logging:
       driver: json-file
       options:

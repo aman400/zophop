@@ -79,6 +79,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -133,6 +134,7 @@ import dev.zophop.feature.location.map.MapLibreStyleConfig
 import dev.zophop.feature.location.map.MapLibreStyleResolver
 import dev.zophop.feature.location.permission.LocationPermissionHelper
 import dev.zophop.feature.location.permission.rememberLiveLocationPermissionController
+import dev.zophop.ui.chats.LocalChatListScrolling
 import dev.zophop.ui.chats.ChatDetectedEntity
 import dev.zophop.ui.chats.ChatLinkPreview
 import dev.zophop.ui.chats.ChatWindowPalette
@@ -339,6 +341,8 @@ internal fun ChatDetailBody(
                     .weight(1f)
                     .fillMaxWidth(),
         ) {
+            val isListScrolling by remember(listState) { derivedStateOf { listState.isScrollInProgress } }
+            CompositionLocalProvider(LocalChatListScrolling provides isListScrolling) {
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
@@ -456,6 +460,7 @@ internal fun ChatDetailBody(
                         }
                     }
                 }
+            }
             }
 
             ChatScrollStickyDateOverlay(
@@ -1604,7 +1609,7 @@ internal fun PeerProfileSheet(
                                     PeerProfileSettingRow(
                                         icon = Icons.Default.Settings,
                                         title = "Chat & P2P Settings",
-                                        subtitle = "Relay, MapLibre, and global location options",
+                                        subtitle = "Relay and global location options",
                                         onClick = {
                                             onDismiss()
                                             onOpenChatSettings()

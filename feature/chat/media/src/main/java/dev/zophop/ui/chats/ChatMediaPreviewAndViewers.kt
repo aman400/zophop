@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -42,6 +43,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -67,16 +69,31 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Hd
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -84,6 +101,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -94,9 +112,11 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -109,6 +129,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -155,6 +176,10 @@ private const val PHOTO_DOUBLE_TAP_SCALE = 2.5f
 private const val PDF_DOUBLE_TAP_SCALE = 2.2f
 private const val PDF_RENDER_TARGET_WIDTH_PX = 1620
 private const val PDF_SCROLL_OVERFLOW_EPSILON_PX = 0.5f
+private val ALBUM_TILE_SHAPE = RoundedCornerShape(8.dp)
+
+/** Provided by the chat timeline LazyColumn so nested uploading/pending items pause heavy infinite animations while scrolling. */
+val LocalChatListScrolling = compositionLocalOf { false }
 
 @Composable
 fun ChatPhotoAlbumBubbleContent(
@@ -325,6 +350,8 @@ private fun AlbumPhotoTile(
     overlayText: String = "",
 ) {
     val context = LocalContext.current
+    val isListScrolling = LocalChatListScrolling.current
+    val hasThumb = payload.thumbnailBase64.isNotEmpty()
     val initialCached =
         remember(payload.mediaId) {
             ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.THUMB_MAX_DIM_PX)
@@ -332,7 +359,7 @@ private fun AlbumPhotoTile(
     val bitmap by produceState<ImageBitmap?>(
         initialValue = initialCached,
         key1 = payload.mediaId,
-        key2 = payload.thumbnailBase64,
+        key2 = hasThumb,
     ) {
         if (value == null) {
             value =
@@ -351,7 +378,7 @@ private fun AlbumPhotoTile(
     Box(
         modifier =
             modifier
-                .clip(RoundedCornerShape(8.dp))
+                .clip(ALBUM_TILE_SHAPE)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .semantics { contentDescription = tileDescription }
                 .combinedClickable(
@@ -404,39 +431,77 @@ private fun AlbumPhotoTile(
                 } else {
                     0
                 }
-            val badgeLabel =
-                when {
-                    isCancelled -> "Cancelled"
-                    isFailed -> "Failed"
-                    isPaused && pct > 0 -> "Paused • $pct%"
-                    isPaused -> "Paused"
-                    pct > 0 -> "$pct%"
-                    else -> "..."
-                }
             val badgeBg =
                 when {
                     isCancelled || isFailed -> Color(0xFFB91C1C).copy(alpha = 0.88f)
                     isPaused -> Color(0xFF92400E).copy(alpha = 0.88f)
-                    else -> Color.Black.copy(alpha = 0.68f)
+                    else -> Color.Black.copy(alpha = 0.62f)
                 }
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.35f)),
+                        .background(Color.Black.copy(alpha = if (isActive) 0.28f else 0.38f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = badgeBg,
-                ) {
-                    Text(
-                        text = badgeLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
+                if (isActive) {
+                    Surface(
+                        shape = CircleShape,
+                        color = badgeBg,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (payload.totalChunks > 0 && pct > 0) {
+                                CircularProgressIndicator(
+                                    progress = { pct / 100f },
+                                    color = Color.White,
+                                    trackColor = Color.White.copy(alpha = 0.28f),
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(34.dp),
+                                )
+                                Text(
+                                    text = "$pct%",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                )
+                            } else if (isListScrolling) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudUpload,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.88f),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            } else {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    trackColor = Color.White.copy(alpha = 0.25f),
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val badgeLabel =
+                        when {
+                            isCancelled -> "Cancelled"
+                            isFailed -> "Failed"
+                            isPaused && pct > 0 -> "Paused • $pct%"
+                            else -> "Paused"
+                        }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = badgeBg,
+                    ) {
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
         }
@@ -490,11 +555,26 @@ fun ChatPhotoViewerDialog(
                 val isVideo = pagePayload.mimeType.startsWith("video/", ignoreCase = true) ||
                     pagePayload.fileName.endsWith(".mp4", ignoreCase = true)
                 if (isVideo) {
+                    val pageCaption = photos[pageIndex].second
                     VideoViewerPage(
                         payload = pagePayload,
+                        caption = pageCaption,
                         isCurrentPage = isCurrentPage,
                         showChrome = showChrome,
                         onTap = { showChrome = !showChrome },
+                        onPopOut = { startPosMs, speed, autoEnterPip ->
+                            context.startActivity(
+                                ChatVideoPlayerActivity.createIntent(
+                                    context = context,
+                                    payload = pagePayload,
+                                    caption = pageCaption,
+                                    startPositionMs = startPosMs,
+                                    playbackSpeed = speed,
+                                    autoEnterPip = autoEnterPip,
+                                ),
+                            )
+                            onDismiss()
+                        },
                     )
                 } else {
                     ZoomablePhotoPage(
@@ -676,30 +756,169 @@ fun ChatPhotoViewerDialog(
     }
 }
 
-@Suppress("CyclomaticComplexMethod")
 @Composable
 private fun VideoViewerPage(
     payload: ChatRichPayload,
+    caption: String,
     isCurrentPage: Boolean,
     showChrome: Boolean,
     onTap: () -> Unit,
+    onPopOut: (startPosMs: Long, speed: Float, autoEnterPip: Boolean) -> Unit,
+) {
+    ChatYouTubeVideoPlayer(
+        payload = payload,
+        caption = caption,
+        isCurrentPage = isCurrentPage,
+        isInPipMode = false,
+        isFullscreenWindow = false,
+        externalShowChrome = showChrome,
+        onToggleExternalChrome = onTap,
+        onToggleFullscreen = { pos, speed -> onPopOut(pos, speed, false) },
+        onRequestPip = { pos, speed -> onPopOut(pos, speed, true) },
+    )
+}
+
+private val YOUTUBE_PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+
+private fun formatPlaybackSpeed(speed: Float): String =
+    if (speed == speed.toInt().toFloat()) "${speed.toInt()}×" else "${speed}×"
+
+@Suppress("CyclomaticComplexMethod", "LongParameterList")
+@Composable
+fun ChatYouTubeVideoPlayer(
+    payload: ChatRichPayload,
+    caption: String = "",
+    isCurrentPage: Boolean = true,
+    isInPipMode: Boolean = false,
+    isFullscreenWindow: Boolean = false,
+    isLandscape: Boolean = false,
+    initialPositionMs: Long = 0L,
+    initialSpeed: Float = 1f,
+    externalShowChrome: Boolean? = null,
+    externalCommand: String? = null,
+    onExternalCommandHandled: () -> Unit = {},
+    onToggleExternalChrome: (() -> Unit)? = null,
+    onPlaybackStateChanged: ((playing: Boolean, posMs: Long, durMs: Long, speed: Float, size: Pair<Int, Int>) -> Unit)? = null,
+    onClose: (() -> Unit)? = null,
+    onToggleFullscreen: ((currentPosMs: Long, speed: Float) -> Unit)? = null,
+    onRequestPip: ((currentPosMs: Long, speed: Float) -> Unit)? = null,
+    onOpenExternal: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    var isPlaying by remember { mutableStateOf(true) }
-    var isMuted by remember { mutableStateOf(false) }
-    var isPrepared by remember { mutableStateOf(false) }
+    var isPlaying by remember(payload.mediaId) { mutableStateOf(true) }
+    var isEnded by remember(payload.mediaId) { mutableStateOf(false) }
+    var isMuted by remember(payload.mediaId) { mutableStateOf(false) }
+    var playbackSpeed by remember(payload.mediaId) { mutableFloatStateOf(initialSpeed.coerceIn(0.5f, 2f)) }
+    var isPrepared by remember(payload.mediaId) { mutableStateOf(false) }
     var isBuffering by remember(payload.mediaId) { mutableStateOf(false) }
     var hasVideoError by remember(payload.mediaId) { mutableStateOf(false) }
     var isOpeningExternal by remember(payload.mediaId) { mutableStateOf(false) }
-    var durationMs by remember { mutableLongStateOf(payload.durationMs) }
-    var currentPosMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember(payload.mediaId) { mutableLongStateOf(payload.durationMs) }
+    var currentPosMs by remember(payload.mediaId) { mutableLongStateOf(initialPositionMs.coerceAtLeast(0L)) }
+    var didApplyInitialSeek by remember(payload.mediaId) { mutableStateOf(false) }
     var streamDataSource by remember(payload.mediaId) { mutableStateOf<ZMedia2MediaDataSource?>(null) }
     var videoFile by remember(payload.mediaId) { mutableStateOf<File?>(null) }
     var videoSize by remember(payload.mediaId) { mutableStateOf(Pair(payload.width, payload.height)) }
     var videoViewRef by remember { mutableStateOf<android.widget.VideoView?>(null) }
     var mediaPlayerRef by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
     var streamInitialized by remember(payload.mediaId) { mutableStateOf(false) }
+
+    var internalShowChrome by remember(payload.mediaId) { mutableStateOf(true) }
+    var chromeInteractionTick by remember { mutableIntStateOf(0) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPreviewFraction by remember { mutableFloatStateOf(0f) }
+    var showSpeedMenu by remember { mutableStateOf(false) }
+    var doubleTapFeedback by remember { mutableStateOf<Int?>(null) }
+
+    val controlsVisible = !isInPipMode && (externalShowChrome ?: internalShowChrome)
+
+    fun seekToMs(targetMs: Long) {
+        val clamped = if (durationMs > 0L) targetMs.coerceIn(0L, durationMs) else targetMs.coerceAtLeast(0L)
+        currentPosMs = clamped
+        isEnded = false
+        val vv = videoViewRef
+        if (vv != null) {
+            runCatching { vv.seekTo(clamped.toInt()) }
+        } else if (isPrepared) {
+            runCatching { mediaPlayerRef?.seekTo(clamped.toInt()) }
+        }
+    }
+
+    fun applySpeed(speed: Float) {
+        playbackSpeed = speed
+        val mp = mediaPlayerRef
+        if (mp != null && isPrepared) {
+            runCatching {
+                val params = mp.playbackParams
+                params.speed = speed
+                mp.playbackParams = params
+                if (!isPlaying) {
+                    runCatching { mp.pause() }
+                }
+            }
+        }
+    }
+
+    fun togglePlayPause() {
+        chromeInteractionTick++
+        if (isEnded) {
+            seekToMs(0L)
+            isPlaying = true
+            isEnded = false
+        } else {
+            isPlaying = !isPlaying
+        }
+        val vv = videoViewRef
+        if (vv != null) {
+            runCatching { if (isPlaying) vv.start() else vv.pause() }
+        } else if (isPrepared) {
+            runCatching {
+                if (isPlaying) mediaPlayerRef?.start() else mediaPlayerRef?.pause()
+            }
+        }
+    }
+
+    fun skipBy(deltaMs: Long) {
+        chromeInteractionTick++
+        seekToMs(currentPosMs + deltaMs)
+        doubleTapFeedback = if (deltaMs < 0) -10 else 10
+    }
+
+    LaunchedEffect(doubleTapFeedback) {
+        if (doubleTapFeedback != null) {
+            delay(650)
+            doubleTapFeedback = null
+        }
+    }
+
+    LaunchedEffect(controlsVisible, isPlaying, isScrubbing, showSpeedMenu, chromeInteractionTick, isFullscreenWindow) {
+        if (isFullscreenWindow && controlsVisible && isPlaying && !isScrubbing && !showSpeedMenu && !isEnded) {
+            delay(3200)
+            internalShowChrome = false
+        }
+    }
+
+    LaunchedEffect(externalCommand) {
+        when (externalCommand) {
+            "toggle_play" -> {
+                togglePlayPause()
+                onExternalCommandHandled()
+            }
+            "rewind_10" -> {
+                skipBy(-10_000L)
+                onExternalCommandHandled()
+            }
+            "forward_10" -> {
+                skipBy(10_000L)
+                onExternalCommandHandled()
+            }
+        }
+    }
+
+    LaunchedEffect(isPlaying, currentPosMs, durationMs, playbackSpeed, videoSize) {
+        onPlaybackStateChanged?.invoke(isPlaying, currentPosMs, durationMs, playbackSpeed, videoSize)
+    }
 
     LaunchedEffect(payload.mediaId, isCurrentPage) {
         val hasSource = streamDataSource != null || videoFile != null
@@ -745,28 +964,53 @@ private fun VideoViewerPage(
         }
     }
 
-    LaunchedEffect(isPlaying, isPrepared, videoViewRef, mediaPlayerRef) {
+    LaunchedEffect(isPlaying, isPrepared, isScrubbing, videoViewRef, mediaPlayerRef) {
         val hasPlayer = videoViewRef != null || mediaPlayerRef != null
         if (isPlaying && isPrepared && hasPlayer) {
             while (isActive) {
-                runCatching {
-                    val pos =
-                        videoViewRef?.currentPosition?.toLong()
-                            ?: mediaPlayerRef?.currentPosition?.toLong()
-                            ?: 0L
-                    currentPosMs = pos.coerceAtLeast(0L)
+                if (!isScrubbing) {
+                    runCatching {
+                        val pos =
+                            videoViewRef?.currentPosition?.toLong()
+                                ?: mediaPlayerRef?.currentPosition?.toLong()
+                                ?: 0L
+                        currentPosMs = pos.coerceAtLeast(0L)
+                    }
                 }
-                delay(250)
+                delay(200)
             }
         }
     }
 
+    val handleSurfaceTap: () -> Unit = {
+        chromeInteractionTick++
+        if (onToggleExternalChrome != null) {
+            onToggleExternalChrome()
+        } else {
+            internalShowChrome = !internalShowChrome
+        }
+    }
+
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = { onTap() })
-            },
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .pointerInput(payload.mediaId, isInPipMode) {
+                    if (!isInPipMode) {
+                        detectTapGestures(
+                            onTap = { handleSurfaceTap() },
+                            onDoubleTap = { offset ->
+                                val width = size.width.toFloat().coerceAtLeast(1f)
+                                when {
+                                    offset.x < width * 0.36f -> skipBy(-10_000L)
+                                    offset.x > width * 0.64f -> skipBy(10_000L)
+                                    else -> togglePlayPause()
+                                }
+                            },
+                        )
+                    }
+                },
         contentAlignment = Alignment.Center,
     ) {
         val activeStream = streamDataSource
@@ -776,25 +1020,30 @@ private fun VideoViewerPage(
                 payload = payload,
                 isOpeningExternal = isOpeningExternal,
                 onOpenExternally = {
-                    isOpeningExternal = true
-                    coroutineScope.launch {
-                        val exported = withContext(Dispatchers.IO) {
-                            ChatMediaStore.exportDecryptedToShareCache(
-                                context,
-                                payload.mediaId,
-                                payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
-                            )
-                        }
-                        isOpeningExternal = false
-                        if (exported != null) {
-                            ChatAttachmentHelper.openExportedFileWithSystemViewer(
-                                context = context,
-                                exported = exported,
-                                fileName = payload.fileName,
-                                mimeType = payload.mimeType,
-                            )
-                        } else {
-                            Toast.makeText(context, "Attachment unavailable on device", Toast.LENGTH_SHORT).show()
+                    if (onOpenExternal != null) {
+                        onOpenExternal()
+                    } else {
+                        isOpeningExternal = true
+                        coroutineScope.launch {
+                            val exported =
+                                withContext(Dispatchers.IO) {
+                                    ChatMediaStore.exportDecryptedToShareCache(
+                                        context,
+                                        payload.mediaId,
+                                        payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
+                                    )
+                                }
+                            isOpeningExternal = false
+                            if (exported != null) {
+                                ChatAttachmentHelper.openExportedFileWithSystemViewer(
+                                    context = context,
+                                    exported = exported,
+                                    fileName = payload.fileName,
+                                    mimeType = payload.mimeType,
+                                )
+                            } else {
+                                Toast.makeText(context, "Attachment unavailable on device", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 },
@@ -808,7 +1057,14 @@ private fun VideoViewerPage(
                 streamInitialized = streamInitialized,
                 mediaPlayerRef = mediaPlayerRef,
                 onStreamInitialized = { streamInitialized = true },
-                onMediaPlayerCreated = { mediaPlayerRef = it },
+                onMediaPlayerCreated = { mp ->
+                    mediaPlayerRef = mp
+                    mp.setOnCompletionListener {
+                        isPlaying = false
+                        isEnded = true
+                        internalShowChrome = true
+                    }
+                },
                 onVideoSizeChanged = { w, h -> videoSize = w to h },
                 onBufferingChanged = { isBuffering = it },
                 onPrepared = { prepared ->
@@ -816,6 +1072,13 @@ private fun VideoViewerPage(
                     isBuffering = false
                     if (durationMs <= 0L) {
                         durationMs = prepared.duration.toLong().coerceAtLeast(0L)
+                    }
+                    if (!didApplyInitialSeek && initialPositionMs > 0L) {
+                        didApplyInitialSeek = true
+                        runCatching { prepared.seekTo(initialPositionMs.toInt()) }
+                    }
+                    if (playbackSpeed != 1f) {
+                        applySpeed(playbackSpeed)
                     }
                     if (isPlaying) prepared.start()
                 },
@@ -830,12 +1093,26 @@ private fun VideoViewerPage(
                 file = file,
                 isMuted = isMuted,
                 isPlaying = isPlaying,
-                onVideoViewRef = { videoViewRef = it },
+                onVideoViewRef = { vv ->
+                    videoViewRef = vv
+                    vv.setOnCompletionListener {
+                        isPlaying = false
+                        isEnded = true
+                        internalShowChrome = true
+                    }
+                },
                 onMediaPlayerRef = { mediaPlayerRef = it },
                 onPrepared = { mp ->
                     isPrepared = true
                     if (durationMs <= 0L) {
                         durationMs = mp.duration.toLong().coerceAtLeast(0L)
+                    }
+                    if (!didApplyInitialSeek && initialPositionMs > 0L) {
+                        didApplyInitialSeek = true
+                        runCatching { mp.seekTo(initialPositionMs.toInt()) }
+                    }
+                    if (playbackSpeed != 1f) {
+                        applySpeed(playbackSpeed)
                     }
                     if (isPlaying) mp.start()
                 },
@@ -855,9 +1132,10 @@ private fun VideoViewerPage(
                 key1 = payload.mediaId,
             ) {
                 if (value == null) {
-                    value = withContext(Dispatchers.IO) {
-                        ChatMediaBitmapCache.loadPayloadBitmap(context, payload, maxDimensionPx = 720)
-                    }
+                    value =
+                        withContext(Dispatchers.IO) {
+                            ChatMediaBitmapCache.loadPayloadBitmap(context, payload, maxDimensionPx = 720)
+                        }
                 }
             }
             if (thumbBitmap != null) {
@@ -873,38 +1151,90 @@ private fun VideoViewerPage(
         }
 
         AnimatedVisibility(
-            visible = showChrome && !hasVideoError,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            visible = doubleTapFeedback != null && !isInPipMode,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(220)),
+            modifier =
+                Modifier
+                    .align(if ((doubleTapFeedback ?: 0) < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(horizontal = 36.dp),
+        ) {
+            val isRewind = (doubleTapFeedback ?: 0) < 0
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.62f),
+                modifier = Modifier.size(84.dp),
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isRewind) Icons.Default.Replay10 else Icons.Default.Forward10,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp),
+                    )
+                    Text(
+                        text = if (isRewind) "-10s" else "+10s",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = controlsVisible && !hasVideoError,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(160)),
             modifier = Modifier.fillMaxSize(),
         ) {
             VideoViewerControlsOverlay(
+                title = payload.fileName.ifBlank { "Video" },
+                caption = caption,
                 isPlaying = isPlaying,
+                isEnded = isEnded,
                 isMuted = isMuted,
+                playbackSpeed = playbackSpeed,
+                showSpeedMenu = showSpeedMenu,
+                isScrubbing = isScrubbing,
+                scrubFraction = scrubPreviewFraction,
                 currentPosMs = currentPosMs,
                 durationMs = durationMs,
-                onTogglePlay = {
-                    isPlaying = !isPlaying
-                    val vv = videoViewRef
-                    if (vv != null) {
-                        if (isPlaying) vv.start() else vv.pause()
-                    } else if (isPrepared) {
-                        runCatching {
-                            if (isPlaying) mediaPlayerRef?.start() else mediaPlayerRef?.pause()
-                        }
-                    }
+                isFullscreenWindow = isFullscreenWindow,
+                isLandscape = isLandscape,
+                onClose = onClose,
+                onTogglePlay = ::togglePlayPause,
+                onRewind10 = { skipBy(-10_000L) },
+                onForward10 = { skipBy(10_000L) },
+                onToggleMute = {
+                    chromeInteractionTick++
+                    isMuted = !isMuted
                 },
-                onToggleMute = { isMuted = !isMuted },
-                onSeekFraction = { fraction ->
-                    val targetMs = (fraction * durationMs).toLong()
-                    currentPosMs = targetMs
-                    val vv = videoViewRef
-                    if (vv != null) {
-                        vv.seekTo(targetMs.toInt())
-                    } else if (isPrepared) {
-                        runCatching { mediaPlayerRef?.seekTo(targetMs.toInt()) }
-                    }
+                onToggleSpeedMenu = {
+                    chromeInteractionTick++
+                    showSpeedMenu = !showSpeedMenu
                 },
+                onSelectSpeed = { speed ->
+                    showSpeedMenu = false
+                    chromeInteractionTick++
+                    applySpeed(speed)
+                },
+                onScrubChange = { fraction ->
+                    isScrubbing = true
+                    scrubPreviewFraction = fraction
+                    currentPosMs = (fraction * durationMs).toLong()
+                },
+                onScrubFinished = {
+                    isScrubbing = false
+                    chromeInteractionTick++
+                    seekToMs((scrubPreviewFraction * durationMs).toLong())
+                },
+                onRequestPip = onRequestPip?.let { cb -> { cb(currentPosMs, playbackSpeed) } },
+                onToggleFullscreen = onToggleFullscreen?.let { cb -> { cb(currentPosMs, playbackSpeed) } },
+                onOpenExternal = onOpenExternal,
             )
         }
     }
@@ -1039,72 +1369,316 @@ private fun StreamingVideoSurface(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun VideoViewerControlsOverlay(
+    title: String,
+    caption: String,
     isPlaying: Boolean,
+    isEnded: Boolean,
     isMuted: Boolean,
+    playbackSpeed: Float,
+    showSpeedMenu: Boolean,
+    isScrubbing: Boolean,
+    scrubFraction: Float,
     currentPosMs: Long,
     durationMs: Long,
+    isFullscreenWindow: Boolean,
+    isLandscape: Boolean,
+    onClose: (() -> Unit)?,
     onTogglePlay: () -> Unit,
+    onRewind10: () -> Unit,
+    onForward10: () -> Unit,
     onToggleMute: () -> Unit,
-    onSeekFraction: (Float) -> Unit,
+    onToggleSpeedMenu: () -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    onScrubChange: (Float) -> Unit,
+    onScrubFinished: () -> Unit,
+    onRequestPip: (() -> Unit)?,
+    onToggleFullscreen: (() -> Unit)?,
+    onOpenExternal: (() -> Unit)?,
 ) {
+    val ytRed = Color(0xFFFF0033)
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.35f)),
-        contentAlignment = Alignment.Center,
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.62f),
+                        0.28f to Color.Black.copy(alpha = 0.14f),
+                        0.68f to Color.Black.copy(alpha = 0.14f),
+                        1f to Color.Black.copy(alpha = 0.80f),
+                    ),
+                ),
     ) {
-        IconButton(
-            onClick = onTogglePlay,
-            modifier = Modifier
-                .size(68.dp)
-                .background(Color.Black.copy(alpha = 0.6f), CircleShape),
+        if (isFullscreenWindow) {
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (onClose != null) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Default.Close, contentDescription = "Close player", tint = Color.White)
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (caption.isNotBlank()) {
+                        Text(
+                            text = caption,
+                            color = Color.White.copy(alpha = 0.72f),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (onRequestPip != null) {
+                    IconButton(onClick = onRequestPip) {
+                        Icon(
+                            imageVector = Icons.Default.PictureInPictureAlt,
+                            contentDescription = "Picture in picture",
+                            tint = Color.White,
+                        )
+                    }
+                }
+                if (onOpenExternal != null) {
+                    IconButton(onClick = onOpenExternal) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Open in external player",
+                            tint = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalArrangement = Arrangement.spacedBy(28.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = if (isPlaying) "Pause" else "Play",
-                tint = Color.White,
-                modifier = Modifier.size(44.dp),
-            )
+            IconButton(
+                onClick = onRewind10,
+                modifier =
+                    Modifier
+                        .size(50.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Replay10,
+                    contentDescription = "Rewind 10 seconds",
+                    tint = Color.White,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+            IconButton(
+                onClick = onTogglePlay,
+                modifier =
+                    Modifier
+                        .size(72.dp)
+                        .background(Color.Black.copy(alpha = 0.58f), CircleShape),
+            ) {
+                Icon(
+                    imageVector =
+                        when {
+                            isEnded -> Icons.Default.Replay
+                            isPlaying -> Icons.Default.Pause
+                            else -> Icons.Default.PlayArrow
+                        },
+                    contentDescription =
+                        when {
+                            isEnded -> "Replay"
+                            isPlaying -> "Pause"
+                            else -> "Play"
+                        },
+                    tint = Color.White,
+                    modifier = Modifier.size(44.dp),
+                )
+            }
+            IconButton(
+                onClick = onForward10,
+                modifier =
+                    Modifier
+                        .size(50.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Forward10,
+                    contentDescription = "Forward 10 seconds",
+                    tint = Color.White,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
         }
 
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 68.dp, start = 16.dp, end = 16.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .then(
+                        if (isFullscreenWindow) {
+                            Modifier.navigationBarsPadding().padding(bottom = 14.dp, start = 16.dp, end = 16.dp)
+                        } else {
+                            Modifier.padding(bottom = 72.dp, start = 16.dp, end = 16.dp)
+                        },
+                    ),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "${ChatRichContentFormatter.formatAudioDuration(currentPosMs)} / ${ChatRichContentFormatter.formatAudioDuration(durationMs)}",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelMedium,
-                )
-                IconButton(onClick = onToggleMute) {
-                    Icon(
-                        imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = if (isMuted) "Unmute" else "Mute",
-                        tint = Color.White,
+            if (isScrubbing && durationMs > 0L) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.Black.copy(alpha = 0.8f),
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
+                    Text(
+                        text = ChatRichContentFormatter.formatAudioDuration((scrubFraction * durationMs).toLong()),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                     )
                 }
             }
 
             if (durationMs > 0L) {
+                val sliderFraction =
+                    if (isScrubbing) {
+                        scrubFraction.coerceIn(0f, 1f)
+                    } else {
+                        (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    }
                 Slider(
-                    value = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
-                    onValueChange = onSeekFraction,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = Color(0xFF00A884),
-                        inactiveTrackColor = Color.White.copy(alpha = 0.35f),
-                    ),
+                    value = sliderFraction,
+                    onValueChange = onScrubChange,
+                    onValueChangeFinished = onScrubFinished,
+                    colors =
+                        SliderDefaults.colors(
+                            thumbColor = ytRed,
+                            activeTrackColor = ytRed,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.34f),
+                        ),
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text =
+                            "${ChatRichContentFormatter.formatAudioDuration(currentPosMs)} / " +
+                                ChatRichContentFormatter.formatAudioDuration(durationMs),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    IconButton(onClick = onToggleMute, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = if (isMuted) "Unmute" else "Mute",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box {
+                        Surface(
+                            onClick = onToggleSpeedMenu,
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color.White.copy(alpha = if (playbackSpeed != 1f) 0.24f else 0.14f),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Speed,
+                                    contentDescription = "Playback speed",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = formatPlaybackSpeed(playbackSpeed),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showSpeedMenu,
+                            onDismissRequest = onToggleSpeedMenu,
+                        ) {
+                            YOUTUBE_PLAYBACK_SPEEDS.forEach { option ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (option == 1f) "Normal (1×)" else formatPlaybackSpeed(option),
+                                            fontWeight = if (option == playbackSpeed) FontWeight.Bold else FontWeight.Normal,
+                                        )
+                                    },
+                                    onClick = { onSelectSpeed(option) },
+                                )
+                            }
+                        }
+                    }
+
+                    if (!isFullscreenWindow && onRequestPip != null) {
+                        IconButton(onClick = onRequestPip, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.PictureInPictureAlt,
+                                contentDescription = "Picture in picture",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+
+                    if (onToggleFullscreen != null) {
+                        IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                imageVector =
+                                    if (isFullscreenWindow && isLandscape) {
+                                        Icons.Default.FullscreenExit
+                                    } else {
+                                        Icons.Default.Fullscreen
+                                    },
+                                contentDescription = if (isFullscreenWindow && isLandscape) "Exit fullscreen" else "Fullscreen",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1957,6 +2531,9 @@ private fun PdfViewerFallbackCard(
     }
 }
 
+const val MAX_MULTI_PHOTO_SELECTION = 30
+
+@Suppress("LongParameterList")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatMultiPhotoSendSheet(
@@ -1965,271 +2542,603 @@ fun ChatMultiPhotoSendSheet(
     onRemoveAt: (Int) -> Unit,
     onSend: (caption: String) -> Unit,
     onDismiss: () -> Unit,
+    preparingCount: Int = 0,
+    caption: String? = null,
+    onCaptionChange: ((String) -> Unit)? = null,
+    isHdEnabled: Boolean = false,
+    onToggleHd: (() -> Unit)? = null,
+    onMoveItem: ((fromIndex: Int, toIndex: Int) -> Unit)? = null,
+    maxSelection: Int = MAX_MULTI_PHOTO_SELECTION,
 ) {
-    if (attachments.isEmpty()) return
-    var caption by remember { mutableStateOf("") }
-    val pagerState = rememberPagerState(initialPage = 0) { attachments.size }
+    if (attachments.isEmpty() && preparingCount <= 0) return
+    var localCaption by remember { mutableStateOf("") }
+    val activeCaption = caption ?: localCaption
+    val updateCaption: (String) -> Unit = { next ->
+        if (onCaptionChange != null) onCaptionChange(next) else localCaption = next
+    }
+    val pageCount = attachments.size.coerceAtLeast(1)
+    val pagerState = rememberPagerState(initialPage = 0) { pageCount }
+    val thumbListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val totalBytes = remember(attachments) { attachments.sumOf { it.payload.sizeBytes } }
+    val totalCount = attachments.size + preparingCount
+    val canSend = attachments.isNotEmpty() && preparingCount == 0
+    val accentColor = MaterialTheme.colorScheme.primary
+    val onAccentColor = MaterialTheme.colorScheme.onPrimary
 
     LaunchedEffect(attachments.size) {
-        if (pagerState.currentPage >= attachments.size && attachments.isNotEmpty()) {
+        if (attachments.isNotEmpty() && pagerState.currentPage >= attachments.size) {
             pagerState.scrollToPage(attachments.lastIndex)
         }
     }
 
-    val sheetState =
-        rememberBottomSheetState(
-            initialValue = SheetValue.Hidden,
-            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-        )
-    ModalBottomSheet(
+    LaunchedEffect(pagerState.currentPage, attachments.size) {
+        if (attachments.isNotEmpty()) {
+            val target = pagerState.currentPage.coerceIn(0, attachments.lastIndex)
+            thumbListState.animateScrollToItem((target - 1).coerceAtLeast(0))
+        }
+    }
+
+    Dialog(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        properties =
+            DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
     ) {
-        Column(
+        Box(
             modifier =
                 Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .fillMaxSize()
+                    .background(Color(0xFF0B141A))
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
                     .testTag("chat_multi_photo_send_sheet"),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text =
-                        if (attachments.size == 1) {
-                            "Send Photo"
-                        } else {
-                            "Send ${attachments.size} Photos"
-                        },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (attachments.size > 1) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                    ) {
-                        Text(
-                            text = "${pagerState.currentPage + 1} / ${attachments.size}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-            }
-
-            HorizontalPager(
-                state = pagerState,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(176.dp),
-            ) { pageIndex ->
-                val item = attachments[pageIndex]
-                val cachedPreview =
-                    remember(item.payload.mediaId) {
-                        ChatMediaBitmapCache.getCached(
-                            item.payload.mediaId,
-                            ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
-                        )
-                    }
-                val previewBitmap by produceState<ImageBitmap?>(
-                    initialValue = cachedPreview,
-                    key1 = item.payload.mediaId,
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (value == null) {
-                        value =
-                            withContext(Dispatchers.IO) {
-                                if (item.mediaBytes.isNotEmpty()) {
-                                    ChatMediaBitmapCache.warmFromBytes(
-                                        item.payload.mediaId,
-                                        item.mediaBytes,
-                                        ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
-                                    )
-                                } else if (item.payload.thumbnailBase64.isNotBlank()) {
-                                    runCatching {
-                                        val bytes = Base64.getDecoder().decode(item.payload.thumbnailBase64)
-                                        ChatMediaBitmapCache.decodeSampledBitmap(
-                                            bytes,
-                                            ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
-                                        )
-                                    }.getOrNull()
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = Color.White,
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text =
+                                when {
+                                    attachments.isEmpty() && preparingCount > 0 ->
+                                        "Preparing $preparingCount Photo${if (preparingCount == 1) "" else "s"}…"
+                                    attachments.size == 1 -> "Send Photo"
+                                    else -> "Send ${attachments.size} Photos"
+                                },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val subtitle =
+                            buildString {
+                                if (attachments.isNotEmpty()) {
+                                    append(ChatRichContentFormatter.formatByteSize(totalBytes))
+                                }
+                                if (preparingCount > 0) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append("Preparing $preparingCount more…")
                                 } else {
-                                    null
+                                    append(" • End-to-end encrypted")
                                 }
                             }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (attachments.size > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.White.copy(alpha = 0.14f),
+                        ) {
+                            Text(
+                                text = "${pagerState.currentPage + 1} / ${attachments.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    if (onToggleHd != null) {
+                        Surface(
+                            onClick = onToggleHd,
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isHdEnabled) accentColor else Color.White.copy(alpha = 0.14f),
+                            border =
+                                androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (isHdEnabled) accentColor else Color.White.copy(alpha = 0.45f),
+                                ),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Hd,
+                                    contentDescription = if (isHdEnabled) "HD quality enabled" else "Switch to HD quality",
+                                    tint = if (isHdEnabled) onAccentColor else Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = if (isHdEnabled) "HD" else "SD",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isHdEnabled) onAccentColor else Color.White,
+                                )
+                            }
+                        }
+                    }
+
+                    if (attachments.size > 1) {
+                        IconButton(onClick = { onRemoveAt(pagerState.currentPage) }) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Remove current photo",
+                                tint = Color.White.copy(alpha = 0.88f),
+                            )
+                        }
                     }
                 }
+
                 Box(
                     modifier =
                         Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (previewBitmap != null) {
-                        Image(
-                            bitmap = previewBitmap!!,
-                            contentDescription = "Selected photo ${pageIndex + 1}",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.PhotoLibrary,
-                            contentDescription = null,
-                            modifier = Modifier.size(36.dp),
-                        )
-                    }
-                }
-            }
-
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                itemsIndexed(
-                    items = attachments,
-                    key = { _, item -> item.payload.mediaId },
-                ) { idx, item ->
-                    val isActive = idx == pagerState.currentPage
-                    val cachedThumb =
-                        remember(item.payload.mediaId) {
-                            ChatMediaBitmapCache.getCached(
-                                item.payload.mediaId,
-                                ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                    if (attachments.isEmpty()) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = accentColor,
+                                trackColor = Color.White.copy(alpha = 0.18f),
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(38.dp),
+                            )
+                            Text(
+                                text = "Optimizing $totalCount photo${if (totalCount == 1) "" else "s"}…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.82f),
                             )
                         }
-                    val thumbBitmap by produceState<ImageBitmap?>(
-                        initialValue = cachedThumb,
-                        key1 = item.payload.mediaId,
-                    ) {
-                        if (value == null) {
-                            value =
-                                withContext(Dispatchers.IO) {
-                                    item.payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
-                                        runCatching {
-                                            val bytes = Base64.getDecoder().decode(b64)
-                                            ChatMediaBitmapCache.decodeSampledBitmap(
-                                                bytes,
-                                                ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
-                                            )
-                                        }.getOrNull()
-                                    } ?: ChatMediaBitmapCache.warmFromBytes(
+                    } else {
+                        HorizontalPager(
+                            state = pagerState,
+                            pageSpacing = 12.dp,
+                            modifier = Modifier.fillMaxSize(),
+                        ) { pageIndex ->
+                            val item = attachments[pageIndex]
+                            val cachedPreview =
+                                remember(item.payload.mediaId) {
+                                    ChatMediaBitmapCache.getCached(
                                         item.payload.mediaId,
-                                        item.mediaBytes,
-                                        ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                                        ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
                                     )
                                 }
-                        }
-                    }
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(
-                                    width = if (isActive) 2.dp else 0.5.dp,
-                                    color =
-                                        if (isActive) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.outlineVariant
-                                        },
-                                    shape = RoundedCornerShape(8.dp),
-                                )
-                                .clickable {
-                                    scope.launch { pagerState.animateScrollToPage(idx) }
-                                },
-                    ) {
-                        val resolvedThumb = thumbBitmap
-                        if (resolvedThumb != null) {
-                            Image(
-                                bitmap = resolvedThumb,
-                                contentDescription = "Thumbnail ${idx + 1}",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.65f),
-                            modifier =
-                                Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(2.dp)
-                                    .size(18.dp)
-                                    .clickable { onRemoveAt(idx) },
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Remove photo ${idx + 1}",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(12.dp),
-                                )
+                            val previewBitmap by produceState<ImageBitmap?>(
+                                initialValue = cachedPreview,
+                                key1 = item.payload.mediaId,
+                            ) {
+                                if (value == null) {
+                                    value =
+                                        withContext(Dispatchers.IO) {
+                                            if (item.mediaBytes.isNotEmpty()) {
+                                                ChatMediaBitmapCache.warmFromBytes(
+                                                    item.payload.mediaId,
+                                                    item.mediaBytes,
+                                                    ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
+                                                )
+                                            } else if (item.payload.thumbnailBase64.isNotBlank()) {
+                                                runCatching {
+                                                    val bytes = Base64.getDecoder().decode(item.payload.thumbnailBase64)
+                                                    ChatMediaBitmapCache.decodeSampledBitmap(
+                                                        bytes,
+                                                        ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
+                                                    )
+                                                }.getOrNull()
+                                            } else {
+                                                null
+                                            }
+                                        }
+                                }
+                            }
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0xFF111B21)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (previewBitmap != null) {
+                                    Image(
+                                        bitmap = previewBitmap!!,
+                                        contentDescription = "Selected photo ${pageIndex + 1}",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    CircularProgressIndicator(
+                                        color = Color.White.copy(alpha = 0.7f),
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                }
+                                val metaLabel =
+                                    buildString {
+                                        if (item.payload.width > 0 && item.payload.height > 0) {
+                                            append("${item.payload.width}×${item.payload.height}")
+                                            append(" • ")
+                                        }
+                                        append(ChatRichContentFormatter.formatByteSize(item.payload.sizeBytes))
+                                    }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color.Black.copy(alpha = 0.56f),
+                                    modifier =
+                                        Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(bottom = 10.dp),
+                                ) {
+                                    Text(
+                                        text = metaLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
-                if (attachments.size < 10) {
-                    item {
-                        OutlinedButton(
-                            onClick = onAddMore,
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.height(56.dp),
+
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF111B21).copy(alpha = 0.96f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (attachments.size > 1 && onMoveItem != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.AddPhotoAlternate,
-                                contentDescription = "Add more photos",
-                                modifier = Modifier.size(20.dp),
+                            val idx = pagerState.currentPage.coerceIn(0, attachments.lastIndex)
+                            Surface(
+                                onClick = {
+                                    if (idx > 0) {
+                                        onMoveItem(idx, idx - 1)
+                                        scope.launch { pagerState.animateScrollToPage(idx - 1) }
+                                    }
+                                },
+                                enabled = idx > 0,
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color.White.copy(alpha = if (idx > 0) 0.12f else 0.05f),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.ChevronLeft,
+                                        contentDescription = "Move photo left",
+                                        tint = Color.White.copy(alpha = if (idx > 0) 0.9f else 0.35f),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        "Move",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = if (idx > 0) 0.9f else 0.35f),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "Order ${idx + 1} of ${attachments.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.65f),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            val canMoveRight = idx < attachments.lastIndex
+                            Surface(
+                                onClick = {
+                                    if (canMoveRight) {
+                                        onMoveItem(idx, idx + 1)
+                                        scope.launch { pagerState.animateScrollToPage(idx + 1) }
+                                    }
+                                },
+                                enabled = canMoveRight,
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color.White.copy(alpha = if (canMoveRight) 0.12f else 0.05f),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        "Move",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = if (canMoveRight) 0.9f else 0.35f),
+                                    )
+                                    Icon(
+                                        Icons.Default.ChevronRight,
+                                        contentDescription = "Move photo right",
+                                        tint = Color.White.copy(alpha = if (canMoveRight) 0.9f else 0.35f),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    LazyRow(
+                        state = thumbListState,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        itemsIndexed(
+                            items = attachments,
+                            key = { _, item -> item.payload.mediaId },
+                        ) { idx, item ->
+                            val isActive = idx == pagerState.currentPage
+                            val thumbScale by animateFloatAsState(
+                                targetValue = if (isActive) 1.06f else 0.96f,
+                                animationSpec = tween(150),
+                                label = "thumb_scale",
+                            )
+                            val borderColor by animateColorAsState(
+                                targetValue = if (isActive) accentColor else Color.White.copy(alpha = 0.24f),
+                                animationSpec = tween(150),
+                                label = "thumb_border",
+                            )
+                            val cachedThumb =
+                                remember(item.payload.mediaId) {
+                                    ChatMediaBitmapCache.getCached(
+                                        item.payload.mediaId,
+                                        ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                                    )
+                                }
+                            val thumbBitmap by produceState<ImageBitmap?>(
+                                initialValue = cachedThumb,
+                                key1 = item.payload.mediaId,
+                            ) {
+                                if (value == null) {
+                                    value =
+                                        withContext(Dispatchers.IO) {
+                                            item.payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
+                                                runCatching {
+                                                    val bytes = Base64.getDecoder().decode(b64)
+                                                    ChatMediaBitmapCache.decodeSampledBitmap(
+                                                        bytes,
+                                                        ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                                                    )
+                                                }.getOrNull()
+                                            } ?: ChatMediaBitmapCache.warmFromBytes(
+                                                item.payload.mediaId,
+                                                item.mediaBytes,
+                                                ChatMediaBitmapCache.THUMB_MAX_DIM_PX,
+                                            )
+                                        }
+                                }
+                            }
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .size(60.dp)
+                                        .graphicsLayer {
+                                            scaleX = thumbScale
+                                            scaleY = thumbScale
+                                        }
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .border(
+                                            width = if (isActive) 2.5.dp else 1.dp,
+                                            color = borderColor,
+                                            shape = RoundedCornerShape(10.dp),
+                                        )
+                                        .background(Color(0xFF1F2C34))
+                                        .clickable {
+                                            scope.launch { pagerState.animateScrollToPage(idx) }
+                                        },
+                            ) {
+                                val resolvedThumb = thumbBitmap
+                                if (resolvedThumb != null) {
+                                    Image(
+                                        bitmap = resolvedThumb,
+                                        contentDescription = "Thumbnail ${idx + 1}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                if (attachments.size > 1) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (isActive) accentColor else Color.Black.copy(alpha = 0.68f),
+                                        modifier =
+                                            Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(3.dp)
+                                                .size(18.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "${idx + 1}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isActive) onAccentColor else Color.White,
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.72f),
+                                    modifier =
+                                        Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(3.dp)
+                                            .size(20.dp)
+                                            .clickable { onRemoveAt(idx) },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Remove photo ${idx + 1}",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (preparingCount > 0) {
+                            items(preparingCount.coerceAtMost(6)) {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .size(60.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF1F2C34)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = Color.White.copy(alpha = 0.75f),
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (totalCount < maxSelection) {
+                            item(key = "add_more_photos_tile") {
+                                Surface(
+                                    onClick = onAddMore,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color.White.copy(alpha = 0.1f),
+                                    border =
+                                        androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            Color.White.copy(alpha = 0.28f),
+                                        ),
+                                    modifier = Modifier.size(60.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.AddPhotoAlternate,
+                                            contentDescription = "Add more photos",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(24.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = activeCaption,
+                            onValueChange = updateCaption,
+                            placeholder = {
+                                Text(
+                                    "Add a caption (optional)",
+                                    color = Color.White.copy(alpha = 0.56f),
+                                )
+                            },
+                            singleLine = false,
+                            maxLines = 3,
+                            shape = RoundedCornerShape(24.dp),
+                            colors =
+                                OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White,
+                                    focusedContainerColor = Color(0xFF202C33),
+                                    unfocusedContainerColor = Color(0xFF202C33),
+                                    focusedBorderColor = accentColor,
+                                    unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
+                                    cursorColor = accentColor,
+                                ),
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        Button(
+                            onClick = { onSend(activeCaption.trim()) },
+                            enabled = canSend,
+                            shape = RoundedCornerShape(24.dp),
+                            colors =
+                                ButtonDefaults.buttonColors(
+                                    containerColor = accentColor,
+                                    contentColor = onAccentColor,
+                                ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        ) {
+                            if (preparingCount > 0) {
+                                CircularProgressIndicator(
+                                    color = onAccentColor,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            } else {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text =
+                                    if (attachments.size > 1) {
+                                        "Send (${attachments.size})"
+                                    } else {
+                                        "Send"
+                                    },
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }
                 }
             }
-
-            Text(
-                text =
-                    "Compressed size: ${ChatRichContentFormatter.formatByteSize(totalBytes)} • End-to-end encrypted",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            OutlinedTextField(
-                value = caption,
-                onValueChange = { caption = it },
-                label = { Text("Add a caption (optional)") },
-                maxLines = 3,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-                Spacer(modifier = Modifier.width(8.dp))
-                Button(onClick = { onSend(caption.trim()) }) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (attachments.size > 1) "Send (${attachments.size})" else "Send")
-                }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
         }
     }
 }

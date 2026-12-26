@@ -148,6 +148,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.zophop.data.ChatMarkdownEditorRole
+import dev.zophop.data.ChatMarkdownEditorSpan
 import dev.zophop.data.ChatMarkdownFormat
 import dev.zophop.data.ChatMarkdownFormatter
 import dev.zophop.data.ChatMarkdownParser
@@ -514,8 +515,10 @@ private fun WhatsAppReplyComposerBar(
 ) {
     val hasDraft by remember(draftState) { derivedStateOf { draftState.text.isNotBlank() } }
     val hasSelection by remember(draftState) { derivedStateOf { !draftState.selection.collapsed } }
-    val hasMarkdownSyntax by remember(draftState) {
-        derivedStateOf { ChatMarkdownParser.mightContainMarkdown(draftState.text.toString()) }
+    val hasMarkdownSyntax by remember(draftState, isFormatBarOpen) {
+        derivedStateOf {
+            isFormatBarOpen && ChatMarkdownParser.mightContainMarkdown(draftState.text)
+        }
     }
     val showMicMode = !hasDraft && canRecordVoice
     val showIntegratedPreview = isFormatBarOpen && isPreviewOpen && hasMarkdownSyntax
@@ -1070,35 +1073,51 @@ private fun ChatMarkdownInlinePreviewContent(
 }
 
 private class ChatMarkdownOutputTransformation(
-    private val markerColor: Color,
-    private val accentColor: Color,
-    private val codeBackgroundColor: Color,
+    markerColor: Color,
+    accentColor: Color,
+    codeBackgroundColor: Color,
 ) : OutputTransformation {
+    private val markerStyle = SpanStyle(color = markerColor)
+    private val boldStyle = SpanStyle(fontWeight = FontWeight.Bold)
+    private val italicStyle = SpanStyle(fontStyle = FontStyle.Italic)
+    private val strikeStyle = SpanStyle(textDecoration = TextDecoration.LineThrough)
+    private val codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = codeBackgroundColor)
+    private val listMarkerStyle = SpanStyle(color = accentColor, fontWeight = FontWeight.Bold)
+
+    private var cachedText: String = ""
+    private var cachedSpans: List<ChatMarkdownEditorSpan> = emptyList()
+
     override fun TextFieldBuffer.transformOutput() {
-        val raw = asCharSequence().toString()
-        val spans = ChatMarkdownParser.parseForRawEditor(raw)
+        val seq = asCharSequence()
+        if (seq.isEmpty() || !ChatMarkdownParser.mightContainMarkdown(seq)) return
+        val raw = seq.toString()
+        val spans =
+            if (raw == cachedText) {
+                cachedSpans
+            } else {
+                ChatMarkdownParser.parseForRawEditor(raw).also {
+                    cachedText = raw
+                    cachedSpans = it
+                }
+            }
         if (spans.isEmpty()) return
-        spans.forEach { span ->
+        for (i in spans.indices) {
+            val span = spans[i]
             val start = span.start.coerceIn(0, length)
             val end = span.end.coerceIn(start, length)
-            if (end <= start) return@forEach
+            if (end <= start) continue
             val style =
                 when (span.role) {
-                    ChatMarkdownEditorRole.MARKER -> SpanStyle(color = markerColor)
-                    ChatMarkdownEditorRole.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
-                    ChatMarkdownEditorRole.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
-                    ChatMarkdownEditorRole.STRIKETHROUGH -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                    // Keep identical fontSize so line height never jumps while typing.
+                    ChatMarkdownEditorRole.MARKER -> markerStyle
+                    ChatMarkdownEditorRole.BOLD -> boldStyle
+                    ChatMarkdownEditorRole.ITALIC,
+                    ChatMarkdownEditorRole.QUOTE,
+                    -> italicStyle
+                    ChatMarkdownEditorRole.STRIKETHROUGH -> strikeStyle
                     ChatMarkdownEditorRole.INLINE_CODE,
                     ChatMarkdownEditorRole.CODE_BLOCK,
-                    ->
-                        SpanStyle(
-                            fontFamily = FontFamily.Monospace,
-                            background = codeBackgroundColor,
-                        )
-                    ChatMarkdownEditorRole.QUOTE -> SpanStyle(fontStyle = FontStyle.Italic)
-                    ChatMarkdownEditorRole.LIST_MARKER ->
-                        SpanStyle(color = accentColor, fontWeight = FontWeight.Bold)
+                    -> codeStyle
+                    ChatMarkdownEditorRole.LIST_MARKER -> listMarkerStyle
                 }
             addStyle(style, start, end)
         }
@@ -1107,19 +1126,72 @@ private class ChatMarkdownOutputTransformation(
 
 private class ChatMarkdownEnterInputTransformation : InputTransformation {
     override fun TextFieldBuffer.transformInput() {
-        val range = if (changes.changeCount == 1) changes.getRange(0) else null
-        val isSingleNewline =
-            range != null &&
-                range.length == 1 &&
-                asCharSequence().substring(range.start, range.end) == "\n"
-        if (isSingleNewline) {
-            val textBeforeNewline = asCharSequence().toString().removeRange(range.start, range.end)
-            val edit = ChatMarkdownFormatter.handleEnterKey(textBeforeNewline, range.start, range.start)
-            if (edit != null) {
-                replace(0, length, edit.text)
-                selection = TextRange(edit.selectionStart, edit.selectionEnd)
+        if (changes.changeCount != 1) return
+        val range = changes.getRange(0)
+        if (range.length != 1) return
+        val seq = asCharSequence()
+        if (range.start !in seq.indices || seq[range.start] != '\n') return
+
+        // Scan only the line immediately preceding the inserted newline (no full-buffer copy).
+        val newlinePos = range.start
+        var lineStart = newlinePos
+        while (lineStart > 0 && seq[lineStart - 1] != '\n') {
+            lineStart--
+        }
+        if (lineStart >= newlinePos) return
+
+        val checklistMatch = ChatMarkdownParser.matchChecklistPrefix(seq, lineStart, newlinePos)
+        val numPrefixLen =
+            if (checklistMatch == null) {
+                ChatMarkdownParser.matchNumberedListPrefix(seq, lineStart, newlinePos)
+            } else {
+                0
+            }
+        val prefixLen =
+            when {
+                checklistMatch != null -> checklistMatch.prefixLen
+                newlinePos - lineStart >= 2 && seq[lineStart] == '>' && seq[lineStart + 1] == ' ' -> 2
+                newlinePos - lineStart >= 2 && (seq[lineStart] == '-' || seq[lineStart] == '*') && seq[lineStart + 1] == ' ' -> 2
+                numPrefixLen > 0 -> numPrefixLen
+                else -> return
+            }
+
+        val contentStart = lineStart + prefixLen
+        var hasContent = false
+        for (i in contentStart until newlinePos) {
+            if (!seq[i].isWhitespace()) {
+                hasContent = true
+                break
             }
         }
+        if (!hasContent) {
+            var lineEnd = range.end
+            while (lineEnd < seq.length && seq[lineEnd] != '\n') {
+                if (!seq[lineEnd].isWhitespace()) return
+                lineEnd++
+            }
+            // Surgical delete of empty prefix + inserted newline (exit list).
+            replace(lineStart, range.end, "")
+            selection = TextRange(lineStart)
+            return
+        }
+
+        val nextPrefix =
+            when {
+                checklistMatch != null -> "- [ ] "
+                numPrefixLen > 0 -> {
+                    var num = 0
+                    for (i in lineStart until (lineStart + numPrefixLen)) {
+                        val c = seq[i]
+                        if (c in '0'..'9') num = num * 10 + (c - '0') else break
+                    }
+                    "${(if (num > 0) num else 1) + 1}. "
+                }
+                else -> seq.subSequence(lineStart, lineStart + prefixLen).toString()
+            }
+        // Surgical insert right after the newline — never replaces the entire IME buffer.
+        replace(range.end, range.end, nextPrefix)
+        selection = TextRange(range.end + nextPrefix.length)
     }
 }
 

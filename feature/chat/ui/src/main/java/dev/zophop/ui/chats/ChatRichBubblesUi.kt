@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VolumeOff
@@ -331,6 +332,8 @@ internal fun ChatRichBubbleContent(
 }
 
 @Suppress("LongParameterList", "CyclomaticComplexMethod")
+private val VIDEO_BUBBLE_SHAPE = RoundedCornerShape(12.dp)
+
 @Composable
 internal fun ChatAudioBubbleContent(
     payload: ChatRichPayload,
@@ -350,14 +353,9 @@ internal fun ChatAudioBubbleContent(
     isActiveAudio: Boolean? = null,
 ) {
     val playbackFlow = LocalAudioPlaybackStateFlow.current
-    val emptyPlaybackFlow = remember { MutableStateFlow(AudioPlaybackState()) }
     val playbackState =
-        if (playbackFlow != null) {
-            val observeFlow =
-                remember(playbackFlow, emptyPlaybackFlow, isActiveAudio) {
-                    if (isActiveAudio == false) emptyPlaybackFlow else playbackFlow
-                }
-            observeFlow.collectAsState().value
+        if (playbackFlow != null && isActiveAudio != false) {
+            playbackFlow.collectAsState().value
         } else {
             LocalAudioPlaybackState.current
         }
@@ -762,6 +760,7 @@ internal fun ChatTransferProgressOverlay(
                         }
                     }
                     else -> {
+                        val isScrolling = LocalChatListScrolling.current
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.size(20.dp)) {
                             if (progress > 0f) {
                                 CircularProgressIndicator(
@@ -769,6 +768,13 @@ internal fun ChatTransferProgressOverlay(
                                     color = contentTint,
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.fillMaxSize(),
+                                )
+                            } else if (isScrolling) {
+                                Icon(
+                                    imageVector = Icons.Default.Schedule,
+                                    contentDescription = null,
+                                    tint = contentTint,
+                                    modifier = Modifier.size(14.dp),
                                 )
                             } else {
                                 CircularProgressIndicator(
@@ -888,18 +894,11 @@ private fun ChatVideoBubbleContent(
     val coroutineScope = rememberCoroutineScope()
     var isPlaying by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
-    var isPrepared by remember { mutableStateOf(false) }
     var isPreparingVideo by remember { mutableStateOf(false) }
-    var currentPosMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(payload.durationMs) }
     var videoFile by remember { mutableStateOf<File?>(null) }
-    var videoViewRef by remember { mutableStateOf<android.widget.VideoView?>(null) }
-    var mediaPlayerRef by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
 
     DisposableEffect(payload.mediaId) {
         onDispose {
-            mediaPlayerRef = null
-            runCatching { videoViewRef?.stopPlayback() }
             runCatching { videoFile?.delete() }
         }
     }
@@ -907,38 +906,20 @@ private fun ChatVideoBubbleContent(
     LaunchedEffect(isMediaReady) {
         if (!isMediaReady && isPlaying) {
             isPlaying = false
-            runCatching { videoViewRef?.pause() }
-        }
-    }
-
-    LaunchedEffect(isMuted, mediaPlayerRef) {
-        val vol = if (isMuted) 0f else 1f
-        runCatching { mediaPlayerRef?.setVolume(vol, vol) }
-    }
-
-    LaunchedEffect(isPlaying, isPrepared, videoViewRef) {
-        if (isPlaying && isPrepared && videoViewRef != null) {
-            while (isActive) {
-                runCatching {
-                    val pos = videoViewRef?.currentPosition?.toLong() ?: 0L
-                    currentPosMs = pos.coerceAtLeast(0L)
-                }
-                delay(250)
-            }
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(VIDEO_BUBBLE_SHAPE)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 190.dp, max = 250.dp)
                 .background(Color.Black)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(VIDEO_BUBBLE_SHAPE)
                 .combinedClickable(
                     enabled = !isMediaReady,
                     onClick = onOpenViewer,
@@ -949,62 +930,17 @@ private fun ChatVideoBubbleContent(
             val file = videoFile
             val canRenderVideoView = isMediaReady && isPlaying && file != null
             if (canRenderVideoView) {
-                AndroidView(
-                    factory = { ctx ->
-                        android.widget.VideoView(ctx).apply {
-                            setVideoPath(file.absolutePath)
-                            setOnPreparedListener { mp ->
-                                mediaPlayerRef = mp
-                                isPrepared = true
-                                if (durationMs <= 0L) {
-                                    durationMs = mp.duration.toLong().coerceAtLeast(0L)
-                                }
-                                mp.isLooping = true
-                                val vol = if (isMuted) 0f else 1f
-                                mp.setVolume(vol, vol)
-                                start()
-                            }
-                            setOnErrorListener { _, _, _ ->
-                                isPlaying = false
-                                mediaPlayerRef = null
-                                onOpenViewer()
-                                true
-                            }
-                            videoViewRef = this
-                        }
-                    },
-                    update = { vv ->
-                        videoViewRef = vv
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .combinedClickable(onClick = onOpenViewer, onLongClick = onLongClick),
+                ActiveInlineVideoPlayer(
+                    file = file,
+                    initialDurationMs = payload.durationMs,
+                    isMuted = isMuted,
+                    onToggleMute = { isMuted = !isMuted },
+                    onStopPlaying = { isPlaying = false },
+                    onOpenViewer = onOpenViewer,
+                    onLongClick = onLongClick,
                 )
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.25f))
-                        .padding(8.dp)
-                ) {
-                    ChatVideoPlaybackOverlay(
-                        isPlaying = isPlaying,
-                        isMuted = isMuted,
-                        currentPosMs = currentPosMs,
-                        durationMs = durationMs,
-                        onTogglePlay = {
-                            isPlaying = !isPlaying
-                            if (isPlaying) videoViewRef?.start() else videoViewRef?.pause()
-                        },
-                        onToggleMute = { isMuted = !isMuted },
-                        onSeek = { targetMs ->
-                            currentPosMs = targetMs
-                            videoViewRef?.seekTo(targetMs.toInt())
-                        },
-                        onOpenViewer = onOpenViewer,
-                    )
-                }
             } else {
+                val hasThumb = payload.thumbnailBase64.isNotEmpty()
                 val cachedThumb =
                     remember(payload.mediaId) {
                         ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX)
@@ -1012,7 +948,7 @@ private fun ChatVideoBubbleContent(
                 val thumbBitmap by produceState<ImageBitmap?>(
                     initialValue = cachedThumb,
                     key1 = payload.mediaId,
-                    key2 = payload.thumbnailBase64,
+                    key2 = hasThumb,
                 ) {
                     if (value == null) {
                         value = withContext(Dispatchers.IO) {
@@ -1147,6 +1083,103 @@ private fun ChatVideoBubbleContent(
 
 @Suppress("LongParameterList")
 @Composable
+private fun ActiveInlineVideoPlayer(
+    file: File,
+    initialDurationMs: Long,
+    isMuted: Boolean,
+    onToggleMute: () -> Unit,
+    onStopPlaying: () -> Unit,
+    onOpenViewer: () -> Unit,
+    onLongClick: (() -> Unit)?,
+) {
+    var isPrepared by remember(file.absolutePath) { mutableStateOf(false) }
+    var currentPosMs by remember(file.absolutePath) { mutableLongStateOf(0L) }
+    var durationMs by remember(file.absolutePath) { mutableLongStateOf(initialDurationMs) }
+    var videoViewRef by remember(file.absolutePath) { mutableStateOf<android.widget.VideoView?>(null) }
+    var mediaPlayerRef by remember(file.absolutePath) { mutableStateOf<android.media.MediaPlayer?>(null) }
+
+    DisposableEffect(file.absolutePath) {
+        onDispose {
+            mediaPlayerRef = null
+            runCatching { videoViewRef?.stopPlayback() }
+        }
+    }
+
+    LaunchedEffect(isMuted, mediaPlayerRef) {
+        val vol = if (isMuted) 0f else 1f
+        runCatching { mediaPlayerRef?.setVolume(vol, vol) }
+    }
+
+    LaunchedEffect(isPrepared, videoViewRef) {
+        if (isPrepared && videoViewRef != null) {
+            while (isActive) {
+                runCatching {
+                    val pos = videoViewRef?.currentPosition?.toLong() ?: 0L
+                    currentPosMs = pos.coerceAtLeast(0L)
+                }
+                delay(250)
+            }
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            android.widget.VideoView(ctx).apply {
+                setVideoPath(file.absolutePath)
+                setOnPreparedListener { mp ->
+                    mediaPlayerRef = mp
+                    isPrepared = true
+                    if (durationMs <= 0L) {
+                        durationMs = mp.duration.toLong().coerceAtLeast(0L)
+                    }
+                    mp.isLooping = true
+                    val vol = if (isMuted) 0f else 1f
+                    mp.setVolume(vol, vol)
+                    start()
+                }
+                setOnErrorListener { _, _, _ ->
+                    mediaPlayerRef = null
+                    onStopPlaying()
+                    onOpenViewer()
+                    true
+                }
+                videoViewRef = this
+            }
+        },
+        update = { vv -> videoViewRef = vv },
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .combinedClickable(onClick = onOpenViewer, onLongClick = onLongClick),
+    )
+
+    Box(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.25f))
+                .padding(8.dp),
+    ) {
+        ChatVideoPlaybackOverlay(
+            isPlaying = true,
+            isMuted = isMuted,
+            currentPosMs = currentPosMs,
+            durationMs = durationMs,
+            onTogglePlay = {
+                runCatching { videoViewRef?.pause() }
+                onStopPlaying()
+            },
+            onToggleMute = onToggleMute,
+            onSeek = { targetMs ->
+                currentPosMs = targetMs
+                videoViewRef?.seekTo(targetMs.toInt())
+            },
+            onOpenViewer = onOpenViewer,
+        )
+    }
+}
+
+@Composable
 private fun ChatVideoPlaybackOverlay(
     isPlaying: Boolean,
     isMuted: Boolean,
@@ -1260,6 +1293,7 @@ private fun ChatPhotoBubbleContent(
     onOpenViewer: () -> Unit,
 ) {
     val context = LocalContext.current
+    val hasThumb = payload.thumbnailBase64.isNotEmpty()
     val initialBitmap =
         remember(payload.mediaId) {
             ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX)
@@ -1267,7 +1301,7 @@ private fun ChatPhotoBubbleContent(
     val previewBitmap by produceState<ImageBitmap?>(
         initialValue = initialBitmap,
         key1 = payload.mediaId,
-        key2 = payload.thumbnailBase64,
+        key2 = hasThumb,
     ) {
         if (value == null) {
             value =
@@ -1281,13 +1315,14 @@ private fun ChatPhotoBubbleContent(
         }
     }
 
+    val isAnimatedCandidate = remember(payload.mediaId, payload.mimeType) { ChatMediaBitmapCache.isAnimatedCandidate(payload) }
     val animatedDrawable by produceState<Drawable?>(
         initialValue = null,
         key1 = payload.mediaId,
-        key2 = payload.mimeType,
+        key2 = isAnimatedCandidate,
     ) {
         value =
-            if (ChatMediaBitmapCache.isAnimatedCandidate(payload)) {
+            if (isAnimatedCandidate) {
                 withContext(Dispatchers.IO) {
                     ChatMediaBitmapCache.loadAnimatedDrawable(context, payload)
                 }
@@ -1409,10 +1444,11 @@ private fun ChatFileBubbleContent(
                 null
             }
         }
+    val hasThumb = payload.thumbnailBase64.isNotEmpty()
     val pdfPreviewBitmap by produceState<ImageBitmap?>(
         initialValue = initialPdfPreview,
         key1 = payload.mediaId,
-        key2 = payload.thumbnailBase64,
+        key2 = hasThumb,
         key3 = isPdf,
     ) {
         if (!isPdf) {

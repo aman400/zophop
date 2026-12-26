@@ -63,6 +63,12 @@ internal fun ChatDetailRichOverlays(
     showAttachmentPicker: Boolean,
     pendingMediaPreview: Pair<String, PreparedMediaAttachment>?,
     pendingMultiPhotos: List<PreparedMediaAttachment>,
+    preparingMultiPhotoCount: Int = 0,
+    pendingMultiPhotoCaption: String = "",
+    isMultiPhotoHd: Boolean = false,
+    onMultiPhotoCaptionChange: (String) -> Unit = {},
+    onToggleMultiPhotoHd: (() -> Unit)? = null,
+    onMoveMultiPhoto: ((fromIndex: Int, toIndex: Int) -> Unit)? = null,
     pendingContactSheet: ChatRichPayload?,
     pendingLocationSheet: ChatRichPayload?,
     onToggleReaction: ((ChatMessageEntity, String) -> Unit)?,
@@ -187,9 +193,15 @@ internal fun ChatDetailRichOverlays(
         )
     }
 
-    if (pendingMultiPhotos.isNotEmpty()) {
+    if (pendingMultiPhotos.isNotEmpty() || preparingMultiPhotoCount > 0) {
         ChatMultiPhotoSendSheet(
             attachments = pendingMultiPhotos,
+            preparingCount = preparingMultiPhotoCount,
+            caption = pendingMultiPhotoCaption,
+            onCaptionChange = onMultiPhotoCaptionChange,
+            isHdEnabled = isMultiPhotoHd,
+            onToggleHd = onToggleMultiPhotoHd,
+            onMoveItem = onMoveMultiPhoto,
             onAddMore = { onPickPhoto(true) },
             onRemoveAt = onRemoveMultiPhotoAt,
             onSend = onSendMultiPhotos,

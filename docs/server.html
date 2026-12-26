@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ZopHop Server Setup — Self-Hosted Backups, Relays &amp; S3 Storage</title>
+  <meta name="description" content="Complete self-hosting guide for the ZopHop Server Docker stack: zophop-server (Passkey + S3/MinIO encrypted backups &amp; large-file relay), wss-relay, coturn STUN/TURN, ntfy, Caddy TLS, and app configuration.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="assets/app-icon.svg">
+  <link rel="stylesheet" href="styles.css">
+  <script src="version.js" defer></script>
+  <script src="docs.js" defer></script>
+</head>
+<body>
+  <div class="ambient-glow" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="container nav-bar">
+      <a href="index.html" class="logo">
+        <img src="assets/app-icon.svg" alt="ZopHop" class="logo-img">
+        <span class="logo-title">ZopHop</span>
+        <span class="logo-ver app-version-v">v4.0.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="index.html" class="nav-link">Overview</a>
+        <a href="desktop.html" class="nav-link">Desktop</a>
+        <a href="manual.html" class="nav-link">Manual</a>
+        <a href="plugins.html" class="nav-link">Plugin SDK</a>
+        <a href="server.html" class="nav-link active">Server</a>
+        <a href="releases.html" class="nav-link">Downloads</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="sidebarToggle" class="icon-btn mobile-menu-btn" type="button" title="Menu">☰</button>
+        <button id="themeToggle" class="icon-btn" type="button" title="Switch theme">☀️</button>
+        <a href="https://github.com/aman400/zophop" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="container">
+    <div class="docs-layout">
+      <aside class="docs-sidebar" id="docsSidebar">
+        <input type="search" id="sidebarSearch" class="sidebar-search" placeholder="Search server docs..." aria-label="Search server docs">
+
+        <div class="sidebar-group">Architecture</div>
+        <ul class="sidebar-nav">
+          <li><a href="#server-top" class="sidebar-link active" data-keywords="overview architecture docker compose 1gb vps">Overview</a></li>
+          <li><a href="#services-ports" class="sidebar-link" data-keywords="services ports coturn wss-relay zophop-server minio caddy cert-sync ntfy">Services &amp; Ports</a></li>
+        </ul>
+
+        <div class="sidebar-group">Deployment</div>
+        <ul class="sidebar-nav">
+          <li><a href="#prerequisites" class="sidebar-link" data-keywords="vps dns ufw firewall swap docker prerequisites">Prerequisites &amp; Firewall</a></li>
+          <li><a href="#env-config" class="sidebar-link" data-keywords="env turnserver.conf ZOPHOP_DOMAIN ZOPHOP_SERVER_TOKEN TURN_DOMAIN">Configure .env &amp; TURN</a></li>
+          <li><a href="#env-reference" class="sidebar-link" data-keywords="environment variables defaults optional required S3 SMTP BACKUP BLOB">Env Variables Reference</a></li>
+          <li><a href="#deploy-verify" class="sidebar-link" data-keywords="docker compose pull up logs upgrade cert renewal">Deploy &amp; Upgrade</a></li>
+        </ul>
+
+        <div class="sidebar-group">ZopHop Server</div>
+        <ul class="sidebar-nav">
+          <li><a href="#feature-toggles" class="sidebar-link" data-keywords="BLOB_ENABLED BACKUP_ENABLED feature toggles modular">Feature Toggles</a></li>
+          <li><a href="#admin-dashboard" class="sidebar-link" data-keywords="admin dashboard account portal user token revoke quota linked devices">Admin &amp; Account Portals</a></li>
+          <li><a href="#passkeys-assetlinks" class="sidebar-link" data-keywords="passkey webauthn assetlinks.json BACKUP_ANDROID_SHA256_FINGERPRINTS debug keystore">Passkeys &amp; Asset Links</a></li>
+          <li><a href="#s3-storage" class="sidebar-link" data-keywords="minio s3 aws r2 b2 wasabi iam permissions presign">MinIO &amp; External S3</a></li>
+          <li><a href="#smtp-quotas" class="sidebar-link" data-keywords="smtp email otp recovery quota set-quota multi-tenant">SMTP Recovery &amp; Quotas</a></li>
+        </ul>
+
+        <div class="sidebar-group">App Setup &amp; Debug</div>
+        <ul class="sidebar-nav">
+          <li><a href="#app-vault" class="sidebar-link" data-keywords="vault BLOB_AUTH RELAY_AUTH cloud backup passkey android desktop">Vault &amp; Cloud Backups</a></li>
+          <li><a href="#app-relays" class="sidebar-link" data-keywords="stun turn turns wss relay ntfy wake ping">STUN/TURN, WSS &amp; ntfy</a></li>
+          <li><a href="#local-testing" class="sidebar-link" data-keywords="local docker-compose.override.yml test localhost 8081">Local Testing</a></li>
+          <li><a href="#troubleshooting" class="sidebar-link" data-keywords="trickle ice coturn caddy cert-sync troubleshooting">Troubleshooting</a></li>
+        </ul>
+      </aside>
+
+      <main class="docs-main">
+        <div class="doc-hero" id="server-top">
+          <span class="eyebrow">Self-Hosting Guide &bull; Docker Compose</span>
+          <h1>ZopHop Server &amp; Relay Stack</h1>
+          <p>On the same Wi-Fi or a VPN like Tailscale/WireGuard, ZopHop works completely peer-to-peer with zero servers. Deploy the optional <code>deploy/</code> Docker stack on a small <strong>1 GB RAM / 1 vCPU VPS</strong> for off-LAN calls, CGNAT signaling, offline large-file transfers, and zero-knowledge <strong>Cloud &amp; Chat Backups</strong> (Passkeys + S3/MinIO).</p>
+        </div>
+
+        <!-- Services & Ports -->
+        <section class="doc-section" id="services-ports">
+          <h2>Services &amp; Ports</h2>
+          <p>The stack uses prebuilt multi-arch (<code>linux/amd64</code> &amp; <code>linux/arm64</code>) GHCR images with automatic Let's Encrypt HTTPS via Caddy.</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Service</th>
+                  <th>Role</th>
+                  <th>Image / Ports</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>zophop-server</strong></td>
+                  <td>Modular Go server for offline &gt;1.5 MiB P2P file chunks (<code>BLOB_ENABLED</code>) and Passkey-authenticated encrypted chat &amp; media backups (<code>BACKUP_ENABLED</code>) with per-user quotas.</td>
+                  <td><code>ghcr.io/aman400/zophop:latest</code></td>
+                </tr>
+                <tr>
+                  <td><strong>minio</strong></td>
+                  <td>Default self-hosted S3-compatible object store for backups (<code>S3_BUCKET</code> is auto-created by <code>zophop-server</code>). Swappable for AWS S3, Cloudflare R2, Backblaze B2, or Wasabi.</td>
+                  <td><code>cgr.dev/chainguard/minio:latest</code></td>
+                </tr>
+                <tr>
+                  <td><strong>wss-relay</strong></td>
+                  <td>Zero-knowledge WebSocket signaling relay (<code>/p2p/v1/relay</code>) for off-LAN &amp; CGNAT call/chat signaling.</td>
+                  <td><code>ghcr.io/aman400/wss-relay:latest</code></td>
+                </tr>
+                <tr>
+                  <td><strong>coturn</strong></td>
+                  <td>STUN/TURN/TURNS media relay for WebRTC voice &amp; video calls across strict NATs/firewalls.</td>
+                  <td>Ports <code>3478</code>, <code>5349</code> TLS, <code>49152–49251/udp</code></td>
+                </tr>
+                <tr>
+                  <td><strong>caddy</strong> &amp; <strong>cert-sync</strong></td>
+                  <td>Automatic Let's Encrypt TLS termination, reverse proxy, and cron-based cert sync for <code>coturn</code>.</td>
+                  <td>Ports <code>80/tcp</code>, <code>443/tcp</code></td>
+                </tr>
+                <tr>
+                  <td><strong>ntfy</strong></td>
+                  <td>Optional self-hosted push notification node for Doze-resilient call wake pings.</td>
+                  <td><code>binwiederhier/ntfy</code></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Prerequisites & Firewall -->
+        <section class="doc-section" id="prerequisites">
+          <h2>1. Prerequisites &amp; Firewall</h2>
+          <ul>
+            <li><strong>VPS:</strong> Linux server with &ge; <strong>1 GB RAM / 1 vCPU</strong>, Docker Engine, and Docker Compose v2 (<code>docker compose version</code>).</li>
+            <li><strong>DNS:</strong> Direct <code>A</code> (and optional <code>AAAA</code>) records for <code>TURN_DOMAIN</code>, <code>ZOPHOP_DOMAIN</code>, and <code>NTFY_DOMAIN</code> pointing to your VPS public IP. Do <strong>not</strong> enable Cloudflare orange-cloud proxying (Let's Encrypt + STUN/TURN require direct IP reachability).</li>
+          </ul>
+
+          <div class="code-wrap">
+            <div class="code-head"><span>1 GB VPS Swap Safety Net + UFW Firewall Rules</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre># Optional 1 GB swap file for low-memory VPS instances
+sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile
+sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+
+# Open required ports (also allow these in your cloud provider Security Group)
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw allow 3478/tcp
+sudo ufw allow 3478/udp
+sudo ufw allow 5349/tcp
+sudo ufw allow 49152:49251/udp</pre>
+          </div>
+        </section>
+
+        <!-- Configure .env & TURN -->
+        <section class="doc-section" id="env-config">
+          <h2>2. Configure <code>.env</code> &amp; <code>turnserver.conf</code></h2>
+          <p>Clone or copy <code>deploy/</code> onto your VPS and initialize both config files:</p>
+          <div class="code-wrap">
+            <div class="code-head"><span>Initialize Config Files</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>cd deploy
+cp .env.example .env
+cp turnserver.conf.example turnserver.conf
+openssl rand -hex 24   # generate strong secret for RELAY_AUTH_TOKEN</pre>
+          </div>
+
+          <div class="code-wrap">
+            <div class="code-head"><span>.env (Core Settings)</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>TURN_DOMAIN=turn.yourdomain.com
+NTFY_DOMAIN=ntfy.yourdomain.com
+ZOPHOP_DOMAIN=server.yourdomain.com
+ACME_EMAIL=admin@yourdomain.com
+
+RELAY_AUTH_TOKEN=&lt;random-hex-token&gt;
+ADMIN_EMAIL=admin@yourdomain.com
+ADMIN_PASSWORD=change-me-to-a-strong-admin-password
+
+# Modular ZopHop Server feature toggles
+BLOB_ENABLED=true
+BACKUP_ENABLED=true
+
+# Bundled MinIO credentials (change before first boot)
+S3_BUCKET=zophop-backups
+S3_ACCESS_KEY_ID=zophopminio
+S3_SECRET_ACCESS_KEY=change-me-to-a-strong-minio-password</pre>
+          </div>
+
+          <p>In <code>turnserver.conf</code>, set <code>realm=turn.yourdomain.com</code>, update <code>user=zophop:CHANGE_THIS_TO_A_STRONG_PASSWORD</code>, and uncomment <code>external-ip=YOUR_PUBLIC_IP</code> so WebRTC ICE relay candidates advertise your VPS public IP instead of the Docker bridge IP.</p>
+        </section>
+
+        <!-- Environment Variables Reference -->
+        <section class="doc-section" id="env-reference">
+          <h2>Environment Variables Reference</h2>
+          <p>Every variable supported by <code>deploy/.env</code>, whether it is required or optional, and its default value in <code>docker-compose.yml</code> / <code>zophop-server</code>.</p>
+
+          <h3>Core Domains, TLS &amp; Authentication</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Variable</th>
+                  <th>Status</th>
+                  <th>Default</th>
+                  <th>Description</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>TURN_DOMAIN</code></td><td>Required (for TURN/WSS)</td><td><em>Empty</em></td><td>Public DNS hostname for Caddy TLS, <code>coturn</code>, and <code>wss-relay</code>.</td></tr>
+                <tr><td><code>ZOPHOP_DOMAIN</code></td><td>Required (for Server)</td><td><code>localhost</code></td><td>Public DNS hostname for <code>zophop-server</code> &amp; presigned MinIO URLs. Legacy <code>BLOB_DOMAIN</code> also works as fallback.</td></tr>
+                <tr><td><code>NTFY_DOMAIN</code></td><td>Optional (if using ntfy)</td><td><em>Empty</em></td><td>Public DNS hostname for the bundled <code>ntfy</code> push server.</td></tr>
+                <tr><td><code>ACME_EMAIL</code></td><td>Optional (recommended)</td><td><em>Empty</em></td><td>Email used by Caddy for Let's Encrypt expiry &amp; account notices.</td></tr>
+                <tr><td><code>ADMIN_EMAIL</code></td><td>Required (for Admin UI)</td><td><em>Empty</em></td><td>Administrator email bootstrapped on startup for <code>https://$ZOPHOP_DOMAIN/admin</code>.</td></tr>
+                <tr><td><code>ADMIN_PASSWORD</code></td><td>Required (or hash)</td><td><em>Empty</em></td><td>Plaintext admin password hashed with bcrypt on startup (or use <code>ADMIN_PASSWORD_HASH</code> / <code>-create-admin</code>).</td></tr>
+                <tr><td><code>ADMIN_PASSWORD_HASH</code></td><td>Optional</td><td><em>Empty</em></td><td>Precomputed bcrypt hash for the admin account (alternative to <code>ADMIN_PASSWORD</code>).</td></tr>
+                <tr><td><code>RELAY_AUTH_TOKEN</code></td><td>Optional (recommended)</td><td><em>Empty</em></td><td>Shared secret for <code>wss-relay</code>. Leave blank to allow unauthenticated WebSocket registration.</td></tr>
+                <tr><td><code>CERT_SYNC_CRON</code></td><td>Optional</td><td><code>0 */6 * * *</code></td><td>Cron schedule inside <code>cert-sync</code> to check for renewed Caddy certs and restart <code>coturn</code>.</td></tr>
+                <tr><td><code>TZ</code></td><td>Optional</td><td><code>UTC</code></td><td>Timezone for container logs and cron schedules.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>ZopHop Server Modules, Passkeys &amp; Quotas</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Variable</th>
+                  <th>Status</th>
+                  <th>Default</th>
+                  <th>Description</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>BLOB_ENABLED</code></td><td>Optional</td><td><code>true</code></td><td>Enables ephemeral encrypted &gt;1.5 MiB P2P file relay endpoints (<code>/upload*</code>, <code>/download/*</code>).</td></tr>
+                <tr><td><code>BACKUP_ENABLED</code></td><td>Optional</td><td><code>true</code></td><td>Enables Passkey + S3 encrypted chat &amp; media backup endpoints (<code>/backup/v1/*</code>).</td></tr>
+                <tr><td><code>BLOB_ALLOW_UNAUTHENTICATED</code></td><td>Optional</td><td><code>false</code></td><td>Set <code>true</code> only if you intentionally run without <code>ZOPHOP_SERVER_TOKEN</code>.</td></tr>
+                <tr><td><code>BLOB_TTL_DAYS</code></td><td>Optional</td><td><code>7</code> (in server)</td><td>Retention days before ephemeral P2P blobs expire (backups under <code>backups/</code> are never deleted by TTL cleanup).</td></tr>
+                <tr><td><code>BACKUP_RP_ID</code></td><td>Optional</td><td><code>ZOPHOP_DOMAIN</code></td><td>WebAuthn Relying Party ID for Passkeys (must match your server domain).</td></tr>
+                <tr><td><code>BACKUP_RP_ORIGINS</code></td><td>Optional</td><td><code>https://$ZOPHOP_DOMAIN</code></td><td>Comma-separated allowed WebAuthn origins.</td></tr>
+                <tr><td><code>BACKUP_RP_DISPLAY_NAME</code></td><td>Optional</td><td><code>ZopHop Server</code></td><td>Human-readable Relying Party name shown in Passkey prompts.</td></tr>
+                <tr><td><code>BACKUP_ANDROID_PACKAGE</code></td><td>Optional</td><td><code>dev.zophop</code></td><td>Android application ID served in <code>/.well-known/assetlinks.json</code>.</td></tr>
+                <tr><td><code>BACKUP_ANDROID_SHA256_FINGERPRINTS</code></td><td>Required for Android Passkeys</td><td><em>Empty</em></td><td>Comma-separated APK signing certificate SHA-256 fingerprints for <code>assetlinks.json</code>.</td></tr>
+                <tr><td><code>BACKUP_ASSETLINKS_FILE</code></td><td>Optional</td><td><em>Empty</em></td><td>Path to a custom <code>assetlinks.json</code> file overriding generated Digital Asset Links.</td></tr>
+                <tr><td><code>BACKUP_DEFAULT_USER_QUOTA_BYTES</code></td><td>Optional</td><td><code>10737418240</code> (10 GiB)</td><td>Default storage quota in bytes assigned to newly registered backup users.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>S3 / MinIO Storage &amp; Optional SMTP Recovery</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Variable</th>
+                  <th>Status</th>
+                  <th>Default</th>
+                  <th>Description</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>BACKUP_STORAGE_BACKEND</code></td><td>Optional</td><td><code>s3</code></td><td><code>s3</code> (MinIO or external S3) or <code>local</code> (store encrypted backup blobs on disk in <code>./blob_data</code>).</td></tr>
+                <tr><td><code>S3_BUCKET</code></td><td>Optional</td><td><code>zophop-backups</code></td><td>S3/MinIO bucket name for encrypted backup objects.</td></tr>
+                <tr><td><code>S3_ENDPOINT</code></td><td>Optional</td><td><code>http://minio:9000</code></td><td>Internal S3 API endpoint used by <code>zophop-server</code>.</td></tr>
+                <tr><td><code>S3_PUBLIC_ENDPOINT</code></td><td>Optional</td><td><code>https://$ZOPHOP_DOMAIN</code></td><td>Public HTTPS base URL embedded in presigned upload/download URLs for clients.</td></tr>
+                <tr><td><code>S3_REGION</code></td><td>Optional</td><td><code>us-east-1</code></td><td>S3 signing region (use provider region for AWS S3 / R2 / B2).</td></tr>
+                <tr><td><code>S3_ACCESS_KEY_ID</code></td><td>Required (change default)</td><td><code>zophopminio</code></td><td>MinIO root user or external S3 access key ID.</td></tr>
+                <tr><td><code>S3_SECRET_ACCESS_KEY</code></td><td>Required (change default)</td><td><code>change-me-minio-secret</code></td><td>MinIO root password or external S3 secret access key.</td></tr>
+                <tr><td><code>S3_FORCE_PATH_STYLE</code></td><td>Optional</td><td><code>true</code></td><td>Uses path-style S3 URLs (required for MinIO; set <code>false</code> for virtual-hosted AWS S3).</td></tr>
+                <tr><td><code>SMTP_HOST</code></td><td>Optional</td><td><em>Empty</em></td><td>SMTP server hostname for recovery email OTPs (leave blank to disable email recovery).</td></tr>
+                <tr><td><code>SMTP_PORT</code></td><td>Optional</td><td><code>587</code></td><td>SMTP server port (STARTTLS on <code>587</code> or SMTPS on <code>465</code>).</td></tr>
+                <tr><td><code>SMTP_USER</code></td><td>Optional</td><td><em>Empty</em></td><td>SMTP authentication username.</td></tr>
+                <tr><td><code>SMTP_PASS</code></td><td>Optional</td><td><em>Empty</em></td><td>SMTP authentication password.</td></tr>
+                <tr><td><code>SMTP_FROM</code></td><td>Optional</td><td><em>Empty</em></td><td>Sender address for recovery OTP emails (e.g. <code>ZopHop Backup &lt;backup@yourdomain.com&gt;</code>).</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Deploy & Verify -->
+        <section class="doc-section" id="deploy-verify">
+          <h2>3. Deploy, Monitor &amp; Upgrade</h2>
+          <div class="code-wrap">
+            <div class="code-head"><span>Start &amp; Check Stack</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>docker compose pull
+docker compose up -d
+docker compose ps
+docker compose logs -f --tail=50</pre>
+          </div>
+          <p><code>coturn</code> waits automatically for <code>cert-sync</code> to report healthy after Caddy obtains your Let's Encrypt certificates. <code>cert-sync</code> checks every 6 hours (<code>CERT_SYNC_CRON</code>) and restarts <code>coturn</code> only when certificates renew.</p>
+          <div class="code-wrap">
+            <div class="code-head"><span>Upgrade to Latest Images</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>docker compose pull &amp;&amp; docker compose up -d</pre>
+          </div>
+        </section>
+
+        <!-- Feature Toggles -->
+        <section class="doc-section" id="feature-toggles">
+          <h2>ZopHop Server: Feature Toggles</h2>
+          <p><code>zophop-server</code> exposes modular capabilities that you can toggle independently in <code>.env</code>:</p>
+          <ul>
+            <li><strong><code>BLOB_ENABLED=true|false</code>:</strong> Resumable encrypted blob relay (<code>/upload*</code>, <code>/download/*</code>) for &gt;1.5 MiB offline peer file transfers with 7-day TTL cleanup.</li>
+            <li><strong><code>BACKUP_ENABLED=true|false</code>:</strong> Zero-knowledge incremental chat &amp; media backup API (<code>/backup/v1/*</code>) with WebAuthn Passkeys, S3/MinIO presigning, and per-user quotas.</li>
+            <li><strong>Per-User Scoped Tokens (<code>zph_u_...</code>):</strong> Every user/device receives its own SHA-256-hashed token from the Admin Dashboard or Account Portal—there is no shared global server key, and compromised tokens can be revoked individually.</li>
+          </ul>
+        </section>
+
+        <!-- Admin & Account Portals -->
+        <section class="doc-section" id="admin-dashboard">
+          <h2>Admin Dashboard &amp; Account Portal</h2>
+          <p>User registration is <strong>admin-only</strong> (no open self-registration). <code>zophop-server</code> serves a built-in web UI on the same HTTPS domain:</p>
+          <ul>
+            <li><strong>Admin Dashboard (<code>https://$ZOPHOP_DOMAIN/admin</code>):</strong> Sign in with <code>ADMIN_EMAIL</code> / <code>ADMIN_PASSWORD</code> (or bootstrap via <code>docker exec zophop-server /zophop-server -create-admin email:password</code>). Register users by email, send optional SMTP onboarding invites, generate/revoke per-user tokens, edit storage quotas, inspect/delete backup snapshot metadata, remove passkeys, unlink/revoke devices, and view security audit logs.</li>
+            <li><strong>User Account Portal (<code>https://$ZOPHOP_DOMAIN/account</code>):</strong> Users sign in with their registered email + 6-digit SMTP OTP to manage their own storage quota, device tokens, passkeys, linked devices, and backup snapshots.</li>
+          </ul>
+        </section>
+
+        <!-- Passkeys & Asset Links -->
+        <section class="doc-section" id="passkeys-assetlinks">
+          <h2>Passkeys &amp; Digital Asset Links</h2>
+          <p>Android Credential Manager requires <code>https://&lt;BACKUP_RP_ID&gt;/.well-known/assetlinks.json</code> so Android can bind Passkeys to your ZopHop Server domain without Google Play Services dependencies.</p>
+          <div class="code-wrap">
+            <div class="code-head"><span>Extract APK Signing SHA-256 &amp; Configure .env</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre># Release APK or keystore fingerprint
+apksigner verify --print-certs ZopHop-vX.Y.Z.apk | grep "SHA-256"
+keytool -list -v -keystore your-release.jks | grep "SHA256:"
+
+# Local debug keystore fingerprint (for your own local .env only)
+keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android | grep "SHA256:"
+
+# .env
+BACKUP_RP_ID=server.yourdomain.com
+BACKUP_RP_ORIGINS=https://server.yourdomain.com
+BACKUP_ANDROID_PACKAGE=dev.zophop
+BACKUP_ANDROID_SHA256_FINGERPRINTS=AA:BB:CC:...</pre>
+          </div>
+          <div class="callout">
+            <strong>Security Note:</strong> Never commit a debug keystore or hardcode a debug SHA-256 fingerprint in <code>.env.example</code>. Keep <code>BACKUP_ANDROID_SHA256_FINGERPRINTS</code> scoped to your own release/Play/local debug key in your private, gitignored <code>.env</code> so strangers cannot sign a debug APK to match your server's Asset Links.
+          </div>
+          <p>On startup, <code>zophop-server</code> logs <code>Digital Asset Links validated</code>. Verify both endpoints after booting:</p>
+          <div class="code-wrap">
+            <div class="code-head"><span>Verify Asset Links &amp; Health</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>curl -s https://server.yourdomain.com/.well-known/assetlinks.json
+curl -s https://server.yourdomain.com/health</pre>
+          </div>
+        </section>
+
+        <!-- MinIO & External S3 -->
+        <section class="doc-section" id="s3-storage">
+          <h2>Storage: Bundled MinIO vs. External S3</h2>
+          <p>By default, <code>docker-compose.yml</code> runs <code>minio</code> (<code>cgr.dev/chainguard/minio:latest</code>), <code>zophop-server</code> auto-creates <code>S3_BUCKET</code> on startup, and Caddy routes <code>https://$ZOPHOP_DOMAIN/$S3_BUCKET/*</code> directly to MinIO so presigned S3 uploads and downloads bypass <code>zophop-server</code>.</p>
+          <p>To use AWS S3, Cloudflare R2, Backblaze B2, or Wasabi instead, set these keys in <code>.env</code> (or set <code>BACKUP_STORAGE_BACKEND=local</code> to store backups on disk in <code>./blob_data</code> without S3):</p>
+          <div class="code-wrap">
+            <div class="code-head"><span>External S3-Compatible Provider (.env)</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>BACKUP_STORAGE_BACKEND=s3
+S3_ENDPOINT=https://&lt;provider-endpoint&gt;
+S3_PUBLIC_ENDPOINT=https://&lt;provider-endpoint&gt;
+S3_REGION=us-east-1
+S3_BUCKET=zophop-backups
+S3_ACCESS_KEY_ID=&lt;your-access-key&gt;
+S3_SECRET_ACCESS_KEY=&lt;your-secret-key&gt;
+S3_FORCE_PATH_STYLE=true</pre>
+          </div>
+          <div class="callout">
+            <strong>Required S3 IAM / Bucket Permissions:</strong> Scope your access key to <code>arn:aws:s3:::&lt;S3_BUCKET&gt;</code> and <code>arn:aws:s3:::&lt;S3_BUCKET&gt;/*</code> with <code>s3:PutObject</code>, <code>s3:GetObject</code>, <code>s3:DeleteObject</code>, <code>s3:ListBucket</code>, <code>s3:AbortMultipartUpload</code>, and <code>s3:ListMultipartUploadParts</code>.
+          </div>
+        </section>
+
+        <!-- SMTP & Quotas -->
+        <section class="doc-section" id="smtp-quotas">
+          <h2>Optional SMTP Email Recovery &amp; Per-User Quotas</h2>
+          <p>Configure SMTP in <code>.env</code> so users can verify a recovery email and receive 6-digit OTPs alongside their mandatory Recovery Key:</p>
+          <div class="code-wrap">
+            <div class="code-head"><span>SMTP Recovery (.env) &amp; Quota CLI</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre># .env
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USER=backup@yourdomain.com
+SMTP_PASS=your-smtp-password
+SMTP_FROM=ZopHop Backup &lt;backup@yourdomain.com&gt;
+BACKUP_DEFAULT_USER_QUOTA_BYTES=10737418240   # 10 GiB default per user
+
+# Adjust a specific user's quota at runtime (example: 20 GiB)
+docker exec zophop-server /zophop-server -set-quota alice:21474836480</pre>
+          </div>
+        </section>
+
+        <!-- App Vault & Backups -->
+        <section class="doc-section" id="app-vault">
+          <h2>Configure Android &amp; Desktop Apps (Vault &amp; Backups)</h2>
+          <ol>
+            <li><strong>Provision User &amp; Token:</strong> In <code>https://$ZOPHOP_DOMAIN/admin</code>, click <strong>+ Register User</strong>, enter the user's email, and copy the generated per-user token (<code>zph_u_...</code>) or <code>zophop://server-setup?...</code> link.</li>
+            <li><strong>Save Server Credential in Vault:</strong> On each Android or Desktop device, open <strong>Vault &rarr; Add Credential &rarr; ZopHop Server (<code>BLOB_AUTH</code>)</strong>, enter <code>https://server.yourdomain.com</code> and your user token, and save.</li>
+            <li><strong>Large File Transfers (&gt;1.5 MiB):</strong> ZopHop automatically uses your saved <strong>ZopHop Server</strong> credential when a peer is offline, and streams directly over WebRTC DataChannel when online.</li>
+            <li><strong>Cloud &amp; Chat Backup (Android):</strong> Open <strong>Settings &rarr; Backup &amp; Data Management &rarr; Cloud &amp; Chat Backup</strong>, select your saved <strong>ZopHop Server</strong> credential from the dropdown, tap <strong>Test Connection</strong> (auto-fills your handle/email and registers your device), create a Passkey + save your Recovery Key, optionally verify a Recovery Email via SMTP OTP, and choose <strong>Off / Daily / Weekly</strong> incremental backups.</li>
+          </ol>
+        </section>
+
+        <!-- App Relays -->
+        <section class="doc-section" id="app-relays">
+          <h2>Configure STUN/TURN, WSS Relay &amp; <code>ntfy</code></h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>App Setting</th>
+                  <th>Value</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Settings &rarr; P2P Voice Calls &rarr; STUN Servers</strong></td>
+                  <td><code>stun:turn.yourdomain.com:3478</code></td>
+                </tr>
+                <tr>
+                  <td><strong>Settings &rarr; P2P Voice Calls &rarr; TURN Relay URI</strong></td>
+                  <td><code>turn:turn.yourdomain.com:3478?transport=udp,turn:turn.yourdomain.com:3478?transport=tcp,turns:turn.yourdomain.com:5349?transport=tcp</code></td>
+                </tr>
+                <tr>
+                  <td><strong>Settings &rarr; WSS Signaling Relay &rarr; Relay URL</strong></td>
+                  <td><code>wss://turn.yourdomain.com/p2p/v1/relay</code> (with <code>RELAY_AUTH_TOKEN</code>)</td>
+                </tr>
+                <tr>
+                  <td><strong>Workflows &rarr; ntfy Node (Call Wake Ping)</strong></td>
+                  <td><code>https://ntfy.yourdomain.com</code>, topic <code>zophop-calls</code>, token from <code>docker exec -it ntfy ntfy token add zophop</code></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Local Testing -->
+        <section class="doc-section" id="local-testing">
+          <h2>Local Development &amp; Testing</h2>
+          <p>To test <code>zophop-server</code> and MinIO locally without public DNS or Caddy TLS, use a gitignored <code>deploy/docker-compose.override.yml</code> and <code>deploy/.env</code> exposing ports <code>8081</code> and <code>9000</code>/<code>9001</code>:</p>
+          <div class="code-wrap">
+            <div class="code-head"><span>Start Local ZopHop Server + MinIO</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>cd deploy
+docker compose up --build zophop-server minio</pre>
+          </div>
+          <ul>
+            <li><strong>Admin Dashboard:</strong> <code>http://localhost:8081/admin</code></li>
+            <li><strong>Account Portal:</strong> <code>http://localhost:8081/account</code></li>
+            <li><strong>Note on Android Passkeys:</strong> Android Credential Manager requires <strong>HTTPS</strong> and a real domain for <code>/.well-known/assetlinks.json</code>. Testing the Android Passkey flow locally requires an HTTPS tunnel (e.g., Tailscale Funnel or Cloudflare Tunnel) with your debug keystore's SHA-256 in your local gitignored <code>deploy/.env</code>.</li>
+          </ul>
+        </section>
+
+        <!-- Troubleshooting -->
+        <section class="doc-section" id="troubleshooting">
+          <h2>Verification &amp; Troubleshooting</h2>
+          <ul>
+            <li><strong>Verify STUN/TURN/TURNS:</strong> Use the WebRTC Trickle ICE sample with <code>turn:turn.yourdomain.com:3478?transport=udp</code> and <code>turns:turn.yourdomain.com:5349?transport=tcp</code> and confirm both <code>srflx</code> and <code>relay</code> candidates appear with your VPS public IP.</li>
+            <li><strong><code>cert-sync</code> stays <code>starting</code>:</strong> Verify ports <code>80</code> &amp; <code>443</code> are open, DNS points directly to your VPS (no Cloudflare proxy), and inspect <code>docker compose logs caddy</code>.</li>
+            <li><strong>Only <code>host</code>/<code>srflx</code> candidates, no <code>relay</code>:</strong> Ensure <code>external-ip=YOUR_PUBLIC_IP</code> is uncommented in <code>turnserver.conf</code> and UDP ports <code>49152–49251</code> are open in both <code>ufw</code> and your cloud Security Group.</li>
+          </ul>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>ZopHop <span class="app-version-v">v4.0.0</span> &bull; Open source under MIT License</div>
+      <div class="footer-links">
+        <a href="index.html">Overview</a>
+        <a href="desktop.html">Desktop</a>
+        <a href="manual.html">Manual</a>
+        <a href="plugins.html">Plugin SDK</a>
+        <a href="server.html">Server</a>
+        <a href="releases.html">Downloads</a>
+        <a href="https://github.com/aman400/zophop" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

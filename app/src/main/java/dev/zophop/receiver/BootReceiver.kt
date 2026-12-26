@@ -12,6 +12,7 @@ import dev.zophop.p2p.P2pServiceManager
 import dev.zophop.service.SmsForwarderService
 import dev.zophop.worker.ForwardingManager
 import dev.zophop.worker.WorkflowQueueManager
+import dev.zophop.worker.backup.CloudBackupScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -79,24 +80,19 @@ class BootReceiver : BroadcastReceiver() {
                 if (settings.isEnabled) {
                     forwardingManager.scheduleWorkManagerRetry()
                 }
-                if (settings.globalWorkflowsEnabled || needsService) {
-                    WorkflowQueueManager.scheduleWorkManagerRetry(appContext)
-                }
-                if (settings.isEnabled || settings.globalWorkflowsEnabled || needsService) {
-                    withTimeoutOrNull(8_000.milliseconds) {
-                        if (needsService) {
-                            runCatching { p2pServiceManager.syncListenerState() }
-                            runCatching { p2pServiceManager.syncPendingChatMessages() }
-                        }
-                        if (settings.isEnabled) {
-                            forwardingManager.processPendingQueue()
-                        }
-                        if (settings.globalWorkflowsEnabled) {
-                            workflowQueueManager.processQueuedWorkflows(ignoreBackoff = true)
-                        }
+                WorkflowQueueManager.scheduleWorkManagerRetry(appContext)
+                withTimeoutOrNull(8_000.milliseconds) {
+                    if (needsService) {
+                        runCatching { p2pServiceManager.syncListenerState() }
+                        runCatching { p2pServiceManager.syncPendingChatMessages() }
                     }
+                    if (settings.isEnabled) {
+                        forwardingManager.processPendingQueue()
+                    }
+                    workflowQueueManager.processQueuedWorkflows(ignoreBackoff = true)
                 }
                 runCatching { liveLocationCoordinator.restoreOnBoot() }
+                runCatching { CloudBackupScheduler.ensurePeriodicFromPrefs(appContext) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

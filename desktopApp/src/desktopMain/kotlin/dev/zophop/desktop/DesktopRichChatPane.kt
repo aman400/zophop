@@ -22,6 +22,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
@@ -83,6 +85,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -100,6 +103,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
@@ -114,7 +118,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
@@ -160,9 +167,13 @@ import dev.zophop.feature.calls.domain.P2pCallMediaType
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.chats.peerChatId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -172,13 +183,14 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+import java.io.File
 import java.util.Calendar
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 
 private val QUICK_EMOJIS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
 private val WHITESPACE_REGEX = Regex("\\s+")
-private val LocalDesktopListScrolling = compositionLocalOf { false }
+internal val LocalDesktopListScrolling = compositionLocalOf { false }
 private val EXTRA_REACTION_EMOJIS =
     listOf("🔥", "🎉", "👏", "💯", "😍", "🤔", "👀", "🥳", "✅", "❌", "🚀", "🤝")
 private const val INITIAL_MESSAGE_LIMIT = 50
@@ -190,6 +202,159 @@ private const val COPY_NOTICE_DISMISS_MS = 1500L
 private const val TYPING_DOT_ANIM_MS = 320
 private const val TYPING_DOT2_DELAY_MS = 110
 private const val TYPING_DOT3_DELAY_MS = 220
+private const val DESKTOP_FILE_COPY_BUFFER_BYTES = 262_144
+private const val DESKTOP_FILE_PROGRESS_INTERVAL_NS = 60_000_000L
+
+private data class DesktopPendingFileCopy(
+    val fileName: String,
+    val copiedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val queueIndex: Int = 1,
+    val queueCount: Int = 1,
+    val job: Job? = null,
+)
+
+@Composable
+private fun DesktopAttachmentProcessingBanner(
+    state: DesktopPendingFileCopy?,
+    palette: DesktopChatPalette,
+    onCancel: () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = state != null,
+        enter = fadeIn(tween(140)) + slideInVertically { it / 2 },
+        exit = fadeOut(tween(110)),
+    ) {
+        val current = state ?: return@AnimatedVisibility
+        val progress =
+            if (current.totalBytes > 0L) {
+                (current.copiedBytes.toFloat() / current.totalBytes.toFloat()).coerceIn(0f, 1f)
+            } else {
+                null
+            }
+        val subtitle =
+            buildString {
+                if (current.queueCount > 1) {
+                    append("File ${current.queueIndex}/${current.queueCount} • ")
+                }
+                if (current.totalBytes > 0L) {
+                    val pct = ((progress ?: 0f) * 100f).toInt()
+                    append(
+                        "${ChatRichContentFormatter.formatByteSize(current.copiedBytes)} / ${
+                            ChatRichContentFormatter.formatByteSize(current.totalBytes)
+                        } ($pct%)",
+                    )
+                } else {
+                    append("Processing file…")
+                }
+            }
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Description,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = current.fileName.ifBlank { "Preparing file…" },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (progress != null) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                                color = palette.accent,
+                                trackColor = palette.accent.copy(alpha = 0.18f),
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                                color = palette.accent,
+                                trackColor = palette.accent.copy(alpha = 0.18f),
+                            )
+                        }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TextButton(onClick = onCancel) {
+                        Text("Cancel", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private suspend fun copyFileWithProgress(
+    source: File,
+    target: File,
+    onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit,
+) = withContext(Dispatchers.IO) {
+    val ctx = coroutineContext
+    val total = source.length().coerceAtLeast(0L)
+    val buffer = ByteArray(DESKTOP_FILE_COPY_BUFFER_BYTES)
+    var copied = 0L
+    var lastEmitNs = 0L
+    source.inputStream().use { input ->
+        target.outputStream().use { output ->
+            while (true) {
+                ctx.ensureActive()
+                val read = input.read(buffer)
+                if (read < 0) break
+                output.write(buffer, 0, read)
+                copied += read
+                val now = System.nanoTime()
+                if (lastEmitNs == 0L || (now - lastEmitNs) >= DESKTOP_FILE_PROGRESS_INTERVAL_NS) {
+                    lastEmitNs = now
+                    onProgress(copied, total)
+                }
+            }
+            output.flush()
+        }
+    }
+    onProgress(copied, total)
+}
 
 private enum class DesktopChatFilter {
     ALL,
@@ -389,6 +554,18 @@ fun DesktopChatsPane(
     var draft by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var copyNotice by remember { mutableStateOf<String?>(null) }
+    var pendingMediaFiles by remember(activeChatId) { mutableStateOf<List<File>>(emptyList()) }
+    var pendingMediaCaption by remember(activeChatId) { mutableStateOf("") }
+    var pendingMediaHd by remember(activeChatId) { mutableStateOf(false) }
+    var isDragOverChatPane by remember(activeChatId) { mutableStateOf(false) }
+    var processingDocument by remember(activeChatId) { mutableStateOf<DesktopPendingFileCopy?>(null) }
+
+    DisposableEffect(activeChatId) {
+        onDispose {
+            processingDocument?.job?.cancel()
+            processingDocument = null
+        }
+    }
 
     LaunchedEffect(activeChatId) {
         showMessageSearch = false
@@ -476,6 +653,7 @@ fun DesktopChatsPane(
     var lastKnownBottomMessageId by remember(activeChatId) { mutableStateOf<String?>(null) }
     var highlightedMessageId by remember(activeChatId) { mutableStateOf<String?>(null) }
     var viewerState by remember(activeChatId) { mutableStateOf<Pair<List<Pair<ChatMessageEntity, ChatRichPayload>>, Int>?>(null) }
+    var videoWindowTarget by remember { mutableStateOf<Pair<ChatRichPayload, String>?>(null) }
     var activeLocationMap by remember(activeChatId) { mutableStateOf<Pair<ChatMessageEntity, ChatRichPayload>?>(null) }
     var pendingOpenLiveSession by remember { mutableStateOf<DesktopLiveLocationSession?>(null) }
 
@@ -1229,7 +1407,168 @@ fun DesktopChatsPane(
         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         // Right WhatsApp-style Active Conversation Pane
-        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+        val canDropFiles =
+            selectedPeer != null &&
+                companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND)
+        val latestSelectedPeer by rememberUpdatedState(selectedPeer)
+        val latestReplyTarget by rememberUpdatedState(replyTarget)
+        val latestCanDrop by rememberUpdatedState(canDropFiles)
+        val sendDocumentsHelper: (P2pPeerConfig, List<File>) -> Unit = { targetPeer, files ->
+            val cleanFiles = files.filter { it.exists() && it.isFile }
+            if (cleanFiles.isNotEmpty()) {
+                val currentReply = latestReplyTarget
+                replyTarget = null
+                processingDocument?.job?.cancel()
+                val first = cleanFiles.first()
+                lateinit var activeJob: Job
+                activeJob =
+                    scope.launch(start = CoroutineStart.LAZY) {
+                        try {
+                            cleanFiles.forEachIndexed { idx, chosen ->
+                                val totalBytes = chosen.length().coerceAtLeast(0L)
+                                processingDocument =
+                                    DesktopPendingFileCopy(
+                                        fileName = chosen.name,
+                                        copiedBytes = 0L,
+                                        totalBytes = totalBytes,
+                                        queueIndex = idx + 1,
+                                        queueCount = cleanFiles.size,
+                                        job = activeJob,
+                                    )
+                                val mediaId = UUID.randomUUID().toString()
+                                val cachedTarget = container.mediaTargetFile(mediaId, chosen.name)
+                                val copyRes =
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            container.mediaDir.mkdirs()
+                                            val usable = container.mediaDir.usableSpace
+                                            val needed = totalBytes + ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES
+                                            if (usable in 1L until needed) {
+                                                throw java.io.IOException("Not enough free disk space to stage attachment")
+                                            }
+                                        }
+                                        copyFileWithProgress(
+                                            source = chosen,
+                                            target = cachedTarget,
+                                            onProgress = { copied, total ->
+                                                scope.launch(Dispatchers.Main.immediate) {
+                                                    val current = processingDocument
+                                                    if (current?.job === activeJob) {
+                                                        processingDocument =
+                                                            current.copy(
+                                                                copiedBytes = copied,
+                                                                totalBytes = total,
+                                                            )
+                                                    }
+                                                }
+                                            },
+                                        )
+                                        Result.success(Unit)
+                                    } catch (ce: CancellationException) {
+                                        cachedTarget.delete()
+                                        throw ce
+                                    } catch (t: Throwable) {
+                                        cachedTarget.delete()
+                                        Result.failure(t)
+                                    }
+                                if (copyRes.isFailure) {
+                                    statusMessage = copyRes.exceptionOrNull()?.message ?: "Failed to stage attachment"
+                                    return@forEachIndexed
+                                }
+                                val rawBytes =
+                                    withContext(Dispatchers.IO) {
+                                        chosen.takeIf { totalBytes <= ChatRichLimits.MAX_INLINE_TRANSFER_BYTES }
+                                            ?.let { runCatching { it.readBytes() }.getOrNull() }
+                                    }
+                                val payload =
+                                    ChatRichPayload(
+                                        mediaId = mediaId,
+                                        fileName = chosen.name,
+                                        mimeType = DesktopMediaHelper.guessMimeType(chosen.name),
+                                        sizeBytes = totalBytes,
+                                        transferStatus = ChatTransferState.COMPLETED,
+                                    )
+                                val res =
+                                    container.sendChatMessage(
+                                        peer = targetPeer,
+                                        body = chosen.name,
+                                        replyTo = if (idx == 0) currentReply else null,
+                                        messageType = ChatMessageType.FILE,
+                                        payloadJson = ChatRichContentCodec.encodePayload(payload),
+                                        mediaBytes = rawBytes,
+                                    )
+                                statusMessage = res.exceptionOrNull()?.message
+                            }
+                        } finally {
+                            if (processingDocument?.job === activeJob) {
+                                processingDocument = null
+                            }
+                        }
+                    }
+                processingDocument =
+                    DesktopPendingFileCopy(
+                        fileName = first.name,
+                        copiedBytes = 0L,
+                        totalBytes = first.length().coerceAtLeast(0L),
+                        queueIndex = 1,
+                        queueCount = cleanFiles.size,
+                        job = activeJob,
+                    )
+                activeJob.start()
+            }
+        }
+        val latestSendDocumentsHelper by rememberUpdatedState(sendDocumentsHelper)
+        val chatDropTarget =
+            remember {
+                @OptIn(ExperimentalComposeUiApi::class)
+                object : DragAndDropTarget {
+                    override fun onEntered(event: DragAndDropEvent) {
+                        if (latestCanDrop) isDragOverChatPane = true
+                    }
+
+                    override fun onExited(event: DragAndDropEvent) {
+                        isDragOverChatPane = false
+                    }
+
+                    override fun onEnded(event: DragAndDropEvent) {
+                        isDragOverChatPane = false
+                    }
+
+                    override fun onDrop(event: DragAndDropEvent): Boolean {
+                        isDragOverChatPane = false
+                        if (!latestCanDrop) return false
+                        val dropped = extractDroppedFiles(event)
+                        if (dropped.isEmpty()) return false
+                        val (media, docs) =
+                            dropped.partition {
+                                it.extension.lowercase(java.util.Locale.ROOT) in PHOTO_VIDEO_EXTENSIONS
+                            }
+                        if (media.isNotEmpty()) {
+                            pendingMediaFiles = (pendingMediaFiles + media).take(DESKTOP_MAX_MEDIA_SELECTION)
+                        }
+                        if (docs.isNotEmpty()) {
+                            latestSelectedPeer?.let { targetPeer ->
+                                latestSendDocumentsHelper(targetPeer, docs)
+                            }
+                        }
+                        return true
+                    }
+                }
+            }
+        Box(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .dragAndDropTarget(
+                        shouldStartDragAndDrop = { event ->
+                            @OptIn(ExperimentalComposeUiApi::class)
+                            (latestCanDrop && hasDroppedFileFlavor(event))
+                        },
+                        target = chatDropTarget,
+                    ),
+        ) {
+        Column(modifier = Modifier.fillMaxSize()) {
             val item = activeItem
             val peer = selectedPeer
             val isHiddenSink = item is DesktopChatListItem.SinkItem && !canReadWorkflowSinks
@@ -1547,7 +1886,6 @@ fun DesktopChatsPane(
                                     )
                                 }
                                 Box {
-                                    val isRingingPhone = companionState.findMyDeviceRinging
                                     IconButton(
                                         onClick = { showHeaderMenu = true },
                                         modifier =
@@ -1565,12 +1903,7 @@ fun DesktopChatsPane(
                                         Icon(
                                             Icons.Outlined.MoreVert,
                                             contentDescription = "More options",
-                                            tint =
-                                                if (isRingingPhone) {
-                                                    MaterialTheme.colorScheme.error
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(20.dp),
                                         )
                                     }
@@ -1579,8 +1912,6 @@ fun DesktopChatsPane(
                                         isRefreshing = isRefreshingChat,
                                         starredCount = starredMessages.size,
                                         sharedItemsCount = sharedItemsCount,
-                                        isCompanionMode = isCompanionMode,
-                                        isRingingPhone = isRingingPhone,
                                         actions =
                                             ChatHeaderMenuActions(
                                                 onOpenContactInfo = peer?.let { target -> { peerProfileToShow = target } },
@@ -1623,24 +1954,6 @@ fun DesktopChatsPane(
                                                 onOpenLiveLocation =
                                                     if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.LOCATION_VIEW)) {
                                                         activeIncomingLiveForChat?.let { live -> { openLiveSessionMap(live) } }
-                                                    } else {
-                                                        null
-                                                    },
-                                                onToggleFindMyPhone =
-                                                    if (isCompanionMode) {
-                                                        {
-                                                            scope.launch {
-                                                                val res =
-                                                                    if (isRingingPhone) {
-                                                                        container.companionClient.stopRingingPrimaryDevice()
-                                                                    } else {
-                                                                        container.companionClient.ringPrimaryDevice()
-                                                                    }
-                                                                res.onFailure { err ->
-                                                                    statusMessage = "Could not reach phone: ${err.message.orEmpty()}"
-                                                                }
-                                                            }
-                                                        }
                                                     } else {
                                                         null
                                                     },
@@ -1966,7 +2279,9 @@ fun DesktopChatsPane(
                                                 olderMsg.direction != leadMsg.direction ||
                                                 !olderMsg.sender.equals(leadMsg.sender, ignoreCase = true)
                                         val albumReactions =
-                                            item.messageIds.flatMap { reactionsByMessageId[it].orEmpty() }
+                                            remember(item.messageIds, reactionsByMessageId) {
+                                                item.messageIds.flatMap { reactionsByMessageId[it].orEmpty() }
+                                            }
                                         Column {
                                             if (showDateHeader) {
                                                 DesktopDateSeparator(timestamp = leadMsg.timestamp, palette = palette)
@@ -2088,11 +2403,17 @@ fun DesktopChatsPane(
                                                 highlightQuery = if (showMessageSearch) messageSearchQuery else "",
                                                 use24Hour = use24Hour,
                                                 enableSmartChatActions = enableSmartChatActions,
+                                                canSyncMedia = companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.MEDIA_SYNC),
+                                                canViewLocation = canViewLocation,
                                                 onOpenPhotoViewer = {
                                                     if (parsedPayload != null) {
                                                         viewerState = listOf(msg to parsedPayload) to 0
                                                     }
                                                 },
+                                                onOpenVideoPlayer =
+                                                    parsedPayload?.let { vp ->
+                                                        { videoWindowTarget = vp to msg.body }
+                                                    },
                                                 onOpenLocationMap = {
                                                     if (!companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.LOCATION_VIEW)) {
                                                         copyNotice = "Location viewing is disabled on your linked phone"
@@ -2324,6 +2645,75 @@ fun DesktopChatsPane(
                     )
                 }
 
+                videoWindowTarget?.let { (videoPayload, videoCaption) ->
+                    DesktopVideoPlayerWindow(
+                        container = container,
+                        payload = videoPayload,
+                        caption = videoCaption,
+                        onClose = { videoWindowTarget = null },
+                        onNotice = { copyNotice = it },
+                    )
+                }
+
+                if (pendingMediaFiles.isNotEmpty() && peer != null) {
+                    DesktopMediaSendDialog(
+                        files = pendingMediaFiles,
+                        caption = pendingMediaCaption,
+                        isHdEnabled = pendingMediaHd,
+                        onCaptionChange = { pendingMediaCaption = it },
+                        onToggleHd = { pendingMediaHd = !pendingMediaHd },
+                        onAddMore = {
+                            val remaining = (DESKTOP_MAX_MEDIA_SELECTION - pendingMediaFiles.size).coerceAtLeast(0)
+                            if (remaining > 0) {
+                                val extra = pickMultipleDesktopFiles("Add Photos or Videos", PHOTO_VIDEO_EXTENSIONS)
+                                if (extra.isNotEmpty()) {
+                                    pendingMediaFiles = (pendingMediaFiles + extra).take(DESKTOP_MAX_MEDIA_SELECTION)
+                                }
+                            }
+                        },
+                        onDropFiles = { extra ->
+                            pendingMediaFiles = (pendingMediaFiles + extra).take(DESKTOP_MAX_MEDIA_SELECTION)
+                        },
+                        onRemoveAt = { idx ->
+                            pendingMediaFiles = pendingMediaFiles.filterIndexed { i, _ -> i != idx }
+                        },
+                        onMoveItem = { fromIdx, toIdx ->
+                            if (fromIdx in pendingMediaFiles.indices && toIdx in pendingMediaFiles.indices && fromIdx != toIdx) {
+                                val mutable = pendingMediaFiles.toMutableList()
+                                val moved = mutable.removeAt(fromIdx)
+                                mutable.add(toIdx, moved)
+                                pendingMediaFiles = mutable
+                            }
+                        },
+                        onSend = {
+                            val filesToSend = pendingMediaFiles
+                            val captionToSend = pendingMediaCaption
+                            val hdToSend = pendingMediaHd
+                            val currentReply = replyTarget
+                            pendingMediaFiles = emptyList()
+                            pendingMediaCaption = ""
+                            pendingMediaHd = false
+                            replyTarget = null
+                            scope.launch {
+                                val res =
+                                    container.sendMediaBatch(
+                                        peer = peer,
+                                        files = filesToSend,
+                                        caption = captionToSend,
+                                        preserveOriginal = hdToSend,
+                                        replyTo = currentReply,
+                                    )
+                                statusMessage = res.exceptionOrNull()?.message
+                            }
+                        },
+                        onDismiss = {
+                            pendingMediaFiles = emptyList()
+                            pendingMediaCaption = ""
+                            pendingMediaHd = false
+                        },
+                    )
+                }
+
                 activeLocationMap?.let { (locMsg, locPayload) ->
                     if (peer != null) {
                         val isLocOut = locMsg.direction == ChatDirection.OUTGOING
@@ -2497,6 +2887,14 @@ fun DesktopChatsPane(
                 } else {
                     val desktopEnterToSend =
                         remember { container.settingsStorage.getBoolean("desktop_enter_to_send", true) }
+                    DesktopAttachmentProcessingBanner(
+                        state = processingDocument,
+                        palette = palette,
+                        onCancel = {
+                            processingDocument?.job?.cancel()
+                            processingDocument = null
+                        },
+                    )
                     DesktopChatComposer(
                         chatId = activeChatId,
                         draft = draft,
@@ -2528,114 +2926,13 @@ fun DesktopChatsPane(
                             }
                         },
                         onSendMediaFiles = { files ->
-                            val currentReply = replyTarget
-                            replyTarget = null
-                            val sharedAlbumId =
-                                if (files.count { DesktopMediaHelper.isImageFile(it) } >= 2) {
-                                    UUID.randomUUID().toString()
-                                } else {
-                                    ""
-                                }
-                            scope.launch {
-                                var photoIdx = 0
-                                val totalPhotos = files.count { DesktopMediaHelper.isImageFile(it) }
-                                files.forEach { chosen ->
-                                    val mediaId = UUID.randomUUID().toString()
-                                    val cachedTarget = container.mediaTargetFile(mediaId, chosen.name)
-                                    val copyRes =
-                                        runCatching {
-                                            container.mediaDir.mkdirs()
-                                            val usable = container.mediaDir.usableSpace
-                                            val needed = chosen.length() + ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES
-                                            if (usable in 1L until needed) {
-                                                throw java.io.IOException("Not enough free disk space to stage attachment")
-                                            }
-                                            chosen.copyTo(cachedTarget, overwrite = true)
-                                        }
-                                    if (copyRes.isFailure) {
-                                        cachedTarget.delete()
-                                        statusMessage = copyRes.exceptionOrNull()?.message ?: "Failed to stage attachment"
-                                        return@forEach
-                                    }
-                                    val rawBytes =
-                                        chosen.takeIf { it.length() <= ChatRichLimits.MAX_INLINE_TRANSFER_BYTES }
-                                            ?.let { runCatching { it.readBytes() }.getOrNull() }
-                                    val (msgType, payload) =
-                                        if (DesktopMediaHelper.isImageFile(chosen)) {
-                                            val base = DesktopMediaHelper.buildPhotoPayload(chosen, mediaId)
-                                            val tagged =
-                                                if (sharedAlbumId.isNotBlank()) {
-                                                    base.copy(albumId = sharedAlbumId, albumIndex = photoIdx++, albumTotal = totalPhotos)
-                                                } else {
-                                                    base
-                                                }
-                                            ChatMessageType.PHOTO to tagged
-                                        } else {
-                                            ChatMessageType.VIDEO to
-                                                ChatRichPayload(
-                                                    mediaId = mediaId,
-                                                    fileName = chosen.name,
-                                                    mimeType = DesktopMediaHelper.guessMimeType(chosen.name),
-                                                    sizeBytes = chosen.length(),
-                                                    transferStatus = ChatTransferState.COMPLETED,
-                                                )
-                                        }
-                                    val res =
-                                        container.sendChatMessage(
-                                            peer = peer,
-                                            body = if (msgType == ChatMessageType.PHOTO) "" else chosen.name,
-                                            replyTo = if (msgType != ChatMessageType.PHOTO || photoIdx == 1) currentReply else null,
-                                            messageType = msgType,
-                                            payloadJson = ChatRichContentCodec.encodePayload(payload),
-                                            mediaBytes = rawBytes,
-                                        )
-                                    statusMessage = res.exceptionOrNull()?.message
-                                }
+                            val clean = files.filter { it.exists() && it.isFile }.take(DESKTOP_MAX_MEDIA_SELECTION)
+                            if (clean.isNotEmpty()) {
+                                pendingMediaFiles = (pendingMediaFiles + clean).take(DESKTOP_MAX_MEDIA_SELECTION)
                             }
                         },
                         onSendDocumentFile = { chosen ->
-                            val currentReply = replyTarget
-                            replyTarget = null
-                            scope.launch {
-                                val mediaId = UUID.randomUUID().toString()
-                                val cachedTarget = container.mediaTargetFile(mediaId, chosen.name)
-                                val copyRes =
-                                    runCatching {
-                                        container.mediaDir.mkdirs()
-                                        val usable = container.mediaDir.usableSpace
-                                        val needed = chosen.length() + ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES
-                                        if (usable in 1L until needed) {
-                                            throw java.io.IOException("Not enough free disk space to stage attachment")
-                                        }
-                                        chosen.copyTo(cachedTarget, overwrite = true)
-                                    }
-                                if (copyRes.isFailure) {
-                                    cachedTarget.delete()
-                                    statusMessage = copyRes.exceptionOrNull()?.message ?: "Failed to stage attachment"
-                                    return@launch
-                                }
-                                val rawBytes =
-                                    chosen.takeIf { it.length() <= ChatRichLimits.MAX_INLINE_TRANSFER_BYTES }
-                                        ?.let { runCatching { it.readBytes() }.getOrNull() }
-                                val payload =
-                                    ChatRichPayload(
-                                        mediaId = mediaId,
-                                        fileName = chosen.name,
-                                        mimeType = DesktopMediaHelper.guessMimeType(chosen.name),
-                                        sizeBytes = chosen.length(),
-                                        transferStatus = ChatTransferState.COMPLETED,
-                                    )
-                                val res =
-                                    container.sendChatMessage(
-                                        peer = peer,
-                                        body = chosen.name,
-                                        replyTo = currentReply,
-                                        messageType = ChatMessageType.FILE,
-                                        payloadJson = ChatRichContentCodec.encodePayload(payload),
-                                        mediaBytes = rawBytes,
-                                    )
-                                statusMessage = res.exceptionOrNull()?.message
-                            }
+                            sendDocumentsHelper(peer, listOf(chosen))
                         },
                         onSendVoiceNote = { note ->
                             val currentReply = replyTarget
@@ -2668,6 +2965,8 @@ fun DesktopChatsPane(
                     )
                 }
             }
+        }
+        DesktopMediaDropOverlay(visible = isDragOverChatPane && canDropFiles)
         }
     }
 
@@ -3151,7 +3450,10 @@ private fun DesktopMessageBubble(
     highlightQuery: String = "",
     use24Hour: Boolean,
     enableSmartChatActions: Boolean = true,
+    canSyncMedia: Boolean = true,
+    canViewLocation: Boolean = true,
     onOpenPhotoViewer: () -> Unit,
+    onOpenVideoPlayer: (() -> Unit)? = null,
     onOpenLocationMap: () -> Unit,
     onStopLiveSharing: () -> Unit,
     onCallBack: (isVideo: Boolean) -> Unit,
@@ -3278,6 +3580,7 @@ private fun DesktopMessageBubble(
                                         isOutgoing = isOut,
                                         isDark = isDark,
                                         onOpenPhotoViewer = onOpenPhotoViewer,
+                                        onOpenVideoPlayer = onOpenVideoPlayer,
                                         onCallBack = onCallBack,
                                         onNotice = onNotice,
                                         liveSession = liveSession,
@@ -3285,6 +3588,8 @@ private fun DesktopMessageBubble(
                                         markerAvatarUri = markerAvatarUri,
                                         onOpenLocationMap = onOpenLocationMap,
                                         onStopLiveSharing = onStopLiveSharing,
+                                        canSyncMedia = canSyncMedia,
+                                        canViewLocation = canViewLocation,
                                     )
                                 isDesktopWorkflowMessage(msg) -> {
                                     @Suppress("DEPRECATION")
@@ -3753,10 +4058,12 @@ fun PeerAvatar(
     name: String,
     sizeDp: Int,
     avatarUri: String = "",
+    imageVersion: Int? = null,
 ) {
-    val imageVersion by DesktopProfileImageStore.imageVersion.collectAsState()
+    val resolvedVersion =
+        imageVersion ?: DesktopProfileImageStore.imageVersion.collectAsState().value
     val avatarBitmap by
-        produceState<ImageBitmap?>(initialValue = null, key1 = avatarUri, key2 = imageVersion) {
+        produceState<ImageBitmap?>(initialValue = null, key1 = avatarUri, key2 = resolvedVersion) {
             value =
                 if (avatarUri.isNotBlank()) {
                     withContext(Dispatchers.IO) { DesktopProfileImageStore.loadBitmap(avatarUri) }

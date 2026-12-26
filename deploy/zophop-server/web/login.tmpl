@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{.Title}}</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/app-icon.svg" />
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="min-h-screen bg-zinc-950 text-zinc-100 antialiased flex items-center justify-center p-4 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-emerald-950/30 via-zinc-950 to-zinc-950">
+  <div class="w-full max-w-md bg-zinc-900/90 border border-zinc-800/90 rounded-2xl shadow-2xl p-7 space-y-6 backdrop-blur">
+    <div class="flex items-center gap-3">
+      <img src="/assets/app-icon.svg" alt="ZopHop" class="w-10 h-10 rounded-xl shadow-lg shadow-emerald-500/20" />
+      <div>
+        <h1 class="text-lg font-bold tracking-tight">{{.Title}}</h1>
+        <p class="text-xs text-zinc-400">
+          {{if eq .Mode "admin"}}Sign in with your administrator credentials.{{else}}Sign in with your password, Passkey, or email code.{{end}}
+        </p>
+      </div>
+    </div>
+
+    <div id="errBox" class="hidden rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-sm px-3 py-2"></div>
+    <div id="okBox" class="hidden rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-sm px-3 py-2"></div>
+
+    {{if eq .Mode "admin"}}
+    <form id="adminLoginForm" class="space-y-4">
+      <div>
+        <label class="block text-xs font-medium text-slate-400 mb-1">Admin Email</label>
+        <input id="adminEmail" type="email" required placeholder="admin@yourdomain.com"
+          class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm focus:outline-none focus:border-emerald-500" />
+      </div>
+      <div>
+        <label class="block text-xs font-medium text-slate-400 mb-1">Password</label>
+        <div class="relative">
+          <input id="adminPassword" type="password" required placeholder="••••••••••••"
+            class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 pr-14 text-sm focus:outline-none focus:border-emerald-500" />
+          <button id="toggleAdminPwd" type="button" aria-label="Show password"
+            class="absolute inset-y-0 right-0 px-3 text-xs font-medium text-slate-400 hover:text-emerald-400">
+            Show
+          </button>
+        </div>
+      </div>
+      <button type="submit" class="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm py-2.5 transition">
+        Sign In to Admin Dashboard
+      </button>
+    </form>
+    <div class="pt-3 border-t border-slate-800 text-center">
+      <a href="/account" class="text-xs text-slate-400 hover:text-emerald-400">User Account Portal →</a>
+    </div>
+    {{else}}
+    <form id="userPassLoginForm" class="space-y-4">
+      <div>
+        <label class="block text-xs font-medium text-slate-400 mb-1">Registered Email</label>
+        <input id="userEmail" type="email" required placeholder="you@yourdomain.com"
+          class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm focus:outline-none focus:border-emerald-500" />
+      </div>
+      <div>
+        <label class="block text-xs font-medium text-slate-400 mb-1">Password</label>
+        <div class="relative">
+          <input id="userPassword" type="password" placeholder="••••••••••••"
+            class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 pr-14 text-sm focus:outline-none focus:border-emerald-500" />
+          <button id="toggleUserPwd" type="button" aria-label="Show password"
+            class="absolute inset-y-0 right-0 px-3 text-xs font-medium text-slate-400 hover:text-emerald-400">
+            Show
+          </button>
+        </div>
+      </div>
+      <button type="submit" class="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm py-2.5 transition">
+        Sign In
+      </button>
+    </form>
+
+    {{if .SMTPEnabled}}
+    <div class="pt-2 border-t border-slate-800 space-y-3">
+      <button id="showOtpToggle" type="button" class="w-full text-xs text-slate-400 hover:text-emerald-400">
+        Sign in with Email OTP instead →
+      </button>
+      <form id="userOtpBeginForm" class="hidden space-y-3">
+        <button type="submit" class="w-full rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs py-2 transition">
+          Send 6-Digit Email Code
+        </button>
+      </form>
+      <form id="userOtpFinishForm" class="hidden space-y-3">
+        <input id="userCode" type="text" inputmode="numeric" required placeholder="6-digit code"
+          class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm tracking-widest focus:outline-none focus:border-emerald-500" />
+        <button type="submit" class="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs py-2 transition">
+          Verify &amp; Open Account
+        </button>
+      </form>
+    </div>
+    {{end}}
+
+    <div class="pt-3 border-t border-slate-800 text-center">
+      <a href="/admin" class="text-xs text-slate-400 hover:text-emerald-400">Admin Dashboard →</a>
+    </div>
+    {{end}}
+  </div>
+
+  <script>
+    const errBox = document.getElementById('errBox');
+    const okBox = document.getElementById('okBox');
+    function showErr(msg) { errBox.textContent = msg; errBox.classList.remove('hidden'); okBox.classList.add('hidden'); }
+    function showOk(msg) { okBox.textContent = msg; okBox.classList.remove('hidden'); errBox.classList.add('hidden'); }
+
+    function b64uToBuf(s) {
+      const pad = s.replace(/-/g, '+').replace(/_/g, '/');
+      const bin = atob(pad + '='.repeat((4 - pad.length % 4) % 4));
+      return Uint8Array.from(bin, c => c.charCodeAt(0)).buffer;
+    }
+    function bufToB64u(buf) {
+      return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+    function wirePwdToggle(btnId, inputId) {
+      const b = document.getElementById(btnId), i = document.getElementById(inputId);
+      if (b && i) b.addEventListener('click', () => {
+        const s = i.type === 'text';
+        i.type = s ? 'password' : 'text';
+        b.textContent = s ? 'Show' : 'Hide';
+        b.setAttribute('aria-label', s ? 'Show password' : 'Hide password');
+      });
+    }
+    wirePwdToggle('toggleAdminPwd', 'adminPassword');
+    wirePwdToggle('toggleUserPwd', 'userPassword');
+
+    const adminForm = document.getElementById('adminLoginForm');
+    if (adminForm) {
+      adminForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const res = await fetch('/api/admin/v1/login', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            email: document.getElementById('adminEmail').value,
+            password: document.getElementById('adminPassword').value,
+          })
+        });
+        if (!res.ok) return showErr(await res.text() || 'Login failed');
+        window.location.href = '/admin';
+      });
+    }
+
+    const userPassForm = document.getElementById('userPassLoginForm');
+    if (userPassForm) {
+      userPassForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const res = await fetch('/api/account/v1/auth/password', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            email: document.getElementById('userEmail').value,
+            password: document.getElementById('userPassword').value,
+          })
+        });
+        if (!res.ok) return showErr(await res.text() || 'Invalid email or password');
+        window.location.href = '/account';
+      });
+    }
+
+    const showOtpToggle = document.getElementById('showOtpToggle');
+    const beginForm = document.getElementById('userOtpBeginForm');
+    const finishForm = document.getElementById('userOtpFinishForm');
+    if (showOtpToggle && beginForm) {
+      showOtpToggle.addEventListener('click', () => beginForm.classList.toggle('hidden'));
+      beginForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const res = await fetch('/api/account/v1/auth/email/begin', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ email: document.getElementById('userEmail').value })
+        });
+        if (!res.ok) return showErr(await res.text() || 'Failed to send code');
+        showOk('If that email is registered, a 6-digit code was sent.');
+        beginForm.classList.add('hidden');
+        finishForm.classList.remove('hidden');
+      });
+      finishForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const res = await fetch('/api/account/v1/auth/email/finish', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            email: document.getElementById('userEmail').value,
+            code: document.getElementById('userCode').value,
+          })
+        });
+        if (!res.ok) return showErr(await res.text() || 'Invalid code');
+        window.location.href = '/account';
+      });
+    }
+  </script>
+</body>
+</html>

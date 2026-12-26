@@ -34,7 +34,7 @@ jobs:
           cache: false
 
       - name: Run WSS Relay Tests
-        working-directory: deploy/turn-relay/relay
+        working-directory: deploy/wss-relay
         run: go test -v -race ./...
 
       - name: Set up QEMU
@@ -66,8 +66,8 @@ jobs:
       - name: Build and Push Multi-Arch Image
         uses: docker/build-push-action@v6
         with:
-          context: deploy/turn-relay/relay
-          file: deploy/turn-relay/relay/Dockerfile
+          context: deploy/wss-relay
+          file: deploy/wss-relay/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
