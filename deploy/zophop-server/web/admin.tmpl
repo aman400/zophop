@@ -325,6 +325,9 @@
       while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
       return (i === 0 ? n : n.toFixed(1)) + ' ' + u[i];
     }
+    function esc(v) {
+      return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
     function fmtTime(ts) { return ts ? new Date(ts * 1000).toISOString().replace('T',' ').slice(0,16) : '—'; }
     function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
     function showToast(msg, ok = true) {
@@ -392,12 +395,12 @@
       const auditBody = document.getElementById('auditTbody');
       auditBody.innerHTML = (ov.audit_logs || []).map(l => `
         <tr class="hover:bg-zinc-800/30">
-          <td class="px-5 py-2.5 text-zinc-400 font-mono">${fmtTime(l.created_at)}</td>
-          <td class="px-4 py-2.5 text-zinc-300">${l.actor_type}:${(l.actor_id||'').slice(0,8)}</td>
-          <td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 font-mono">${l.action}</span></td>
-          <td class="px-4 py-2.5 font-mono text-zinc-400">${(l.target_user_id||'—').slice(0,10)}</td>
-          <td class="px-4 py-2.5 text-zinc-300">${l.detail || '—'}</td>
-          <td class="px-5 py-2.5 text-zinc-500">${l.ip || '—'}</td>
+          <td class="px-5 py-2.5 text-zinc-400 font-mono">${esc(fmtTime(l.created_at))}</td>
+          <td class="px-4 py-2.5 text-zinc-300">${esc(l.actor_type)}:${esc((l.actor_id||'').slice(0,8))}</td>
+          <td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 font-mono">${esc(l.action)}</span></td>
+          <td class="px-4 py-2.5 font-mono text-zinc-400">${esc((l.target_user_id||'—').slice(0,10))}</td>
+          <td class="px-4 py-2.5 text-zinc-300">${esc(l.detail || '—')}</td>
+          <td class="px-5 py-2.5 text-zinc-500">${esc(l.ip || '—')}</td>
         </tr>`).join('') || '<tr><td colspan="6" class="px-5 py-6 text-center text-zinc-500">No audit events yet</td></tr>';
     }
 
@@ -415,21 +418,21 @@
         return `<tr class="group hover:bg-zinc-800/40 transition">
           <td class="px-5 py-3.5">
             <div class="flex items-center gap-3">
-              <div class="w-8 h-8 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-bold text-zinc-300">${initials}</div>
+              <div class="w-8 h-8 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-bold text-zinc-300">${esc(initials)}</div>
               <div>
-                <div class="font-medium text-sm">${label}${roleBadge}</div>
-                <div class="text-[11px] text-zinc-500 font-mono">${u.id.slice(0,12)}</div>
+                <div class="font-medium text-sm">${esc(label)}${roleBadge}</div>
+                <div class="text-[11px] text-zinc-500 font-mono">${esc((u.id||'').slice(0,12))}</div>
               </div>
             </div>
           </td>
           <td class="px-4 py-3.5">${st}</td>
           <td class="px-4 py-3.5 text-xs min-w-[160px]">
-            <div class="flex justify-between text-zinc-300 mb-1"><span>${fmtBytes(u.used_bytes)}</span><span class="text-zinc-500">${u.quota_bytes ? fmtBytes(u.quota_bytes) : '∞'}</span></div>
+            <div class="flex justify-between text-zinc-300 mb-1"><span>${esc(fmtBytes(u.used_bytes))}</span><span class="text-zinc-500">${u.quota_bytes ? esc(fmtBytes(u.quota_bytes)) : '∞'}</span></div>
             <div class="w-full h-1.5 bg-zinc-950 rounded-full overflow-hidden"><div class="h-full bg-emerald-500" style="width:${pct}%"></div></div>
           </td>
-          <td class="px-4 py-3.5 text-xs font-medium">${u.token_count}</td>
-          <td class="px-4 py-3.5 text-xs font-medium">${u.device_count}</td>
-          <td class="sticky right-0 bg-zinc-900 group-hover:bg-zinc-800 border-l border-zinc-800/80 px-5 py-3.5 text-right whitespace-nowrap transition"><button onclick="openUser('${u.id}')" class="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium transition">Manage</button></td>
+          <td class="px-4 py-3.5 text-xs font-medium">${esc(u.token_count)}</td>
+          <td class="px-4 py-3.5 text-xs font-medium">${esc(u.device_count)}</td>
+          <td class="sticky right-0 bg-zinc-900 group-hover:bg-zinc-800 border-l border-zinc-800/80 px-5 py-3.5 text-right whitespace-nowrap transition"><button type="button" data-action="open-user" data-uid="${esc(u.id)}" class="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium transition">Manage</button></td>
         </tr>`;
       }).join('') || '<tr><td colspan="6" class="px-5 py-10 text-center text-zinc-500 text-xs"><img src="/assets/empty-state.svg" alt="" class="w-28 mx-auto mb-2 opacity-80"/>No users provisioned yet — click <strong>+ Register User</strong> to add one.</td></tr>';
     }
@@ -437,7 +440,7 @@
     async function openUser(id) {
       currentUserId = id;
       document.getElementById('resetLinkBox').classList.add('hidden');
-      const d = await api('/api/admin/v1/users/' + id);
+      const d = await api('/api/admin/v1/users/' + encodeURIComponent(id));
       const u = d.user;
       document.getElementById('drawerTitle').textContent = u.recovery_email || u.handle;
       document.getElementById('drawerSub').textContent = `ID: ${u.id} • Used: ${fmtBytes(u.used_bytes)} • Role: ${u.role || 'user'}`;
@@ -449,32 +452,49 @@
       document.getElementById('drawerTokens').innerHTML = (d.tokens || []).map(t => `
         <div class="flex items-center justify-between bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs">
           <div>
-            <div class="font-medium">${t.label || 'Token'} <code class="text-zinc-400 ml-1">${t.prefix}…</code> ${t.revoked_at ? '<span class="text-rose-400 ml-1">(revoked)</span>' : ''}</div>
-            <div class="text-zinc-500 mt-0.5">Scopes: ${(t.scopes||[]).join(', ')} • Last used: ${fmtTime(t.last_used_at)}</div>
+            <div class="font-medium">${esc(t.label || 'Token')} <code class="text-zinc-400 ml-1">${esc(t.prefix)}…</code> ${t.revoked_at ? '<span class="text-rose-400 ml-1">(revoked)</span>' : ''}</div>
+            <div class="text-zinc-500 mt-0.5">Scopes: ${esc((t.scopes||[]).join(', '))} • Last used: ${esc(fmtTime(t.last_used_at))}</div>
           </div>
-          ${t.revoked_at ? '' : `<button onclick="revokeToken('${u.id}','${t.id}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Revoke</button>`}
+          ${t.revoked_at ? '' : `<button type="button" data-action="revoke-token" data-uid="${esc(u.id)}" data-tid="${esc(t.id)}" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Revoke</button>`}
         </div>`).join('') || '<div class="text-xs text-zinc-500">No tokens yet.</div>';
 
       document.getElementById('drawerDevices').innerHTML = (d.devices || []).map(dv => `
         <div class="flex items-center justify-between bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs">
           <div>
-            <div class="font-medium">${dv.device_name || dv.device_id} <span class="text-zinc-400">(${dv.platform || 'unknown'})</span> ${dv.revoked_at ? '<span class="text-rose-400">(revoked)</span>' : ''}</div>
-            <div class="text-zinc-500 font-mono mt-0.5">SPKI: ${(dv.spki_fingerprint||'—').slice(0,18)} • Seen: ${fmtTime(dv.last_seen_at)}</div>
+            <div class="font-medium">${esc(dv.device_name || dv.device_id)} <span class="text-zinc-400">(${esc(dv.platform || 'unknown')})</span> ${dv.revoked_at ? '<span class="text-rose-400">(revoked)</span>' : ''}</div>
+            <div class="text-zinc-500 font-mono mt-0.5">SPKI: ${esc((dv.spki_fingerprint||'—').slice(0,18))} • Seen: ${esc(fmtTime(dv.last_seen_at))}</div>
           </div>
-          ${dv.revoked_at ? '' : `<button onclick="revokeDevice('${u.id}','${dv.device_id}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Unlink &amp; Revoke</button>`}
+          ${dv.revoked_at ? '' : `<button type="button" data-action="revoke-device" data-uid="${esc(u.id)}" data-did="${esc(dv.device_id)}" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Unlink &amp; Revoke</button>`}
         </div>`).join('') || '<div class="text-xs text-zinc-500">No linked devices reported.</div>';
 
       document.getElementById('drawerSnapshots').innerHTML = (d.snapshots || []).map(s => `
         <div class="flex items-center justify-between bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs">
           <div>
-            <div class="font-medium">${s.kind} snapshot <code class="text-zinc-400 ml-1">${s.id}</code></div>
-            <div class="text-zinc-500 mt-0.5">${fmtTime(s.created_at)} • Chats: ${fmtBytes(s.chat_bytes)} (${s.message_count} msgs) • Media: ${fmtBytes(s.media_bytes)} (${s.media_count} files)</div>
+            <div class="font-medium">${esc(s.kind)} snapshot <code class="text-zinc-400 ml-1">${esc(s.id)}</code></div>
+            <div class="text-zinc-500 mt-0.5">${esc(fmtTime(s.created_at))} • Chats: ${esc(fmtBytes(s.chat_bytes))} (${esc(s.message_count)} msgs) • Media: ${esc(fmtBytes(s.media_bytes))} (${esc(s.media_count)} files)</div>
           </div>
-          <button onclick="deleteSnapshot('${u.id}','${s.id}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Delete</button>
+          <button type="button" data-action="delete-snapshot" data-uid="${esc(u.id)}" data-sid="${esc(s.id)}" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Delete</button>
         </div>`).join('') || '<div class="text-xs text-zinc-500">No backup snapshots yet.</div>';
 
       document.getElementById('userDrawer').classList.remove('hidden');
     }
+
+    document.getElementById('usersTbody').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action="open-user"]');
+      if (btn) openUser(btn.dataset.uid);
+    });
+    document.getElementById('drawerTokens').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action="revoke-token"]');
+      if (btn) revokeToken(btn.dataset.uid, btn.dataset.tid);
+    });
+    document.getElementById('drawerDevices').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action="revoke-device"]');
+      if (btn) revokeDevice(btn.dataset.uid, btn.dataset.did);
+    });
+    document.getElementById('drawerSnapshots').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action="delete-snapshot"]');
+      if (btn) deleteSnapshot(btn.dataset.uid, btn.dataset.sid);
+    });
 
     let confirmAction = null;
     function openConfirmModal({ title, message, detail = '', confirmLabel = 'Confirm', tone = 'danger', onConfirm }) {
@@ -543,7 +563,7 @@
         detail: `Token ID: ${tid}`,
         confirmLabel: 'Revoke Token',
         onConfirm: async () => {
-          await api(`/api/admin/v1/users/${uid}/tokens/${tid}`, {method:'DELETE'});
+          await api(`/api/admin/v1/users/${encodeURIComponent(uid)}/tokens/${encodeURIComponent(tid)}`, {method:'DELETE'});
           showToast('Token revoked');
           await openUser(uid);
           await loadDashboard();
@@ -557,7 +577,7 @@
         detail: `Device ID: ${did}`,
         confirmLabel: 'Unlink & Revoke',
         onConfirm: async () => {
-          await api(`/api/admin/v1/users/${uid}/devices/${did}`, {method:'DELETE'});
+          await api(`/api/admin/v1/users/${encodeURIComponent(uid)}/devices/${encodeURIComponent(did)}`, {method:'DELETE'});
           showToast('Device unlinked & token revoked');
           await openUser(uid);
           await loadDashboard();
@@ -571,7 +591,7 @@
         detail: `Snapshot ID: ${sid}`,
         confirmLabel: 'Delete Snapshot',
         onConfirm: async () => {
-          await api(`/api/admin/v1/users/${uid}/snapshots/${sid}`, {method:'DELETE'});
+          await api(`/api/admin/v1/users/${encodeURIComponent(uid)}/snapshots/${encodeURIComponent(sid)}`, {method:'DELETE'});
           showToast('Snapshot deleted');
           await openUser(uid);
           await loadDashboard();

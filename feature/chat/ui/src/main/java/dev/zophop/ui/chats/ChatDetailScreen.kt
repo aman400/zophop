@@ -1278,7 +1278,7 @@ fun ChatDetailScreen(
     val latestCanDropMedia by rememberUpdatedState(canDropMedia)
     val latestOnSendRichMessage by rememberUpdatedState(onSendRichMessage)
     val chatDropTarget =
-        remember(context, hostView) {
+        remember(context, hostView, chatId) {
             object : DragAndDropTarget {
                 override fun onEntered(event: DragAndDropEvent) {
                     if (latestCanDropMedia) isDragOverChat = true
@@ -1308,13 +1308,18 @@ fun ChatDetailScreen(
                     val imageUris = mutableListOf<Uri>()
                     val otherUris = mutableListOf<Uri>()
                     val resolver = context.contentResolver
+                    val description = clipData.description
+                    val mimeCount = description?.mimeTypeCount ?: 0
                     for (i in 0 until clipData.itemCount) {
                         val uri = clipData.getItemAt(i)?.uri ?: continue
                         val mime = resolver.getType(uri).orEmpty().lowercase()
                         val isImg =
                             mime.startsWith("image/") ||
-                                clipData.description?.getMimeType(i.coerceAtMost((clipData.description?.mimeTypeCount ?: 1) - 1))
-                                    ?.startsWith("image/", ignoreCase = true) == true
+                                (
+                                    mimeCount > 0 &&
+                                        description?.getMimeType(i.coerceAtMost(mimeCount - 1))
+                                            ?.startsWith("image/", ignoreCase = true) == true
+                                )
                         if (isImg) {
                             imageUris += uri
                         } else {

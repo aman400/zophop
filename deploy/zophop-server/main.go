@@ -273,6 +273,10 @@ func main() {
 
 	var store ObjectStore
 	if cfg.BackupStorageBackend == "s3" {
+		secret := strings.TrimSpace(cfg.S3SecretKey)
+		if secret == "" || secret == "change-me-minio-secret" {
+			log.Fatalf("Refusing to start with empty or default S3_SECRET_ACCESS_KEY; set a strong secret in environment/.env")
+		}
 		s3Store, err := NewS3ObjectStore(cfg)
 		if err != nil {
 			log.Fatalf("Failed to initialize S3 object store: %v", err)
@@ -778,8 +782,8 @@ func cleanupExpiredEphemeralFiles(cfg blobConfig, now time.Time) {
 	cutoff := now.Add(-ttlDuration)
 	for _, entry := range entries {
 		name := entry.Name()
-		// Never delete durable backups, subdirectories (e.g. backups/), or metadata DB files.
-		if entry.IsDir() || name == "backups" || strings.HasPrefix(name, "backup_meta.db") {
+		// Never delete durable backups, subdirectories (e.g. backups/), metadata DB files, or the server backup master key.
+		if entry.IsDir() || name == "backups" || name == ".backup_master_key" || strings.HasPrefix(name, "backup_meta.db") {
 			continue
 		}
 		info, err := entry.Info()

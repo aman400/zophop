@@ -1,3 +1,5 @@
+@file:Suppress("MatchingDeclarationName")
+
 package dev.zophop.ui.p2p
 
 import android.widget.Toast

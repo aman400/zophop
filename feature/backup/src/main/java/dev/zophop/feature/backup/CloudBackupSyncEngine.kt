@@ -51,6 +51,58 @@ data class CloudSnapshotManifest(
 class CloudBackupSyncEngine(
     private val client: CloudBackupClient = CloudBackupClient(),
 ) {
+    private class SnapshotSession(
+        val serverUrl: String,
+        val sessionToken: String,
+        val snapshotId: String,
+        val scratchDir: File,
+        val configKey: ByteArray,
+        val chatKey: ByteArray,
+        val mediaIndexKey: ByteArray,
+        val mediaWrapKey: ByteArray,
+    ) {
+        fun zeroKeys() {
+            configKey.fill(0)
+            chatKey.fill(0)
+            mediaIndexKey.fill(0)
+            mediaWrapKey.fill(0)
+        }
+    }
+
+    private data class StagedConfigResult(
+        val configObjectKey: String,
+        val workflowsCount: Int,
+        val credentialsCount: Int,
+        val preconditionsCount: Int,
+    )
+
+    private data class ChatMessagesDeltaResult(
+        val messagesCount: Int,
+        val lastMessageTimestamp: Long,
+        val lastMessageId: String,
+        val lastModifiedAtMs: Long,
+        val chunkBytes: Long,
+    )
+
+    private data class ChatReactionsDeltaResult(
+        val reactionsCount: Int,
+        val lastReactionUpdatedAtMs: Long,
+        val chunkBytes: Long,
+    )
+
+    private data class MediaUploadResult(
+        val finalMediaItems: List<BackupMediaItem>,
+        val mediaManifestObjectKey: String,
+        val mediaBytes: Long,
+        val uploadedBytes: Long,
+    )
+
+    private data class ConfigRestoreCounts(
+        val workflows: Int = 0,
+        val credentials: Int = 0,
+        val preconditions: Int = 0,
+    )
+
     suspend fun uploadSnapshot(
         bridge: BackupBridge,
         backupService: BackupService,
@@ -63,311 +115,69 @@ class CloudBackupSyncEngine(
     ): CloudSnapshotRecord {
         scratchDir.mkdirs()
         onProgress(0L, 0L, "Preparing backup...")
-        val snapshotId = UUID.randomUUID().toString().replace("-", "").take(16)
-        val configKey = BackupEnvelopeCrypto.deriveSubkey(brk, BackupEnvelopeCrypto.INFO_CONFIG)
-        val chatKey = BackupEnvelopeCrypto.deriveSubkey(brk, BackupEnvelopeCrypto.INFO_CHAT)
-        val mediaIndexKey = BackupEnvelopeCrypto.deriveSubkey(brk, BackupEnvelopeCrypto.INFO_MEDIA_INDEX)
-        val mediaWrapKey = BackupEnvelopeCrypto.deriveSubkey(brk, BackupEnvelopeCrypto.INFO_MEDIA_WRAP)
-
+        val session = createSession(serverUrl, sessionToken, brk, scratchDir)
         val stagedFiles = mutableMapOf<String, File>()
         val commitObjects = mutableListOf<CloudCommitObjectInput>()
 
-        var messagesCount = 0
-        var reactionsCount = 0
-        var chatBytes = 0L
-        var mediaBytes = 0L
-
         try {
-            val previousManifest = fetchLatestManifest(serverUrl, sessionToken, chatKey, scratchDir)
-
+            val previousManifest = fetchLatestManifest(serverUrl, sessionToken, session.chatKey, scratchDir)
             val includesConfig = options.includeWorkflows || options.includeCredentials || options.includePreconditions
-            var configObjKey = ""
-            var workflowsCount = 0
-            var credentialsCount = 0
-            var preconditionsCount = 0
-            if (includesConfig) {
-                val cfgJson = backupService.exportBackup(options.copy(encryptSecrets = false, password = null))
-                runCatching { BackupSerializer.parseImport(cfgJson) }.getOrNull()?.let { parsed ->
-                    workflowsCount = parsed.workflows.size
-                    credentialsCount = parsed.credentials.size
-                    preconditionsCount = parsed.preconditions.size
+            val configResult =
+                if (includesConfig) {
+                    stageConfigObject(session, backupService, options, stagedFiles, commitObjects)
+                } else {
+                    StagedConfigResult("", 0, 0, 0)
                 }
-                val cfgPlainBytes = cfgJson.toByteArray(Charsets.UTF_8)
-                val cfgCanonicalBytes =
-                    cfgJson.replace(Regex("\"exportedAt\"\\s*:\\s*\\d+"), "\"exportedAt\":0").toByteArray(Charsets.UTF_8)
-                val cfgBlind = BackupEnvelopeCrypto.computeBlindMediaKey(mediaIndexKey, sha256Hex(cfgCanonicalBytes))
-                configObjKey = "config/$cfgBlind.enc"
-                val encBytes = BackupEnvelopeCrypto.encryptBytesWithKey(cfgPlainBytes, configKey)
-                val f = File(scratchDir, "$snapshotId-config.enc").apply { writeBytes(encBytes) }
-                stagedFiles[configObjKey] = f
-                commitObjects.add(CloudCommitObjectInput(configObjKey, "config", f.length()))
-            }
 
-            // Incremental chat delta export
             val chatMessageChunkKeys = previousManifest?.chatMessageChunkKeys?.toMutableList() ?: mutableListOf()
             val chatReactionChunkKeys = previousManifest?.chatReactionChunkKeys?.toMutableList() ?: mutableListOf()
-            var newLastMsgTs = previousManifest?.lastMessageTimestamp ?: Long.MIN_VALUE
-            var newLastMsgId = previousManifest?.lastMessageId ?: ""
-            var newLastModifiedMs = previousManifest?.lastModifiedAtMs ?: 0L
-            var newLastReactMs = previousManifest?.lastReactionUpdatedAtMs ?: 0L
-
-            if (options.includeChats) {
-                val deltaMsgIds = HashSet<String>()
-                val msgOut = ByteArrayOutputStream()
-                var deltaMessagesCount = 0
-                GZIPOutputStream(msgOut).bufferedWriter(Charsets.UTF_8).use { writer ->
-                    var afterTs = newLastMsgTs
-                    var afterId = newLastMsgId
-                    while (true) {
-                        val page = bridge.getChatMessagesPageAfter(afterTs, afterId, 500)
-                        if (page.isEmpty()) break
-                        for (msg in page) {
-                            if (deltaMsgIds.add(msg.id)) {
-                                writer.appendLine(AppJson.encodeToString(BackupChatMessage.serializer(), msg.toCloudDto()))
-                                deltaMessagesCount++
-                            }
-                            if (msg.editedAt > newLastModifiedMs) newLastModifiedMs = msg.editedAt
-                            if (msg.deletedAt > newLastModifiedMs) newLastModifiedMs = msg.deletedAt
-                        }
-                        val last = page.last()
-                        afterTs = last.timestamp
-                        afterId = last.id
-                        newLastMsgTs = last.timestamp
-                        newLastMsgId = last.id
-                        if (page.size < 500) break
-                    }
-
-                    if (previousManifest != null) {
-                        val modified = bridge.getModifiedChatMessagesSince(previousManifest.lastModifiedAtMs)
-                        for (msg in modified) {
-                            if (deltaMsgIds.add(msg.id)) {
-                                writer.appendLine(AppJson.encodeToString(BackupChatMessage.serializer(), msg.toCloudDto()))
-                                deltaMessagesCount++
-                            }
-                            if (msg.editedAt > newLastModifiedMs) newLastModifiedMs = msg.editedAt
-                            if (msg.deletedAt > newLastModifiedMs) newLastModifiedMs = msg.deletedAt
-                        }
-                    }
+            val msgDelta =
+                if (options.includeChats) {
+                    stageChatMessagesDelta(session, bridge, previousManifest, chatMessageChunkKeys, stagedFiles, commitObjects)
+                } else {
+                    ChatMessagesDeltaResult(
+                        messagesCount = 0,
+                        lastMessageTimestamp = previousManifest?.lastMessageTimestamp ?: Long.MIN_VALUE,
+                        lastMessageId = previousManifest?.lastMessageId ?: "",
+                        lastModifiedAtMs = previousManifest?.lastModifiedAtMs ?: 0L,
+                        chunkBytes = 0L,
+                    )
                 }
-                messagesCount = (previousManifest?.messagesCount ?: 0) + deltaMessagesCount
-
-                // Keep existing chunk references alive in MetaStore
-                for (existingChunk in chatMessageChunkKeys) {
-                    commitObjects.add(CloudCommitObjectInput(existingChunk, "chats", 0L))
-                }
-                if (deltaMessagesCount > 0) {
-                    val encMsgs = BackupEnvelopeCrypto.encryptBytesWithKey(msgOut.toByteArray(), chatKey)
-                    val deltaKey = "chats/delta-$snapshotId.jsonl.gz.enc"
-                    val mf = File(scratchDir, "$snapshotId-msgs.enc").apply { writeBytes(encMsgs) }
-                    stagedFiles[deltaKey] = mf
-                    chatMessageChunkKeys.add(deltaKey)
-                    chatBytes += mf.length()
-                    commitObjects.add(CloudCommitObjectInput(deltaKey, "chats", mf.length()))
+            val reactDelta =
+                if (options.includeChats) {
+                    stageChatReactionsDelta(session, bridge, previousManifest, chatReactionChunkKeys, stagedFiles, commitObjects)
+                } else {
+                    ChatReactionsDeltaResult(
+                        reactionsCount = 0,
+                        lastReactionUpdatedAtMs = previousManifest?.lastReactionUpdatedAtMs ?: 0L,
+                        chunkBytes = 0L,
+                    )
                 }
 
-                val reactOut = ByteArrayOutputStream()
-                var deltaReactionsCount = 0
-                GZIPOutputStream(reactOut).bufferedWriter(Charsets.UTF_8).use { writer ->
-                    if (previousManifest == null) {
-                        var afterMsgId = ""
-                        var afterReactor = ""
-                        while (true) {
-                            val page = bridge.getChatReactionsPageAfter(afterMsgId, afterReactor, 500)
-                            if (page.isEmpty()) break
-                            for (r in page) {
-                                writer.appendLine(AppJson.encodeToString(BackupChatReaction.serializer(), r.toCloudDto()))
-                                deltaReactionsCount++
-                                if (r.updatedAt > newLastReactMs) newLastReactMs = r.updatedAt
-                            }
-                            val last = page.last()
-                            afterMsgId = last.messageId
-                            afterReactor = last.reactorPeerId
-                            if (page.size < 500) break
-                        }
-                    } else {
-                        val updatedReacts = bridge.getChatReactionsUpdatedSince(previousManifest.lastReactionUpdatedAtMs)
-                        for (r in updatedReacts) {
-                            writer.appendLine(AppJson.encodeToString(BackupChatReaction.serializer(), r.toCloudDto()))
-                            deltaReactionsCount++
-                            if (r.updatedAt > newLastReactMs) newLastReactMs = r.updatedAt
-                        }
-                    }
-                }
-                reactionsCount = (previousManifest?.reactionsCount ?: 0) + deltaReactionsCount
-
-                for (existingRChunk in chatReactionChunkKeys) {
-                    commitObjects.add(CloudCommitObjectInput(existingRChunk, "chats", 0L))
-                }
-                if (deltaReactionsCount > 0) {
-                    val encReacts = BackupEnvelopeCrypto.encryptBytesWithKey(reactOut.toByteArray(), chatKey)
-                    val rDeltaKey = "chats/rdelta-$snapshotId.jsonl.gz.enc"
-                    val rf = File(scratchDir, "$snapshotId-reacts.enc").apply { writeBytes(encReacts) }
-                    stagedFiles[rDeltaKey] = rf
-                    chatReactionChunkKeys.add(rDeltaKey)
-                    chatBytes += rf.length()
-                    commitObjects.add(CloudCommitObjectInput(rDeltaKey, "chats", rf.length()))
-                }
-            }
-
-            // Incremental media scan & dedup
-            val mediaCandidates = mutableListOf<BackupMediaItem>()
-            val seenMediaIds = HashSet<String>()
-            if (options.includeMedia) {
-                var afterTs = Long.MIN_VALUE
-                var afterId = ""
-                while (true) {
-                    val page = bridge.getChatMessagesPageAfter(afterTs, afterId, 500)
-                    if (page.isEmpty()) break
-                    for (msg in page) {
-                        if (!msg.isDeleted && options.mediaFilter.matchesMessageType(msg.messageType)) {
-                            val payload = ChatRichContentCodec.parsePayload(msg.payloadJson)
-                            val mediaId = payload?.mediaId?.trim().orEmpty()
-                            if (mediaId.isNotBlank() && seenMediaIds.add(mediaId) && bridge.hasMediaFile(mediaId)) {
-                                val size = bridge.getMediaFileSizeBytes(mediaId)
-                                val blindKey =
-                                    if (payload != null && payload.sha256.isNotBlank()) {
-                                        BackupEnvelopeCrypto.computeBlindMediaKey(mediaIndexKey, payload.sha256)
-                                    } else {
-                                        BackupEnvelopeCrypto.computeBlindMediaKey(mediaIndexKey, mediaId)
-                                    }
-                                mediaCandidates.add(
-                                    BackupMediaItem(
-                                        mediaId = mediaId,
-                                        blindKey = blindKey,
-                                        sha256 = payload?.sha256.orEmpty(),
-                                        fileName = payload?.fileName.orEmpty(),
-                                        mimeType = payload?.mimeType.orEmpty(),
-                                        messageType = msg.messageType,
-                                        sizeBytes = size,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                    val last = page.last()
-                    afterTs = last.timestamp
-                    afterId = last.id
-                    if (page.size < 500) break
-                }
-            }
-
-            var uploadedBytes = 0L
-            var totalBytes = stagedFiles.values.sumOf { it.length() }
-
-            val finalMediaItems = mutableListOf<BackupMediaItem>()
-            var mediaManifestObjKey = ""
-            if (options.includeMedia && mediaCandidates.isNotEmpty()) {
-                val mediaCheckItems =
-                    mediaCandidates.map { item ->
-                        CloudPresignPutItem("media/${item.blindKey}", item.sizeBytes + 64L)
-                    }
-                val mediaPresign = client.presignPut(serverUrl, sessionToken, mediaCheckItems)
-                val existingSet = mediaPresign.existingKeys.toHashSet()
-                val targetByKey = mediaPresign.uploadUrls.associateBy { it.key }
-                totalBytes += mediaCandidates.filter { "media/${it.blindKey}" !in existingSet }.sumOf { it.sizeBytes }
-                onProgress(uploadedBytes, totalBytes, "Uploading media...")
-
-                for (item in mediaCandidates) {
-                    val objKey = "media/${item.blindKey}"
-                    if (objKey in existingSet) {
-                        val deterministicDek = BackupEnvelopeCrypto.deriveSubkey(mediaWrapKey, item.blindKey)
-                        val wrappedDek =
-                            Base64.getEncoder().encodeToString(
-                                BackupEnvelopeCrypto.encryptBytesWithKey(deterministicDek, mediaWrapKey),
-                            )
-                        deterministicDek.fill(0)
-                        finalMediaItems.add(item.copy(wrappedDek = wrappedDek))
-                        commitObjects.add(CloudCommitObjectInput(objKey, "media", item.sizeBytes))
-                        continue
-                    }
-                    val target = targetByKey[objKey] ?: continue
-                    val fileDek = BackupEnvelopeCrypto.deriveSubkey(mediaWrapKey, item.blindKey)
-                    val tmpPlain = File(scratchDir, "$snapshotId-${item.mediaId}.plain")
-                    val tmpEnc = File(scratchDir, "$snapshotId-${item.mediaId}.enc")
-                    try {
-                        val exported = tmpPlain.outputStream().use { bridge.decryptMediaToStream(item.mediaId, it) }
-                        if (!exported || tmpPlain.length() <= 0L) continue
-                        tmpPlain.inputStream().use { pIn ->
-                            tmpEnc.outputStream().use { eOut ->
-                                BackupEnvelopeCrypto.encryptStreamWithKey(pIn, eOut, fileDek)
-                            }
-                        }
-                        client.uploadObjectToTarget(serverUrl, sessionToken, target, tmpEnc)
-                        mediaBytes += tmpEnc.length()
-                        uploadedBytes += tmpEnc.length()
-                        onProgress(uploadedBytes, totalBytes.coerceAtLeast(uploadedBytes), "Uploading media...")
-                        val wrappedDek =
-                            Base64.getEncoder().encodeToString(
-                                BackupEnvelopeCrypto.encryptBytesWithKey(fileDek, mediaWrapKey),
-                            )
-                        finalMediaItems.add(item.copy(wrappedDek = wrappedDek, sizeBytes = tmpEnc.length()))
-                        commitObjects.add(CloudCommitObjectInput(objKey, "media", tmpEnc.length()))
-                    } finally {
-                        fileDek.fill(0)
-                        tmpPlain.delete()
-                        tmpEnc.delete()
-                    }
+            val mediaResult =
+                if (options.includeMedia) {
+                    val candidates = collectMediaCandidates(bridge, options, session.mediaIndexKey)
+                    uploadMediaItems(session, bridge, candidates, stagedFiles, commitObjects, onProgress)
+                } else {
+                    MediaUploadResult(emptyList(), "", 0L, 0L)
                 }
 
-                val mmJson = AppJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(BackupMediaItem.serializer()), finalMediaItems)
-                val mmPlainBytes = mmJson.toByteArray(Charsets.UTF_8)
-                val mmBlind = BackupEnvelopeCrypto.computeBlindMediaKey(mediaIndexKey, sha256Hex(mmPlainBytes))
-                mediaManifestObjKey = "manifests/media-$mmBlind.enc"
-                val mmEnc = BackupEnvelopeCrypto.encryptBytesWithKey(mmPlainBytes, chatKey)
-                val mmFile = File(scratchDir, "$snapshotId-mediamanifest.enc").apply { writeBytes(mmEnc) }
-                stagedFiles[mediaManifestObjKey] = mmFile
-                commitObjects.add(CloudCommitObjectInput(mediaManifestObjKey, "manifest", mmFile.length()))
-            }
-
-            val manifestObjKey = "snapshots/$snapshotId/manifest.json.enc"
-            val manifest =
-                CloudSnapshotManifest(
-                    snapshotId = snapshotId,
-                    createdAt = System.currentTimeMillis(),
+            val manifestObjKey =
+                stageManifestObject(
+                    session = session,
+                    options = options,
                     includesConfig = includesConfig,
-                    includesChats = options.includeChats,
-                    includesMedia = options.includeMedia && finalMediaItems.isNotEmpty(),
-                    configObjectKey = configObjKey,
+                    configResult = configResult,
                     chatMessageChunkKeys = chatMessageChunkKeys,
                     chatReactionChunkKeys = chatReactionChunkKeys,
-                    lastMessageTimestamp = newLastMsgTs,
-                    lastMessageId = newLastMsgId,
-                    lastModifiedAtMs = newLastModifiedMs,
-                    lastReactionUpdatedAtMs = newLastReactMs,
-                    mediaManifestObjectKey = mediaManifestObjKey,
-                    workflowsCount = workflowsCount,
-                    credentialsCount = credentialsCount,
-                    preconditionsCount = preconditionsCount,
-                    messagesCount = messagesCount,
-                    reactionsCount = reactionsCount,
-                    mediaCount = finalMediaItems.size,
+                    msgDelta = msgDelta,
+                    reactDelta = reactDelta,
+                    mediaResult = mediaResult,
+                    stagedFiles = stagedFiles,
+                    commitObjects = commitObjects,
                 )
-            val manEnc =
-                BackupEnvelopeCrypto.encryptBytesWithKey(
-                    AppJson.encodeToString(CloudSnapshotManifest.serializer(), manifest).toByteArray(Charsets.UTF_8),
-                    chatKey,
-                )
-            val manFile = File(scratchDir, "$snapshotId-manifest.enc").apply { writeBytes(manEnc) }
-            stagedFiles[manifestObjKey] = manFile
-            commitObjects.add(CloudCommitObjectInput(manifestObjKey, "manifest", manFile.length()))
 
-            // Content-addressed config/media_manifest also skip re-upload if server already has them!
-            val stagedPresign =
-                client.presignPut(
-                    serverUrl,
-                    sessionToken,
-                    stagedFiles.map { (k, f) -> CloudPresignPutItem(k, f.length()) },
-                )
-            val pendingStagedBytes = stagedPresign.uploadUrls.sumOf { stagedFiles[it.key]?.length() ?: 0L }
-            val finalTotalBytes = (uploadedBytes + pendingStagedBytes).coerceAtLeast(1L)
-            onProgress(uploadedBytes, finalTotalBytes, "Uploading backup data...")
-            for (target in stagedPresign.uploadUrls) {
-                val f = stagedFiles[target.key] ?: continue
-                client.uploadObjectToTarget(serverUrl, sessionToken, target, f)
-                uploadedBytes += f.length()
-                onProgress(uploadedBytes, finalTotalBytes, "Uploading backup data...")
-            }
-            onProgress(finalTotalBytes, finalTotalBytes, "Finalizing snapshot...")
+            uploadStagedObjects(session, stagedFiles, mediaResult.uploadedBytes, onProgress)
 
             val kind =
                 when {
@@ -381,18 +191,517 @@ class CloudBackupSyncEngine(
                 kind = kind,
                 manifestObjectKey = manifestObjKey,
                 objects = commitObjects,
-                chatBytes = chatBytes,
-                mediaBytes = mediaBytes,
-                messageCount = messagesCount,
-                mediaCount = finalMediaItems.size,
+                chatBytes = msgDelta.chunkBytes + reactDelta.chunkBytes,
+                mediaBytes = mediaResult.mediaBytes,
+                messageCount = msgDelta.messagesCount,
+                mediaCount = mediaResult.finalMediaItems.size,
             )
         } finally {
-            configKey.fill(0)
-            chatKey.fill(0)
-            mediaIndexKey.fill(0)
-            mediaWrapKey.fill(0)
+            session.zeroKeys()
             stagedFiles.values.forEach { it.delete() }
         }
+    }
+
+    private fun createSession(
+        serverUrl: String,
+        sessionToken: String,
+        brk: ByteArray,
+        scratchDir: File,
+    ): SnapshotSession =
+        SnapshotSession(
+            serverUrl = serverUrl,
+            sessionToken = sessionToken,
+            snapshotId = UUID.randomUUID().toString().replace("-", "").take(16),
+            scratchDir = scratchDir,
+            configKey = BackupEnvelopeCrypto.deriveSubkey(brk, BackupEnvelopeCrypto.INFO_CONFIG),
+            chatKey = BackupEnvelopeCrypto.deriveSubkey(brk, BackupEnvelopeCrypto.INFO_CHAT),
+            mediaIndexKey = BackupEnvelopeCrypto.deriveSubkey(brk, BackupEnvelopeCrypto.INFO_MEDIA_INDEX),
+            mediaWrapKey = BackupEnvelopeCrypto.deriveSubkey(brk, BackupEnvelopeCrypto.INFO_MEDIA_WRAP),
+        )
+
+    private suspend fun stageConfigObject(
+        session: SnapshotSession,
+        backupService: BackupService,
+        options: ExportOptions,
+        stagedFiles: MutableMap<String, File>,
+        commitObjects: MutableList<CloudCommitObjectInput>,
+    ): StagedConfigResult {
+        val cfgJson =
+            backupService.exportBackup(
+                options.copy(encryptSecrets = false, password = null, includePrivateKeys = true),
+            )
+        val parsed = runCatching { BackupSerializer.parseImport(cfgJson) }.getOrNull()
+        val cfgPlainBytes = cfgJson.toByteArray(Charsets.UTF_8)
+        val cfgCanonicalBytes =
+            cfgJson.replace(Regex("\"exportedAt\"\\s*:\\s*\\d+"), "\"exportedAt\":0").toByteArray(Charsets.UTF_8)
+        val cfgBlind = BackupEnvelopeCrypto.computeBlindMediaKey(session.mediaIndexKey, sha256Hex(cfgCanonicalBytes))
+        val configObjKey = "config/$cfgBlind.enc"
+        val encBytes = BackupEnvelopeCrypto.encryptBytesWithKey(cfgPlainBytes, session.configKey)
+        val f = File(session.scratchDir, "${session.snapshotId}-config.enc").apply { writeBytes(encBytes) }
+        stagedFiles[configObjKey] = f
+        commitObjects.add(CloudCommitObjectInput(configObjKey, "config", f.length()))
+        return StagedConfigResult(
+            configObjectKey = configObjKey,
+            workflowsCount = parsed?.workflows?.size ?: 0,
+            credentialsCount = parsed?.credentials?.size ?: 0,
+            preconditionsCount = parsed?.preconditions?.size ?: 0,
+        )
+    }
+
+    private suspend fun stageChatMessagesDelta(
+        session: SnapshotSession,
+        bridge: BackupBridge,
+        previousManifest: CloudSnapshotManifest?,
+        chatMessageChunkKeys: MutableList<String>,
+        stagedFiles: MutableMap<String, File>,
+        commitObjects: MutableList<CloudCommitObjectInput>,
+    ): ChatMessagesDeltaResult {
+        val msgOut = ByteArrayOutputStream()
+        val stats = writeChatMessageDeltaStream(bridge, previousManifest, msgOut)
+
+        // Keep existing chunk references alive in MetaStore
+        for (existingChunk in chatMessageChunkKeys) {
+            commitObjects.add(CloudCommitObjectInput(existingChunk, "chats", 0L))
+        }
+        var chunkBytes = 0L
+        if (stats.deltaCount > 0) {
+            val encMsgs = BackupEnvelopeCrypto.encryptBytesWithKey(msgOut.toByteArray(), session.chatKey)
+            val deltaKey = "chats/delta-${session.snapshotId}.jsonl.gz.enc"
+            val mf = File(session.scratchDir, "${session.snapshotId}-msgs.enc").apply { writeBytes(encMsgs) }
+            stagedFiles[deltaKey] = mf
+            chatMessageChunkKeys.add(deltaKey)
+            chunkBytes = mf.length()
+            commitObjects.add(CloudCommitObjectInput(deltaKey, "chats", mf.length()))
+        }
+
+        return ChatMessagesDeltaResult(
+            messagesCount = (previousManifest?.messagesCount ?: 0) + stats.deltaCount,
+            lastMessageTimestamp = stats.lastTimestamp,
+            lastMessageId = stats.lastId,
+            lastModifiedAtMs = stats.lastModifiedMs,
+            chunkBytes = chunkBytes,
+        )
+    }
+
+    private data class MessageDeltaWriteStats(
+        val deltaCount: Int,
+        val lastTimestamp: Long,
+        val lastId: String,
+        val lastModifiedMs: Long,
+    )
+
+    private suspend fun writeChatMessageDeltaStream(
+        bridge: BackupBridge,
+        previousManifest: CloudSnapshotManifest?,
+        msgOut: ByteArrayOutputStream,
+    ): MessageDeltaWriteStats {
+        var newLastMsgTs = previousManifest?.lastMessageTimestamp ?: Long.MIN_VALUE
+        var newLastMsgId = previousManifest?.lastMessageId ?: ""
+        var newLastModifiedMs = previousManifest?.lastModifiedAtMs ?: 0L
+        val deltaMsgIds = HashSet<String>()
+        var deltaMessagesCount = 0
+
+        GZIPOutputStream(msgOut).bufferedWriter(Charsets.UTF_8).use { writer ->
+            var afterTs = newLastMsgTs
+            var afterId = newLastMsgId
+            var hasMore = true
+            while (hasMore) {
+                val page = bridge.getChatMessagesPageAfter(afterTs, afterId, 500)
+                if (page.isEmpty()) {
+                    hasMore = false
+                } else {
+                    deltaMessagesCount +=
+                        writeUniqueMessages(writer, page, deltaMsgIds) { msg ->
+                            newLastModifiedMs = maxOf(newLastModifiedMs, msg.editedAt, msg.deletedAt)
+                        }
+                    val last = page.last()
+                    afterTs = last.timestamp
+                    afterId = last.id
+                    newLastMsgTs = last.timestamp
+                    newLastMsgId = last.id
+                    hasMore = page.size >= 500
+                }
+            }
+
+            if (previousManifest != null) {
+                val modified = bridge.getModifiedChatMessagesSince(previousManifest.lastModifiedAtMs)
+                deltaMessagesCount +=
+                    writeUniqueMessages(writer, modified, deltaMsgIds) { msg ->
+                        newLastModifiedMs = maxOf(newLastModifiedMs, msg.editedAt, msg.deletedAt)
+                    }
+            }
+        }
+        return MessageDeltaWriteStats(deltaMessagesCount, newLastMsgTs, newLastMsgId, newLastModifiedMs)
+    }
+
+    private inline fun writeUniqueMessages(
+        writer: java.io.BufferedWriter,
+        messages: List<ChatMessageEntity>,
+        seenIds: MutableSet<String>,
+        onEach: (ChatMessageEntity) -> Unit,
+    ): Int {
+        var written = 0
+        for (msg in messages) {
+            if (seenIds.add(msg.id)) {
+                writer.appendLine(AppJson.encodeToString(BackupChatMessage.serializer(), msg.toCloudDto()))
+                written++
+            }
+            onEach(msg)
+        }
+        return written
+    }
+
+    private suspend fun stageChatReactionsDelta(
+        session: SnapshotSession,
+        bridge: BackupBridge,
+        previousManifest: CloudSnapshotManifest?,
+        chatReactionChunkKeys: MutableList<String>,
+        stagedFiles: MutableMap<String, File>,
+        commitObjects: MutableList<CloudCommitObjectInput>,
+    ): ChatReactionsDeltaResult {
+        val reactOut = ByteArrayOutputStream()
+        val (deltaReactionsCount, newLastReactMs) = writeChatReactionDeltaStream(bridge, previousManifest, reactOut)
+
+        for (existingRChunk in chatReactionChunkKeys) {
+            commitObjects.add(CloudCommitObjectInput(existingRChunk, "chats", 0L))
+        }
+        var chunkBytes = 0L
+        if (deltaReactionsCount > 0) {
+            val encReacts = BackupEnvelopeCrypto.encryptBytesWithKey(reactOut.toByteArray(), session.chatKey)
+            val rDeltaKey = "chats/rdelta-${session.snapshotId}.jsonl.gz.enc"
+            val rf = File(session.scratchDir, "${session.snapshotId}-reacts.enc").apply { writeBytes(encReacts) }
+            stagedFiles[rDeltaKey] = rf
+            chatReactionChunkKeys.add(rDeltaKey)
+            chunkBytes = rf.length()
+            commitObjects.add(CloudCommitObjectInput(rDeltaKey, "chats", rf.length()))
+        }
+
+        return ChatReactionsDeltaResult(
+            reactionsCount = (previousManifest?.reactionsCount ?: 0) + deltaReactionsCount,
+            lastReactionUpdatedAtMs = newLastReactMs,
+            chunkBytes = chunkBytes,
+        )
+    }
+
+    private suspend fun writeChatReactionDeltaStream(
+        bridge: BackupBridge,
+        previousManifest: CloudSnapshotManifest?,
+        reactOut: ByteArrayOutputStream,
+    ): Pair<Int, Long> {
+        var newLastReactMs = previousManifest?.lastReactionUpdatedAtMs ?: 0L
+        var deltaReactionsCount = 0
+
+        GZIPOutputStream(reactOut).bufferedWriter(Charsets.UTF_8).use { writer ->
+            if (previousManifest == null) {
+                val (count, maxTs) = writeAllReactionsPaged(bridge, writer, newLastReactMs)
+                deltaReactionsCount = count
+                newLastReactMs = maxTs
+            } else {
+                val updatedReacts = bridge.getChatReactionsUpdatedSince(previousManifest.lastReactionUpdatedAtMs)
+                deltaReactionsCount = writeReactionList(writer, updatedReacts, newLastReactMs).also { newLastReactMs = it.second }.first
+            }
+        }
+        return deltaReactionsCount to newLastReactMs
+    }
+
+    private suspend fun writeAllReactionsPaged(
+        bridge: BackupBridge,
+        writer: java.io.BufferedWriter,
+        initialMaxTs: Long,
+    ): Pair<Int, Long> {
+        var afterMsgId = ""
+        var afterReactor = ""
+        var totalCount = 0
+        var maxTs = initialMaxTs
+        var hasMore = true
+        while (hasMore) {
+            val page = bridge.getChatReactionsPageAfter(afterMsgId, afterReactor, 500)
+            if (page.isEmpty()) {
+                hasMore = false
+            } else {
+                val (written, pageMaxTs) = writeReactionList(writer, page, maxTs)
+                totalCount += written
+                maxTs = pageMaxTs
+                val last = page.last()
+                afterMsgId = last.messageId
+                afterReactor = last.reactorPeerId
+                hasMore = page.size >= 500
+            }
+        }
+        return totalCount to maxTs
+    }
+
+    private fun writeReactionList(
+        writer: java.io.BufferedWriter,
+        reactions: List<ChatReactionEntity>,
+        initialMaxTs: Long,
+    ): Pair<Int, Long> {
+        var count = 0
+        var maxTs = initialMaxTs
+        for (r in reactions) {
+            writer.appendLine(AppJson.encodeToString(BackupChatReaction.serializer(), r.toCloudDto()))
+            count++
+            maxTs = maxOf(maxTs, r.updatedAt)
+        }
+        return count to maxTs
+    }
+
+    private suspend fun collectMediaCandidates(
+        bridge: BackupBridge,
+        options: ExportOptions,
+        mediaIndexKey: ByteArray,
+    ): List<BackupMediaItem> {
+        val mediaCandidates = mutableListOf<BackupMediaItem>()
+        val seenMediaIds = HashSet<String>()
+        var afterTs = Long.MIN_VALUE
+        var afterId = ""
+        var hasMore = true
+        while (hasMore) {
+            val page = bridge.getChatMessagesPageAfter(afterTs, afterId, 500)
+            if (page.isEmpty()) {
+                hasMore = false
+            } else {
+                for (msg in page) {
+                    buildMediaCandidate(bridge, options, mediaIndexKey, seenMediaIds, msg)
+                        ?.let(mediaCandidates::add)
+                }
+                val last = page.last()
+                afterTs = last.timestamp
+                afterId = last.id
+                hasMore = page.size >= 500
+            }
+        }
+        return mediaCandidates
+    }
+
+    private fun buildMediaCandidate(
+        bridge: BackupBridge,
+        options: ExportOptions,
+        mediaIndexKey: ByteArray,
+        seenMediaIds: MutableSet<String>,
+        msg: ChatMessageEntity,
+    ): BackupMediaItem? {
+        if (msg.isDeleted || !options.mediaFilter.matchesMessageType(msg.messageType)) return null
+        val payload = ChatRichContentCodec.parsePayload(msg.payloadJson) ?: return null
+        val mediaId = payload.mediaId.trim()
+        if (mediaId.isBlank() || !seenMediaIds.add(mediaId) || !bridge.hasMediaFile(mediaId)) return null
+        val size = bridge.getMediaFileSizeBytes(mediaId)
+        val keySeed = payload.sha256.ifBlank { mediaId }
+        val blindKey = BackupEnvelopeCrypto.computeBlindMediaKey(mediaIndexKey, keySeed)
+        return BackupMediaItem(
+            mediaId = mediaId,
+            blindKey = blindKey,
+            sha256 = payload.sha256,
+            fileName = payload.fileName,
+            mimeType = payload.mimeType,
+            messageType = msg.messageType,
+            sizeBytes = size,
+        )
+    }
+
+    private suspend fun uploadMediaItems(
+        session: SnapshotSession,
+        bridge: BackupBridge,
+        mediaCandidates: List<BackupMediaItem>,
+        stagedFiles: MutableMap<String, File>,
+        commitObjects: MutableList<CloudCommitObjectInput>,
+        onProgress: suspend (uploadedBytes: Long, totalBytes: Long, stage: String) -> Unit,
+    ): MediaUploadResult {
+        if (mediaCandidates.isEmpty()) return MediaUploadResult(emptyList(), "", 0L, 0L)
+
+        var uploadedBytes = 0L
+        var mediaBytes = 0L
+        var totalBytes = stagedFiles.values.sumOf { it.length() }
+        val mediaCheckItems =
+            mediaCandidates.map { item ->
+                CloudPresignPutItem("media/${item.blindKey}", item.sizeBytes + 64L)
+            }
+        val mediaPresign = client.presignPut(session.serverUrl, session.sessionToken, mediaCheckItems)
+        val existingSet = mediaPresign.existingKeys.toHashSet()
+        val targetByKey = mediaPresign.uploadUrls.associateBy { it.key }
+        totalBytes += mediaCandidates.filter { "media/${it.blindKey}" !in existingSet }.sumOf { it.sizeBytes }
+        onProgress(uploadedBytes, totalBytes, "Uploading media...")
+
+        val finalMediaItems = mutableListOf<BackupMediaItem>()
+        for (item in mediaCandidates) {
+            val bytesUploaded =
+                uploadSingleMediaItem(
+                    session = session,
+                    bridge = bridge,
+                    item = item,
+                    existingSet = existingSet,
+                    targetByKey = targetByKey,
+                    finalMediaItems = finalMediaItems,
+                    commitObjects = commitObjects,
+                )
+            if (bytesUploaded > 0L) {
+                mediaBytes += bytesUploaded
+                uploadedBytes += bytesUploaded
+                onProgress(uploadedBytes, totalBytes.coerceAtLeast(uploadedBytes), "Uploading media...")
+            }
+        }
+
+        val mmJson =
+            AppJson.encodeToString(
+                kotlinx.serialization.builtins.ListSerializer(BackupMediaItem.serializer()),
+                finalMediaItems,
+            )
+        val mmPlainBytes = mmJson.toByteArray(Charsets.UTF_8)
+        val mmBlind = BackupEnvelopeCrypto.computeBlindMediaKey(session.mediaIndexKey, sha256Hex(mmPlainBytes))
+        val mediaManifestObjKey = "manifests/media-$mmBlind.enc"
+        val mmEnc = BackupEnvelopeCrypto.encryptBytesWithKey(mmPlainBytes, session.chatKey)
+        val mmFile = File(session.scratchDir, "${session.snapshotId}-mediamanifest.enc").apply { writeBytes(mmEnc) }
+        stagedFiles[mediaManifestObjKey] = mmFile
+        commitObjects.add(CloudCommitObjectInput(mediaManifestObjKey, "manifest", mmFile.length()))
+        return MediaUploadResult(finalMediaItems, mediaManifestObjKey, mediaBytes, uploadedBytes)
+    }
+
+    private fun uploadSingleMediaItem(
+        session: SnapshotSession,
+        bridge: BackupBridge,
+        item: BackupMediaItem,
+        existingSet: Set<String>,
+        targetByKey: Map<String, CloudPresignedTarget>,
+        finalMediaItems: MutableList<BackupMediaItem>,
+        commitObjects: MutableList<CloudCommitObjectInput>,
+    ): Long {
+        val objKey = "media/${item.blindKey}"
+        var uploadedBytes = 0L
+        if (objKey in existingSet) {
+            val deterministicDek = BackupEnvelopeCrypto.deriveSubkey(session.mediaWrapKey, item.blindKey)
+            val wrappedDek =
+                Base64.getEncoder().encodeToString(
+                    BackupEnvelopeCrypto.encryptBytesWithKey(deterministicDek, session.mediaWrapKey),
+                )
+            deterministicDek.fill(0)
+            finalMediaItems.add(item.copy(wrappedDek = wrappedDek))
+            commitObjects.add(CloudCommitObjectInput(objKey, "media", item.sizeBytes))
+        } else {
+            val target = targetByKey[objKey]
+            if (target != null) {
+                uploadedBytes = uploadNewMediaItem(session, bridge, item, objKey, target, finalMediaItems, commitObjects)
+            }
+        }
+        return uploadedBytes
+    }
+
+    private fun uploadNewMediaItem(
+        session: SnapshotSession,
+        bridge: BackupBridge,
+        item: BackupMediaItem,
+        objKey: String,
+        target: CloudPresignedTarget,
+        finalMediaItems: MutableList<BackupMediaItem>,
+        commitObjects: MutableList<CloudCommitObjectInput>,
+    ): Long {
+        val fileDek = BackupEnvelopeCrypto.deriveSubkey(session.mediaWrapKey, item.blindKey)
+        val tmpPlain = File(session.scratchDir, "${session.snapshotId}-${item.mediaId}.plain")
+        val tmpEnc = File(session.scratchDir, "${session.snapshotId}-${item.mediaId}.enc")
+        return try {
+            val exported = tmpPlain.outputStream().use { bridge.decryptMediaToStream(item.mediaId, it) }
+            if (exported && tmpPlain.length() > 0L) {
+                encryptFileWithKey(tmpPlain, tmpEnc, fileDek)
+                client.uploadObjectToTarget(session.serverUrl, session.sessionToken, target, tmpEnc)
+                val wrappedDek =
+                    Base64.getEncoder().encodeToString(
+                        BackupEnvelopeCrypto.encryptBytesWithKey(fileDek, session.mediaWrapKey),
+                    )
+                finalMediaItems.add(item.copy(wrappedDek = wrappedDek, sizeBytes = tmpEnc.length()))
+                commitObjects.add(CloudCommitObjectInput(objKey, "media", tmpEnc.length()))
+                tmpEnc.length()
+            } else {
+                0L
+            }
+        } finally {
+            fileDek.fill(0)
+            tmpPlain.delete()
+            tmpEnc.delete()
+        }
+    }
+
+    private fun encryptFileWithKey(
+        plainFile: File,
+        encFile: File,
+        fileDek: ByteArray,
+    ) {
+        plainFile.inputStream().use { pIn ->
+            encFile.outputStream().use { eOut ->
+                BackupEnvelopeCrypto.encryptStreamWithKey(pIn, eOut, fileDek)
+            }
+        }
+    }
+
+    private fun stageManifestObject(
+        session: SnapshotSession,
+        options: ExportOptions,
+        includesConfig: Boolean,
+        configResult: StagedConfigResult,
+        chatMessageChunkKeys: List<String>,
+        chatReactionChunkKeys: List<String>,
+        msgDelta: ChatMessagesDeltaResult,
+        reactDelta: ChatReactionsDeltaResult,
+        mediaResult: MediaUploadResult,
+        stagedFiles: MutableMap<String, File>,
+        commitObjects: MutableList<CloudCommitObjectInput>,
+    ): String {
+        val manifestObjKey = "snapshots/${session.snapshotId}/manifest.json.enc"
+        val manifest =
+            CloudSnapshotManifest(
+                snapshotId = session.snapshotId,
+                createdAt = System.currentTimeMillis(),
+                includesConfig = includesConfig,
+                includesChats = options.includeChats,
+                includesMedia = options.includeMedia && mediaResult.finalMediaItems.isNotEmpty(),
+                configObjectKey = configResult.configObjectKey,
+                chatMessageChunkKeys = chatMessageChunkKeys,
+                chatReactionChunkKeys = chatReactionChunkKeys,
+                lastMessageTimestamp = msgDelta.lastMessageTimestamp,
+                lastMessageId = msgDelta.lastMessageId,
+                lastModifiedAtMs = msgDelta.lastModifiedAtMs,
+                lastReactionUpdatedAtMs = reactDelta.lastReactionUpdatedAtMs,
+                mediaManifestObjectKey = mediaResult.mediaManifestObjectKey,
+                workflowsCount = configResult.workflowsCount,
+                credentialsCount = configResult.credentialsCount,
+                preconditionsCount = configResult.preconditionsCount,
+                messagesCount = msgDelta.messagesCount,
+                reactionsCount = reactDelta.reactionsCount,
+                mediaCount = mediaResult.finalMediaItems.size,
+            )
+        val manEnc =
+            BackupEnvelopeCrypto.encryptBytesWithKey(
+                AppJson.encodeToString(CloudSnapshotManifest.serializer(), manifest).toByteArray(Charsets.UTF_8),
+                session.chatKey,
+            )
+        val manFile = File(session.scratchDir, "${session.snapshotId}-manifest.enc").apply { writeBytes(manEnc) }
+        stagedFiles[manifestObjKey] = manFile
+        commitObjects.add(CloudCommitObjectInput(manifestObjKey, "manifest", manFile.length()))
+        return manifestObjKey
+    }
+
+    private suspend fun uploadStagedObjects(
+        session: SnapshotSession,
+        stagedFiles: Map<String, File>,
+        initialUploadedBytes: Long,
+        onProgress: suspend (uploadedBytes: Long, totalBytes: Long, stage: String) -> Unit,
+    ) {
+        var uploadedBytes = initialUploadedBytes
+        // Content-addressed config/media_manifest also skip re-upload if server already has them!
+        val stagedPresign =
+            client.presignPut(
+                session.serverUrl,
+                session.sessionToken,
+                stagedFiles.map { (k, f) -> CloudPresignPutItem(k, f.length()) },
+            )
+        val pendingStagedBytes = stagedPresign.uploadUrls.sumOf { stagedFiles[it.key]?.length() ?: 0L }
+        val finalTotalBytes = (uploadedBytes + pendingStagedBytes).coerceAtLeast(1L)
+        onProgress(uploadedBytes, finalTotalBytes, "Uploading backup data...")
+        for (target in stagedPresign.uploadUrls) {
+            val f = stagedFiles[target.key] ?: continue
+            client.uploadObjectToTarget(session.serverUrl, session.sessionToken, target, f)
+            uploadedBytes += f.length()
+            onProgress(uploadedBytes, finalTotalBytes, "Uploading backup data...")
+        }
+        onProgress(finalTotalBytes, finalTotalBytes, "Finalizing snapshot...")
     }
 
     fun fetchSnapshotManifest(
@@ -408,43 +717,58 @@ class CloudBackupSyncEngine(
         return try {
             val relManifestKey = toRelativeKey(snapshot.manifestObjectKey)
             val manUrl = client.presignGet(serverUrl, sessionToken, listOf(relManifestKey)).downloadUrls.firstOrNull()
-                ?: throw IllegalStateException("Missing manifest download URL")
+                ?: error("Missing manifest download URL")
             client.downloadObjectFromTarget(serverUrl, sessionToken, manUrl, tmp)
             val manPlain = BackupEnvelopeCrypto.decryptBytesWithKey(tmp.readBytes(), chatKey)
             val manifest = AppJson.decodeFromString(CloudSnapshotManifest.serializer(), String(manPlain, Charsets.UTF_8))
             // Backfill config counts for older cloud snapshots created before counts were stored in the manifest
-            if (
-                manifest.includesConfig &&
-                manifest.configObjectKey.isNotBlank() &&
-                manifest.workflowsCount == 0 &&
-                manifest.credentialsCount == 0 &&
-                manifest.preconditionsCount == 0
-            ) {
-                val configKey = BackupEnvelopeCrypto.deriveSubkey(brk, BackupEnvelopeCrypto.INFO_CONFIG)
-                val cfgTmp = File(scratchDir, "inspect-config.enc")
-                try {
-                    val cfgUrl = client.presignGet(serverUrl, sessionToken, listOf(manifest.configObjectKey)).downloadUrls.firstOrNull()
-                    if (cfgUrl != null) {
-                        client.downloadObjectFromTarget(serverUrl, sessionToken, cfgUrl, cfgTmp)
-                        val cfgPlain = BackupEnvelopeCrypto.decryptBytesWithKey(cfgTmp.readBytes(), configKey)
-                        val parsed = runCatching { BackupSerializer.parseImport(String(cfgPlain, Charsets.UTF_8)) }.getOrNull()
-                        if (parsed != null) {
-                            return manifest.copy(
-                                workflowsCount = parsed.workflows.size,
-                                credentialsCount = parsed.credentials.size,
-                                preconditionsCount = parsed.preconditions.size,
-                            )
-                        }
-                    }
-                } finally {
-                    configKey.fill(0)
-                    cfgTmp.delete()
-                }
+            if (needsConfigCountBackfill(manifest)) {
+                backfillConfigCounts(serverUrl, sessionToken, brk, manifest, scratchDir)
+            } else {
+                manifest
             }
-            manifest
         } finally {
             chatKey.fill(0)
             tmp.delete()
+        }
+    }
+
+    private fun needsConfigCountBackfill(manifest: CloudSnapshotManifest): Boolean {
+        val hasZeroCounts =
+            manifest.workflowsCount == 0 && manifest.credentialsCount == 0 && manifest.preconditionsCount == 0
+        return manifest.includesConfig && manifest.configObjectKey.isNotBlank() && hasZeroCounts
+    }
+
+    private fun backfillConfigCounts(
+        serverUrl: String,
+        sessionToken: String,
+        brk: ByteArray,
+        manifest: CloudSnapshotManifest,
+        scratchDir: File,
+    ): CloudSnapshotManifest {
+        val configKey = BackupEnvelopeCrypto.deriveSubkey(brk, BackupEnvelopeCrypto.INFO_CONFIG)
+        val cfgTmp = File(scratchDir, "inspect-config.enc")
+        return try {
+            val cfgUrl =
+                client.presignGet(serverUrl, sessionToken, listOf(manifest.configObjectKey))
+                    .downloadUrls
+                    .firstOrNull()
+                    ?: return manifest
+            client.downloadObjectFromTarget(serverUrl, sessionToken, cfgUrl, cfgTmp)
+            val cfgPlain = BackupEnvelopeCrypto.decryptBytesWithKey(cfgTmp.readBytes(), configKey)
+            val parsed = runCatching { BackupSerializer.parseImport(String(cfgPlain, Charsets.UTF_8)) }.getOrNull()
+            if (parsed != null) {
+                manifest.copy(
+                    workflowsCount = parsed.workflows.size,
+                    credentialsCount = parsed.credentials.size,
+                    preconditionsCount = parsed.preconditions.size,
+                )
+            } else {
+                manifest
+            }
+        } finally {
+            configKey.fill(0)
+            cfgTmp.delete()
         }
     }
 
@@ -498,27 +822,10 @@ class CloudBackupSyncEngine(
         restoreCredentials: Boolean = true,
     ): ImportResult {
         scratchDir.mkdirs()
-        val configKey = BackupEnvelopeCrypto.deriveSubkey(brk, BackupEnvelopeCrypto.INFO_CONFIG)
-        val chatKey = BackupEnvelopeCrypto.deriveSubkey(brk, BackupEnvelopeCrypto.INFO_CHAT)
-        val mediaWrapKey = BackupEnvelopeCrypto.deriveSubkey(brk, BackupEnvelopeCrypto.INFO_MEDIA_WRAP)
-
-        var wfCount = 0
-        var credCount = 0
-        var precCount = 0
-        var msgCount = 0
-        var reactCount = 0
-        var mediaCount = 0
+        val session = createSession(serverUrl, sessionToken, brk, scratchDir)
 
         try {
-            val relManifestKey = toRelativeKey(snapshot.manifestObjectKey)
-            val manUrl = client.presignGet(serverUrl, sessionToken, listOf(relManifestKey)).downloadUrls.firstOrNull()
-                ?: throw IllegalStateException("Missing manifest download URL")
-            val manFile = File(scratchDir, "restore-manifest.enc")
-            client.downloadObjectFromTarget(serverUrl, sessionToken, manUrl, manFile)
-            val manPlain = BackupEnvelopeCrypto.decryptBytesWithKey(manFile.readBytes(), chatKey)
-            manFile.delete()
-            val manifest = AppJson.decodeFromString(CloudSnapshotManifest.serializer(), String(manPlain, Charsets.UTF_8))
-
+            val manifest = downloadRestoreManifest(session, snapshot)
             val msgChunkKeys =
                 manifest.chatMessageChunkKeys.ifEmpty {
                     listOfNotNull(manifest.messagesObjectKey.takeIf { it.isNotBlank() })
@@ -528,170 +835,292 @@ class CloudBackupSyncEngine(
                     listOfNotNull(manifest.reactionsObjectKey.takeIf { it.isNotBlank() })
                 }
 
-            val shouldRestoreAnyConfig = restoreConfig && (restoreWorkflows || restorePreconditions || restoreCredentials)
-            val keysToFetch = mutableListOf<String>()
-            if (shouldRestoreAnyConfig && manifest.includesConfig && manifest.configObjectKey.isNotBlank()) {
-                keysToFetch.add(manifest.configObjectKey)
-            }
-            if (restoreChats && manifest.includesChats) {
-                keysToFetch.addAll(msgChunkKeys)
-                keysToFetch.addAll(reactChunkKeys)
-            }
-            if (restoreMedia && manifest.includesMedia && manifest.mediaManifestObjectKey.isNotBlank()) {
-                keysToFetch.add(manifest.mediaManifestObjectKey)
-            }
+            val shouldRestoreAnyConfig =
+                restoreConfig && (restoreWorkflows || restorePreconditions || restoreCredentials)
             val urlMap =
-                if (keysToFetch.isNotEmpty()) {
-                    client.presignGet(serverUrl, sessionToken, keysToFetch).downloadUrls.associateBy { it.key }
-                } else {
-                    emptyMap()
-                }
+                presignRestoreUrls(
+                    session = session,
+                    manifest = manifest,
+                    shouldRestoreConfig = shouldRestoreAnyConfig,
+                    restoreChats = restoreChats,
+                    restoreMedia = restoreMedia,
+                    msgChunkKeys = msgChunkKeys,
+                    reactChunkKeys = reactChunkKeys,
+                )
 
-            if (shouldRestoreAnyConfig && manifest.includesConfig && manifest.configObjectKey.isNotBlank()) {
-                urlMap[manifest.configObjectKey]?.let { target ->
-                    val tmp = File(scratchDir, "restore-config.enc")
-                    client.downloadObjectFromTarget(serverUrl, sessionToken, target, tmp)
-                    val plain = BackupEnvelopeCrypto.decryptBytesWithKey(tmp.readBytes(), configKey)
-                    tmp.delete()
-                    val parsed = BackupSerializer.parseImport(String(plain, Charsets.UTF_8))
-                    val filteredParsed =
-                        parsed.copy(
-                            workflows = if (restoreWorkflows) parsed.workflows else emptyList(),
-                            credentials = if (restoreCredentials) parsed.credentials else emptyList(),
-                            preconditions = if (restorePreconditions) parsed.preconditions else emptyList(),
-                        )
-                    val resolved =
-                        BackupSerializer.resolveConflicts(
-                            parsed = filteredParsed,
+            val configCounts =
+                urlMap[manifest.configObjectKey]
+                    ?.takeIf { shouldRestoreAnyConfig && manifest.includesConfig && manifest.configObjectKey.isNotBlank() }
+                    ?.let { target ->
+                        restoreConfigSection(
+                            session = session,
+                            bridge = bridge,
+                            target = target,
                             strategy = strategy,
-                            existingWorkflows = bridge.getWorkflows(),
-                            existingCredentials = bridge.getCredentials(),
-                            existingPreconditions = bridge.getPreconditions(),
+                            restoreWorkflows = restoreWorkflows,
+                            restorePreconditions = restorePreconditions,
+                            restoreCredentials = restoreCredentials,
                         )
-                    if (resolved.credentials.isNotEmpty()) bridge.saveCredentials(resolved.credentials)
-                    if (resolved.preconditions.isNotEmpty()) bridge.savePreconditions(resolved.preconditions)
-                    if (resolved.workflows.isNotEmpty()) bridge.saveWorkflows(resolved.workflows)
-                    wfCount = resolved.workflows.size
-                    credCount = resolved.credentials.size
-                    precCount = resolved.preconditions.size
-                }
-            }
+                    } ?: ConfigRestoreCounts()
 
-            if (restoreChats && manifest.includesChats) {
-                for ((idx, chunkKey) in msgChunkKeys.withIndex()) {
-                    val target = urlMap[chunkKey] ?: continue
-                    val tmp = File(scratchDir, "restore-msgs-$idx.enc")
-                    client.downloadObjectFromTarget(serverUrl, sessionToken, target, tmp)
-                    val gzBytes = BackupEnvelopeCrypto.decryptBytesWithKey(tmp.readBytes(), chatKey)
-                    tmp.delete()
-                    val batch = ArrayList<ChatMessageEntity>(500)
-                    // Delta chunks after chunk 0 may contain edits/deletes, so apply with overwriteExisting=true
-                    val overwrite = strategy == ImportConflictStrategy.OVERWRITE || idx > 0
-                    GZIPInputStream(ByteArrayInputStream(gzBytes)).bufferedReader(Charsets.UTF_8).useLines { lines ->
-                        for (line in lines) {
-                            if (line.isBlank()) continue
-                            val dto = AppJson.decodeFromString(BackupChatMessage.serializer(), line)
-                            batch.add(BackupArchiveCodec.sanitizeRestoredMessage(dto.toEntity()))
-                            if (batch.size >= 500) {
-                                bridge.saveChatMessages(batch.toList(), overwriteExisting = overwrite)
-                                msgCount += batch.size
-                                batch.clear()
-                            }
-                        }
-                    }
-                    if (batch.isNotEmpty()) {
-                        bridge.saveChatMessages(batch.toList(), overwriteExisting = overwrite)
-                        msgCount += batch.size
-                    }
+            val msgCount =
+                if (restoreChats && manifest.includesChats) {
+                    restoreChatMessages(session, bridge, msgChunkKeys, urlMap, strategy)
+                } else {
+                    0
                 }
-
-                for ((idx, rChunkKey) in reactChunkKeys.withIndex()) {
-                    val target = urlMap[rChunkKey] ?: continue
-                    val tmp = File(scratchDir, "restore-reacts-$idx.enc")
-                    client.downloadObjectFromTarget(serverUrl, sessionToken, target, tmp)
-                    val gzBytes = BackupEnvelopeCrypto.decryptBytesWithKey(tmp.readBytes(), chatKey)
-                    tmp.delete()
-                    val batch = ArrayList<ChatReactionEntity>(500)
-                    GZIPInputStream(ByteArrayInputStream(gzBytes)).bufferedReader(Charsets.UTF_8).useLines { lines ->
-                        for (line in lines) {
-                            if (line.isBlank()) continue
-                            val dto = AppJson.decodeFromString(BackupChatReaction.serializer(), line)
-                            batch.add(dto.toEntity())
-                            if (batch.size >= 500) {
-                                bridge.saveChatReactions(batch.toList())
-                                reactCount += batch.size
-                                batch.clear()
-                            }
-                        }
-                    }
-                    if (batch.isNotEmpty()) {
-                        bridge.saveChatReactions(batch.toList())
-                        reactCount += batch.size
-                    }
+            val reactCount =
+                if (restoreChats && manifest.includesChats) {
+                    restoreChatReactions(session, bridge, reactChunkKeys, urlMap)
+                } else {
+                    0
                 }
-            }
-
-            if (restoreMedia && manifest.includesMedia && manifest.mediaManifestObjectKey.isNotBlank()) {
-                urlMap[manifest.mediaManifestObjectKey]?.let { mmTarget ->
-                    val mmTmp = File(scratchDir, "restore-mm.enc")
-                    client.downloadObjectFromTarget(serverUrl, sessionToken, mmTarget, mmTmp)
-                    val mmPlain = BackupEnvelopeCrypto.decryptBytesWithKey(mmTmp.readBytes(), chatKey)
-                    mmTmp.delete()
-                    val items = AppJson.decodeFromString<List<BackupMediaItem>>(String(mmPlain, Charsets.UTF_8))
-                    val missing = items.filter { !bridge.hasMediaFile(it.mediaId) }
-                    if (missing.isNotEmpty()) {
-                        val mediaUrls =
-                            client.presignGet(serverUrl, sessionToken, missing.map { "media/${it.blindKey}" })
-                                .downloadUrls
-                                .associateBy { it.key }
-                        for (item in missing) {
-                            val target = mediaUrls["media/${item.blindKey}"] ?: continue
-                            val fileDek =
-                                if (item.wrappedDek.isNotBlank()) {
-                                    BackupEnvelopeCrypto.decryptBytesWithKey(
-                                        Base64.getDecoder().decode(item.wrappedDek),
-                                        mediaWrapKey,
-                                    )
-                                } else {
-                                    BackupEnvelopeCrypto.deriveSubkey(mediaWrapKey, item.blindKey)
-                                }
-                            val encTmp = File(scratchDir, "restore-${item.mediaId}.enc")
-                            val plainTmp = File(scratchDir, "restore-${item.mediaId}.plain")
-                            try {
-                                client.downloadObjectFromTarget(serverUrl, sessionToken, target, encTmp)
-                                val ok =
-                                    encTmp.inputStream().use { eIn ->
-                                        plainTmp.outputStream().use { pOut ->
-                                            BackupEnvelopeCrypto.decryptStreamWithKey(eIn, pOut, fileDek)
-                                        }
-                                    }
-                                if (ok && plainTmp.length() > 0L) {
-                                    val saved = plainTmp.inputStream().use { bridge.importMediaFromStream(item.mediaId, it) }
-                                    if (saved.success) mediaCount++
-                                }
-                            } finally {
-                                fileDek.fill(0)
-                                encTmp.delete()
-                                plainTmp.delete()
-                            }
-                        }
-                    }
-                }
-            }
+            val mediaCount =
+                urlMap[manifest.mediaManifestObjectKey]
+                    ?.takeIf { restoreMedia && manifest.includesMedia && manifest.mediaManifestObjectKey.isNotBlank() }
+                    ?.let { mmTarget -> restoreMediaSection(session, bridge, mmTarget) }
+                    ?: 0
 
             return ImportResult(
-                importedWorkflowsCount = wfCount,
-                importedCredentialsCount = credCount,
-                importedPreconditionsCount = precCount,
+                importedWorkflowsCount = configCounts.workflows,
+                importedCredentialsCount = configCounts.credentials,
+                importedPreconditionsCount = configCounts.preconditions,
                 importedMessagesCount = msgCount,
                 importedReactionsCount = reactCount,
                 importedMediaCount = mediaCount,
                 message = "Cloud backup restored",
             )
         } finally {
-            configKey.fill(0)
-            chatKey.fill(0)
-            mediaWrapKey.fill(0)
+            session.zeroKeys()
+        }
+    }
+
+    private fun downloadRestoreManifest(
+        session: SnapshotSession,
+        snapshot: CloudSnapshotRecord,
+    ): CloudSnapshotManifest {
+        val relManifestKey = toRelativeKey(snapshot.manifestObjectKey)
+        val manUrl =
+            client.presignGet(session.serverUrl, session.sessionToken, listOf(relManifestKey))
+                .downloadUrls
+                .firstOrNull()
+                ?: error("Missing manifest download URL")
+        val manFile = File(session.scratchDir, "restore-manifest.enc")
+        return try {
+            client.downloadObjectFromTarget(session.serverUrl, session.sessionToken, manUrl, manFile)
+            val manPlain = BackupEnvelopeCrypto.decryptBytesWithKey(manFile.readBytes(), session.chatKey)
+            AppJson.decodeFromString(CloudSnapshotManifest.serializer(), String(manPlain, Charsets.UTF_8))
+        } finally {
+            manFile.delete()
+        }
+    }
+
+    private fun presignRestoreUrls(
+        session: SnapshotSession,
+        manifest: CloudSnapshotManifest,
+        shouldRestoreConfig: Boolean,
+        restoreChats: Boolean,
+        restoreMedia: Boolean,
+        msgChunkKeys: List<String>,
+        reactChunkKeys: List<String>,
+    ): Map<String, CloudPresignedTarget> {
+        val keysToFetch = mutableListOf<String>()
+        if (shouldRestoreConfig && manifest.includesConfig && manifest.configObjectKey.isNotBlank()) {
+            keysToFetch.add(manifest.configObjectKey)
+        }
+        if (restoreChats && manifest.includesChats) {
+            keysToFetch.addAll(msgChunkKeys)
+            keysToFetch.addAll(reactChunkKeys)
+        }
+        if (restoreMedia && manifest.includesMedia && manifest.mediaManifestObjectKey.isNotBlank()) {
+            keysToFetch.add(manifest.mediaManifestObjectKey)
+        }
+        return if (keysToFetch.isNotEmpty()) {
+            client.presignGet(session.serverUrl, session.sessionToken, keysToFetch)
+                .downloadUrls
+                .associateBy { it.key }
+        } else {
+            emptyMap()
+        }
+    }
+
+    private suspend fun restoreConfigSection(
+        session: SnapshotSession,
+        bridge: BackupBridge,
+        target: CloudPresignedTarget,
+        strategy: ImportConflictStrategy,
+        restoreWorkflows: Boolean,
+        restorePreconditions: Boolean,
+        restoreCredentials: Boolean,
+    ): ConfigRestoreCounts {
+        val tmp = File(session.scratchDir, "restore-config.enc")
+        val plain =
+            try {
+                client.downloadObjectFromTarget(session.serverUrl, session.sessionToken, target, tmp)
+                BackupEnvelopeCrypto.decryptBytesWithKey(tmp.readBytes(), session.configKey)
+            } finally {
+                tmp.delete()
+            }
+        val parsed = BackupSerializer.parseImport(String(plain, Charsets.UTF_8))
+        val filteredParsed =
+            parsed.copy(
+                workflows = if (restoreWorkflows) parsed.workflows else emptyList(),
+                credentials = if (restoreCredentials) parsed.credentials else emptyList(),
+                preconditions = if (restorePreconditions) parsed.preconditions else emptyList(),
+            )
+        val resolved =
+            BackupSerializer.resolveConflicts(
+                parsed = filteredParsed,
+                strategy = strategy,
+                existingWorkflows = bridge.getWorkflows(),
+                existingCredentials = bridge.getCredentials(),
+                existingPreconditions = bridge.getPreconditions(),
+            )
+        if (resolved.credentials.isNotEmpty()) bridge.saveCredentials(resolved.credentials)
+        if (resolved.preconditions.isNotEmpty()) bridge.savePreconditions(resolved.preconditions)
+        if (resolved.workflows.isNotEmpty()) bridge.saveWorkflows(resolved.workflows)
+        return ConfigRestoreCounts(
+            workflows = resolved.workflows.size,
+            credentials = resolved.credentials.size,
+            preconditions = resolved.preconditions.size,
+        )
+    }
+
+    private suspend fun restoreChatMessages(
+        session: SnapshotSession,
+        bridge: BackupBridge,
+        msgChunkKeys: List<String>,
+        urlMap: Map<String, CloudPresignedTarget>,
+        strategy: ImportConflictStrategy,
+    ): Int {
+        var msgCount = 0
+        for ((idx, chunkKey) in msgChunkKeys.withIndex()) {
+            val target = urlMap[chunkKey] ?: continue
+            val gzBytes = downloadAndDecryptChunk(session, target, "restore-msgs-$idx.enc")
+            val batch = ArrayList<ChatMessageEntity>(500)
+            // Delta chunks after chunk 0 may contain edits/deletes, so apply with overwriteExisting=true
+            val overwrite = strategy == ImportConflictStrategy.OVERWRITE || idx > 0
+            GZIPInputStream(ByteArrayInputStream(gzBytes)).bufferedReader(Charsets.UTF_8).useLines { lines ->
+                for (line in lines.filter { it.isNotBlank() }) {
+                    val dto = AppJson.decodeFromString(BackupChatMessage.serializer(), line)
+                    batch.add(BackupArchiveCodec.sanitizeRestoredMessage(dto.toEntity()))
+                    if (batch.size >= 500) {
+                        bridge.saveChatMessages(batch.toList(), overwriteExisting = overwrite)
+                        msgCount += batch.size
+                        batch.clear()
+                    }
+                }
+            }
+            if (batch.isNotEmpty()) {
+                bridge.saveChatMessages(batch.toList(), overwriteExisting = overwrite)
+                msgCount += batch.size
+            }
+        }
+        return msgCount
+    }
+
+    private suspend fun restoreChatReactions(
+        session: SnapshotSession,
+        bridge: BackupBridge,
+        reactChunkKeys: List<String>,
+        urlMap: Map<String, CloudPresignedTarget>,
+    ): Int {
+        var reactCount = 0
+        for ((idx, rChunkKey) in reactChunkKeys.withIndex()) {
+            val target = urlMap[rChunkKey] ?: continue
+            val gzBytes = downloadAndDecryptChunk(session, target, "restore-reacts-$idx.enc")
+            val batch = ArrayList<ChatReactionEntity>(500)
+            GZIPInputStream(ByteArrayInputStream(gzBytes)).bufferedReader(Charsets.UTF_8).useLines { lines ->
+                for (line in lines.filter { it.isNotBlank() }) {
+                    val dto = AppJson.decodeFromString(BackupChatReaction.serializer(), line)
+                    batch.add(dto.toEntity())
+                    if (batch.size >= 500) {
+                        bridge.saveChatReactions(batch.toList())
+                        reactCount += batch.size
+                        batch.clear()
+                    }
+                }
+            }
+            if (batch.isNotEmpty()) {
+                bridge.saveChatReactions(batch.toList())
+                reactCount += batch.size
+            }
+        }
+        return reactCount
+    }
+
+    private fun downloadAndDecryptChunk(
+        session: SnapshotSession,
+        target: CloudPresignedTarget,
+        fileName: String,
+    ): ByteArray {
+        val tmp = File(session.scratchDir, fileName)
+        return try {
+            client.downloadObjectFromTarget(session.serverUrl, session.sessionToken, target, tmp)
+            BackupEnvelopeCrypto.decryptBytesWithKey(tmp.readBytes(), session.chatKey)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private suspend fun restoreMediaSection(
+        session: SnapshotSession,
+        bridge: BackupBridge,
+        mmTarget: CloudPresignedTarget,
+    ): Int {
+        val mmPlain = downloadAndDecryptChunk(session, mmTarget, "restore-mm.enc")
+        val items = AppJson.decodeFromString<List<BackupMediaItem>>(String(mmPlain, Charsets.UTF_8))
+        val missing = items.filter { !bridge.hasMediaFile(it.mediaId) }
+        if (missing.isEmpty()) return 0
+
+        val mediaUrls =
+            client.presignGet(session.serverUrl, session.sessionToken, missing.map { "media/${it.blindKey}" })
+                .downloadUrls
+                .associateBy { it.key }
+        var mediaCount = 0
+        for (item in missing) {
+            val target = mediaUrls["media/${item.blindKey}"] ?: continue
+            if (restoreSingleMediaItem(session, bridge, item, target)) {
+                mediaCount++
+            }
+        }
+        return mediaCount
+    }
+
+    private fun restoreSingleMediaItem(
+        session: SnapshotSession,
+        bridge: BackupBridge,
+        item: BackupMediaItem,
+        target: CloudPresignedTarget,
+    ): Boolean {
+        val fileDek =
+            if (item.wrappedDek.isNotBlank()) {
+                BackupEnvelopeCrypto.decryptBytesWithKey(
+                    Base64.getDecoder().decode(item.wrappedDek),
+                    session.mediaWrapKey,
+                )
+            } else {
+                BackupEnvelopeCrypto.deriveSubkey(session.mediaWrapKey, item.blindKey)
+            }
+        val encTmp = File(session.scratchDir, "restore-${item.mediaId}.enc")
+        val plainTmp = File(session.scratchDir, "restore-${item.mediaId}.plain")
+        return try {
+            client.downloadObjectFromTarget(session.serverUrl, session.sessionToken, target, encTmp)
+            val ok =
+                encTmp.inputStream().use { eIn ->
+                    plainTmp.outputStream().use { pOut ->
+                        BackupEnvelopeCrypto.decryptStreamWithKey(eIn, pOut, fileDek)
+                    }
+                }
+            if (ok && plainTmp.length() > 0L) {
+                plainTmp.inputStream().use { bridge.importMediaFromStream(item.mediaId, it) }.success
+            } else {
+                false
+            }
+        } finally {
+            fileDek.fill(0)
+            encTmp.delete()
+            plainTmp.delete()
         }
     }
 

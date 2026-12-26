@@ -132,20 +132,10 @@ fun CloudBackupDialog(
     val prefs = remember { context.getSharedPreferences(CloudBackupPrefs.PREFS_NAME, Context.MODE_PRIVATE) }
     val client = remember { CloudBackupClient() }
 
-    val serverCreds =
-        remember(availableCredentials) {
-            availableCredentials.filter {
-                it.type.equals(CredentialType.BLOB_AUTH, ignoreCase = true) &&
-                    resolveBackupServerUrl(it).isNotBlank()
-            }
-        }
+    val serverCreds = remember(availableCredentials) { filterServerCredentials(availableCredentials) }
 
     var selectedCredentialId by remember {
-        mutableStateOf(
-            prefs.getString(CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_ID, "").orEmpty().ifBlank {
-                serverCreds.firstOrNull()?.id.orEmpty()
-            },
-        )
+        mutableStateOf(resolveInitialCredentialId(prefs, serverCreds))
     }
 
     val selectedCredential =
@@ -153,11 +143,7 @@ fun CloudBackupDialog(
             serverCreds.firstOrNull { it.id == selectedCredentialId } ?: serverCreds.firstOrNull()
         }
 
-    val activeServerUrl =
-        remember(selectedCredential) {
-            selectedCredential?.let(::resolveBackupServerUrl)
-                ?: prefs.getString(CloudBackupPrefs.KEY_SERVER_URL, "").orEmpty().trim()
-        }
+    val activeServerUrl = remember(selectedCredential) { resolveActiveServerUrl(selectedCredential, prefs) }
     val activeCredToken =
         remember(selectedCredential) {
             selectedCredential?.let(::resolveBackupServerToken).orEmpty()
@@ -165,31 +151,12 @@ fun CloudBackupDialog(
     val handle = remember { prefs.getString(CloudBackupPrefs.KEY_HANDLE, "").orEmpty() }
 
     LaunchedEffect(selectedCredential?.id, activeServerUrl, activeCredToken) {
-        selectedCredential?.let { cred ->
-            prefs.edit()
-                .putString(CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_ID, cred.id)
-                .apply {
-                    if (activeServerUrl.isNotBlank()) putString(CloudBackupPrefs.KEY_SERVER_URL, activeServerUrl)
-                    if (activeCredToken.isNotBlank()) {
-                        putString(CloudBackupPrefs.KEY_SERVER_TOKEN_ENC, DatabaseEncryption.encrypt(activeCredToken))
-                    }
-                }
-                .apply()
-        }
+        persistSelectedCredential(prefs, selectedCredential, activeServerUrl, activeCredToken)
     }
 
-    fun resolveActiveAuthToken(): String {
-        if (activeCredToken.isNotBlank()) return activeCredToken
-        val encToken = prefs.getString(CloudBackupPrefs.KEY_SESSION_TOKEN_ENC, "").orEmpty()
-        return if (encToken.isNotBlank()) DatabaseEncryption.decrypt(encToken) else ""
-    }
+    fun resolveActiveAuthToken(): String = resolveCloudAuthToken(prefs, activeCredToken)
 
-    var isConnected by remember {
-        mutableStateOf(
-            prefs.getString(CloudBackupPrefs.KEY_SESSION_TOKEN_ENC, "").orEmpty().isNotBlank() &&
-                prefs.getString(CloudBackupPrefs.KEY_CACHED_BRK_ENC, "").orEmpty().isNotBlank(),
-        )
-    }
+    var isConnected by remember { mutableStateOf(hasActiveCloudSession(prefs)) }
 
     // Available items to back up
     var allWorkflows by remember { mutableStateOf<List<Workflow>>(emptyList()) }
@@ -273,10 +240,7 @@ fun CloudBackupDialog(
             .collectAsState(initial = emptyList())
     val latestPeriodicWork = periodicWorkInfos.firstOrNull()
     val latestWork = manualWorkInfos.firstOrNull()
-    val isBackupRunning =
-        latestWork?.state == WorkInfo.State.RUNNING ||
-            latestWork?.state == WorkInfo.State.ENQUEUED ||
-            latestWork?.state == WorkInfo.State.BLOCKED
+    val isBackupRunning = isWorkActive(latestWork)
 
     LaunchedEffect(latestWork?.state, latestPeriodicWork?.state) {
         if (latestWork?.state == WorkInfo.State.SUCCEEDED || latestPeriodicWork?.state == WorkInfo.State.ENQUEUED) {
@@ -289,49 +253,18 @@ fun CloudBackupDialog(
         }
     }
 
-    val effectiveWorkflowIds =
-        remember(includeWorkflows, customWorkflowSelection, selectedWorkflowIds, allWorkflows) {
-            when {
-                !includeWorkflows -> emptySet()
-                customWorkflowSelection -> selectedWorkflowIds
-                else -> allWorkflows.map { it.id }.toSet()
-            }
-        }
-    val workflowDeps =
-        remember(effectiveWorkflowIds, allWorkflows, allPreconditions) {
-            BackupDependencyResolver.resolveWorkflowDependencies(
-                selectedWorkflowIds = effectiveWorkflowIds,
-                availableWorkflows = allWorkflows,
-                availablePreconditions = allPreconditions,
-            )
-        }
-    val effectivePreconditions =
-        remember(includePreconditions, customPreconditionSelection, selectedPreconditionIds, allPreconditions, autoIncludeDependencies, workflowDeps) {
-            val base =
-                when {
-                    !includePreconditions -> emptySet()
-                    customPreconditionSelection -> selectedPreconditionIds
-                    else -> allPreconditions.map { it.id }.toSet()
-                }
-            val combined = if (autoIncludeDependencies) base + workflowDeps.preconditionIds else base
-            allPreconditions.filter { it.id in combined }
-        }
-    val preconditionCredDeps =
-        remember(effectivePreconditions, autoIncludeDependencies) {
-            if (autoIncludeDependencies && effectivePreconditions.isNotEmpty()) {
-                BackupDependencyResolver.findRelatedCredentialIdsForPreconditions(effectivePreconditions)
-            } else {
-                emptySet()
-            }
-        }
-    val autoIncludedCredCount =
-        remember(workflowDeps, preconditionCredDeps, autoIncludeDependencies) {
-            if (autoIncludeDependencies) (workflowDeps.credentialIds + preconditionCredDeps).size else 0
-        }
-    val autoIncludedPrecCount =
-        remember(workflowDeps, autoIncludeDependencies) {
-            if (autoIncludeDependencies) workflowDeps.preconditionIds.size else 0
-        }
+    val (autoIncludedPrecCount, autoIncludedCredCount) =
+        rememberAutoIncludedCounts(
+            includeWorkflows = includeWorkflows,
+            customWorkflowSelection = customWorkflowSelection,
+            selectedWorkflowIds = selectedWorkflowIds,
+            includePreconditions = includePreconditions,
+            customPreconditionSelection = customPreconditionSelection,
+            selectedPreconditionIds = selectedPreconditionIds,
+            autoIncludeDependencies = autoIncludeDependencies,
+            allWorkflows = allWorkflows,
+            allPreconditions = allPreconditions,
+        )
 
     fun buildExportOptions(): ExportOptions =
         ExportOptions(
@@ -350,42 +283,35 @@ fun CloudBackupDialog(
         )
 
     fun persistOptions(reschedulePeriodic: Boolean = false) {
-        prefs.edit()
-            .putString(CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_ID, selectedCredential?.id ?: selectedCredentialId)
-            .apply {
-                selectedCredential?.let { cred ->
-                    val url = resolveBackupServerUrl(cred)
-                    val tok = resolveBackupServerToken(cred)
-                    if (url.isNotBlank()) putString(CloudBackupPrefs.KEY_SERVER_URL, url)
-                    if (tok.isNotBlank()) putString(CloudBackupPrefs.KEY_SERVER_TOKEN_ENC, DatabaseEncryption.encrypt(tok))
-                }
-            }
-            .putBoolean(CloudBackupPrefs.KEY_INCLUDE_WORKFLOWS, includeWorkflows)
-            .putBoolean(CloudBackupPrefs.KEY_WORKFLOW_SELECTION_CUSTOM, customWorkflowSelection)
-            .putStringSet(CloudBackupPrefs.KEY_SELECTED_WORKFLOW_IDS, selectedWorkflowIds)
-            .putBoolean(CloudBackupPrefs.KEY_INCLUDE_PRECONDITIONS, includePreconditions)
-            .putBoolean(CloudBackupPrefs.KEY_PRECONDITION_SELECTION_CUSTOM, customPreconditionSelection)
-            .putStringSet(CloudBackupPrefs.KEY_SELECTED_PRECONDITION_IDS, selectedPreconditionIds)
-            .putBoolean(CloudBackupPrefs.KEY_INCLUDE_CREDENTIALS, includeCredentials)
-            .putBoolean(CloudBackupPrefs.KEY_CREDENTIAL_SELECTION_CUSTOM, customCredentialSelection)
-            .putStringSet(CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_IDS, selectedBackupCredentialIds)
-            .putBoolean(CloudBackupPrefs.KEY_AUTO_INCLUDE_DEPS, autoIncludeDependencies)
-            .putBoolean(CloudBackupPrefs.KEY_INCLUDE_CHATS, includeChats)
-            .putBoolean(CloudBackupPrefs.KEY_INCLUDE_MEDIA, includeMedia)
-            .putBoolean(CloudBackupPrefs.KEY_INCLUDE_PHOTOS, includePhotos)
-            .putBoolean(CloudBackupPrefs.KEY_INCLUDE_VIDEOS, includeVideos)
-            .putBoolean(CloudBackupPrefs.KEY_INCLUDE_AUDIO, includeAudio)
-            .putBoolean(CloudBackupPrefs.KEY_INCLUDE_DOCS, includeDocs)
-            .putBoolean(CloudBackupPrefs.KEY_WIFI_ONLY, wifiOnly)
-            .putString(CloudBackupPrefs.KEY_SCHEDULE_FREQ, scheduleFreq.name)
-            .apply()
-        if (reschedulePeriodic) {
-            if (isConnected) {
-                CloudBackupScheduler.schedulePeriodic(context, scheduleFreq, wifiOnly)
-            } else {
-                CloudBackupScheduler.cancelPeriodic(context)
-            }
-        }
+        persistBackupOptions(
+            context = context,
+            prefs = prefs,
+            selectedCredential = selectedCredential,
+            selectedCredentialId = selectedCredentialId,
+            selection =
+                BackupSelectionState(
+                    includeWorkflows = includeWorkflows,
+                    customWorkflowSelection = customWorkflowSelection,
+                    selectedWorkflowIds = selectedWorkflowIds,
+                    includePreconditions = includePreconditions,
+                    customPreconditionSelection = customPreconditionSelection,
+                    selectedPreconditionIds = selectedPreconditionIds,
+                    includeCredentials = includeCredentials,
+                    customCredentialSelection = customCredentialSelection,
+                    selectedCredentialIds = selectedBackupCredentialIds,
+                    autoIncludeDependencies = autoIncludeDependencies,
+                    includeChats = includeChats,
+                    includeMedia = includeMedia,
+                    includePhotos = includePhotos,
+                    includeVideos = includeVideos,
+                    includeAudio = includeAudio,
+                    includeDocs = includeDocs,
+                ),
+            wifiOnly = wifiOnly,
+            scheduleFreq = scheduleFreq,
+            isConnected = isConnected,
+            reschedulePeriodic = reschedulePeriodic,
+        )
     }
 
     fun requireBiometricIfEnabled(
@@ -412,37 +338,21 @@ fun CloudBackupDialog(
                 pendingLocalExportOptions = null
                 return@rememberLauncherForActivityResult
             }
+            val exportOpts = pendingLocalExportOptions ?: buildExportOptions()
+            pendingLocalExportOptions = null
             scope.launch {
                 isBusy = true
                 statusMessage = "Exporting local .zophopbackup archive..."
-                try {
-                    val tmp = File(context.cacheDir, "export_${System.currentTimeMillis()}.zophopbackup")
-                    val manifest = backupService.exportArchive(options = pendingLocalExportOptions ?: buildExportOptions(), outFile = tmp)
-                    val exportedSize = tmp.length()
-                    pendingLocalExportOptions = null
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openOutputStream(uri)?.use { out ->
-                            tmp.inputStream().use { it.copyTo(out) }
-                        }
-                        tmp.delete()
+                runCatching { exportArchiveToUri(context, prefs, backupService, exportOpts, uri) }
+                    .onSuccess { exported ->
+                        lastLocalExportMs = exported.exportedAtMs
+                        lastLocalExportSizeBytes = exported.sizeBytes
+                        lastLocalExportMessages = exported.messagesCount
+                        lastLocalExportMedia = exported.mediaCount
+                        statusMessage = "Exported ${exported.messagesCount} messages, ${exported.mediaCount} media files"
                     }
-                    val now = System.currentTimeMillis()
-                    prefs.edit()
-                        .putLong(CloudBackupPrefs.KEY_LAST_LOCAL_EXPORT_MS, now)
-                        .putLong(CloudBackupPrefs.KEY_LAST_LOCAL_EXPORT_SIZE_BYTES, exportedSize)
-                        .putInt(CloudBackupPrefs.KEY_LAST_LOCAL_EXPORT_MESSAGES, manifest.messagesCount)
-                        .putInt(CloudBackupPrefs.KEY_LAST_LOCAL_EXPORT_MEDIA, manifest.mediaCount)
-                        .apply()
-                    lastLocalExportMs = now
-                    lastLocalExportSizeBytes = exportedSize
-                    lastLocalExportMessages = manifest.messagesCount
-                    lastLocalExportMedia = manifest.mediaCount
-                    statusMessage = "Exported ${manifest.messagesCount} messages, ${manifest.mediaCount} media files"
-                } catch (e: Exception) {
-                    statusMessage = "Local export failed: ${e.message}"
-                } finally {
-                    isBusy = false
-                }
+                    .onFailure { e -> statusMessage = "Local export failed: ${e.message}" }
+                isBusy = false
             }
         }
 
@@ -452,38 +362,23 @@ fun CloudBackupDialog(
             scope.launch {
                 isBusy = true
                 statusMessage = "Inspecting .zophopbackup archive..."
-                try {
-                    val tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}.zophopbackup")
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            tmp.outputStream().use { input.copyTo(it) }
-                        }
+                runCatching { stageArchiveFromUri(context, backupService, uri) }
+                    .onSuccess { (tmp, manifest) ->
+                        pendingLocalImportFile?.delete()
+                        pendingLocalImportFile = tmp
+                        pendingLocalManifest = manifest
+                        statusMessage = ""
                     }
-                    val manifest = backupService.inspectArchive(tmp)
-                    pendingLocalImportFile?.delete()
-                    pendingLocalImportFile = tmp
-                    pendingLocalManifest = manifest
-                    statusMessage = ""
-                } catch (e: Exception) {
-                    statusMessage = "Could not read archive: ${e.message}"
-                } finally {
-                    isBusy = false
-                }
+                    .onFailure { e -> statusMessage = "Could not read archive: ${e.message}" }
+                isBusy = false
             }
         }
 
     LaunchedEffect(isConnected, activeServerUrl, activeCredToken) {
         if (isConnected && activeServerUrl.isNotBlank()) {
-            val token = resolveActiveAuthToken()
-            if (token.isNotBlank()) {
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        client.getUsage(activeServerUrl, token)
-                    }
-                }.onSuccess { usage ->
-                    usedQuotaBytes = usage.usedBytes
-                    totalQuotaBytes = usage.quotaBytes
-                }
+            fetchCloudUsage(client, activeServerUrl, resolveActiveAuthToken())?.let { usage ->
+                usedQuotaBytes = usage.usedBytes
+                totalQuotaBytes = usage.quotaBytes
             }
         }
     }
@@ -494,27 +389,11 @@ fun CloudBackupDialog(
     ) {
         Scaffold(
             topBar = {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text("Cloud & Chat Backup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text =
-                                    if (isConnected && activeServerUrl.isNotBlank()) {
-                                        "Ready • ${handle.ifBlank { "Vault credential" }}"
-                                    } else {
-                                        "Encrypted ZopHop Server + S3"
-                                    },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onDismiss) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    },
+                CloudBackupTopBar(
+                    isConnected = isConnected,
+                    activeServerUrl = activeServerUrl,
+                    handle = handle,
+                    onDismiss = onDismiss,
                 )
             },
         ) { innerPadding ->
@@ -527,352 +406,58 @@ fun CloudBackupDialog(
                         .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                val workState = latestWork?.state
-                val isFailed = workState == WorkInfo.State.FAILED
-                val isCancelled = workState == WorkInfo.State.CANCELLED
-                val isSucceeded = workState == WorkInfo.State.SUCCEEDED
+                BackupStatusCard(
+                    context = context,
+                    latestWork = latestWork,
+                    isBackupRunning = isBackupRunning,
+                    wifiOnly = wifiOnly,
+                    lastBackupMs = lastBackupMs,
+                    lastChatBytes = lastChatBytes,
+                    lastMediaBytes = lastMediaBytes,
+                    lastMessageCount = lastMessageCount,
+                    lastMediaCount = lastMediaCount,
+                    lastBackupTrigger = lastBackupTrigger,
+                    lastLocalExportMs = lastLocalExportMs,
+                    lastLocalExportSizeBytes = lastLocalExportSizeBytes,
+                    lastLocalExportMessages = lastLocalExportMessages,
+                    lastLocalExportMedia = lastLocalExportMedia,
+                    statusMessage = statusMessage,
+                    onRetryBackup = {
+                        persistOptions()
+                        CloudBackupScheduler.triggerManualBackup(context, wifiOnly)
+                    },
+                )
 
-                val cardContainerColor =
-                    when {
-                        isBackupRunning -> MaterialTheme.colorScheme.primaryContainer
-                        isFailed -> MaterialTheme.colorScheme.errorContainer
-                        isCancelled -> MaterialTheme.colorScheme.surfaceVariant
-                        else -> MaterialTheme.colorScheme.surface
-                    }
-                val cardContentColor =
-                    when {
-                        isBackupRunning -> MaterialTheme.colorScheme.onPrimaryContainer
-                        isFailed -> MaterialTheme.colorScheme.onErrorContainer
-                        isCancelled -> MaterialTheme.colorScheme.onSurfaceVariant
-                        else -> MaterialTheme.colorScheme.onSurface
-                    }
-                val cardSecondaryColor =
-                    when {
-                        isBackupRunning -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                        isFailed -> MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                val cardTitle =
-                    when {
-                        isBackupRunning ->
-                            latestWork.progress.getString(CloudBackupWorker.KEY_PROGRESS_STAGE)
-                                ?: if (workState == WorkInfo.State.ENQUEUED) {
-                                    if (wifiOnly) "Waiting for Wi-Fi / starting..." else "Starting cloud backup..."
-                                } else {
-                                    "Backing up..."
-                                }
-                        isFailed -> "Backup Failed"
-                        isCancelled -> "Backup Cancelled"
-                        isSucceeded -> "Last Backup • Complete"
-                        else -> "Last Backup"
-                    }
-
-                // Single Unified Backup Status & Last Backup Card
-                Surface(
-                    color = cardContainerColor,
-                    contentColor = cardContentColor,
-                    shape = MaterialTheme.shapes.medium,
-                    border =
-                        if (!isBackupRunning && !isFailed && !isCancelled) {
-                            androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant,
-                            )
-                        } else {
-                            null
-                        },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector =
-                                        when {
-                                            isFailed -> Icons.Default.ErrorOutline
-                                            isBackupRunning -> Icons.Default.CloudUpload
-                                            else -> Icons.Default.CheckCircle
-                                        },
-                                    contentDescription = null,
-                                    tint =
-                                        when {
-                                            isFailed -> MaterialTheme.colorScheme.error
-                                            isBackupRunning || lastBackupMs > 0L || lastLocalExportMs > 0L || isSucceeded ->
-                                                MaterialTheme.colorScheme.primary
-                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    text = cardTitle,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            when {
-                                isBackupRunning -> {
-                                    TextButton(onClick = { CloudBackupScheduler.cancelManualBackup(context) }) {
-                                        Text("Cancel")
-                                    }
-                                }
-                                isFailed || isCancelled -> {
-                                    TextButton(
-                                        onClick = {
-                                            persistOptions()
-                                            CloudBackupScheduler.triggerManualBackup(context, wifiOnly)
-                                        },
-                                    ) {
-                                        Text("Retry")
-                                    }
-                                }
-                            }
-                        }
-
-                        if (isBackupRunning) {
-                            val uploadedBytes = latestWork.progress.getLong(CloudBackupWorker.KEY_PROGRESS_UPLOADED_BYTES, 0L)
-                            val totalBytes = latestWork.progress.getLong(CloudBackupWorker.KEY_PROGRESS_TOTAL_BYTES, 0L)
-                            val percent = latestWork.progress.getInt(CloudBackupWorker.KEY_PROGRESS_PERCENT, 0)
-                            if (totalBytes > 0L) {
-                                Text(
-                                    text =
-                                        String.format(
-                                            Locale.US,
-                                            "%.2f MB / %.2f MB • %d%%",
-                                            uploadedBytes / (1024.0 * 1024.0),
-                                            totalBytes / (1024.0 * 1024.0),
-                                            percent,
-                                        ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cardSecondaryColor,
-                                )
-                                LinearProgressIndicator(
-                                    progress = { (percent / 100f).coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            } else {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            }
-                        } else if (isFailed) {
-                            val err = latestWork.outputData.getString(CloudBackupWorker.KEY_ERROR) ?: "Backup failed"
-                            Text(
-                                text = err,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cardContentColor,
-                            )
-                        }
-
-                        if (lastBackupMs > 0L) {
-                            val rel = DateUtils.getRelativeTimeSpanString(lastBackupMs)
-                            val totalBytes = lastChatBytes + lastMediaBytes
-                            val triggerSuffix = if (lastBackupTrigger.isNotBlank()) " • $lastBackupTrigger" else ""
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "Cloud: $rel$triggerSuffix",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = cardContentColor,
-                                )
-                                Text(
-                                    text =
-                                        "${Formatter.formatShortFileSize(context, totalBytes)} uploaded " +
-                                            "(${Formatter.formatShortFileSize(context, lastChatBytes)} chats, ${Formatter.formatShortFileSize(context, lastMediaBytes)} media)" +
-                                            if (lastMessageCount > 0 || lastMediaCount > 0) " • $lastMessageCount messages, $lastMediaCount media" else "",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cardSecondaryColor,
-                                )
-                            }
-                        } else if (isSucceeded) {
-                            val uploaded = latestWork.outputData.getLong("uploaded_bytes", 0L)
-                            val msgs = latestWork.outputData.getInt("messages", 0)
-                            val media = latestWork.outputData.getInt("media", 0)
-                            Text(
-                                text =
-                                    "Cloud: ${Formatter.formatShortFileSize(context, uploaded)} uploaded" +
-                                        if (msgs > 0 || media > 0) " • $msgs messages, $media media" else "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cardSecondaryColor,
-                            )
-                        } else {
-                            Text(
-                                text = "Cloud: No backup completed yet",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cardSecondaryColor,
-                            )
-                        }
-
-                        if (lastLocalExportMs > 0L) {
-                            HorizontalDivider(color = cardSecondaryColor.copy(alpha = 0.25f))
-                            val relLocal = DateUtils.getRelativeTimeSpanString(lastLocalExportMs)
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "Local export: $relLocal",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = cardContentColor,
-                                )
-                                Text(
-                                    text = "${Formatter.formatShortFileSize(context, lastLocalExportSizeBytes)} • $lastLocalExportMessages messages, $lastLocalExportMedia media",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cardSecondaryColor,
-                                )
-                            }
-                        }
-
-                        if (statusMessage.isNotBlank() && !isBackupRunning) {
-                            HorizontalDivider(color = cardSecondaryColor.copy(alpha = 0.25f))
-                            Text(
-                                text = statusMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cardSecondaryColor,
-                            )
-                        }
-                    }
-                }
-
-                // 1. ZopHop Server Credential (Managed in Vault)
-                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Default.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Text("ZopHop Server Credential", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            }
-                            if (isConnected) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                                    Text("Unlocked", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                        }
-
-                        Text(
-                            text = "User Tokens are configured in Vault credentials. Pick a ZopHop Server credential below to back up and restore.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-
-                        if (serverCreds.isEmpty()) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = MaterialTheme.shapes.small,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = "No ZopHop Server credential found in Vault yet.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(12.dp),
-                                )
-                            }
-                            if (onOpenCredentials != null) {
-                                Button(
-                                    onClick = {
-                                        onDismiss()
-                                        onOpenCredentials()
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("Set Up Credential in Vault")
-                                }
-                            }
-                        } else {
-                            var showCredMenu by remember { mutableStateOf(false) }
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                OutlinedButton(
-                                    onClick = { showCredMenu = true },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        text = selectedCredential?.let { "${it.name} (${resolveBackupServerUrl(it)})" } ?: "Select Credential",
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                                }
-                                DropdownMenu(
-                                    expanded = showCredMenu,
-                                    onDismissRequest = { showCredMenu = false },
-                                ) {
-                                    serverCreds.forEach { cred ->
-                                        DropdownMenuItem(
-                                            text = { Text("${cred.name} — ${resolveBackupServerUrl(cred)}") },
-                                            onClick = {
-                                                showCredMenu = false
-                                                selectedCredentialId = cred.id
-                                                persistOptions()
-                                                statusMessage = "Selected Vault credential: ${cred.name}"
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedButton(
-                                    enabled = activeServerUrl.isNotBlank(),
-                                    onClick = {
-                                        val dashUrl = "${activeServerUrl.trimEnd('/')}/account"
-                                        runCatching { uriHandler.openUri(dashUrl) }
-                                            .onFailure { statusMessage = "Could not open browser: ${it.message}" }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Dashboard", maxLines = 1)
-                                }
-                                if (isConnected) {
-                                    TextButton(
-                                        onClick = {
-                                            prefs.edit()
-                                                .remove(CloudBackupPrefs.KEY_SESSION_TOKEN_ENC)
-                                                .remove(CloudBackupPrefs.KEY_CACHED_BRK_ENC)
-                                                .apply()
-                                            CloudBackupScheduler.cancelPeriodic(context)
-                                            isConnected = false
-                                            statusMessage = "Signed out of cloud backup session"
-                                        },
-                                    ) {
-                                        Text("Sign Out")
-                                    }
-                                }
-                            }
-                        }
-
-                        if (totalQuotaBytes > 0L) {
-                            val progress = (usedQuotaBytes.toFloat() / totalQuotaBytes.toFloat()).coerceIn(0f, 1f)
-                            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                            Text(
-                                text = "Quota: ${Formatter.formatShortFileSize(context, usedQuotaBytes)} / ${Formatter.formatShortFileSize(context, totalQuotaBytes)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
+                ServerCredentialCard(
+                    context = context,
+                    serverCreds = serverCreds,
+                    selectedCredential = selectedCredential,
+                    activeServerUrl = activeServerUrl,
+                    isConnected = isConnected,
+                    usedQuotaBytes = usedQuotaBytes,
+                    totalQuotaBytes = totalQuotaBytes,
+                    onOpenCredentials = onOpenCredentials,
+                    onDismiss = onDismiss,
+                    onSelectCredential = { cred ->
+                        selectedCredentialId = cred.id
+                        persistOptions()
+                        statusMessage = "Selected Vault credential: ${cred.name}"
+                    },
+                    onOpenDashboard = {
+                        val dashUrl = "${activeServerUrl.trimEnd('/')}/account"
+                        runCatching { uriHandler.openUri(dashUrl) }
+                            .onFailure { statusMessage = "Could not open browser: ${it.message}" }
+                    },
+                    onSignOut = {
+                        prefs.edit()
+                            .remove(CloudBackupPrefs.KEY_SESSION_TOKEN_ENC)
+                            .remove(CloudBackupPrefs.KEY_CACHED_BRK_ENC)
+                            .apply()
+                        CloudBackupScheduler.cancelPeriodic(context)
+                        isConnected = false
+                        statusMessage = "Signed out of cloud backup session"
+                    },
+                )
 
                 // 2. What to Back Up (Granular Item Selection)
                 OutlinedCard(modifier = Modifier.fillMaxWidth()) {
@@ -932,195 +517,72 @@ fun CloudBackupDialog(
                     }
                 }
 
-                // 3. Schedule & Cloud Sync
-                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.CloudUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text("Schedule & Cloud Sync", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Back up over Wi-Fi only", style = MaterialTheme.typography.bodySmall)
-                            Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it; persistOptions(reschedulePeriodic = true) })
-                        }
-
-                        Text("Automatic Schedule", style = MaterialTheme.typography.labelMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CloudBackupFrequency.entries.forEach { freq ->
-                                FilterChip(
-                                    selected = scheduleFreq == freq,
-                                    onClick = { scheduleFreq = freq; persistOptions(reschedulePeriodic = true) },
-                                    label = { Text(freq.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                ScheduleAndSyncCard(
+                    context = context,
+                    wifiOnly = wifiOnly,
+                    scheduleFreq = scheduleFreq,
+                    isConnected = isConnected,
+                    isBusy = isBusy,
+                    isBackupRunning = isBackupRunning,
+                    activeServerUrl = activeServerUrl,
+                    latestPeriodicWork = latestPeriodicWork,
+                    lastBackupMs = lastBackupMs,
+                    lastChatBytes = lastChatBytes,
+                    lastMediaBytes = lastMediaBytes,
+                    onToggleWifiOnly = {
+                        wifiOnly = it
+                        persistOptions(reschedulePeriodic = true)
+                    },
+                    onSelectFrequency = { freq ->
+                        scheduleFreq = freq
+                        persistOptions(reschedulePeriodic = true)
+                    },
+                    onBackupNow = {
+                        persistOptions()
+                        CloudBackupScheduler.triggerManualBackup(context, wifiOnly)
+                        statusMessage = ""
+                    },
+                    onRestoreLatest = {
+                        scope.launch {
+                            isBusy = true
+                            statusMessage = "Checking latest cloud snapshot..."
+                            runCatching {
+                                fetchLatestRemoteManifest(
+                                    context = context,
+                                    prefs = prefs,
+                                    client = client,
+                                    serverUrl = activeServerUrl,
+                                    sessionToken = resolveActiveAuthToken(),
                                 )
+                            }.onSuccess { (latest, inspectedManifest) ->
+                                pendingRemoteManifest = inspectedManifest
+                                pendingRemoteSnapshot = latest
+                                statusMessage = ""
+                            }.onFailure { e ->
+                                statusMessage = "Could not load snapshots: ${e.message}"
                             }
+                            isBusy = false
                         }
+                    },
+                )
 
-                        if (scheduleFreq != CloudBackupFrequency.OFF) {
-                            val nextRunMs = latestPeriodicWork?.nextScheduleTimeMillis ?: Long.MAX_VALUE
-                            val periodicSummary =
-                                when {
-                                    !isConnected -> "Paused until ZopHop Server credential is unlocked."
-                                    latestPeriodicWork == null -> "Not yet scheduled — tap a schedule option above."
-                                    latestPeriodicWork.state == WorkInfo.State.RUNNING -> "Automatic backup running now..."
-                                    latestPeriodicWork.state == WorkInfo.State.FAILED -> "Last automatic backup failed. Check credentials & network."
-                                    nextRunMs in 1 until Long.MAX_VALUE -> {
-                                        val rel = DateUtils.getRelativeTimeSpanString(nextRunMs)
-                                        "Next automatic backup: $rel (${if (wifiOnly) "Wi-Fi only" else "Any network"})"
-                                    }
-                                    else -> "Scheduled (${scheduleFreq.name.lowercase().replaceFirstChar { it.uppercase() }} • ${if (wifiOnly) "Wi-Fi only" else "Any network"})"
-                                }
-                            Text(
-                                text = periodicSummary,
-                                style = MaterialTheme.typography.bodySmall,
-                                color =
-                                    if (latestPeriodicWork?.state == WorkInfo.State.FAILED) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                            )
-                        }
-
-                        if (lastBackupMs > 0L) {
-                            val rel = DateUtils.getRelativeTimeSpanString(lastBackupMs)
-                            Text(
-                                text = "Last cloud backup: $rel (${Formatter.formatShortFileSize(context, lastChatBytes)} chats, ${Formatter.formatShortFileSize(context, lastMediaBytes)} media)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Button(
-                                enabled = isConnected && !isBusy && !isBackupRunning && activeServerUrl.isNotBlank(),
-                                onClick = {
-                                    persistOptions()
-                                    CloudBackupScheduler.triggerManualBackup(context, wifiOnly)
-                                    statusMessage = ""
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(if (isBackupRunning) "Backing Up..." else "Back Up Now")
-                            }
-                            OutlinedButton(
-                                enabled = isConnected && !isBusy && activeServerUrl.isNotBlank(),
-                                onClick = {
-                                    scope.launch {
-                                        isBusy = true
-                                        statusMessage = "Checking latest cloud snapshot..."
-                                        try {
-                                            val session = resolveActiveAuthToken()
-                                            val latest =
-                                                withContext(Dispatchers.IO) {
-                                                    client.listSnapshots(activeServerUrl, session).maxByOrNull { it.createdAt }
-                                                } ?: throw IllegalStateException("No cloud snapshots found")
-                                            val brk =
-                                                Base64.decode(
-                                                    DatabaseEncryption.decrypt(prefs.getString(CloudBackupPrefs.KEY_CACHED_BRK_ENC, "").orEmpty()),
-                                                    Base64.NO_WRAP,
-                                                )
-                                            val scratch = File(context.cacheDir, "cloud_inspect_scratch")
-                                            val inspectedManifest =
-                                                try {
-                                                    withContext(Dispatchers.IO) {
-                                                        CloudBackupSyncEngine(client).fetchSnapshotManifest(
-                                                            serverUrl = activeServerUrl,
-                                                            sessionToken = session,
-                                                            brk = brk,
-                                                            snapshot = latest,
-                                                            scratchDir = scratch,
-                                                        )
-                                                    }
-                                                } finally {
-                                                    brk.fill(0)
-                                                    scratch.deleteRecursively()
-                                                }
-                                            pendingRemoteManifest = inspectedManifest
-                                            pendingRemoteSnapshot = latest
-                                            statusMessage = ""
-                                        } catch (e: Exception) {
-                                            statusMessage = "Could not load snapshots: ${e.message}"
-                                        } finally {
-                                            isBusy = false
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Restore Latest")
-                            }
-                        }
-
-                        if (!isConnected) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(
-                                    text = "Unlock your ZopHop Server credential in Vault to enable Back Up Now & Restore.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 4. Local Archive (.zophopbackup)
-                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.Save, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text("Local Archive (.zophopbackup)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(
-                                enabled = !isBusy,
-                                onClick = {
-                                    requireBiometricIfEnabled(
-                                        title = "Unlock Local Export",
-                                        subtitle = "Authenticate to export a local backup archive",
-                                        onUnlocked = { showLocalExportPicker = true },
-                                    )
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Export File")
-                            }
-                            OutlinedButton(
-                                enabled = !isBusy,
-                                onClick = {
-                                    requireBiometricIfEnabled(
-                                        title = "Unlock Local Import",
-                                        subtitle = "Authenticate to import a local backup archive",
-                                        onUnlocked = { importArchiveLauncher.launch(arrayOf("*/*")) },
-                                    )
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Import File")
-                            }
-                        }
-                    }
-                }
+                LocalArchiveCard(
+                    isBusy = isBusy,
+                    onExport = {
+                        requireBiometricIfEnabled(
+                            title = "Unlock Local Export",
+                            subtitle = "Authenticate to export a local backup archive",
+                            onUnlocked = { showLocalExportPicker = true },
+                        )
+                    },
+                    onImport = {
+                        requireBiometricIfEnabled(
+                            title = "Unlock Local Import",
+                            subtitle = "Authenticate to import a local backup archive",
+                            onUnlocked = { importArchiveLauncher.launch(arrayOf("*/*")) },
+                        )
+                    },
+                )
 
                 Spacer(modifier = Modifier.height(16.dp))
             }
@@ -1145,34 +607,8 @@ fun CloudBackupDialog(
     val localManifest = pendingLocalManifest
     val localFile = pendingLocalImportFile
     if (localManifest != null && localFile != null) {
-        val hasLegacyUnknownConfig =
-            localManifest.includesConfig &&
-                localManifest.isEncrypted &&
-                localManifest.workflowsCount == 0 &&
-                localManifest.preconditionsCount == 0 &&
-                localManifest.credentialsCount == 0
-        val summaryText =
-            if (hasLegacyUnknownConfig) {
-                "Config included (unlock to read items), ${localManifest.messagesCount} messages, ${localManifest.mediaCount} media"
-            } else {
-                "${localManifest.workflowsCount} workflows, ${localManifest.preconditionsCount} preconditions, " +
-                    "${localManifest.credentialsCount} credentials, ${localManifest.messagesCount} messages, ${localManifest.mediaCount} media"
-            }
-        RestoreOptionsDialog(
-            title = "Restore Local Archive",
-            summary = summaryText,
-            requiresPassphrase = localManifest.isEncrypted,
-            initialPassphrase = "",
-            hasWorkflows = hasLegacyUnknownConfig || (localManifest.includesConfig && localManifest.workflowsCount > 0),
-            hasPreconditions = hasLegacyUnknownConfig || (localManifest.includesConfig && localManifest.preconditionsCount > 0),
-            hasCredentials = hasLegacyUnknownConfig || (localManifest.includesConfig && localManifest.credentialsCount > 0),
-            hasChats = localManifest.includesChats && localManifest.messagesCount > 0,
-            hasMedia = localManifest.includesMedia && localManifest.mediaCount > 0,
-            workflowsCount = if (hasLegacyUnknownConfig) null else localManifest.workflowsCount.takeIf { localManifest.includesConfig },
-            preconditionsCount = if (hasLegacyUnknownConfig) null else localManifest.preconditionsCount.takeIf { localManifest.includesConfig },
-            credentialsCount = if (hasLegacyUnknownConfig) null else localManifest.credentialsCount.takeIf { localManifest.includesConfig },
-            messagesCount = localManifest.messagesCount.takeIf { localManifest.includesChats },
-            mediaCount = localManifest.mediaCount.takeIf { localManifest.includesMedia },
+        LocalRestoreDialogHost(
+            localManifest = localManifest,
             onDismiss = {
                 localFile.delete()
                 pendingLocalImportFile = null
@@ -1184,113 +620,808 @@ fun CloudBackupDialog(
                 scope.launch {
                     isBusy = true
                     statusMessage = "Restoring local .zophopbackup archive..."
-                    try {
-                        val result =
-                            backupService.importArchive(
-                                archiveFile = localFile,
-                                passphrase = pass.takeIf { it.isNotBlank() },
-                                strategy = strategy,
-                                restoreConfig = rw || rp || rc,
-                                restoreChats = rch,
-                                restoreMedia = rm,
-                                restoreWorkflows = rw,
-                                restorePreconditions = rp,
-                                restoreCredentials = rc,
-                            )
+                    runCatching {
+                        backupService.importArchive(
+                            archiveFile = localFile,
+                            passphrase = pass.takeIf { it.isNotBlank() },
+                            strategy = strategy,
+                            restoreConfig = rw || rp || rc,
+                            restoreChats = rch,
+                            restoreMedia = rm,
+                            restoreWorkflows = rw,
+                            restorePreconditions = rp,
+                            restoreCredentials = rc,
+                        )
+                    }.onSuccess { result ->
                         statusMessage =
                             "Restored ${result.importedWorkflowsCount} workflows, ${result.importedCredentialsCount} credentials, ${result.importedPreconditionsCount} preconditions, ${result.importedMessagesCount} messages, ${result.importedMediaCount} media"
-                    } catch (e: Exception) {
+                    }.onFailure { e ->
                         statusMessage = "Local restore failed: ${e.message}"
-                    } finally {
-                        localFile.delete()
-                        isBusy = false
                     }
+                    localFile.delete()
+                    isBusy = false
                 }
             },
         )
     }
 
     pendingRemoteSnapshot?.let { snap ->
-        val remoteMan = pendingRemoteManifest
-        val remoteHasLegacyConfig =
-            remoteMan != null &&
-                remoteMan.includesConfig &&
-                remoteMan.configObjectKey.isNotBlank() &&
-                remoteMan.workflowsCount == 0 &&
-                remoteMan.preconditionsCount == 0 &&
-                remoteMan.credentialsCount == 0
-        val summaryText =
-            if (remoteMan != null) {
-                if (remoteHasLegacyConfig) {
-                    "Config included, ${remoteMan.messagesCount} messages, ${remoteMan.mediaCount} media"
-                } else {
-                    "${remoteMan.workflowsCount} workflows, ${remoteMan.preconditionsCount} preconditions, " +
-                        "${remoteMan.credentialsCount} credentials, ${remoteMan.messagesCount} messages, ${remoteMan.mediaCount} media"
-                }
-            } else {
-                "Snapshot from ${DateUtils.getRelativeTimeSpanString(snap.createdAt)} (${snap.messageCount} messages, ${snap.mediaCount} media)"
-            }
-        RestoreOptionsDialog(
-            title = "Restore Cloud Snapshot",
-            summary = summaryText,
-            requiresPassphrase = false,
-            initialPassphrase = "",
-            hasWorkflows = remoteMan == null || remoteHasLegacyConfig || (remoteMan.includesConfig && remoteMan.workflowsCount > 0),
-            hasPreconditions = remoteMan == null || remoteHasLegacyConfig || (remoteMan.includesConfig && remoteMan.preconditionsCount > 0),
-            hasCredentials = remoteMan == null || remoteHasLegacyConfig || (remoteMan.includesConfig && remoteMan.credentialsCount > 0),
-            hasChats = remoteMan == null || (remoteMan.includesChats && remoteMan.messagesCount > 0),
-            hasMedia = remoteMan == null || (remoteMan.includesMedia && remoteMan.mediaCount > 0),
-            workflowsCount = if (remoteHasLegacyConfig) null else remoteMan?.workflowsCount?.takeIf { remoteMan.includesConfig },
-            preconditionsCount = if (remoteHasLegacyConfig) null else remoteMan?.preconditionsCount?.takeIf { remoteMan.includesConfig },
-            credentialsCount = if (remoteHasLegacyConfig) null else remoteMan?.credentialsCount?.takeIf { remoteMan.includesConfig },
-            messagesCount = remoteMan?.messagesCount?.takeIf { remoteMan.includesChats } ?: snap.messageCount,
-            mediaCount = remoteMan?.mediaCount?.takeIf { remoteMan.includesMedia } ?: snap.mediaCount,
+        RemoteRestoreDialogHost(
+            snap = snap,
+            remoteMan = pendingRemoteManifest,
             onDismiss = {
                 pendingRemoteSnapshot = null
                 pendingRemoteManifest = null
             },
-            onConfirmRestore = { rw, rp, rc, rch, rm, strategy, _ ->
+            onConfirmRestore = { rw, rp, rc, rch, rm, strategy ->
                 pendingRemoteSnapshot = null
                 pendingRemoteManifest = null
                 scope.launch {
                     isBusy = true
                     statusMessage = "Restoring cloud snapshot..."
-                    try {
-                        val session = resolveActiveAuthToken()
-                        val brk = Base64.decode(DatabaseEncryption.decrypt(prefs.getString(CloudBackupPrefs.KEY_CACHED_BRK_ENC, "").orEmpty()), Base64.NO_WRAP)
-                        val scratch = File(context.cacheDir, "cloud_restore_scratch")
-                        val res =
-                            withContext(Dispatchers.IO) {
-                                CloudBackupSyncEngine(client).restoreSnapshot(
-                                    bridge = backupBridge,
-                                    serverUrl = activeServerUrl,
-                                    sessionToken = session,
-                                    brk = brk,
-                                    snapshot = snap,
-                                    scratchDir = scratch,
-                                    restoreConfig = rw || rp || rc,
-                                    restoreChats = rch,
-                                    restoreMedia = rm,
-                                    strategy = strategy,
-                                    restoreWorkflows = rw,
-                                    restorePreconditions = rp,
-                                    restoreCredentials = rc,
-                                )
-                            }
-                        brk.fill(0)
-                        scratch.deleteRecursively()
+                    runCatching {
+                        restoreRemoteCloudSnapshot(
+                            context = context,
+                            prefs = prefs,
+                            client = client,
+                            backupBridge = backupBridge,
+                            serverUrl = activeServerUrl,
+                            sessionToken = resolveActiveAuthToken(),
+                            snapshot = snap,
+                            restoreWorkflows = rw,
+                            restorePreconditions = rp,
+                            restoreCredentials = rc,
+                            restoreChats = rch,
+                            restoreMedia = rm,
+                            strategy = strategy,
+                        )
+                    }.onSuccess { res ->
                         statusMessage =
                             "Restored ${res.importedWorkflowsCount} workflows, ${res.importedCredentialsCount} credentials, ${res.importedPreconditionsCount} preconditions, ${res.importedMessagesCount} messages, ${res.importedMediaCount} media"
-                    } catch (e: Exception) {
+                    }.onFailure { e ->
                         statusMessage = "Restore failed: ${e.message}"
-                    } finally {
-                        isBusy = false
                     }
+                    isBusy = false
                 }
             },
         )
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CloudBackupTopBar(
+    isConnected: Boolean,
+    activeServerUrl: String,
+    handle: String,
+    onDismiss: () -> Unit,
+) {
+    TopAppBar(
+        title = {
+            Column {
+                Text("Cloud & Chat Backup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text =
+                        if (isConnected && activeServerUrl.isNotBlank()) {
+                            "Ready • ${handle.ifBlank { "Vault credential" }}"
+                        } else {
+                            "Encrypted ZopHop Server + S3"
+                        },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        navigationIcon = {
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+        },
+    )
+}
+
+private fun resolveActiveServerUrl(
+    selectedCredential: Credential?,
+    prefs: android.content.SharedPreferences,
+): String =
+    selectedCredential?.let(::resolveBackupServerUrl)
+        ?: prefs.getString(CloudBackupPrefs.KEY_SERVER_URL, "").orEmpty().trim()
+
+private fun filterServerCredentials(availableCredentials: List<Credential>): List<Credential> =
+    availableCredentials.filter {
+        it.type.equals(CredentialType.BLOB_AUTH, ignoreCase = true) &&
+            resolveBackupServerUrl(it).isNotBlank()
+    }
+
+private fun resolveInitialCredentialId(
+    prefs: android.content.SharedPreferences,
+    serverCreds: List<Credential>,
+): String =
+    prefs.getString(CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_ID, "").orEmpty().ifBlank {
+        serverCreds.firstOrNull()?.id.orEmpty()
+    }
+
+private fun isWorkActive(latestWork: WorkInfo?): Boolean =
+    latestWork?.state in setOf(WorkInfo.State.RUNNING, WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED)
+
+private fun hasActiveCloudSession(prefs: android.content.SharedPreferences): Boolean =
+    prefs.getString(CloudBackupPrefs.KEY_SESSION_TOKEN_ENC, "").orEmpty().isNotBlank() &&
+        prefs.getString(CloudBackupPrefs.KEY_CACHED_BRK_ENC, "").orEmpty().isNotBlank()
+
+private fun resolveCloudAuthToken(
+    prefs: android.content.SharedPreferences,
+    activeCredToken: String,
+): String {
+    if (activeCredToken.isNotBlank()) return activeCredToken
+    val encToken = prefs.getString(CloudBackupPrefs.KEY_SESSION_TOKEN_ENC, "").orEmpty()
+    return if (encToken.isNotBlank()) DatabaseEncryption.decrypt(encToken) else ""
+}
+
+private suspend fun fetchCloudUsage(
+    client: CloudBackupClient,
+    serverUrl: String,
+    token: String,
+) = if (token.isNotBlank()) {
+    runCatching { withContext(Dispatchers.IO) { client.getUsage(serverUrl, token) } }.getOrNull()
+} else {
+    null
+}
+
+@Composable
+private fun BackupStatusCard(
+    context: Context,
+    latestWork: WorkInfo?,
+    isBackupRunning: Boolean,
+    wifiOnly: Boolean,
+    lastBackupMs: Long,
+    lastChatBytes: Long,
+    lastMediaBytes: Long,
+    lastMessageCount: Int,
+    lastMediaCount: Int,
+    lastBackupTrigger: String,
+    lastLocalExportMs: Long,
+    lastLocalExportSizeBytes: Long,
+    lastLocalExportMessages: Int,
+    lastLocalExportMedia: Int,
+    statusMessage: String,
+    onRetryBackup: () -> Unit,
+) {
+    val workState = latestWork?.state
+    val isFailed = workState == WorkInfo.State.FAILED
+    val isCancelled = workState == WorkInfo.State.CANCELLED
+    val isSucceeded = workState == WorkInfo.State.SUCCEEDED
+    val cardContainerColor =
+        when {
+            isBackupRunning -> MaterialTheme.colorScheme.primaryContainer
+            isFailed -> MaterialTheme.colorScheme.errorContainer
+            isCancelled -> MaterialTheme.colorScheme.surfaceVariant
+            else -> MaterialTheme.colorScheme.surface
+        }
+    val cardContentColor =
+        when {
+            isBackupRunning -> MaterialTheme.colorScheme.onPrimaryContainer
+            isFailed -> MaterialTheme.colorScheme.onErrorContainer
+            isCancelled -> MaterialTheme.colorScheme.onSurfaceVariant
+            else -> MaterialTheme.colorScheme.onSurface
+        }
+    val cardSecondaryColor =
+        when {
+            isBackupRunning -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+            isFailed -> MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
+    val cardTitle =
+        when {
+            isBackupRunning ->
+                latestWork?.progress?.getString(CloudBackupWorker.KEY_PROGRESS_STAGE)
+                    ?: if (workState == WorkInfo.State.ENQUEUED) {
+                        if (wifiOnly) "Waiting for Wi-Fi / starting..." else "Starting cloud backup..."
+                    } else {
+                        "Backing up..."
+                    }
+            isFailed -> "Backup Failed"
+            isCancelled -> "Backup Cancelled"
+            isSucceeded -> "Last Backup • Complete"
+            else -> "Last Backup"
+        }
+
+    Surface(
+        color = cardContainerColor,
+        contentColor = cardContentColor,
+        shape = MaterialTheme.shapes.medium,
+        border =
+            if (!isBackupRunning && !isFailed && !isCancelled) {
+                androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            } else {
+                null
+            },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector =
+                            when {
+                                isFailed -> Icons.Default.ErrorOutline
+                                isBackupRunning -> Icons.Default.CloudUpload
+                                else -> Icons.Default.CheckCircle
+                            },
+                        contentDescription = null,
+                        tint =
+                            when {
+                                isFailed -> MaterialTheme.colorScheme.error
+                                isBackupRunning || lastBackupMs > 0L || lastLocalExportMs > 0L || isSucceeded ->
+                                    MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = cardTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                when {
+                    isBackupRunning -> {
+                        TextButton(onClick = { CloudBackupScheduler.cancelManualBackup(context) }) {
+                            Text("Cancel")
+                        }
+                    }
+                    isFailed || isCancelled -> {
+                        TextButton(onClick = onRetryBackup) { Text("Retry") }
+                    }
+                }
+            }
+
+            if (isBackupRunning && latestWork != null) {
+                val uploadedBytes = latestWork.progress.getLong(CloudBackupWorker.KEY_PROGRESS_UPLOADED_BYTES, 0L)
+                val totalBytes = latestWork.progress.getLong(CloudBackupWorker.KEY_PROGRESS_TOTAL_BYTES, 0L)
+                val percent = latestWork.progress.getInt(CloudBackupWorker.KEY_PROGRESS_PERCENT, 0)
+                if (totalBytes > 0L) {
+                    Text(
+                        text =
+                            String.format(
+                                Locale.US,
+                                "%.2f MB / %.2f MB • %d%%",
+                                uploadedBytes / (1024.0 * 1024.0),
+                                totalBytes / (1024.0 * 1024.0),
+                                percent,
+                            ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cardSecondaryColor,
+                    )
+                    LinearProgressIndicator(
+                        progress = { (percent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            } else if (isFailed) {
+                val err = latestWork?.outputData?.getString(CloudBackupWorker.KEY_ERROR) ?: "Backup failed"
+                Text(text = err, style = MaterialTheme.typography.bodySmall, color = cardContentColor)
+            }
+
+            BackupStatusSummaryDetails(
+                context = context,
+                latestWork = latestWork,
+                isSucceeded = isSucceeded,
+                lastBackupMs = lastBackupMs,
+                lastChatBytes = lastChatBytes,
+                lastMediaBytes = lastMediaBytes,
+                lastMessageCount = lastMessageCount,
+                lastMediaCount = lastMediaCount,
+                lastBackupTrigger = lastBackupTrigger,
+                lastLocalExportMs = lastLocalExportMs,
+                lastLocalExportSizeBytes = lastLocalExportSizeBytes,
+                lastLocalExportMessages = lastLocalExportMessages,
+                lastLocalExportMedia = lastLocalExportMedia,
+                statusMessage = statusMessage,
+                isBackupRunning = isBackupRunning,
+                cardContentColor = cardContentColor,
+                cardSecondaryColor = cardSecondaryColor,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BackupStatusSummaryDetails(
+    context: Context,
+    latestWork: WorkInfo?,
+    isSucceeded: Boolean,
+    lastBackupMs: Long,
+    lastChatBytes: Long,
+    lastMediaBytes: Long,
+    lastMessageCount: Int,
+    lastMediaCount: Int,
+    lastBackupTrigger: String,
+    lastLocalExportMs: Long,
+    lastLocalExportSizeBytes: Long,
+    lastLocalExportMessages: Int,
+    lastLocalExportMedia: Int,
+    statusMessage: String,
+    isBackupRunning: Boolean,
+    cardContentColor: androidx.compose.ui.graphics.Color,
+    cardSecondaryColor: androidx.compose.ui.graphics.Color,
+) {
+    if (lastBackupMs > 0L) {
+        val rel = DateUtils.getRelativeTimeSpanString(lastBackupMs)
+        val totalBytes = lastChatBytes + lastMediaBytes
+        val triggerSuffix = if (lastBackupTrigger.isNotBlank()) " • $lastBackupTrigger" else ""
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Cloud: $rel$triggerSuffix",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = cardContentColor,
+            )
+            val countsSuffix =
+                if (lastMessageCount > 0 || lastMediaCount > 0) " • $lastMessageCount messages, $lastMediaCount media" else ""
+            Text(
+                text =
+                    "${Formatter.formatShortFileSize(context, totalBytes)} uploaded " +
+                        "(${Formatter.formatShortFileSize(context, lastChatBytes)} chats, ${Formatter.formatShortFileSize(context, lastMediaBytes)} media)$countsSuffix",
+                style = MaterialTheme.typography.bodySmall,
+                color = cardSecondaryColor,
+            )
+        }
+    } else if (isSucceeded && latestWork != null) {
+        val uploaded = latestWork.outputData.getLong("uploaded_bytes", 0L)
+        val msgs = latestWork.outputData.getInt("messages", 0)
+        val media = latestWork.outputData.getInt("media", 0)
+        val countsSuffix = if (msgs > 0 || media > 0) " • $msgs messages, $media media" else ""
+        Text(
+            text = "Cloud: ${Formatter.formatShortFileSize(context, uploaded)} uploaded$countsSuffix",
+            style = MaterialTheme.typography.bodySmall,
+            color = cardSecondaryColor,
+        )
+    } else {
+        Text(
+            text = "Cloud: No backup completed yet",
+            style = MaterialTheme.typography.bodySmall,
+            color = cardSecondaryColor,
+        )
+    }
+
+    if (lastLocalExportMs > 0L) {
+        HorizontalDivider(color = cardSecondaryColor.copy(alpha = 0.25f))
+        val relLocal = DateUtils.getRelativeTimeSpanString(lastLocalExportMs)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Local export: $relLocal",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = cardContentColor,
+            )
+            Text(
+                text = "${Formatter.formatShortFileSize(context, lastLocalExportSizeBytes)} • $lastLocalExportMessages messages, $lastLocalExportMedia media",
+                style = MaterialTheme.typography.bodySmall,
+                color = cardSecondaryColor,
+            )
+        }
+    }
+
+    if (statusMessage.isNotBlank() && !isBackupRunning) {
+        HorizontalDivider(color = cardSecondaryColor.copy(alpha = 0.25f))
+        Text(
+            text = statusMessage,
+            style = MaterialTheme.typography.bodySmall,
+            color = cardSecondaryColor,
+        )
+    }
+}
+
+@Composable
+private fun ServerCredentialCard(
+    context: Context,
+    serverCreds: List<Credential>,
+    selectedCredential: Credential?,
+    activeServerUrl: String,
+    isConnected: Boolean,
+    usedQuotaBytes: Long,
+    totalQuotaBytes: Long,
+    onOpenCredentials: (() -> Unit)?,
+    onDismiss: () -> Unit,
+    onSelectCredential: (Credential) -> Unit,
+    onOpenDashboard: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("ZopHop Server Credential", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                if (isConnected) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        Text("Unlocked", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+
+            Text(
+                text = "User Tokens are configured in Vault credentials. Pick a ZopHop Server credential below to back up and restore.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (serverCreds.isEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "No ZopHop Server credential found in Vault yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+                if (onOpenCredentials != null) {
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            onOpenCredentials()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Set Up Credential in Vault")
+                    }
+                }
+            } else {
+                var showCredMenu by remember { mutableStateOf(false) }
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { showCredMenu = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = selectedCredential?.let { "${it.name} (${resolveBackupServerUrl(it)})" } ?: "Select Credential",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                    }
+                    DropdownMenu(
+                        expanded = showCredMenu,
+                        onDismissRequest = { showCredMenu = false },
+                    ) {
+                        serverCreds.forEach { cred ->
+                            DropdownMenuItem(
+                                text = { Text("${cred.name} — ${resolveBackupServerUrl(cred)}") },
+                                onClick = {
+                                    showCredMenu = false
+                                    onSelectCredential(cred)
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        enabled = activeServerUrl.isNotBlank(),
+                        onClick = onOpenDashboard,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Dashboard", maxLines = 1)
+                    }
+                    if (isConnected) {
+                        TextButton(onClick = onSignOut) { Text("Sign Out") }
+                    }
+                }
+            }
+
+            if (totalQuotaBytes > 0L) {
+                val progress = (usedQuotaBytes.toFloat() / totalQuotaBytes.toFloat()).coerceIn(0f, 1f)
+                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = "Quota: ${Formatter.formatShortFileSize(context, usedQuotaBytes)} / ${Formatter.formatShortFileSize(context, totalQuotaBytes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScheduleAndSyncCard(
+    context: Context,
+    wifiOnly: Boolean,
+    scheduleFreq: CloudBackupFrequency,
+    isConnected: Boolean,
+    isBusy: Boolean,
+    isBackupRunning: Boolean,
+    activeServerUrl: String,
+    latestPeriodicWork: WorkInfo?,
+    lastBackupMs: Long,
+    lastChatBytes: Long,
+    lastMediaBytes: Long,
+    onToggleWifiOnly: (Boolean) -> Unit,
+    onSelectFrequency: (CloudBackupFrequency) -> Unit,
+    onBackupNow: () -> Unit,
+    onRestoreLatest: () -> Unit,
+) {
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.CloudUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text("Schedule & Cloud Sync", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Back up over Wi-Fi only", style = MaterialTheme.typography.bodySmall)
+                Switch(checked = wifiOnly, onCheckedChange = onToggleWifiOnly)
+            }
+
+            Text("Automatic Schedule", style = MaterialTheme.typography.labelMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CloudBackupFrequency.entries.forEach { freq ->
+                    FilterChip(
+                        selected = scheduleFreq == freq,
+                        onClick = { onSelectFrequency(freq) },
+                        label = { Text(freq.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                    )
+                }
+            }
+
+            if (scheduleFreq != CloudBackupFrequency.OFF) {
+                val nextRunMs = latestPeriodicWork?.nextScheduleTimeMillis ?: Long.MAX_VALUE
+                val periodicSummary =
+                    when {
+                        !isConnected -> "Paused until ZopHop Server credential is unlocked."
+                        latestPeriodicWork == null -> "Not yet scheduled — tap a schedule option above."
+                        latestPeriodicWork.state == WorkInfo.State.RUNNING -> "Automatic backup running now..."
+                        latestPeriodicWork.state == WorkInfo.State.FAILED -> "Last automatic backup failed. Check credentials & network."
+                        nextRunMs in 1 until Long.MAX_VALUE -> {
+                            val rel = DateUtils.getRelativeTimeSpanString(nextRunMs)
+                            "Next automatic backup: $rel (${if (wifiOnly) "Wi-Fi only" else "Any network"})"
+                        }
+                        else -> "Scheduled (${scheduleFreq.name.lowercase().replaceFirstChar { it.uppercase() }} • ${if (wifiOnly) "Wi-Fi only" else "Any network"})"
+                    }
+                Text(
+                    text = periodicSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color =
+                        if (latestPeriodicWork?.state == WorkInfo.State.FAILED) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                )
+            }
+
+            if (lastBackupMs > 0L) {
+                val rel = DateUtils.getRelativeTimeSpanString(lastBackupMs)
+                Text(
+                    text = "Last cloud backup: $rel (${Formatter.formatShortFileSize(context, lastChatBytes)} chats, ${Formatter.formatShortFileSize(context, lastMediaBytes)} media)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    enabled = isConnected && !isBusy && !isBackupRunning && activeServerUrl.isNotBlank(),
+                    onClick = onBackupNow,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (isBackupRunning) "Backing Up..." else "Back Up Now")
+                }
+                OutlinedButton(
+                    enabled = isConnected && !isBusy && activeServerUrl.isNotBlank(),
+                    onClick = onRestoreLatest,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Restore Latest")
+                }
+            }
+
+            if (!isConnected) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = "Unlock your ZopHop Server credential in Vault to enable Back Up Now & Restore.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalArchiveCard(
+    isBusy: Boolean,
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+) {
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Save, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text("Local Archive (.zophopbackup)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    enabled = !isBusy,
+                    onClick = onExport,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Export File")
+                }
+                OutlinedButton(
+                    enabled = !isBusy,
+                    onClick = onImport,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Import File")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalRestoreDialogHost(
+    localManifest: BackupArchiveManifest,
+    onDismiss: () -> Unit,
+    onConfirmRestore: (
+        restoreWorkflows: Boolean,
+        restorePreconditions: Boolean,
+        restoreCredentials: Boolean,
+        restoreChats: Boolean,
+        restoreMedia: Boolean,
+        strategy: ImportConflictStrategy,
+        passphrase: String,
+    ) -> Unit,
+) {
+    val hasLegacyUnknownConfig =
+        localManifest.includesConfig &&
+            localManifest.isEncrypted &&
+            localManifest.workflowsCount == 0 &&
+            localManifest.preconditionsCount == 0 &&
+            localManifest.credentialsCount == 0
+    val summaryText =
+        if (hasLegacyUnknownConfig) {
+            "Config included (unlock to read items), ${localManifest.messagesCount} messages, ${localManifest.mediaCount} media"
+        } else {
+            "${localManifest.workflowsCount} workflows, ${localManifest.preconditionsCount} preconditions, " +
+                "${localManifest.credentialsCount} credentials, ${localManifest.messagesCount} messages, ${localManifest.mediaCount} media"
+        }
+    RestoreOptionsDialog(
+        title = "Restore Local Archive",
+        summary = summaryText,
+        requiresPassphrase = localManifest.isEncrypted,
+        initialPassphrase = "",
+        hasWorkflows = hasLegacyUnknownConfig || (localManifest.includesConfig && localManifest.workflowsCount > 0),
+        hasPreconditions = hasLegacyUnknownConfig || (localManifest.includesConfig && localManifest.preconditionsCount > 0),
+        hasCredentials = hasLegacyUnknownConfig || (localManifest.includesConfig && localManifest.credentialsCount > 0),
+        hasChats = localManifest.includesChats && localManifest.messagesCount > 0,
+        hasMedia = localManifest.includesMedia && localManifest.mediaCount > 0,
+        workflowsCount = if (hasLegacyUnknownConfig) null else localManifest.workflowsCount.takeIf { localManifest.includesConfig },
+        preconditionsCount = if (hasLegacyUnknownConfig) null else localManifest.preconditionsCount.takeIf { localManifest.includesConfig },
+        credentialsCount = if (hasLegacyUnknownConfig) null else localManifest.credentialsCount.takeIf { localManifest.includesConfig },
+        messagesCount = localManifest.messagesCount.takeIf { localManifest.includesChats },
+        mediaCount = localManifest.mediaCount.takeIf { localManifest.includesMedia },
+        onDismiss = onDismiss,
+        onConfirmRestore = onConfirmRestore,
+    )
+}
+
+@Composable
+private fun RemoteRestoreDialogHost(
+    snap: CloudSnapshotRecord,
+    remoteMan: CloudSnapshotManifest?,
+    onDismiss: () -> Unit,
+    onConfirmRestore: (
+        restoreWorkflows: Boolean,
+        restorePreconditions: Boolean,
+        restoreCredentials: Boolean,
+        restoreChats: Boolean,
+        restoreMedia: Boolean,
+        strategy: ImportConflictStrategy,
+    ) -> Unit,
+) {
+    val remoteHasLegacyConfig = isLegacyRemoteConfig(remoteMan)
+    val summaryText = buildRemoteRestoreSummary(snap, remoteMan, remoteHasLegacyConfig)
+    val configAvailable = remoteMan == null || remoteHasLegacyConfig
+    RestoreOptionsDialog(
+        title = "Restore Cloud Snapshot",
+        summary = summaryText,
+        requiresPassphrase = false,
+        initialPassphrase = "",
+        hasWorkflows = configAvailable || (remoteMan?.includesConfig == true && remoteMan.workflowsCount > 0),
+        hasPreconditions = configAvailable || (remoteMan?.includesConfig == true && remoteMan.preconditionsCount > 0),
+        hasCredentials = configAvailable || (remoteMan?.includesConfig == true && remoteMan.credentialsCount > 0),
+        hasChats = remoteMan == null || (remoteMan.includesChats && remoteMan.messagesCount > 0),
+        hasMedia = remoteMan == null || (remoteMan.includesMedia && remoteMan.mediaCount > 0),
+        workflowsCount = if (remoteHasLegacyConfig) null else remoteMan?.workflowsCount?.takeIf { remoteMan.includesConfig },
+        preconditionsCount = if (remoteHasLegacyConfig) null else remoteMan?.preconditionsCount?.takeIf { remoteMan.includesConfig },
+        credentialsCount = if (remoteHasLegacyConfig) null else remoteMan?.credentialsCount?.takeIf { remoteMan.includesConfig },
+        messagesCount = remoteMan?.messagesCount?.takeIf { remoteMan.includesChats } ?: snap.messageCount,
+        mediaCount = remoteMan?.mediaCount?.takeIf { remoteMan.includesMedia } ?: snap.mediaCount,
+        onDismiss = onDismiss,
+        onConfirmRestore = { rw, rp, rc, rch, rm, strategy, _ ->
+            onConfirmRestore(rw, rp, rc, rch, rm, strategy)
+        },
+    )
+}
+
+private fun isLegacyRemoteConfig(remoteMan: CloudSnapshotManifest?): Boolean =
+    remoteMan != null &&
+        remoteMan.includesConfig &&
+        remoteMan.configObjectKey.isNotBlank() &&
+        remoteMan.workflowsCount == 0 &&
+        remoteMan.preconditionsCount == 0 &&
+        remoteMan.credentialsCount == 0
+
+private fun buildRemoteRestoreSummary(
+    snap: CloudSnapshotRecord,
+    remoteMan: CloudSnapshotManifest?,
+    remoteHasLegacyConfig: Boolean,
+): String =
+    when {
+        remoteMan == null ->
+            "Snapshot from ${DateUtils.getRelativeTimeSpanString(snap.createdAt)} (${snap.messageCount} messages, ${snap.mediaCount} media)"
+        remoteHasLegacyConfig ->
+            "Config included, ${remoteMan.messagesCount} messages, ${remoteMan.mediaCount} media"
+        else ->
+            "${remoteMan.workflowsCount} workflows, ${remoteMan.preconditionsCount} preconditions, " +
+                "${remoteMan.credentialsCount} credentials, ${remoteMan.messagesCount} messages, ${remoteMan.mediaCount} media"
+    }
 
 private data class BackupSelectionState(
     val includeWorkflows: Boolean,
@@ -1373,73 +1504,31 @@ private fun RestoreOptionsDialog(
     val automationOnlySelected =
         (restoreWorkflows || restorePreconditions || restoreCredentials) && !restoreChats && !restoreMedia
 
-    fun countSubtitle(
-        available: Boolean,
-        count: Int?,
-        unitSingular: String,
-        unitPlural: String,
-        fallback: String,
-    ): String =
-        when {
-            !available -> "Not in this backup"
-            count != null -> "$count ${if (count == 1) unitSingular else unitPlural}"
-            else -> fallback
-        }
-
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Scaffold(
             topBar = {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Choose what to restore and how conflicts are handled",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onDismiss) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    },
-                )
+                RestoreOptionsTopBar(title = title, onDismiss = onDismiss)
             },
             bottomBar = {
-                Surface(tonalElevation = 3.dp) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
-                            Text("Cancel")
-                        }
-                        Button(
-                            enabled = (!requiresPassphrase || passphrase.isNotBlank()) && selectedCount > 0,
-                            onClick = {
-                                onConfirmRestore(
-                                    restoreWorkflows,
-                                    restorePreconditions,
-                                    restoreCredentials,
-                                    restoreChats,
-                                    restoreMedia,
-                                    strategy,
-                                    passphrase,
-                                )
-                            },
-                            modifier = Modifier.weight(1.3f),
-                        ) {
-                            Text(if (selectedCount > 0) "Restore ($selectedCount)" else "Restore")
-                        }
-                    }
-                }
+                RestoreOptionsBottomBar(
+                    canRestore = (!requiresPassphrase || passphrase.isNotBlank()) && selectedCount > 0,
+                    selectedCount = selectedCount,
+                    onDismiss = onDismiss,
+                    onConfirm = {
+                        onConfirmRestore(
+                            restoreWorkflows,
+                            restorePreconditions,
+                            restoreCredentials,
+                            restoreChats,
+                            restoreMedia,
+                            strategy,
+                            passphrase,
+                        )
+                    },
+                )
             },
         ) { innerPadding ->
             Column(
@@ -1451,212 +1540,396 @@ private fun RestoreOptionsDialog(
                         .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            "Backup Contents",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                        Text(
-                            summary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                    }
-                }
+                RestoreContentsSummaryCard(summary = summary)
 
-                // Quick presets
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = allAvailableSelected && selectedCount > 0,
-                        onClick = {
-                            restoreWorkflows = hasWorkflows
-                            restorePreconditions = hasPreconditions
-                            restoreCredentials = hasCredentials
-                            restoreChats = hasChats
-                            restoreMedia = hasMedia
-                        },
-                        label = { Text("Restore All") },
-                    )
-                    if (hasChats || hasMedia) {
-                        FilterChip(
-                            selected = chatsOnlySelected,
-                            onClick = {
-                                restoreWorkflows = false
-                                restorePreconditions = false
-                                restoreCredentials = false
-                                restoreChats = hasChats
-                                restoreMedia = hasMedia
-                            },
-                            label = { Text("Chats Only") },
-                        )
-                    }
-                    if (hasWorkflows || hasPreconditions || hasCredentials) {
-                        FilterChip(
-                            selected = automationOnlySelected,
-                            onClick = {
-                                restoreWorkflows = hasWorkflows
-                                restorePreconditions = hasPreconditions
-                                restoreCredentials = hasCredentials
-                                restoreChats = false
-                                restoreMedia = false
-                            },
-                            label = { Text("Automation Only") },
-                        )
-                    }
-                }
+                RestoreQuickPresetsRow(
+                    hasChats = hasChats,
+                    hasMedia = hasMedia,
+                    hasWorkflows = hasWorkflows,
+                    hasPreconditions = hasPreconditions,
+                    hasCredentials = hasCredentials,
+                    allAvailableSelected = allAvailableSelected && selectedCount > 0,
+                    chatsOnlySelected = chatsOnlySelected,
+                    automationOnlySelected = automationOnlySelected,
+                    onSelectAll = {
+                        restoreWorkflows = hasWorkflows
+                        restorePreconditions = hasPreconditions
+                        restoreCredentials = hasCredentials
+                        restoreChats = hasChats
+                        restoreMedia = hasMedia
+                    },
+                    onSelectChatsOnly = {
+                        restoreWorkflows = false
+                        restorePreconditions = false
+                        restoreCredentials = false
+                        restoreChats = hasChats
+                        restoreMedia = hasMedia
+                    },
+                    onSelectAutomationOnly = {
+                        restoreWorkflows = hasWorkflows
+                        restorePreconditions = hasPreconditions
+                        restoreCredentials = hasCredentials
+                        restoreChats = false
+                        restoreMedia = false
+                    },
+                )
 
                 // Automation group
-                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            "Automation",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        BackupCategoryToggleRow(
-                            icon = Icons.Default.AccountTree,
-                            title = "Workflows",
-                            subtitle = countSubtitle(hasWorkflows, workflowsCount, "workflow", "workflows", "Included in backup"),
-                            checked = restoreWorkflows,
-                            enabled = hasWorkflows,
-                            onCheckedChange = { restoreWorkflows = it },
-                        )
-                        HorizontalDivider()
-                        BackupCategoryToggleRow(
-                            icon = Icons.Default.Shield,
-                            title = "Preconditions",
-                            subtitle = countSubtitle(hasPreconditions, preconditionsCount, "precondition", "preconditions", "Included in backup"),
-                            checked = restorePreconditions,
-                            enabled = hasPreconditions,
-                            onCheckedChange = { restorePreconditions = it },
-                        )
-                        HorizontalDivider()
-                        BackupCategoryToggleRow(
-                            icon = Icons.Default.Key,
-                            title = "Credentials",
-                            subtitle = countSubtitle(hasCredentials, credentialsCount, "credential", "credentials", "Included in backup"),
-                            checked = restoreCredentials,
-                            enabled = hasCredentials,
-                            onCheckedChange = { restoreCredentials = it },
-                        )
-                    }
-                }
+                RestoreAutomationCard(
+                    hasWorkflows = hasWorkflows,
+                    hasPreconditions = hasPreconditions,
+                    hasCredentials = hasCredentials,
+                    workflowsCount = workflowsCount,
+                    preconditionsCount = preconditionsCount,
+                    credentialsCount = credentialsCount,
+                    restoreWorkflows = restoreWorkflows,
+                    restorePreconditions = restorePreconditions,
+                    restoreCredentials = restoreCredentials,
+                    onToggleWorkflows = { restoreWorkflows = it },
+                    onTogglePreconditions = { restorePreconditions = it },
+                    onToggleCredentials = { restoreCredentials = it },
+                    countSubtitle = ::formatRestoreCountSubtitle,
+                )
 
                 // Messaging group
-                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            "Messaging",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        BackupCategoryToggleRow(
-                            icon = Icons.AutoMirrored.Filled.Chat,
-                            title = "Chats",
-                            subtitle = countSubtitle(hasChats, messagesCount, "message", "messages", "Messages & reactions"),
-                            checked = restoreChats,
-                            enabled = hasChats,
-                            onCheckedChange = { restoreChats = it },
-                        )
-                        HorizontalDivider()
-                        BackupCategoryToggleRow(
-                            icon = Icons.Default.PhotoLibrary,
-                            title = "Chat Media",
-                            subtitle = countSubtitle(hasMedia, mediaCount, "file", "files", "Photos, videos, audio & docs"),
-                            checked = restoreMedia,
-                            enabled = hasMedia,
-                            onCheckedChange = { restoreMedia = it },
-                        )
-                    }
-                }
+                RestoreMessagingCard(
+                    hasChats = hasChats,
+                    hasMedia = hasMedia,
+                    messagesCount = messagesCount,
+                    mediaCount = mediaCount,
+                    restoreChats = restoreChats,
+                    restoreMedia = restoreMedia,
+                    onToggleChats = { restoreChats = it },
+                    onToggleMedia = { restoreMedia = it },
+                    countSubtitle = ::formatRestoreCountSubtitle,
+                )
 
                 // Conflict Resolution cards
-                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            "If Items Already Exist",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        ConflictOptionCard(
-                            selected = strategy == ImportConflictStrategy.SKIP_EXISTING,
-                            title = "Skip existing",
-                            badge = "Recommended",
-                            description = "Keeps your current local items when an ID or name already exists.",
-                            onClick = { strategy = ImportConflictStrategy.SKIP_EXISTING },
-                        )
-                        ConflictOptionCard(
-                            selected = strategy == ImportConflictStrategy.KEEP_BOTH,
-                            title = "Keep both",
-                            badge = null,
-                            description = "Keeps your current items and imports conflicting items as copies.",
-                            onClick = { strategy = ImportConflictStrategy.KEEP_BOTH },
-                        )
-                        ConflictOptionCard(
-                            selected = strategy == ImportConflictStrategy.OVERWRITE,
-                            title = "Overwrite existing",
-                            badge = null,
-                            description = "Replaces local items and chat messages with the backup's version.",
-                            onClick = { strategy = ImportConflictStrategy.OVERWRITE },
-                        )
-                    }
-                }
+                RestoreConflictCard(
+                    strategy = strategy,
+                    onSelectStrategy = { strategy = it },
+                )
 
                 if (requiresPassphrase) {
-                    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                Text("Encrypted Archive", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                            }
-                            OutlinedTextField(
-                                value = passphrase,
-                                onValueChange = { passphrase = it },
-                                label = { Text("Archive Passphrase / Recovery Key") },
-                                visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { showPassphrase = !showPassphrase }) {
-                                        Icon(
-                                            imageVector = if (showPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                            contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase",
-                                        )
-                                    }
-                                },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
+                    RestorePassphraseCard(
+                        passphrase = passphrase,
+                        showPassphrase = showPassphrase,
+                        onPassphraseChange = { passphrase = it },
+                        onToggleShowPassphrase = { showPassphrase = !showPassphrase },
+                    )
                 }
             }
+        }
+    }
+}
+
+private fun formatRestoreCountSubtitle(
+    available: Boolean,
+    count: Int?,
+    unitSingular: String,
+    unitPlural: String,
+    fallback: String,
+): String =
+    when {
+        !available -> "Not in this backup"
+        count != null -> "$count ${if (count == 1) unitSingular else unitPlural}"
+        else -> fallback
+    }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RestoreOptionsTopBar(
+    title: String,
+    onDismiss: () -> Unit,
+) {
+    TopAppBar(
+        title = {
+            Column {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Choose what to restore and how conflicts are handled",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        navigationIcon = {
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+        },
+    )
+}
+
+@Composable
+private fun RestoreOptionsBottomBar(
+    canRestore: Boolean,
+    selectedCount: Int,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    Surface(tonalElevation = 3.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                Text("Cancel")
+            }
+            Button(
+                enabled = canRestore,
+                onClick = onConfirm,
+                modifier = Modifier.weight(1.3f),
+            ) {
+                Text(if (selectedCount > 0) "Restore ($selectedCount)" else "Restore")
+            }
+        }
+    }
+}
+
+@Composable
+private fun RestoreContentsSummaryCard(summary: String) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                "Backup Contents",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            Text(
+                summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RestoreQuickPresetsRow(
+    hasChats: Boolean,
+    hasMedia: Boolean,
+    hasWorkflows: Boolean,
+    hasPreconditions: Boolean,
+    hasCredentials: Boolean,
+    allAvailableSelected: Boolean,
+    chatsOnlySelected: Boolean,
+    automationOnlySelected: Boolean,
+    onSelectAll: () -> Unit,
+    onSelectChatsOnly: () -> Unit,
+    onSelectAutomationOnly: () -> Unit,
+) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = allAvailableSelected,
+            onClick = onSelectAll,
+            label = { Text("Restore All") },
+        )
+        if (hasChats || hasMedia) {
+            FilterChip(
+                selected = chatsOnlySelected,
+                onClick = onSelectChatsOnly,
+                label = { Text("Chats Only") },
+            )
+        }
+        if (hasWorkflows || hasPreconditions || hasCredentials) {
+            FilterChip(
+                selected = automationOnlySelected,
+                onClick = onSelectAutomationOnly,
+                label = { Text("Automation Only") },
+            )
+        }
+    }
+}
+
+@Composable
+private fun RestoreAutomationCard(
+    hasWorkflows: Boolean,
+    hasPreconditions: Boolean,
+    hasCredentials: Boolean,
+    workflowsCount: Int?,
+    preconditionsCount: Int?,
+    credentialsCount: Int?,
+    restoreWorkflows: Boolean,
+    restorePreconditions: Boolean,
+    restoreCredentials: Boolean,
+    onToggleWorkflows: (Boolean) -> Unit,
+    onTogglePreconditions: (Boolean) -> Unit,
+    onToggleCredentials: (Boolean) -> Unit,
+    countSubtitle: (Boolean, Int?, String, String, String) -> String,
+) {
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                "Automation",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            BackupCategoryToggleRow(
+                icon = Icons.Default.AccountTree,
+                title = "Workflows",
+                subtitle = countSubtitle(hasWorkflows, workflowsCount, "workflow", "workflows", "Included in backup"),
+                checked = restoreWorkflows,
+                enabled = hasWorkflows,
+                onCheckedChange = onToggleWorkflows,
+            )
+            HorizontalDivider()
+            BackupCategoryToggleRow(
+                icon = Icons.Default.Shield,
+                title = "Preconditions",
+                subtitle = countSubtitle(hasPreconditions, preconditionsCount, "precondition", "preconditions", "Included in backup"),
+                checked = restorePreconditions,
+                enabled = hasPreconditions,
+                onCheckedChange = onTogglePreconditions,
+            )
+            HorizontalDivider()
+            BackupCategoryToggleRow(
+                icon = Icons.Default.Key,
+                title = "Credentials",
+                subtitle = countSubtitle(hasCredentials, credentialsCount, "credential", "credentials", "Included in backup"),
+                checked = restoreCredentials,
+                enabled = hasCredentials,
+                onCheckedChange = onToggleCredentials,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RestoreMessagingCard(
+    hasChats: Boolean,
+    hasMedia: Boolean,
+    messagesCount: Int?,
+    mediaCount: Int?,
+    restoreChats: Boolean,
+    restoreMedia: Boolean,
+    onToggleChats: (Boolean) -> Unit,
+    onToggleMedia: (Boolean) -> Unit,
+    countSubtitle: (Boolean, Int?, String, String, String) -> String,
+) {
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                "Messaging",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            BackupCategoryToggleRow(
+                icon = Icons.AutoMirrored.Filled.Chat,
+                title = "Chats",
+                subtitle = countSubtitle(hasChats, messagesCount, "message", "messages", "Messages & reactions"),
+                checked = restoreChats,
+                enabled = hasChats,
+                onCheckedChange = onToggleChats,
+            )
+            HorizontalDivider()
+            BackupCategoryToggleRow(
+                icon = Icons.Default.PhotoLibrary,
+                title = "Chat Media",
+                subtitle = countSubtitle(hasMedia, mediaCount, "file", "files", "Photos, videos, audio & docs"),
+                checked = restoreMedia,
+                enabled = hasMedia,
+                onCheckedChange = onToggleMedia,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RestoreConflictCard(
+    strategy: ImportConflictStrategy,
+    onSelectStrategy: (ImportConflictStrategy) -> Unit,
+) {
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "If Items Already Exist",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            ConflictOptionCard(
+                selected = strategy == ImportConflictStrategy.SKIP_EXISTING,
+                title = "Skip existing",
+                badge = "Recommended",
+                description = "Keeps your current local items when an ID or name already exists.",
+                onClick = { onSelectStrategy(ImportConflictStrategy.SKIP_EXISTING) },
+            )
+            ConflictOptionCard(
+                selected = strategy == ImportConflictStrategy.KEEP_BOTH,
+                title = "Keep both",
+                badge = null,
+                description = "Keeps your current items and imports conflicting items as copies.",
+                onClick = { onSelectStrategy(ImportConflictStrategy.KEEP_BOTH) },
+            )
+            ConflictOptionCard(
+                selected = strategy == ImportConflictStrategy.OVERWRITE,
+                title = "Overwrite existing",
+                badge = null,
+                description = "Replaces local items and chat messages with the backup's version.",
+                onClick = { onSelectStrategy(ImportConflictStrategy.OVERWRITE) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun RestorePassphraseCard(
+    passphrase: String,
+    showPassphrase: Boolean,
+    onPassphraseChange: (String) -> Unit,
+    onToggleShowPassphrase: () -> Unit,
+) {
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                Text("Encrypted Archive", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            }
+            OutlinedTextField(
+                value = passphrase,
+                onValueChange = onPassphraseChange,
+                label = { Text("Archive Passphrase / Recovery Key") },
+                visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = onToggleShowPassphrase) {
+                        Icon(
+                            imageVector = if (showPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase",
+                        )
+                    }
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -1955,282 +2228,350 @@ private fun BackupItemsSelectionSection(
             else -> "$selected of $total selected"
         }
 
-    val summaryParts =
-        buildList {
-            if (includeWorkflows && allWorkflows.isNotEmpty()) {
-                val n = if (customWorkflowSelection) selectedWorkflowIds.size else allWorkflows.size
-                if (n > 0) add(if (!customWorkflowSelection) "All $n workflows" else "$n workflow(s)")
-            }
-            if (includePreconditions && allPreconditions.isNotEmpty()) {
-                val n = if (customPreconditionSelection) selectedPreconditionIds.size else allPreconditions.size
-                if (n > 0) add(if (!customPreconditionSelection) "All $n preconditions" else "$n precondition(s)")
-            }
-            if (includeCredentials && allVaultCredentials.isNotEmpty()) {
-                val n = if (customCredentialSelection) selectedCredentialIds.size else allVaultCredentials.size
-                if (n > 0) add(if (!customCredentialSelection) "All $n credentials" else "$n credential(s)")
-            }
-            if (includeChats) add("Chats")
-            if (includeMedia) add("Media")
-        }
+    val summaryParts = buildBackupSummaryParts(current, allWorkflows, allPreconditions, allVaultCredentials)
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Quick Presets
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = isEverything,
-                onClick = {
-                    onUpdate(
-                        current.copy(
-                            includeWorkflows = true,
-                            customWorkflowSelection = false,
-                            includePreconditions = true,
-                            customPreconditionSelection = false,
-                            includeCredentials = true,
-                            customCredentialSelection = false,
-                            includeChats = true,
-                        ),
-                    )
-                },
-                label = { Text("Everything") },
-            )
-            FilterChip(
-                selected = isChatsOnly,
-                onClick = {
-                    onUpdate(
-                        current.copy(
-                            includeWorkflows = false,
-                            includePreconditions = false,
-                            includeCredentials = false,
-                            includeChats = true,
-                        ),
-                    )
-                },
-                label = { Text("Chats Only") },
-            )
-            FilterChip(
-                selected = isAutomationOnly,
-                onClick = {
-                    onUpdate(
-                        current.copy(
-                            includeWorkflows = true,
-                            customWorkflowSelection = false,
-                            includePreconditions = true,
-                            customPreconditionSelection = false,
-                            includeCredentials = true,
-                            customCredentialSelection = false,
-                            includeChats = false,
-                            includeMedia = false,
-                        ),
-                    )
-                },
-                label = { Text("Automation Only") },
-            )
-        }
+        BackupPresetsRow(
+            isEverything = isEverything,
+            isChatsOnly = isChatsOnly,
+            isAutomationOnly = isAutomationOnly,
+            current = current,
+            onUpdate = onUpdate,
+        )
 
-        Surface(
+        BackupSummaryBanner(summaryParts = summaryParts)
+
+        BackupAutomationGroup(
+            allWorkflows = allWorkflows,
+            allPreconditions = allPreconditions,
+            allVaultCredentials = allVaultCredentials,
+            current = current,
+            autoIncludedPrecCount = autoIncludedPrecCount,
+            autoIncludedCredCount = autoIncludedCredCount,
+            formatCategorySubtitle = ::formatCategorySubtitle,
+            onUpdate = onUpdate,
+            onOpenPicker = { activePicker = it },
+        )
+
+        BackupMessagingGroup(
+            current = current,
+            chatsSubtitle = chatsSubtitle,
+            mediaSubtitle = mediaSubtitle,
+            onUpdate = onUpdate,
+        )
+    }
+
+    BackupItemPickerHost(
+        activePicker = activePicker,
+        allWorkflows = allWorkflows,
+        allPreconditions = allPreconditions,
+        allVaultCredentials = allVaultCredentials,
+        current = current,
+        onDismiss = { activePicker = null },
+        onUpdate = { updated ->
+            onUpdate(updated)
+            activePicker = null
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BackupPresetsRow(
+    isEverything: Boolean,
+    isChatsOnly: Boolean,
+    isAutomationOnly: Boolean,
+    current: BackupSelectionState,
+    onUpdate: (BackupSelectionState) -> Unit,
+) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = isEverything,
+            onClick = {
+                onUpdate(
+                    current.copy(
+                        includeWorkflows = true,
+                        customWorkflowSelection = false,
+                        includePreconditions = true,
+                        customPreconditionSelection = false,
+                        includeCredentials = true,
+                        customCredentialSelection = false,
+                        includeChats = true,
+                    ),
+                )
+            },
+            label = { Text("Everything") },
+        )
+        FilterChip(
+            selected = isChatsOnly,
+            onClick = {
+                onUpdate(
+                    current.copy(
+                        includeWorkflows = false,
+                        includePreconditions = false,
+                        includeCredentials = false,
+                        includeChats = true,
+                    ),
+                )
+            },
+            label = { Text("Chats Only") },
+        )
+        FilterChip(
+            selected = isAutomationOnly,
+            onClick = {
+                onUpdate(
+                    current.copy(
+                        includeWorkflows = true,
+                        customWorkflowSelection = false,
+                        includePreconditions = true,
+                        customPreconditionSelection = false,
+                        includeCredentials = true,
+                        customCredentialSelection = false,
+                        includeChats = false,
+                        includeMedia = false,
+                    ),
+                )
+            },
+            label = { Text("Automation Only") },
+        )
+    }
+}
+
+@Composable
+private fun BackupSummaryBanner(summaryParts: List<String>) {
+    Surface(
+        color =
+            if (summaryParts.isEmpty()) {
+                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            },
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = if (summaryParts.isEmpty()) "Select at least one category to back up." else summaryParts.joinToString(" • "),
+            style = MaterialTheme.typography.bodySmall,
             color =
                 if (summaryParts.isEmpty()) {
-                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
+                    MaterialTheme.colorScheme.onErrorContainer
                 } else {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    MaterialTheme.colorScheme.onSurfaceVariant
                 },
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun BackupAutomationGroup(
+    allWorkflows: List<Workflow>,
+    allPreconditions: List<PreconditionEntity>,
+    allVaultCredentials: List<Credential>,
+    current: BackupSelectionState,
+    autoIncludedPrecCount: Int,
+    autoIncludedCredCount: Int,
+    formatCategorySubtitle: (Int, Boolean, Boolean, Int) -> String,
+    onUpdate: (BackupSelectionState) -> Unit,
+    onOpenPicker: (BackupPickerTarget) -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = if (summaryParts.isEmpty()) "Select at least one category to back up." else summaryParts.joinToString(" • "),
-                style = MaterialTheme.typography.bodySmall,
-                color =
-                    if (summaryParts.isEmpty()) {
-                        MaterialTheme.colorScheme.onErrorContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                "Automation",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
             )
-        }
-
-        // Automation group
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    "Automation",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                BackupCategoryToggleRow(
-                    icon = Icons.Default.AccountTree,
-                    title = "Workflows",
-                    subtitle = formatCategorySubtitle(allWorkflows.size, includeWorkflows, customWorkflowSelection, selectedWorkflowIds.size),
-                    checked = includeWorkflows,
-                    enabled = allWorkflows.isNotEmpty(),
-                    onCheckedChange = { onUpdate(current.copy(includeWorkflows = it)) },
-                    actionLabel =
-                        if (includeWorkflows && allWorkflows.isNotEmpty()) {
-                            if (customWorkflowSelection) "Edit" else "Choose"
-                        } else {
-                            null
-                        },
-                    onActionClick = {
-                        if (!customWorkflowSelection && selectedWorkflowIds.isEmpty()) {
-                            onUpdate(current.copy(selectedWorkflowIds = allWorkflows.map { it.id }.toSet()))
-                        }
-                        activePicker = BackupPickerTarget.WORKFLOWS
+            BackupCategoryToggleRow(
+                icon = Icons.Default.AccountTree,
+                title = "Workflows",
+                subtitle = formatCategorySubtitle(allWorkflows.size, current.includeWorkflows, current.customWorkflowSelection, current.selectedWorkflowIds.size),
+                checked = current.includeWorkflows,
+                enabled = allWorkflows.isNotEmpty(),
+                onCheckedChange = { onUpdate(current.copy(includeWorkflows = it)) },
+                actionLabel =
+                    if (current.includeWorkflows && allWorkflows.isNotEmpty()) {
+                        if (current.customWorkflowSelection) "Edit" else "Choose"
+                    } else {
+                        null
                     },
-                )
-                HorizontalDivider()
-                BackupCategoryToggleRow(
-                    icon = Icons.Default.Shield,
-                    title = "Preconditions",
-                    subtitle = formatCategorySubtitle(allPreconditions.size, includePreconditions, customPreconditionSelection, selectedPreconditionIds.size),
-                    checked = includePreconditions,
-                    enabled = allPreconditions.isNotEmpty(),
-                    onCheckedChange = { onUpdate(current.copy(includePreconditions = it)) },
-                    actionLabel =
-                        if (includePreconditions && allPreconditions.isNotEmpty()) {
-                            if (customPreconditionSelection) "Edit" else "Choose"
-                        } else {
-                            null
-                        },
-                    onActionClick = {
-                        if (!customPreconditionSelection && selectedPreconditionIds.isEmpty()) {
-                            onUpdate(current.copy(selectedPreconditionIds = allPreconditions.map { it.id }.toSet()))
-                        }
-                        activePicker = BackupPickerTarget.PRECONDITIONS
-                    },
-                )
-                HorizontalDivider()
-                BackupCategoryToggleRow(
-                    icon = Icons.Default.Key,
-                    title = "Credentials",
-                    subtitle = formatCategorySubtitle(allVaultCredentials.size, includeCredentials, customCredentialSelection, selectedCredentialIds.size),
-                    checked = includeCredentials,
-                    enabled = allVaultCredentials.isNotEmpty(),
-                    onCheckedChange = { onUpdate(current.copy(includeCredentials = it)) },
-                    actionLabel =
-                        if (includeCredentials && allVaultCredentials.isNotEmpty()) {
-                            if (customCredentialSelection) "Edit" else "Choose"
-                        } else {
-                            null
-                        },
-                    onActionClick = {
-                        if (!customCredentialSelection && selectedCredentialIds.isEmpty()) {
-                            onUpdate(current.copy(selectedCredentialIds = allVaultCredentials.map { it.id }.toSet()))
-                        }
-                        activePicker = BackupPickerTarget.CREDENTIALS
-                    },
-                )
-                HorizontalDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            "Include linked items",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text =
-                                if (autoIncludeDependencies) {
-                                    "Adds $autoIncludedPrecCount precondition(s) & $autoIncludedCredCount credential(s) referenced by selected items"
-                                } else {
-                                    "Only backs up explicitly selected items"
-                                },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                onActionClick = {
+                    if (!current.customWorkflowSelection && current.selectedWorkflowIds.isEmpty()) {
+                        onUpdate(current.copy(selectedWorkflowIds = allWorkflows.map { it.id }.toSet()))
                     }
-                    Switch(
-                        checked = autoIncludeDependencies,
-                        onCheckedChange = { onUpdate(current.copy(autoIncludeDependencies = it)) },
+                    onOpenPicker(BackupPickerTarget.WORKFLOWS)
+                },
+            )
+            HorizontalDivider()
+            BackupCategoryToggleRow(
+                icon = Icons.Default.Shield,
+                title = "Preconditions",
+                subtitle = formatCategorySubtitle(allPreconditions.size, current.includePreconditions, current.customPreconditionSelection, current.selectedPreconditionIds.size),
+                checked = current.includePreconditions,
+                enabled = allPreconditions.isNotEmpty(),
+                onCheckedChange = { onUpdate(current.copy(includePreconditions = it)) },
+                actionLabel =
+                    if (current.includePreconditions && allPreconditions.isNotEmpty()) {
+                        if (current.customPreconditionSelection) "Edit" else "Choose"
+                    } else {
+                        null
+                    },
+                onActionClick = {
+                    if (!current.customPreconditionSelection && current.selectedPreconditionIds.isEmpty()) {
+                        onUpdate(current.copy(selectedPreconditionIds = allPreconditions.map { it.id }.toSet()))
+                    }
+                    onOpenPicker(BackupPickerTarget.PRECONDITIONS)
+                },
+            )
+            HorizontalDivider()
+            BackupCategoryToggleRow(
+                icon = Icons.Default.Key,
+                title = "Credentials",
+                subtitle = formatCategorySubtitle(allVaultCredentials.size, current.includeCredentials, current.customCredentialSelection, current.selectedCredentialIds.size),
+                checked = current.includeCredentials,
+                enabled = allVaultCredentials.isNotEmpty(),
+                onCheckedChange = { onUpdate(current.copy(includeCredentials = it)) },
+                actionLabel =
+                    if (current.includeCredentials && allVaultCredentials.isNotEmpty()) {
+                        if (current.customCredentialSelection) "Edit" else "Choose"
+                    } else {
+                        null
+                    },
+                onActionClick = {
+                    if (!current.customCredentialSelection && current.selectedCredentialIds.isEmpty()) {
+                        onUpdate(current.copy(selectedCredentialIds = allVaultCredentials.map { it.id }.toSet()))
+                    }
+                    onOpenPicker(BackupPickerTarget.CREDENTIALS)
+                },
+            )
+            HorizontalDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        "Include linked items",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text =
+                            if (current.autoIncludeDependencies) {
+                                "Adds $autoIncludedPrecCount precondition(s) & $autoIncludedCredCount credential(s) referenced by selected items"
+                            } else {
+                                "Only backs up explicitly selected items"
+                            },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Switch(
+                    checked = current.autoIncludeDependencies,
+                    onCheckedChange = { onUpdate(current.copy(autoIncludeDependencies = it)) },
+                )
             }
         }
+    }
+}
 
-        // Messaging group
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth(),
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BackupMessagingGroup(
+    current: BackupSelectionState,
+    chatsSubtitle: String,
+    mediaSubtitle: String,
+    onUpdate: (BackupSelectionState) -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    "Messaging",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                BackupCategoryToggleRow(
-                    icon = Icons.AutoMirrored.Filled.Chat,
-                    title = "Chats",
-                    subtitle = if (includeChats) chatsSubtitle else "Not included",
-                    checked = includeChats,
-                    onCheckedChange = { onUpdate(current.copy(includeChats = it)) },
-                )
-                HorizontalDivider()
-                BackupCategoryToggleRow(
-                    icon = Icons.Default.PhotoLibrary,
-                    title = "Chat Media",
-                    subtitle = if (includeMedia) mediaSubtitle else "Not included",
-                    checked = includeMedia,
-                    onCheckedChange = { onUpdate(current.copy(includeMedia = it)) },
-                )
-                if (includeMedia) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(start = 40.dp),
-                    ) {
-                        FilterChip(
-                            selected = includePhotos,
-                            onClick = { onUpdate(current.copy(includePhotos = !includePhotos)) },
-                            label = { Text("Photos") },
-                        )
-                        FilterChip(
-                            selected = includeVideos,
-                            onClick = { onUpdate(current.copy(includeVideos = !includeVideos)) },
-                            label = { Text("Videos") },
-                        )
-                        FilterChip(
-                            selected = includeAudio,
-                            onClick = { onUpdate(current.copy(includeAudio = !includeAudio)) },
-                            label = { Text("Audio") },
-                        )
-                        FilterChip(
-                            selected = includeDocs,
-                            onClick = { onUpdate(current.copy(includeDocs = !includeDocs)) },
-                            label = { Text("Docs") },
-                        )
-                    }
+            Text(
+                "Messaging",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            BackupCategoryToggleRow(
+                icon = Icons.AutoMirrored.Filled.Chat,
+                title = "Chats",
+                subtitle = if (current.includeChats) chatsSubtitle else "Not included",
+                checked = current.includeChats,
+                onCheckedChange = { onUpdate(current.copy(includeChats = it)) },
+            )
+            HorizontalDivider()
+            BackupCategoryToggleRow(
+                icon = Icons.Default.PhotoLibrary,
+                title = "Chat Media",
+                subtitle = if (current.includeMedia) mediaSubtitle else "Not included",
+                checked = current.includeMedia,
+                onCheckedChange = { onUpdate(current.copy(includeMedia = it)) },
+            )
+            if (current.includeMedia) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(start = 40.dp),
+                ) {
+                    FilterChip(
+                        selected = current.includePhotos,
+                        onClick = { onUpdate(current.copy(includePhotos = !current.includePhotos)) },
+                        label = { Text("Photos") },
+                    )
+                    FilterChip(
+                        selected = current.includeVideos,
+                        onClick = { onUpdate(current.copy(includeVideos = !current.includeVideos)) },
+                        label = { Text("Videos") },
+                    )
+                    FilterChip(
+                        selected = current.includeAudio,
+                        onClick = { onUpdate(current.copy(includeAudio = !current.includeAudio)) },
+                        label = { Text("Audio") },
+                    )
+                    FilterChip(
+                        selected = current.includeDocs,
+                        onClick = { onUpdate(current.copy(includeDocs = !current.includeDocs)) },
+                        label = { Text("Docs") },
+                    )
                 }
             }
         }
     }
+}
 
+@Composable
+private fun BackupItemPickerHost(
+    activePicker: BackupPickerTarget?,
+    allWorkflows: List<Workflow>,
+    allPreconditions: List<PreconditionEntity>,
+    allVaultCredentials: List<Credential>,
+    current: BackupSelectionState,
+    onDismiss: () -> Unit,
+    onUpdate: (BackupSelectionState) -> Unit,
+) {
     when (activePicker) {
         BackupPickerTarget.WORKFLOWS -> {
             BackupItemPickerDialog(
                 title = "Select Workflows",
                 items = allWorkflows.map { it.id to it.name },
-                initialSelectedIds = if (customWorkflowSelection) selectedWorkflowIds else allWorkflows.map { it.id }.toSet(),
-                onDismiss = { activePicker = null },
+                initialSelectedIds = if (current.customWorkflowSelection) current.selectedWorkflowIds else allWorkflows.map { it.id }.toSet(),
+                onDismiss = onDismiss,
                 onDone = { ids ->
-                    val allIds = allWorkflows.map { it.id }.toSet()
-                    val isCustom = ids.size < allIds.size
+                    val isCustom = ids.size < allWorkflows.size
                     onUpdate(
                         current.copy(
                             includeWorkflows = ids.isNotEmpty(),
@@ -2238,7 +2579,6 @@ private fun BackupItemsSelectionSection(
                             selectedWorkflowIds = if (isCustom) ids else emptySet(),
                         ),
                     )
-                    activePicker = null
                 },
             )
         }
@@ -2246,11 +2586,10 @@ private fun BackupItemsSelectionSection(
             BackupItemPickerDialog(
                 title = "Select Preconditions",
                 items = allPreconditions.map { it.id to it.name },
-                initialSelectedIds = if (customPreconditionSelection) selectedPreconditionIds else allPreconditions.map { it.id }.toSet(),
-                onDismiss = { activePicker = null },
+                initialSelectedIds = if (current.customPreconditionSelection) current.selectedPreconditionIds else allPreconditions.map { it.id }.toSet(),
+                onDismiss = onDismiss,
                 onDone = { ids ->
-                    val allIds = allPreconditions.map { it.id }.toSet()
-                    val isCustom = ids.size < allIds.size
+                    val isCustom = ids.size < allPreconditions.size
                     onUpdate(
                         current.copy(
                             includePreconditions = ids.isNotEmpty(),
@@ -2258,7 +2597,6 @@ private fun BackupItemsSelectionSection(
                             selectedPreconditionIds = if (isCustom) ids else emptySet(),
                         ),
                     )
-                    activePicker = null
                 },
             )
         }
@@ -2266,11 +2604,10 @@ private fun BackupItemsSelectionSection(
             BackupItemPickerDialog(
                 title = "Select Credentials",
                 items = allVaultCredentials.map { it.id to "${it.name} (${it.type})" },
-                initialSelectedIds = if (customCredentialSelection) selectedCredentialIds else allVaultCredentials.map { it.id }.toSet(),
-                onDismiss = { activePicker = null },
+                initialSelectedIds = if (current.customCredentialSelection) current.selectedCredentialIds else allVaultCredentials.map { it.id }.toSet(),
+                onDismiss = onDismiss,
                 onDone = { ids ->
-                    val allIds = allVaultCredentials.map { it.id }.toSet()
-                    val isCustom = ids.size < allIds.size
+                    val isCustom = ids.size < allVaultCredentials.size
                     onUpdate(
                         current.copy(
                             includeCredentials = ids.isNotEmpty(),
@@ -2278,12 +2615,277 @@ private fun BackupItemsSelectionSection(
                             selectedCredentialIds = if (isCustom) ids else emptySet(),
                         ),
                     )
-                    activePicker = null
                 },
             )
         }
         null -> Unit
     }
+}
+
+@Composable
+private fun rememberAutoIncludedCounts(
+    includeWorkflows: Boolean,
+    customWorkflowSelection: Boolean,
+    selectedWorkflowIds: Set<String>,
+    includePreconditions: Boolean,
+    customPreconditionSelection: Boolean,
+    selectedPreconditionIds: Set<String>,
+    autoIncludeDependencies: Boolean,
+    allWorkflows: List<Workflow>,
+    allPreconditions: List<PreconditionEntity>,
+): Pair<Int, Int> {
+    val effectiveWorkflowIds =
+        remember(includeWorkflows, customWorkflowSelection, selectedWorkflowIds, allWorkflows) {
+            when {
+                !includeWorkflows -> emptySet()
+                customWorkflowSelection -> selectedWorkflowIds
+                else -> allWorkflows.map { it.id }.toSet()
+            }
+        }
+    val workflowDeps =
+        remember(effectiveWorkflowIds, allWorkflows, allPreconditions) {
+            BackupDependencyResolver.resolveWorkflowDependencies(
+                selectedWorkflowIds = effectiveWorkflowIds,
+                availableWorkflows = allWorkflows,
+                availablePreconditions = allPreconditions,
+            )
+        }
+    val effectivePreconditions =
+        remember(includePreconditions, customPreconditionSelection, selectedPreconditionIds, allPreconditions, autoIncludeDependencies, workflowDeps) {
+            val base =
+                when {
+                    !includePreconditions -> emptySet()
+                    customPreconditionSelection -> selectedPreconditionIds
+                    else -> allPreconditions.map { it.id }.toSet()
+                }
+            val combined = if (autoIncludeDependencies) base + workflowDeps.preconditionIds else base
+            allPreconditions.filter { it.id in combined }
+        }
+    val preconditionCredDeps =
+        remember(effectivePreconditions, autoIncludeDependencies) {
+            if (autoIncludeDependencies && effectivePreconditions.isNotEmpty()) {
+                BackupDependencyResolver.findRelatedCredentialIdsForPreconditions(effectivePreconditions)
+            } else {
+                emptySet()
+            }
+        }
+    val precCount = if (autoIncludeDependencies) workflowDeps.preconditionIds.size else 0
+    val credCount = if (autoIncludeDependencies) (workflowDeps.credentialIds + preconditionCredDeps).size else 0
+    return precCount to credCount
+}
+
+private fun persistSelectedCredential(
+    prefs: android.content.SharedPreferences,
+    selectedCredential: Credential?,
+    activeServerUrl: String,
+    activeCredToken: String,
+) {
+    selectedCredential?.let { cred ->
+        prefs.edit()
+            .putString(CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_ID, cred.id)
+            .apply {
+                if (activeServerUrl.isNotBlank()) putString(CloudBackupPrefs.KEY_SERVER_URL, activeServerUrl)
+                if (activeCredToken.isNotBlank()) {
+                    putString(CloudBackupPrefs.KEY_SERVER_TOKEN_ENC, DatabaseEncryption.encrypt(activeCredToken))
+                }
+            }
+            .apply()
+    }
+}
+
+private data class LocalExportOutcome(
+    val exportedAtMs: Long,
+    val sizeBytes: Long,
+    val messagesCount: Int,
+    val mediaCount: Int,
+)
+
+private suspend fun exportArchiveToUri(
+    context: Context,
+    prefs: android.content.SharedPreferences,
+    backupService: BackupService,
+    options: ExportOptions,
+    uri: Uri,
+): LocalExportOutcome {
+    val tmp = File(context.cacheDir, "export_${System.currentTimeMillis()}.zophopbackup")
+    val manifest = backupService.exportArchive(options = options, outFile = tmp)
+    val exportedSize = tmp.length()
+    withContext(Dispatchers.IO) {
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            tmp.inputStream().use { it.copyTo(out) }
+        }
+        tmp.delete()
+    }
+    val now = System.currentTimeMillis()
+    prefs.edit()
+        .putLong(CloudBackupPrefs.KEY_LAST_LOCAL_EXPORT_MS, now)
+        .putLong(CloudBackupPrefs.KEY_LAST_LOCAL_EXPORT_SIZE_BYTES, exportedSize)
+        .putInt(CloudBackupPrefs.KEY_LAST_LOCAL_EXPORT_MESSAGES, manifest.messagesCount)
+        .putInt(CloudBackupPrefs.KEY_LAST_LOCAL_EXPORT_MEDIA, manifest.mediaCount)
+        .apply()
+    return LocalExportOutcome(now, exportedSize, manifest.messagesCount, manifest.mediaCount)
+}
+
+private suspend fun stageArchiveFromUri(
+    context: Context,
+    backupService: BackupService,
+    uri: Uri,
+): Pair<File, BackupArchiveManifest> {
+    val tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}.zophopbackup")
+    withContext(Dispatchers.IO) {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            tmp.outputStream().use { input.copyTo(it) }
+        }
+    }
+    return tmp to backupService.inspectArchive(tmp)
+}
+
+private suspend fun fetchLatestRemoteManifest(
+    context: Context,
+    prefs: android.content.SharedPreferences,
+    client: CloudBackupClient,
+    serverUrl: String,
+    sessionToken: String,
+): Pair<CloudSnapshotRecord, CloudSnapshotManifest> {
+    val latest =
+        withContext(Dispatchers.IO) {
+            client.listSnapshots(serverUrl, sessionToken).maxByOrNull { it.createdAt }
+        } ?: error("No cloud snapshots found")
+    val brk = Base64.decode(DatabaseEncryption.decrypt(prefs.getString(CloudBackupPrefs.KEY_CACHED_BRK_ENC, "").orEmpty()), Base64.NO_WRAP)
+    val scratch = File(context.cacheDir, "cloud_inspect_scratch")
+    val inspectedManifest =
+        try {
+            withContext(Dispatchers.IO) {
+                CloudBackupSyncEngine(client).fetchSnapshotManifest(
+                    serverUrl = serverUrl,
+                    sessionToken = sessionToken,
+                    brk = brk,
+                    snapshot = latest,
+                    scratchDir = scratch,
+                )
+            }
+        } finally {
+            brk.fill(0)
+            scratch.deleteRecursively()
+        }
+    return latest to inspectedManifest
+}
+
+private suspend fun restoreRemoteCloudSnapshot(
+    context: Context,
+    prefs: android.content.SharedPreferences,
+    client: CloudBackupClient,
+    backupBridge: BackupBridge,
+    serverUrl: String,
+    sessionToken: String,
+    snapshot: CloudSnapshotRecord,
+    restoreWorkflows: Boolean,
+    restorePreconditions: Boolean,
+    restoreCredentials: Boolean,
+    restoreChats: Boolean,
+    restoreMedia: Boolean,
+    strategy: ImportConflictStrategy,
+): dev.zophop.feature.backup.ImportResult {
+    val brk = Base64.decode(DatabaseEncryption.decrypt(prefs.getString(CloudBackupPrefs.KEY_CACHED_BRK_ENC, "").orEmpty()), Base64.NO_WRAP)
+    val scratch = File(context.cacheDir, "cloud_restore_scratch")
+    return try {
+        withContext(Dispatchers.IO) {
+            CloudBackupSyncEngine(client).restoreSnapshot(
+                bridge = backupBridge,
+                serverUrl = serverUrl,
+                sessionToken = sessionToken,
+                brk = brk,
+                snapshot = snapshot,
+                scratchDir = scratch,
+                restoreConfig = restoreWorkflows || restorePreconditions || restoreCredentials,
+                restoreChats = restoreChats,
+                restoreMedia = restoreMedia,
+                strategy = strategy,
+                restoreWorkflows = restoreWorkflows,
+                restorePreconditions = restorePreconditions,
+                restoreCredentials = restoreCredentials,
+            )
+        }
+    } finally {
+        brk.fill(0)
+        scratch.deleteRecursively()
+    }
+}
+
+private fun persistBackupOptions(
+    context: Context,
+    prefs: android.content.SharedPreferences,
+    selectedCredential: Credential?,
+    selectedCredentialId: String,
+    selection: BackupSelectionState,
+    wifiOnly: Boolean,
+    scheduleFreq: CloudBackupFrequency,
+    isConnected: Boolean,
+    reschedulePeriodic: Boolean,
+) {
+    prefs.edit()
+        .putString(CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_ID, selectedCredential?.id ?: selectedCredentialId)
+        .apply {
+            selectedCredential?.let { cred ->
+                val url = resolveBackupServerUrl(cred)
+                val tok = resolveBackupServerToken(cred)
+                if (url.isNotBlank()) putString(CloudBackupPrefs.KEY_SERVER_URL, url)
+                if (tok.isNotBlank()) putString(CloudBackupPrefs.KEY_SERVER_TOKEN_ENC, DatabaseEncryption.encrypt(tok))
+            }
+        }
+        .putBoolean(CloudBackupPrefs.KEY_INCLUDE_WORKFLOWS, selection.includeWorkflows)
+        .putBoolean(CloudBackupPrefs.KEY_WORKFLOW_SELECTION_CUSTOM, selection.customWorkflowSelection)
+        .putStringSet(CloudBackupPrefs.KEY_SELECTED_WORKFLOW_IDS, selection.selectedWorkflowIds)
+        .putBoolean(CloudBackupPrefs.KEY_INCLUDE_PRECONDITIONS, selection.includePreconditions)
+        .putBoolean(CloudBackupPrefs.KEY_PRECONDITION_SELECTION_CUSTOM, selection.customPreconditionSelection)
+        .putStringSet(CloudBackupPrefs.KEY_SELECTED_PRECONDITION_IDS, selection.selectedPreconditionIds)
+        .putBoolean(CloudBackupPrefs.KEY_INCLUDE_CREDENTIALS, selection.includeCredentials)
+        .putBoolean(CloudBackupPrefs.KEY_CREDENTIAL_SELECTION_CUSTOM, selection.customCredentialSelection)
+        .putStringSet(CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_IDS, selection.selectedCredentialIds)
+        .putBoolean(CloudBackupPrefs.KEY_AUTO_INCLUDE_DEPS, selection.autoIncludeDependencies)
+        .putBoolean(CloudBackupPrefs.KEY_INCLUDE_CHATS, selection.includeChats)
+        .putBoolean(CloudBackupPrefs.KEY_INCLUDE_MEDIA, selection.includeMedia)
+        .putBoolean(CloudBackupPrefs.KEY_INCLUDE_PHOTOS, selection.includePhotos)
+        .putBoolean(CloudBackupPrefs.KEY_INCLUDE_VIDEOS, selection.includeVideos)
+        .putBoolean(CloudBackupPrefs.KEY_INCLUDE_AUDIO, selection.includeAudio)
+        .putBoolean(CloudBackupPrefs.KEY_INCLUDE_DOCS, selection.includeDocs)
+        .putBoolean(CloudBackupPrefs.KEY_WIFI_ONLY, wifiOnly)
+        .putString(CloudBackupPrefs.KEY_SCHEDULE_FREQ, scheduleFreq.name)
+        .apply()
+    if (reschedulePeriodic) {
+        if (isConnected) {
+            CloudBackupScheduler.schedulePeriodic(context, scheduleFreq, wifiOnly)
+        } else {
+            CloudBackupScheduler.cancelPeriodic(context)
+        }
+    }
+}
+
+private fun buildBackupSummaryParts(
+    current: BackupSelectionState,
+    allWorkflows: List<Workflow>,
+    allPreconditions: List<PreconditionEntity>,
+    allVaultCredentials: List<Credential>,
+): List<String> =
+    buildList {
+        formatSummaryPart(current.includeWorkflows, current.customWorkflowSelection, current.selectedWorkflowIds.size, allWorkflows.size, "workflow")?.let(::add)
+        formatSummaryPart(current.includePreconditions, current.customPreconditionSelection, current.selectedPreconditionIds.size, allPreconditions.size, "precondition")?.let(::add)
+        formatSummaryPart(current.includeCredentials, current.customCredentialSelection, current.selectedCredentialIds.size, allVaultCredentials.size, "credential")?.let(::add)
+        if (current.includeChats) add("Chats")
+        if (current.includeMedia) add("Media")
+    }
+
+private fun formatSummaryPart(
+    included: Boolean,
+    custom: Boolean,
+    selectedSize: Int,
+    totalSize: Int,
+    label: String,
+): String? {
+    if (!included || totalSize <= 0) return null
+    val count = if (custom) selectedSize else totalSize
+    if (count <= 0) return null
+    return if (!custom) "All $count ${label}s" else "$count $label(s)"
 }
 
 @Composable

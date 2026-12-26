@@ -146,6 +146,7 @@ data class ExportOptions(
     val autoIncludeDependencies: Boolean = true,
     val encryptSecrets: Boolean = false,
     val password: String? = null,
+    val includePrivateKeys: Boolean = false,
 )
 
 data class ImportResult(

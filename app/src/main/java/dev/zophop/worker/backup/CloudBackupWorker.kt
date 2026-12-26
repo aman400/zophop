@@ -26,7 +26,10 @@ import dev.zophop.feature.backup.CloudBackupSyncEngine
 import dev.zophop.feature.backup.ExportOptions
 import dev.zophop.feature.backup.MediaBackupFilter
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.SerializationException
 import java.io.File
+import java.io.IOException
+import java.security.GeneralSecurityException
 import java.util.Locale
 
 /**
@@ -127,64 +130,74 @@ class CloudBackupWorker
                 }
             val sessionToken = credToken.ifBlank { storedSessionToken }
             val encBrk = prefs.getString(CloudBackupPrefs.KEY_CACHED_BRK_ENC, "").orEmpty()
-            if (serverUrl.isBlank() || sessionToken.isBlank() || encBrk.isBlank()) {
-                val msg = "Cloud backup not configured or locked"
+            val brk = decodeCachedBrk(encBrk)
+            val configError =
+                when {
+                    serverUrl.isBlank() || sessionToken.isBlank() || encBrk.isBlank() ->
+                        "Cloud backup not configured or locked"
+                    brk == null -> "Invalid cached backup key"
+                    else -> null
+                }
+            if (configError != null || brk == null) {
+                val msg = configError ?: "Cloud backup not configured or locked"
                 postStatusNotification("Cloud Backup Failed", msg)
                 return Result.failure(workDataOf(KEY_ERROR to msg))
             }
 
-            val brkB64 = DatabaseEncryption.decrypt(encBrk)
-            val brk =
-                runCatching { Base64.decode(brkB64, Base64.NO_WRAP) }.getOrNull()
-                    ?: run {
-                        val msg = "Invalid cached backup key"
-                        postStatusNotification("Cloud Backup Failed", msg)
-                        return Result.failure(workDataOf(KEY_ERROR to msg))
-                    }
-
-            val includeWorkflows = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_WORKFLOWS, true)
-            val includePreconditions = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_PRECONDITIONS, true)
-            val includeCredentials = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_CREDENTIALS, true)
-            val selectedWorkflowIds =
-                if (prefs.getBoolean(CloudBackupPrefs.KEY_WORKFLOW_SELECTION_CUSTOM, false)) {
-                    prefs.getStringSet(CloudBackupPrefs.KEY_SELECTED_WORKFLOW_IDS, emptySet()).orEmpty().toSet()
-                } else {
-                    null
-                }
-            val selectedPreconditionIds =
-                if (prefs.getBoolean(CloudBackupPrefs.KEY_PRECONDITION_SELECTION_CUSTOM, false)) {
-                    prefs.getStringSet(CloudBackupPrefs.KEY_SELECTED_PRECONDITION_IDS, emptySet()).orEmpty().toSet()
-                } else {
-                    null
-                }
-            val selectedCredentialIds =
-                if (prefs.getBoolean(CloudBackupPrefs.KEY_CREDENTIAL_SELECTION_CUSTOM, false)) {
-                    prefs.getStringSet(CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_IDS, emptySet()).orEmpty().toSet()
-                } else {
-                    null
-                }
-
-            val options =
-                ExportOptions(
-                    includeWorkflows = includeWorkflows,
-                    includeCredentials = includeCredentials,
-                    includePreconditions = includePreconditions,
-                    selectedWorkflowIds = selectedWorkflowIds,
-                    selectedCredentialIds = selectedCredentialIds,
-                    selectedPreconditionIds = selectedPreconditionIds,
-                    autoIncludeDependencies = prefs.getBoolean(CloudBackupPrefs.KEY_AUTO_INCLUDE_DEPS, true),
-                    includeChats = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_CHATS, true),
-                    includeMedia = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_MEDIA, false),
-                    mediaFilter =
-                        MediaBackupFilter(
-                            includePhotos = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_PHOTOS, true),
-                            includeVideos = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_VIDEOS, false),
-                            includeAudio = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_AUDIO, true),
-                            includeDocuments = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_DOCS, true),
-                        ),
-                )
-
+            val options = buildExportOptions(prefs)
             val isManual = inputData.getBoolean("is_manual", false)
+            return executeUpload(prefs, serverUrl, sessionToken, brk, options, isManual)
+        }
+
+        private fun decodeCachedBrk(encBrk: String): ByteArray? {
+            if (encBrk.isBlank()) return null
+            val brkB64 = DatabaseEncryption.decrypt(encBrk)
+            return runCatching { Base64.decode(brkB64, Base64.NO_WRAP) }.getOrNull()
+        }
+
+        private fun buildExportOptions(prefs: android.content.SharedPreferences): ExportOptions {
+            val selectedWorkflowIds = readOptionalIdSet(prefs, CloudBackupPrefs.KEY_WORKFLOW_SELECTION_CUSTOM, CloudBackupPrefs.KEY_SELECTED_WORKFLOW_IDS)
+            val selectedPreconditionIds = readOptionalIdSet(prefs, CloudBackupPrefs.KEY_PRECONDITION_SELECTION_CUSTOM, CloudBackupPrefs.KEY_SELECTED_PRECONDITION_IDS)
+            val selectedCredentialIds = readOptionalIdSet(prefs, CloudBackupPrefs.KEY_CREDENTIAL_SELECTION_CUSTOM, CloudBackupPrefs.KEY_SELECTED_CREDENTIAL_IDS)
+            return ExportOptions(
+                includeWorkflows = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_WORKFLOWS, true),
+                includeCredentials = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_CREDENTIALS, true),
+                includePreconditions = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_PRECONDITIONS, true),
+                selectedWorkflowIds = selectedWorkflowIds,
+                selectedCredentialIds = selectedCredentialIds,
+                selectedPreconditionIds = selectedPreconditionIds,
+                autoIncludeDependencies = prefs.getBoolean(CloudBackupPrefs.KEY_AUTO_INCLUDE_DEPS, true),
+                includeChats = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_CHATS, true),
+                includeMedia = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_MEDIA, false),
+                mediaFilter =
+                    MediaBackupFilter(
+                        includePhotos = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_PHOTOS, true),
+                        includeVideos = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_VIDEOS, false),
+                        includeAudio = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_AUDIO, true),
+                        includeDocuments = prefs.getBoolean(CloudBackupPrefs.KEY_INCLUDE_DOCS, true),
+                    ),
+            )
+        }
+
+        private fun readOptionalIdSet(
+            prefs: android.content.SharedPreferences,
+            customFlagKey: String,
+            idsKey: String,
+        ): Set<String>? =
+            if (prefs.getBoolean(customFlagKey, false)) {
+                prefs.getStringSet(idsKey, emptySet()).orEmpty().toSet()
+            } else {
+                null
+            }
+
+        private suspend fun executeUpload(
+            prefs: android.content.SharedPreferences,
+            serverUrl: String,
+            sessionToken: String,
+            brk: ByteArray,
+            options: ExportOptions,
+            isManual: Boolean,
+        ): Result {
             val scratchDir = File(context.cacheDir, "cloud_backup_scratch")
             var lastNotifMs = 0L
             return try {
@@ -247,18 +260,35 @@ class CloudBackupWorker
             } catch (e: CancellationException) {
                 dismissBackupNotifications()
                 throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Cloud backup failed: ${e.message}")
-                val errMsg = e.message ?: "Backup failed"
-                if (!isManual && runAttemptCount < 3) {
-                    Result.retry()
-                } else {
-                    postStatusNotification("Cloud Backup Failed", errMsg)
-                    Result.failure(workDataOf(KEY_ERROR to errMsg))
-                }
+            } catch (e: IOException) {
+                handleUploadFailure(e.message, isManual)
+            } catch (e: GeneralSecurityException) {
+                handleUploadFailure(e.message, isManual)
+            } catch (e: SecurityException) {
+                handleUploadFailure(e.message, isManual)
+            } catch (e: IllegalStateException) {
+                handleUploadFailure(e.message, isManual)
+            } catch (e: IllegalArgumentException) {
+                handleUploadFailure(e.message, isManual)
+            } catch (e: SerializationException) {
+                handleUploadFailure(e.message, isManual)
             } finally {
                 brk.fill(0)
                 scratchDir.deleteRecursively()
+            }
+        }
+
+        private fun handleUploadFailure(
+            rawMessage: String?,
+            isManual: Boolean,
+        ): Result {
+            Log.w(TAG, "Cloud backup failed: $rawMessage")
+            val errMsg = rawMessage ?: "Backup failed"
+            return if (!isManual && runAttemptCount < 3) {
+                Result.retry()
+            } else {
+                postStatusNotification("Cloud Backup Failed", errMsg)
+                Result.failure(workDataOf(KEY_ERROR to errMsg))
             }
         }
 

@@ -310,7 +310,7 @@
           </td>
           <td class="px-3.5 py-2.5 text-zinc-400 tabular-nums whitespace-nowrap">${fmtTime(t.last_used_at)}</td>
           <td class="sticky right-0 bg-zinc-950 group-hover:bg-zinc-900 border-l border-zinc-800/80 px-3.5 py-2.5 text-right whitespace-nowrap transition">
-            ${t.revoked_at ? '<span class="text-zinc-600">—</span>' : `<button type="button" onclick="revokeTok('${esc(t.id)}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Revoke</button>`}
+            ${t.revoked_at ? '<span class="text-zinc-600">—</span>' : `<button type="button" data-action="revoke-token" data-id="${esc(t.id)}" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Revoke</button>`}
           </td>
         </tr>`).join('') || `<tr><td colspan="5" class="px-3.5 py-6 text-center text-zinc-500">${allTokens.length === 0 ? 'No tokens yet.' : 'No tokens match your filter.'}</td></tr>`;
       renderPager('tokensPager', filtered.length, st, renderTokensTable);
@@ -341,7 +341,7 @@
             <span class="block text-[10px] text-zinc-500">${fmtBytes(s.chat_bytes)} / ${fmtBytes(s.media_bytes)}</span>
           </td>
           <td class="sticky right-0 bg-zinc-950 group-hover:bg-zinc-900 border-l border-zinc-800/80 px-3.5 py-2.5 text-right whitespace-nowrap transition">
-            <button type="button" onclick="delSnap('${esc(s.id)}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Delete</button>
+            <button type="button" data-action="delete-snapshot" data-id="${esc(s.id)}" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Delete</button>
           </td>
         </tr>`;
       }).join('') || `<tr><td colspan="7" class="px-3.5 py-6 text-center text-zinc-500">${allSnapshots.length === 0 ? 'No snapshots yet.' : 'No snapshots match your filter.'}</td></tr>`;
@@ -375,9 +375,22 @@
             <div class="font-medium">${esc(dv.device_name || dv.device_id)} <span class="text-zinc-400">(${esc(dv.platform || 'unknown')})</span> ${dv.revoked_at ? '<span class="text-rose-400">(revoked)</span>' : ''}</div>
             <div class="text-zinc-500 mt-0.5">Last seen: ${fmtTime(dv.last_seen_at)}</div>
           </div>
-          ${dv.revoked_at ? '' : `<button onclick="revokeDev('${esc(dv.device_id)}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Unlink</button>`}
+          ${dv.revoked_at ? '' : `<button type="button" data-action="revoke-device" data-id="${esc(dv.device_id)}" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300">Unlink</button>`}
         </div>`).join('') || '<div class="text-xs text-zinc-500">No linked devices reported.</div>';
     }
+
+    document.getElementById('tokensTableBody').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action="revoke-token"]');
+      if (btn) revokeTok(btn.dataset.id);
+    });
+    document.getElementById('snapshotsTableBody').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action="delete-snapshot"]');
+      if (btn) delSnap(btn.dataset.id);
+    });
+    document.getElementById('devicesList').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action="revoke-device"]');
+      if (btn) revokeDev(btn.dataset.id);
+    });
 
     let confirmAction = null;
     function openConfirmModal({ title, message, detail = '', confirmLabel = 'Confirm', tone = 'danger', onConfirm }) {

@@ -33,6 +33,27 @@ object BackupArchiveCodec {
     private const val ENTRY_MEDIA_MANIFEST_ENC = "media_manifest.json.enc"
     private const val PAGE_SIZE = 500
 
+    private class ArchiveKeys(
+        val brk: ByteArray?,
+        val keyEnvelope: BackupKeyEnvelope?,
+        val configKey: ByteArray?,
+        val chatKey: ByteArray?,
+        val mediaIndexKey: ByteArray?,
+        val mediaWrapKey: ByteArray?,
+    )
+
+    private data class ArchiveConfigCounts(
+        val workflows: Int = 0,
+        val credentials: Int = 0,
+        val preconditions: Int = 0,
+    )
+
+    private data class ArchiveChatExportStats(
+        val messagesCount: Int = 0,
+        val reactionsCount: Int = 0,
+        val mediaItems: List<BackupMediaItem> = emptyList(),
+    )
+
     suspend fun exportArchiveToFile(
         bridge: BackupBridge,
         options: ExportOptions,
@@ -40,6 +61,53 @@ object BackupArchiveCodec {
         configJson: String? = null,
     ): BackupArchiveManifest {
         outFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+        val keys = createExportKeys(options)
+        val includesConfig = options.includeWorkflows || options.includeCredentials || options.includePreconditions
+        val configCounts = countConfigItems(includesConfig, configJson)
+
+        ZipOutputStream(BufferedOutputStream(outFile.outputStream())).use { zip ->
+            if (includesConfig && configJson != null) {
+                writeConfigEntry(zip, configJson, keys.configKey)
+            }
+
+            val chatStats =
+                if (options.includeChats || options.includeMedia) {
+                    exportChatsAndCollectMedia(zip, bridge, options, keys)
+                } else {
+                    ArchiveChatExportStats()
+                }
+
+            val totalMediaBytes =
+                if (options.includeMedia && chatStats.mediaItems.isNotEmpty()) {
+                    writeMediaEntriesAndManifest(zip, bridge, chatStats.mediaItems, keys)
+                } else {
+                    0L
+                }
+
+            val manifest =
+                BackupArchiveManifest(
+                    exportedAt = System.currentTimeMillis(),
+                    includesConfig = includesConfig && !configJson.isNullOrBlank(),
+                    includesChats = options.includeChats,
+                    includesMedia = options.includeMedia && chatStats.mediaItems.isNotEmpty(),
+                    workflowsCount = configCounts.workflows,
+                    credentialsCount = configCounts.credentials,
+                    preconditionsCount = configCounts.preconditions,
+                    messagesCount = chatStats.messagesCount,
+                    reactionsCount = chatStats.reactionsCount,
+                    mediaCount = chatStats.mediaItems.size,
+                    totalMediaBytes = totalMediaBytes,
+                    isEncrypted = keys.brk != null,
+                    keyEnvelopeJson = keys.keyEnvelope?.let { AppJson.encodeToString(it) },
+                )
+            zip.putNextEntry(ZipEntry(ENTRY_MANIFEST))
+            zip.write(AppJson.encodeToString(manifest).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            return manifest
+        }
+    }
+
+    private fun createExportKeys(options: ExportOptions): ArchiveKeys {
         val password = options.password?.takeIf { options.encryptSecrets && it.isNotBlank() }
         val brk = if (password != null) BackupEnvelopeCrypto.generateBackupRootKey() else null
         val keyEnvelope =
@@ -50,193 +118,259 @@ object BackupArchiveCodec {
             } else {
                 null
             }
+        return ArchiveKeys(
+            brk = brk,
+            keyEnvelope = keyEnvelope,
+            configKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_CONFIG) },
+            chatKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_CHAT) },
+            mediaIndexKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_MEDIA_INDEX) },
+            mediaWrapKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_MEDIA_WRAP) },
+        )
+    }
 
-        val configKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_CONFIG) }
-        val chatKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_CHAT) }
-        val mediaIndexKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_MEDIA_INDEX) }
-        val mediaWrapKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_MEDIA_WRAP) }
+    private fun countConfigItems(
+        includesConfig: Boolean,
+        configJson: String?,
+    ): ArchiveConfigCounts {
+        if (!includesConfig || configJson.isNullOrBlank()) return ArchiveConfigCounts()
+        val parsed = runCatching { BackupSerializer.parseImport(configJson) }.getOrNull() ?: return ArchiveConfigCounts()
+        return ArchiveConfigCounts(
+            workflows = parsed.workflows.size,
+            credentials = parsed.credentials.size,
+            preconditions = parsed.preconditions.size,
+        )
+    }
 
-        val includesConfig = options.includeWorkflows || options.includeCredentials || options.includePreconditions
-        val parsedConfigCounts =
-            if (includesConfig && !configJson.isNullOrBlank()) {
-                runCatching { BackupSerializer.parseImport(configJson) }.getOrNull()
+    private fun writeConfigEntry(
+        zip: ZipOutputStream,
+        configJson: String,
+        configKey: ByteArray?,
+    ) {
+        val entryName = if (configKey != null) ENTRY_CONFIG_ENC else ENTRY_CONFIG_PLAIN
+        writeOptionallyEncryptedEntry(zip, entryName, configJson.toByteArray(Charsets.UTF_8), configKey)
+    }
+
+    private fun writeOptionallyEncryptedEntry(
+        zip: ZipOutputStream,
+        entryName: String,
+        plainBytes: ByteArray,
+        key: ByteArray?,
+    ) {
+        zip.putNextEntry(ZipEntry(entryName))
+        val outBytes =
+            if (key != null) {
+                BackupEnvelopeCrypto.encryptBytesWithKey(plainBytes, key, entryName.toByteArray())
             } else {
-                null
+                plainBytes
             }
-        val workflowsCount = parsedConfigCounts?.workflows?.size ?: 0
-        val credentialsCount = parsedConfigCounts?.credentials?.size ?: 0
-        val preconditionsCount = parsedConfigCounts?.preconditions?.size ?: 0
-        var messagesCount = 0
-        var reactionsCount = 0
+        zip.write(outBytes)
+        zip.closeEntry()
+    }
+
+    private suspend fun exportChatsAndCollectMedia(
+        zip: ZipOutputStream,
+        bridge: BackupBridge,
+        options: ExportOptions,
+        keys: ArchiveKeys,
+    ): ArchiveChatExportStats {
         val mediaItems = mutableListOf<BackupMediaItem>()
+        val messagesBuffer = ByteArrayOutputStream()
+        val messagesCount = writeChatMessagesAndCollectMedia(bridge, options, keys.mediaIndexKey, messagesBuffer, mediaItems)
+
+        val reactionsCount =
+            if (options.includeChats) {
+                val msgEntryName = if (keys.chatKey != null) ENTRY_MESSAGES_ENC else ENTRY_MESSAGES_PLAIN
+                writeOptionallyEncryptedEntry(zip, msgEntryName, messagesBuffer.toByteArray(), keys.chatKey)
+                exportReactionsEntry(zip, bridge, keys.chatKey)
+            } else {
+                0
+            }
+        return ArchiveChatExportStats(messagesCount, reactionsCount, mediaItems)
+    }
+
+    private suspend fun writeChatMessagesAndCollectMedia(
+        bridge: BackupBridge,
+        options: ExportOptions,
+        mediaIndexKey: ByteArray?,
+        messagesBuffer: ByteArrayOutputStream,
+        mediaItems: MutableList<BackupMediaItem>,
+    ): Int {
+        var messagesCount = 0
         val seenMediaIds = HashSet<String>()
-        var totalMediaBytes = 0L
-
-        ZipOutputStream(BufferedOutputStream(outFile.outputStream())).use { zip ->
-            if (includesConfig && configJson != null) {
-                val entryName = if (configKey != null) ENTRY_CONFIG_ENC else ENTRY_CONFIG_PLAIN
-                zip.putNextEntry(ZipEntry(entryName))
-                val rawBytes = configJson.toByteArray(Charsets.UTF_8)
-                val outBytes =
-                    if (configKey != null) {
-                        BackupEnvelopeCrypto.encryptBytesWithKey(rawBytes, configKey, entryName.toByteArray())
-                    } else {
-                        rawBytes
-                    }
-                zip.write(outBytes)
-                zip.closeEntry()
-            }
-
-            if (options.includeChats || options.includeMedia) {
-                val msgEntryName = if (chatKey != null) ENTRY_MESSAGES_ENC else ENTRY_MESSAGES_PLAIN
-                val messagesBuffer = ByteArrayOutputStream()
-                GZIPOutputStream(messagesBuffer).bufferedWriter(Charsets.UTF_8).use { writer ->
-                    var afterTs = Long.MIN_VALUE
-                    var afterId = ""
-                    while (true) {
-                        val page = bridge.getChatMessagesPageAfter(afterTs, afterId, PAGE_SIZE)
-                        if (page.isEmpty()) break
-                        for (msg in page) {
-                            if (options.includeChats) {
-                                writer.appendLine(AppJson.encodeToString(BackupChatMessage.serializer(), msg.toBackupDto()))
-                                messagesCount++
-                            }
-                            if (options.includeMedia && options.mediaFilter.matchesMessageType(msg.messageType)) {
-                                collectMediaItem(
-                                    bridge = bridge,
-                                    msg = msg,
-                                    seenMediaIds = seenMediaIds,
-                                    mediaIndexKey = mediaIndexKey,
-                                    outItems = mediaItems,
-                                )
-                            }
-                        }
-                        val last = page.last()
-                        afterTs = last.timestamp
-                        afterId = last.id
-                        if (page.size < PAGE_SIZE) break
-                    }
-                }
-                if (options.includeChats) {
-                    zip.putNextEntry(ZipEntry(msgEntryName))
-                    val gzBytes = messagesBuffer.toByteArray()
-                    val outBytes =
-                        if (chatKey != null) {
-                            BackupEnvelopeCrypto.encryptBytesWithKey(gzBytes, chatKey, msgEntryName.toByteArray())
-                        } else {
-                            gzBytes
-                        }
-                    zip.write(outBytes)
-                    zip.closeEntry()
-
-                    val reactEntryName = if (chatKey != null) ENTRY_REACTIONS_ENC else ENTRY_REACTIONS_PLAIN
-                    val reactBuffer = ByteArrayOutputStream()
-                    GZIPOutputStream(reactBuffer).bufferedWriter(Charsets.UTF_8).use { writer ->
-                        var afterMsgId = ""
-                        var afterReactorId = ""
-                        while (true) {
-                            val page = bridge.getChatReactionsPageAfter(afterMsgId, afterReactorId, PAGE_SIZE)
-                            if (page.isEmpty()) break
-                            for (reaction in page) {
-                                writer.appendLine(AppJson.encodeToString(BackupChatReaction.serializer(), reaction.toBackupDto()))
-                                reactionsCount++
-                            }
-                            val last = page.last()
-                            afterMsgId = last.messageId
-                            afterReactorId = last.reactorPeerId
-                            if (page.size < PAGE_SIZE) break
-                        }
-                    }
-                    zip.putNextEntry(ZipEntry(reactEntryName))
-                    val reactGz = reactBuffer.toByteArray()
-                    val reactOut =
-                        if (chatKey != null) {
-                            BackupEnvelopeCrypto.encryptBytesWithKey(reactGz, chatKey, reactEntryName.toByteArray())
-                        } else {
-                            reactGz
-                        }
-                    zip.write(reactOut)
-                    zip.closeEntry()
+        GZIPOutputStream(messagesBuffer).bufferedWriter(Charsets.UTF_8).use { writer ->
+            var afterTs = Long.MIN_VALUE
+            var afterId = ""
+            var hasMore = true
+            while (hasMore) {
+                val page = bridge.getChatMessagesPageAfter(afterTs, afterId, PAGE_SIZE)
+                if (page.isEmpty()) {
+                    hasMore = false
+                } else {
+                    messagesCount +=
+                        processMessagePage(bridge, options, mediaIndexKey, writer, page, seenMediaIds, mediaItems)
+                    val last = page.last()
+                    afterTs = last.timestamp
+                    afterId = last.id
+                    hasMore = page.size >= PAGE_SIZE
                 }
             }
-
-            if (options.includeMedia && mediaItems.isNotEmpty()) {
-                val finalMediaItems = ArrayList<BackupMediaItem>(mediaItems.size)
-                for (item in mediaItems) {
-                    val entryPath =
-                        if (mediaWrapKey != null) {
-                            "media/${item.blindKey}.enc"
-                        } else {
-                            "media/${item.mediaId}.bin"
-                        }
-                    val fileDek = if (mediaWrapKey != null) BackupEnvelopeCrypto.generateBackupRootKey() else null
-                    val tempDecrypted = File.createTempFile("zbackup_media_", ".tmp")
-                    try {
-                        val exported =
-                            tempDecrypted.outputStream().use { tmpOut ->
-                                bridge.decryptMediaToStream(item.mediaId, tmpOut)
-                            }
-                        if (exported && tempDecrypted.length() > 0L) {
-                            totalMediaBytes += tempDecrypted.length()
-                            zip.putNextEntry(ZipEntry(entryPath))
-                            tempDecrypted.inputStream().use { plainIn ->
-                                if (fileDek != null) {
-                                    BackupEnvelopeCrypto.encryptStreamWithKey(plainIn, zip, fileDek)
-                                } else {
-                                    plainIn.copyTo(zip)
-                                }
-                            }
-                            zip.closeEntry()
-                            val wrappedDek =
-                                if (fileDek != null && mediaWrapKey != null) {
-                                    Base64.getEncoder().encodeToString(
-                                        BackupEnvelopeCrypto.encryptBytesWithKey(fileDek, mediaWrapKey),
-                                    )
-                                } else {
-                                    ""
-                                }
-                            finalMediaItems.add(item.copy(wrappedDek = wrappedDek))
-                        }
-                    } finally {
-                        fileDek?.fill(0)
-                        tempDecrypted.delete()
-                    }
-                }
-
-                val mediaManifestEntry = if (chatKey != null) ENTRY_MEDIA_MANIFEST_ENC else ENTRY_MEDIA_MANIFEST_PLAIN
-                val mediaManifestBytes = AppJson.encodeToString(finalMediaItems).toByteArray(Charsets.UTF_8)
-                zip.putNextEntry(ZipEntry(mediaManifestEntry))
-                val outManifestBytes =
-                    if (chatKey != null) {
-                        BackupEnvelopeCrypto.encryptBytesWithKey(mediaManifestBytes, chatKey, mediaManifestEntry.toByteArray())
-                    } else {
-                        mediaManifestBytes
-                    }
-                zip.write(outManifestBytes)
-                zip.closeEntry()
-            }
-
-            val manifest =
-                BackupArchiveManifest(
-                    exportedAt = System.currentTimeMillis(),
-                    includesConfig = includesConfig && !configJson.isNullOrBlank(),
-                    includesChats = options.includeChats,
-                    includesMedia = options.includeMedia && mediaItems.isNotEmpty(),
-                    workflowsCount = workflowsCount,
-                    credentialsCount = credentialsCount,
-                    preconditionsCount = preconditionsCount,
-                    messagesCount = messagesCount,
-                    reactionsCount = reactionsCount,
-                    mediaCount = mediaItems.size,
-                    totalMediaBytes = totalMediaBytes,
-                    isEncrypted = brk != null,
-                    keyEnvelopeJson = keyEnvelope?.let { AppJson.encodeToString(it) },
-                )
-            zip.putNextEntry(ZipEntry(ENTRY_MANIFEST))
-            zip.write(AppJson.encodeToString(manifest).toByteArray(Charsets.UTF_8))
-            zip.closeEntry()
-            return manifest
         }
+        return messagesCount
+    }
+
+    private suspend fun processMessagePage(
+        bridge: BackupBridge,
+        options: ExportOptions,
+        mediaIndexKey: ByteArray?,
+        writer: java.io.BufferedWriter,
+        page: List<ChatMessageEntity>,
+        seenMediaIds: MutableSet<String>,
+        mediaItems: MutableList<BackupMediaItem>,
+    ): Int {
+        var written = 0
+        for (msg in page) {
+            if (options.includeChats) {
+                writer.appendLine(AppJson.encodeToString(BackupChatMessage.serializer(), msg.toBackupDto()))
+                written++
+            }
+            if (options.includeMedia && options.mediaFilter.matchesMessageType(msg.messageType)) {
+                collectMediaItem(
+                    bridge = bridge,
+                    msg = msg,
+                    seenMediaIds = seenMediaIds,
+                    mediaIndexKey = mediaIndexKey,
+                    outItems = mediaItems,
+                )
+            }
+        }
+        return written
+    }
+
+    private suspend fun exportReactionsEntry(
+        zip: ZipOutputStream,
+        bridge: BackupBridge,
+        chatKey: ByteArray?,
+    ): Int {
+        val reactBuffer = ByteArrayOutputStream()
+        val reactionsCount = writeReactionsStream(bridge, reactBuffer)
+        val reactEntryName = if (chatKey != null) ENTRY_REACTIONS_ENC else ENTRY_REACTIONS_PLAIN
+        writeOptionallyEncryptedEntry(zip, reactEntryName, reactBuffer.toByteArray(), chatKey)
+        return reactionsCount
+    }
+
+    private suspend fun writeReactionsStream(
+        bridge: BackupBridge,
+        reactBuffer: ByteArrayOutputStream,
+    ): Int {
+        var reactionsCount = 0
+        GZIPOutputStream(reactBuffer).bufferedWriter(Charsets.UTF_8).use { writer ->
+            var afterMsgId = ""
+            var afterReactorId = ""
+            var hasMore = true
+            while (hasMore) {
+                val page = bridge.getChatReactionsPageAfter(afterMsgId, afterReactorId, PAGE_SIZE)
+                if (page.isEmpty()) {
+                    hasMore = false
+                } else {
+                    reactionsCount += appendReactionsPage(writer, page)
+                    val last = page.last()
+                    afterMsgId = last.messageId
+                    afterReactorId = last.reactorPeerId
+                    hasMore = page.size >= PAGE_SIZE
+                }
+            }
+        }
+        return reactionsCount
+    }
+
+    private fun appendReactionsPage(
+        writer: java.io.BufferedWriter,
+        page: List<ChatReactionEntity>,
+    ): Int {
+        for (reaction in page) {
+            writer.appendLine(AppJson.encodeToString(BackupChatReaction.serializer(), reaction.toBackupDto()))
+        }
+        return page.size
+    }
+
+    private data class MediaEntryWriteResult(
+        val writtenBytes: Long,
+        val wrappedItem: BackupMediaItem?,
+    )
+
+    private suspend fun writeMediaEntriesAndManifest(
+        zip: ZipOutputStream,
+        bridge: BackupBridge,
+        mediaItems: List<BackupMediaItem>,
+        keys: ArchiveKeys,
+    ): Long {
+        val finalMediaItems = ArrayList<BackupMediaItem>(mediaItems.size)
+        var totalMediaBytes = 0L
+        for (item in mediaItems) {
+            val result = writeSingleMediaEntry(zip, bridge, item, keys.mediaWrapKey)
+            totalMediaBytes += result.writtenBytes
+            if (result.wrappedItem != null) {
+                finalMediaItems.add(result.wrappedItem)
+            }
+        }
+        val mediaManifestEntry = if (keys.chatKey != null) ENTRY_MEDIA_MANIFEST_ENC else ENTRY_MEDIA_MANIFEST_PLAIN
+        val mediaManifestBytes = AppJson.encodeToString(finalMediaItems).toByteArray(Charsets.UTF_8)
+        writeOptionallyEncryptedEntry(zip, mediaManifestEntry, mediaManifestBytes, keys.chatKey)
+        return totalMediaBytes
+    }
+
+    private fun writeSingleMediaEntry(
+        zip: ZipOutputStream,
+        bridge: BackupBridge,
+        item: BackupMediaItem,
+        mediaWrapKey: ByteArray?,
+    ): MediaEntryWriteResult {
+        val entryPath =
+            if (mediaWrapKey != null) {
+                "media/${item.blindKey}.enc"
+            } else {
+                "media/${item.mediaId}.bin"
+            }
+        val fileDek = if (mediaWrapKey != null) BackupEnvelopeCrypto.generateBackupRootKey() else null
+        val tempDecrypted = File.createTempFile("zbackup_media_", ".tmp")
+        return try {
+            val exported = tempDecrypted.outputStream().use { tmpOut -> bridge.decryptMediaToStream(item.mediaId, tmpOut) }
+            if (exported && tempDecrypted.length() > 0L) {
+                val len = tempDecrypted.length()
+                writeTempFileToZip(zip, entryPath, tempDecrypted, fileDek)
+                val wrappedDek =
+                    if (fileDek != null && mediaWrapKey != null) {
+                        Base64.getEncoder().encodeToString(
+                            BackupEnvelopeCrypto.encryptBytesWithKey(fileDek, mediaWrapKey),
+                        )
+                    } else {
+                        ""
+                    }
+                MediaEntryWriteResult(len, item.copy(wrappedDek = wrappedDek))
+            } else {
+                MediaEntryWriteResult(0L, null)
+            }
+        } finally {
+            fileDek?.fill(0)
+            tempDecrypted.delete()
+        }
+    }
+
+    private fun writeTempFileToZip(
+        zip: ZipOutputStream,
+        entryPath: String,
+        tempDecrypted: File,
+        fileDek: ByteArray?,
+    ) {
+        zip.putNextEntry(ZipEntry(entryPath))
+        tempDecrypted.inputStream().use { plainIn ->
+            if (fileDek != null) {
+                BackupEnvelopeCrypto.encryptStreamWithKey(plainIn, zip, fileDek)
+            } else {
+                plainIn.copyTo(zip)
+            }
+        }
+        zip.closeEntry()
     }
 
     fun readArchiveManifest(archiveFile: File): BackupArchiveManifest {
@@ -246,27 +380,32 @@ object BackupArchiveCodec {
             val json = zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).readText()
             val manifest = AppJson.decodeFromString(BackupArchiveManifest.serializer(), json)
             // Backfill counts for older unencrypted archives created before counts were recorded in manifest.json
-            if (
-                manifest.includesConfig &&
-                !manifest.isEncrypted &&
-                manifest.workflowsCount == 0 &&
-                manifest.credentialsCount == 0 &&
-                manifest.preconditionsCount == 0
-            ) {
-                zip.getEntry(ENTRY_CONFIG_PLAIN)?.let { cfgEntry ->
-                    val cfgJson = zip.getInputStream(cfgEntry).bufferedReader(Charsets.UTF_8).readText()
-                    val parsed = runCatching { BackupSerializer.parseImport(cfgJson) }.getOrNull()
-                    if (parsed != null) {
-                        return manifest.copy(
-                            workflowsCount = parsed.workflows.size,
-                            credentialsCount = parsed.credentials.size,
-                            preconditionsCount = parsed.preconditions.size,
-                        )
-                    }
-                }
+            return if (needsUnencryptedCountBackfill(manifest)) {
+                backfillUnencryptedConfigCounts(zip, manifest)
+            } else {
+                manifest
             }
-            return manifest
         }
+    }
+
+    private fun needsUnencryptedCountBackfill(manifest: BackupArchiveManifest): Boolean {
+        val hasZeroCounts =
+            manifest.workflowsCount == 0 && manifest.credentialsCount == 0 && manifest.preconditionsCount == 0
+        return manifest.includesConfig && !manifest.isEncrypted && hasZeroCounts
+    }
+
+    private fun backfillUnencryptedConfigCounts(
+        zip: ZipFile,
+        manifest: BackupArchiveManifest,
+    ): BackupArchiveManifest {
+        val cfgEntry = zip.getEntry(ENTRY_CONFIG_PLAIN) ?: return manifest
+        val cfgJson = zip.getInputStream(cfgEntry).bufferedReader(Charsets.UTF_8).readText()
+        val parsed = runCatching { BackupSerializer.parseImport(cfgJson) }.getOrNull() ?: return manifest
+        return manifest.copy(
+            workflowsCount = parsed.workflows.size,
+            credentialsCount = parsed.credentials.size,
+            preconditionsCount = parsed.preconditions.size,
+        )
     }
 
     suspend fun importArchiveFromFile(
@@ -282,10 +421,56 @@ object BackupArchiveCodec {
         restoreCredentials: Boolean = true,
     ): ImportResult {
         val manifest = readArchiveManifest(archiveFile)
+        val keys = deriveImportKeys(manifest, passphrase)
+        var configCounts = ArchiveConfigCounts()
+        var msgCount = 0
+        var reactCount = 0
+        var mediaCount = 0
+
+        ZipFile(archiveFile).use { zip ->
+            val shouldRestoreAnyConfig =
+                restoreConfig && (restoreWorkflows || restorePreconditions || restoreCredentials)
+            if (shouldRestoreAnyConfig && manifest.includesConfig) {
+                configCounts =
+                    importConfigEntry(
+                        zip = zip,
+                        bridge = bridge,
+                        configKey = keys.configKey,
+                        strategy = strategy,
+                        restoreWorkflows = restoreWorkflows,
+                        restorePreconditions = restorePreconditions,
+                        restoreCredentials = restoreCredentials,
+                    )
+            }
+
+            if (restoreChats && manifest.includesChats) {
+                msgCount = importChatMessagesEntry(zip, bridge, keys.chatKey, strategy)
+                reactCount = importChatReactionsEntry(zip, bridge, keys.chatKey)
+            }
+
+            if (restoreMedia && manifest.includesMedia) {
+                mediaCount = importMediaEntries(zip, bridge, keys.chatKey, keys.mediaWrapKey)
+            }
+        }
+
+        return ImportResult(
+            importedWorkflowsCount = configCounts.workflows,
+            importedCredentialsCount = configCounts.credentials,
+            importedPreconditionsCount = configCounts.preconditions,
+            importedMessagesCount = msgCount,
+            importedReactionsCount = reactCount,
+            importedMediaCount = mediaCount,
+            message = "Archive restored successfully",
+        )
+    }
+
+    private fun deriveImportKeys(
+        manifest: BackupArchiveManifest,
+        passphrase: CharSequence?,
+    ): ArchiveKeys {
         val brk: ByteArray? =
             if (manifest.isEncrypted) {
-                val envJson = manifest.keyEnvelopeJson
-                    ?: throw IllegalStateException("Encrypted archive missing key envelope")
+                val envJson = manifest.keyEnvelopeJson ?: error("Encrypted archive missing key envelope")
                 val pass = passphrase?.takeIf { it.isNotBlank() }
                     ?: throw SecurityException("Passphrase or recovery key required")
                 val envelope = AppJson.decodeFromString(BackupKeyEnvelope.serializer(), envJson)
@@ -295,183 +480,192 @@ object BackupArchiveCodec {
             } else {
                 null
             }
+        return ArchiveKeys(
+            brk = brk,
+            keyEnvelope = null,
+            configKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_CONFIG) },
+            chatKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_CHAT) },
+            mediaIndexKey = null,
+            mediaWrapKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_MEDIA_WRAP) },
+        )
+    }
 
-        val configKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_CONFIG) }
-        val chatKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_CHAT) }
-        val mediaWrapKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_MEDIA_WRAP) }
+    private fun readOptionallyDecryptedEntry(
+        zip: ZipFile,
+        entryName: String,
+        key: ByteArray?,
+    ): ByteArray? {
+        val entry = zip.getEntry(entryName) ?: return null
+        val raw = zip.getInputStream(entry).readBytes()
+        return if (key != null) {
+            BackupEnvelopeCrypto.decryptBytesWithKey(raw, key, entryName.toByteArray())
+        } else {
+            raw
+        }
+    }
 
-        var wfCount = 0
-        var credCount = 0
-        var precCount = 0
+    private suspend fun importConfigEntry(
+        zip: ZipFile,
+        bridge: BackupBridge,
+        configKey: ByteArray?,
+        strategy: ImportConflictStrategy,
+        restoreWorkflows: Boolean,
+        restorePreconditions: Boolean,
+        restoreCredentials: Boolean,
+    ): ArchiveConfigCounts {
+        val entryName = if (configKey != null) ENTRY_CONFIG_ENC else ENTRY_CONFIG_PLAIN
+        val plainBytes = readOptionallyDecryptedEntry(zip, entryName, configKey) ?: return ArchiveConfigCounts()
+        val parsed = BackupSerializer.parseImport(String(plainBytes, Charsets.UTF_8))
+        val filteredParsed =
+            parsed.copy(
+                workflows = if (restoreWorkflows) parsed.workflows else emptyList(),
+                credentials = if (restoreCredentials) parsed.credentials else emptyList(),
+                preconditions = if (restorePreconditions) parsed.preconditions else emptyList(),
+            )
+        val resolved =
+            BackupSerializer.resolveConflicts(
+                parsed = filteredParsed,
+                strategy = strategy,
+                existingWorkflows = bridge.getWorkflows(),
+                existingCredentials = bridge.getCredentials(),
+                existingPreconditions = bridge.getPreconditions(),
+            )
+        if (resolved.credentials.isNotEmpty()) bridge.saveCredentials(resolved.credentials)
+        if (resolved.preconditions.isNotEmpty()) bridge.savePreconditions(resolved.preconditions)
+        if (resolved.workflows.isNotEmpty()) bridge.saveWorkflows(resolved.workflows)
+        return ArchiveConfigCounts(
+            workflows = resolved.workflows.size,
+            credentials = resolved.credentials.size,
+            preconditions = resolved.preconditions.size,
+        )
+    }
+
+    private suspend fun importChatMessagesEntry(
+        zip: ZipFile,
+        bridge: BackupBridge,
+        chatKey: ByteArray?,
+        strategy: ImportConflictStrategy,
+    ): Int {
+        val msgEntryName = if (chatKey != null) ENTRY_MESSAGES_ENC else ENTRY_MESSAGES_PLAIN
+        val gzBytes = readOptionallyDecryptedEntry(zip, msgEntryName, chatKey) ?: return 0
+        val batch = ArrayList<ChatMessageEntity>(PAGE_SIZE)
+        val overwrite = strategy == ImportConflictStrategy.OVERWRITE
         var msgCount = 0
-        var reactCount = 0
-        var mediaCount = 0
-
-        ZipFile(archiveFile).use { zip ->
-            val shouldRestoreAnyConfig = restoreConfig && (restoreWorkflows || restorePreconditions || restoreCredentials)
-            if (shouldRestoreAnyConfig && manifest.includesConfig) {
-                val entryName = if (configKey != null) ENTRY_CONFIG_ENC else ENTRY_CONFIG_PLAIN
-                zip.getEntry(entryName)?.let { entry ->
-                    val raw = zip.getInputStream(entry).readBytes()
-                    val plainBytes =
-                        if (configKey != null) {
-                            BackupEnvelopeCrypto.decryptBytesWithKey(raw, configKey, entryName.toByteArray())
-                        } else {
-                            raw
-                        }
-                    val parsed = BackupSerializer.parseImport(String(plainBytes, Charsets.UTF_8))
-                    val filteredParsed =
-                        parsed.copy(
-                            workflows = if (restoreWorkflows) parsed.workflows else emptyList(),
-                            credentials = if (restoreCredentials) parsed.credentials else emptyList(),
-                            preconditions = if (restorePreconditions) parsed.preconditions else emptyList(),
-                        )
-                    val resolved =
-                        BackupSerializer.resolveConflicts(
-                            parsed = filteredParsed,
-                            strategy = strategy,
-                            existingWorkflows = bridge.getWorkflows(),
-                            existingCredentials = bridge.getCredentials(),
-                            existingPreconditions = bridge.getPreconditions(),
-                        )
-                    if (resolved.credentials.isNotEmpty()) bridge.saveCredentials(resolved.credentials)
-                    if (resolved.preconditions.isNotEmpty()) bridge.savePreconditions(resolved.preconditions)
-                    if (resolved.workflows.isNotEmpty()) bridge.saveWorkflows(resolved.workflows)
-                    wfCount = resolved.workflows.size
-                    credCount = resolved.credentials.size
-                    precCount = resolved.preconditions.size
-                }
-            }
-
-            if (restoreChats && manifest.includesChats) {
-                val msgEntryName = if (chatKey != null) ENTRY_MESSAGES_ENC else ENTRY_MESSAGES_PLAIN
-                zip.getEntry(msgEntryName)?.let { entry ->
-                    val raw = zip.getInputStream(entry).readBytes()
-                    val gzBytes =
-                        if (chatKey != null) {
-                            BackupEnvelopeCrypto.decryptBytesWithKey(raw, chatKey, msgEntryName.toByteArray())
-                        } else {
-                            raw
-                        }
-                    val batch = ArrayList<ChatMessageEntity>(PAGE_SIZE)
-                    val overwrite = strategy == ImportConflictStrategy.OVERWRITE
-                    GZIPInputStream(ByteArrayInputStream(gzBytes)).bufferedReader(Charsets.UTF_8).useLines { lines ->
-                        for (line in lines) {
-                            if (line.isBlank()) continue
-                            val dto = AppJson.decodeFromString(BackupChatMessage.serializer(), line)
-                            batch.add(sanitizeRestoredMessage(dto.toEntity()))
-                            if (batch.size >= PAGE_SIZE) {
-                                bridge.saveChatMessages(batch.toList(), overwriteExisting = overwrite)
-                                msgCount += batch.size
-                                batch.clear()
-                            }
-                        }
-                    }
-                    if (batch.isNotEmpty()) {
-                        bridge.saveChatMessages(batch.toList(), overwriteExisting = overwrite)
-                        msgCount += batch.size
-                    }
-                }
-
-                val reactEntryName = if (chatKey != null) ENTRY_REACTIONS_ENC else ENTRY_REACTIONS_PLAIN
-                zip.getEntry(reactEntryName)?.let { entry ->
-                    val raw = zip.getInputStream(entry).readBytes()
-                    val gzBytes =
-                        if (chatKey != null) {
-                            BackupEnvelopeCrypto.decryptBytesWithKey(raw, chatKey, reactEntryName.toByteArray())
-                        } else {
-                            raw
-                        }
-                    val batch = ArrayList<ChatReactionEntity>(PAGE_SIZE)
-                    GZIPInputStream(ByteArrayInputStream(gzBytes)).bufferedReader(Charsets.UTF_8).useLines { lines ->
-                        for (line in lines) {
-                            if (line.isBlank()) continue
-                            val dto = AppJson.decodeFromString(BackupChatReaction.serializer(), line)
-                            batch.add(dto.toEntity())
-                            if (batch.size >= PAGE_SIZE) {
-                                bridge.saveChatReactions(batch.toList())
-                                reactCount += batch.size
-                                batch.clear()
-                            }
-                        }
-                    }
-                    if (batch.isNotEmpty()) {
-                        bridge.saveChatReactions(batch.toList())
-                        reactCount += batch.size
-                    }
-                }
-            }
-
-            if (restoreMedia && manifest.includesMedia) {
-                val mediaManifestEntry = if (chatKey != null) ENTRY_MEDIA_MANIFEST_ENC else ENTRY_MEDIA_MANIFEST_PLAIN
-                zip.getEntry(mediaManifestEntry)?.let { entry ->
-                    val raw = zip.getInputStream(entry).readBytes()
-                    val plainBytes =
-                        if (chatKey != null) {
-                            BackupEnvelopeCrypto.decryptBytesWithKey(raw, chatKey, mediaManifestEntry.toByteArray())
-                        } else {
-                            raw
-                        }
-                    val items = AppJson.decodeFromString<List<BackupMediaItem>>(String(plainBytes, Charsets.UTF_8))
-                    for (item in items) {
-                        if (bridge.hasMediaFile(item.mediaId)) continue
-                        val mediaPath =
-                            if (mediaWrapKey != null) {
-                                "media/${item.blindKey}.enc"
-                            } else {
-                                "media/${item.mediaId}.bin"
-                            }
-                        val mediaEntry = zip.getEntry(mediaPath) ?: continue
-                        val fileDek =
-                            if (mediaWrapKey != null && item.wrappedDek.isNotBlank()) {
-                                BackupEnvelopeCrypto.decryptBytesWithKey(
-                                    Base64.getDecoder().decode(item.wrappedDek),
-                                    mediaWrapKey,
-                                )
-                            } else {
-                                null
-                            }
-                        val tempPlain = File.createTempFile("zrestore_media_", ".tmp")
-                        try {
-                            val decryptedOk =
-                                zip.getInputStream(mediaEntry).use { entryIn ->
-                                    tempPlain.outputStream().use { plainOut ->
-                                        if (fileDek != null) {
-                                            BackupEnvelopeCrypto.decryptStreamWithKey(entryIn, plainOut, fileDek)
-                                        } else {
-                                            entryIn.copyTo(plainOut)
-                                            true
-                                        }
-                                    }
-                                }
-                            if (decryptedOk && tempPlain.length() > 0L) {
-                                val imported =
-                                    tempPlain.inputStream().use { plainIn ->
-                                        bridge.importMediaFromStream(item.mediaId, plainIn)
-                                    }
-                                if (imported.success) {
-                                    mediaCount++
-                                }
-                            }
-                        } finally {
-                            fileDek?.fill(0)
-                            tempPlain.delete()
-                        }
-                    }
+        GZIPInputStream(ByteArrayInputStream(gzBytes)).bufferedReader(Charsets.UTF_8).useLines { lines ->
+            for (line in lines.filter { it.isNotBlank() }) {
+                val dto = AppJson.decodeFromString(BackupChatMessage.serializer(), line)
+                batch.add(sanitizeRestoredMessage(dto.toEntity()))
+                if (batch.size >= PAGE_SIZE) {
+                    bridge.saveChatMessages(batch.toList(), overwriteExisting = overwrite)
+                    msgCount += batch.size
+                    batch.clear()
                 }
             }
         }
-
-        return ImportResult(
-            importedWorkflowsCount = wfCount,
-            importedCredentialsCount = credCount,
-            importedPreconditionsCount = precCount,
-            importedMessagesCount = msgCount,
-            importedReactionsCount = reactCount,
-            importedMediaCount = mediaCount,
-            message = "Archive restored successfully",
-        )
+        if (batch.isNotEmpty()) {
+            bridge.saveChatMessages(batch.toList(), overwriteExisting = overwrite)
+            msgCount += batch.size
+        }
+        return msgCount
     }
+
+    private suspend fun importChatReactionsEntry(
+        zip: ZipFile,
+        bridge: BackupBridge,
+        chatKey: ByteArray?,
+    ): Int {
+        val reactEntryName = if (chatKey != null) ENTRY_REACTIONS_ENC else ENTRY_REACTIONS_PLAIN
+        val gzBytes = readOptionallyDecryptedEntry(zip, reactEntryName, chatKey) ?: return 0
+        val batch = ArrayList<ChatReactionEntity>(PAGE_SIZE)
+        var reactCount = 0
+        GZIPInputStream(ByteArrayInputStream(gzBytes)).bufferedReader(Charsets.UTF_8).useLines { lines ->
+            for (line in lines.filter { it.isNotBlank() }) {
+                val dto = AppJson.decodeFromString(BackupChatReaction.serializer(), line)
+                batch.add(dto.toEntity())
+                if (batch.size >= PAGE_SIZE) {
+                    bridge.saveChatReactions(batch.toList())
+                    reactCount += batch.size
+                    batch.clear()
+                }
+            }
+        }
+        if (batch.isNotEmpty()) {
+            bridge.saveChatReactions(batch.toList())
+            reactCount += batch.size
+        }
+        return reactCount
+    }
+
+    private suspend fun importMediaEntries(
+        zip: ZipFile,
+        bridge: BackupBridge,
+        chatKey: ByteArray?,
+        mediaWrapKey: ByteArray?,
+    ): Int {
+        val mediaManifestEntry = if (chatKey != null) ENTRY_MEDIA_MANIFEST_ENC else ENTRY_MEDIA_MANIFEST_PLAIN
+        val plainBytes = readOptionallyDecryptedEntry(zip, mediaManifestEntry, chatKey) ?: return 0
+        val items = AppJson.decodeFromString<List<BackupMediaItem>>(String(plainBytes, Charsets.UTF_8))
+        var mediaCount = 0
+        for (item in items) {
+            if (!bridge.hasMediaFile(item.mediaId) && importSingleMediaEntry(zip, bridge, item, mediaWrapKey)) {
+                mediaCount++
+            }
+        }
+        return mediaCount
+    }
+
+    private suspend fun importSingleMediaEntry(
+        zip: ZipFile,
+        bridge: BackupBridge,
+        item: BackupMediaItem,
+        mediaWrapKey: ByteArray?,
+    ): Boolean {
+        val mediaPath =
+            if (mediaWrapKey != null) {
+                "media/${item.blindKey}.enc"
+            } else {
+                "media/${item.mediaId}.bin"
+            }
+        val mediaEntry = zip.getEntry(mediaPath) ?: return false
+        val fileDek =
+            if (mediaWrapKey != null && item.wrappedDek.isNotBlank()) {
+                BackupEnvelopeCrypto.decryptBytesWithKey(
+                    Base64.getDecoder().decode(item.wrappedDek),
+                    mediaWrapKey,
+                )
+            } else {
+                null
+            }
+        val tempPlain = File.createTempFile("zrestore_media_", ".tmp")
+        return try {
+            val decryptedOk = decryptEntryToTempFile(zip, mediaEntry, tempPlain, fileDek)
+            if (decryptedOk && tempPlain.length() > 0L) {
+                tempPlain.inputStream().use { plainIn -> bridge.importMediaFromStream(item.mediaId, plainIn) }.success
+            } else {
+                false
+            }
+        } finally {
+            fileDek?.fill(0)
+            tempPlain.delete()
+        }
+    }
+
+    private fun decryptEntryToTempFile(
+        zip: ZipFile,
+        mediaEntry: ZipEntry,
+        tempPlain: File,
+        fileDek: ByteArray?,
+    ): Boolean =
+        zip.getInputStream(mediaEntry).use { entryIn ->
+            tempPlain.outputStream().use { plainOut ->
+                if (fileDek != null) {
+                    BackupEnvelopeCrypto.decryptStreamWithKey(entryIn, plainOut, fileDek)
+                } else {
+                    entryIn.copyTo(plainOut)
+                    true
+                }
+            }
+        }
 
     /**
      * Checks whether a config JSON contains a P2P_IDENTITY credential when the local device lacks one.

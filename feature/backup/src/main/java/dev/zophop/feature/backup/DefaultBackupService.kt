@@ -142,6 +142,7 @@ class DefaultBackupService(
             preconditions = preconditions,
             password = password,
             decryptLocalStorageValue = { bridge.decryptLocalStorageValue(it) },
+            includePrivateKeys = options.includePrivateKeys,
         )
     }
 
@@ -153,8 +154,8 @@ class DefaultBackupService(
         val configJson =
             if (includesConfig) {
                 // Inside an encrypted .zophopbackup archive, the archive's BRK envelope already encrypts config.json.enc,
-                // while unencrypted exports keep local-only secret filtering.
-                exportBackup(options.copy(encryptSecrets = false, password = null))
+                // so P2P identity private keys are preserved while unencrypted exports keep local-only filtering.
+                exportBackup(options.copy(encryptSecrets = false, password = null, includePrivateKeys = true))
             } else {
                 null
             }

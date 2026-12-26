@@ -66,9 +66,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatReactionEntity
+import dev.zophop.data.DatabaseEncryption
 import dev.zophop.data.PreconditionEntity
 import dev.zophop.data.SettingsStorage
 import dev.zophop.domain.model.AppJson
+import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.domain.model.Workflow
 import kotlinx.coroutines.Dispatchers
@@ -84,9 +86,12 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.awt.Desktop
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.net.URI
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Base64
@@ -94,7 +99,10 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
@@ -115,6 +123,25 @@ private object DesktopCloudBackupPrefs {
     const val KEY_LAST_SYNC_WORKFLOWS = "cloud_backup_last_sync_workflows"
     const val KEY_LAST_SYNC_BYTES = "cloud_backup_last_sync_bytes"
     const val KEY_DEVICE_ID = "cloud_backup_device_id"
+
+    fun putSecret(prefs: SettingsStorage, key: String, value: String) {
+        if (value.isBlank()) {
+            prefs.putString(key, "")
+        } else {
+            prefs.putString(key, DatabaseEncryption.encrypt(value))
+        }
+    }
+
+    fun getSecret(prefs: SettingsStorage, key: String): String {
+        val raw = prefs.getString(key)
+        if (raw.isBlank()) return ""
+        val decrypted = DatabaseEncryption.decrypt(raw)
+        if (!raw.startsWith("enc:v1:") && decrypted.isNotBlank()) {
+            // Transparently migrate legacy plaintext values to encrypted-at-rest format.
+            putSecret(prefs, key, decrypted)
+        }
+        return decrypted
+    }
 }
 
 @Serializable
@@ -377,7 +404,56 @@ private data class DesktopBackupManifest(
     val messageCount: Int,
 )
 
+@Serializable
+private data class DesktopCloudSnapshotManifest(
+    val snapshotId: String,
+    val createdAt: Long,
+    val includesConfig: Boolean,
+    val includesChats: Boolean,
+    val includesMedia: Boolean = false,
+    val configObjectKey: String = "",
+    val messagesObjectKey: String = "",
+    val reactionsObjectKey: String = "",
+    val chatMessageChunkKeys: List<String> = emptyList(),
+    val chatReactionChunkKeys: List<String> = emptyList(),
+    val lastMessageTimestamp: Long = Long.MIN_VALUE,
+    val lastMessageId: String = "",
+    val lastModifiedAtMs: Long = 0L,
+    val lastReactionUpdatedAtMs: Long = 0L,
+    val mediaManifestObjectKey: String = "",
+    val workflowsCount: Int = 0,
+    val credentialsCount: Int = 0,
+    val preconditionsCount: Int = 0,
+    val messagesCount: Int = 0,
+    val reactionsCount: Int = 0,
+    val mediaCount: Int = 0,
+)
+
+@Serializable
+private data class DesktopBackupConfigBundle(
+    val version: Int = 1,
+    val type: String = "ZOPHOP_BACKUP",
+    val exportedAt: Long = 0L,
+    val isEncrypted: Boolean = false,
+    val verificationToken: String? = null,
+    val workflows: List<Workflow> = emptyList(),
+    val credentials: List<Credential> = emptyList(),
+    val preconditions: List<PreconditionEntity> = emptyList(),
+)
+
+@Serializable
+internal data class DesktopCommitObjectInput(
+    @SerialName("object_key") val objectKey: String,
+    @SerialName("kind") val kind: String,
+    @SerialName("size_bytes") val sizeBytes: Long,
+)
+
 object DesktopCloudBackupCrypto {
+    const val INFO_CONFIG = "zophop-backup-config-v1"
+    const val INFO_CHAT = "zophop-backup-chat-v1"
+    const val INFO_MEDIA_INDEX = "zophop-backup-media-index-v1"
+    const val INFO_MEDIA_WRAP = "zophop-backup-media-wrap-v1"
+
     private val rng = SecureRandom()
     private val b64Enc = Base64.getEncoder()
     private val b64Dec = Base64.getDecoder()
@@ -389,6 +465,44 @@ object DesktopCloudBackupCrypto {
     }
 
     fun randomBrk(): ByteArray = ByteArray(32).also(rng::nextBytes)
+
+    fun deriveSubkey(ikm: ByteArray, info: String, salt: ByteArray = ByteArray(32)): ByteArray {
+        val prk = hmacSha256(salt, ikm)
+        return try {
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(prk, "HmacSHA256"))
+            mac.update(info.toByteArray(Charsets.UTF_8))
+            mac.update(0x01.toByte())
+            mac.doFinal().copyOf(32)
+        } finally {
+            prk.fill(0)
+        }
+    }
+
+    fun computeBlindMediaKey(mediaIndexKey: ByteArray, plaintextSha256Hex: String): String {
+        val normalized = plaintextSha256Hex.trim().lowercase(Locale.ROOT)
+        require(normalized.isNotBlank()) { "plaintextSha256Hex must not be blank" }
+        val digest = hmacSha256(mediaIndexKey, normalized.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(Locale.ROOT, it) }
+    }
+
+    fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(Locale.ROOT, it) }
+
+    fun gzipBytes(plain: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        GZIPOutputStream(out).use { it.write(plain) }
+        return out.toByteArray()
+    }
+
+    fun gunzipBytes(compressed: ByteArray): ByteArray =
+        GZIPInputStream(ByteArrayInputStream(compressed)).use { it.readBytes() }
+
+    private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        return mac.doFinal(data)
+    }
 
     fun createEnvelope(brk: ByteArray, recoveryKey: String): DesktopKeyEnvelope {
         val salt = ByteArray(16).also(rng::nextBytes)
@@ -486,8 +600,9 @@ class DesktopCloudBackupClient(
         val uri = runCatching { URI.create(trimmed) }.getOrNull() ?: throw IllegalArgumentException("Invalid server URL")
         val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
         val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
-        require((scheme == "https" || scheme == "http") && host.isNotBlank()) {
-            "Server URL must use https:// (or http:// for local testing)"
+        val isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        require(host.isNotBlank() && (scheme == "https" || (scheme == "http" && isLoopback))) {
+            "Server URL must use https:// (http:// is only allowed for localhost/loopback)"
         }
         return trimmed
     }
@@ -597,10 +712,38 @@ class DesktopCloudBackupClient(
         payloadKey: String,
         chatBytes: Long,
         messageCount: Int,
+    ): DesktopSnapshotRecord =
+        commitSnapshotObjects(
+            serverUrl = serverUrl,
+            sessionToken = sessionToken,
+            kind = "chats",
+            manifestKey = manifestKey,
+            objects =
+                listOf(
+                    DesktopCommitObjectInput(manifestKey, "manifest", 0L),
+                    DesktopCommitObjectInput(payloadKey, "chats", chatBytes),
+                ),
+            chatBytes = chatBytes,
+            mediaBytes = 0L,
+            messageCount = messageCount,
+            mediaCount = 0,
+        )
+
+    internal fun commitSnapshotObjects(
+        serverUrl: String,
+        sessionToken: String,
+        kind: String,
+        manifestKey: String,
+        objects: List<DesktopCommitObjectInput>,
+        chatBytes: Long,
+        mediaBytes: Long,
+        messageCount: Int,
+        mediaCount: Int,
     ): DesktopSnapshotRecord {
         val base = normalizeServerUrl(serverUrl)
+        val objsJson = json.encodeToString(objects)
         val body =
-            """{"kind":"chats","manifest_object_key":${json.encodeToString(manifestKey)},"objects":[{"object_key":${json.encodeToString(manifestKey)},"kind":"manifest","size_bytes":256},{"object_key":${json.encodeToString(payloadKey)},"kind":"chats","size_bytes":$chatBytes}],"chat_bytes":$chatBytes,"media_bytes":0,"message_count":$messageCount,"media_count":0}"""
+            """{"kind":${json.encodeToString(kind)},"manifest_object_key":${json.encodeToString(manifestKey)},"objects":$objsJson,"chat_bytes":$chatBytes,"media_bytes":$mediaBytes,"message_count":$messageCount,"media_count":$mediaCount}"""
         val req = Request.Builder().url("$base/backup/v1/snapshots/commit").header("Authorization", "Bearer $sessionToken").post(body.toRequestBody(jsonType)).build()
         return execJson(req, DesktopSnapshotRecord.serializer())
     }
@@ -673,10 +816,10 @@ fun DesktopCloudBackupCard(
     var selectedCredentialId by remember { mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_CREDENTIAL_ID)) }
     var showCredMenu by remember { mutableStateOf(false) }
     var serverUrl by remember { mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_SERVER_URL)) }
-    var userToken by remember { mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_USER_TOKEN)) }
+    var userToken by remember { mutableStateOf(DesktopCloudBackupPrefs.getSecret(prefs, DesktopCloudBackupPrefs.KEY_USER_TOKEN)) }
     var handle by remember { mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_HANDLE)) }
-    var sessionToken by remember { mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_SESSION_TOKEN)) }
-    var brkB64 by remember { mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_BRK_B64)) }
+    var sessionToken by remember { mutableStateOf(DesktopCloudBackupPrefs.getSecret(prefs, DesktopCloudBackupPrefs.KEY_SESSION_TOKEN)) }
+    var brkB64 by remember { mutableStateOf(DesktopCloudBackupPrefs.getSecret(prefs, DesktopCloudBackupPrefs.KEY_BRK_B64)) }
     var activeKeyMode by remember {
         mutableStateOf(prefs.getString(DesktopCloudBackupPrefs.KEY_MODE, DesktopCloudEnvelopeResponse.KEY_MODE_PASSPHRASE))
     }
@@ -741,10 +884,10 @@ fun DesktopCloudBackupCard(
         activeKeyMode = mode
         envelopeVersion = version
         prefs.putString(DesktopCloudBackupPrefs.KEY_SERVER_URL, normUrl)
-        prefs.putString(DesktopCloudBackupPrefs.KEY_USER_TOKEN, normTok)
+        DesktopCloudBackupPrefs.putSecret(prefs, DesktopCloudBackupPrefs.KEY_USER_TOKEN, normTok)
         prefs.putString(DesktopCloudBackupPrefs.KEY_HANDLE, handle)
-        prefs.putString(DesktopCloudBackupPrefs.KEY_SESSION_TOKEN, tok)
-        prefs.putString(DesktopCloudBackupPrefs.KEY_BRK_B64, encodedBrk)
+        DesktopCloudBackupPrefs.putSecret(prefs, DesktopCloudBackupPrefs.KEY_SESSION_TOKEN, tok)
+        DesktopCloudBackupPrefs.putSecret(prefs, DesktopCloudBackupPrefs.KEY_BRK_B64, encodedBrk)
         prefs.putString(DesktopCloudBackupPrefs.KEY_MODE, mode)
         prefs.putString(DesktopCloudBackupPrefs.KEY_ENVELOPE_VERSION, version.toString())
         clearPassphraseFields()
@@ -762,7 +905,7 @@ fun DesktopCloudBackupCard(
             userToken = cTok
             prefs.putString(DesktopCloudBackupPrefs.KEY_CREDENTIAL_ID, cred.id)
             prefs.putString(DesktopCloudBackupPrefs.KEY_SERVER_URL, cUrl)
-            prefs.putString(DesktopCloudBackupPrefs.KEY_USER_TOKEN, cTok)
+            DesktopCloudBackupPrefs.putSecret(prefs, DesktopCloudBackupPrefs.KEY_USER_TOKEN, cTok)
         } else {
             serverUrl = ""
             userToken = ""
@@ -875,7 +1018,7 @@ fun DesktopCloudBackupCard(
                                     userToken = cred.dataMap["token"].orEmpty().trim()
                                     prefs.putString(DesktopCloudBackupPrefs.KEY_CREDENTIAL_ID, cred.id)
                                     prefs.putString(DesktopCloudBackupPrefs.KEY_SERVER_URL, serverUrl)
-                                    prefs.putString(DesktopCloudBackupPrefs.KEY_USER_TOKEN, userToken)
+                                    DesktopCloudBackupPrefs.putSecret(prefs, DesktopCloudBackupPrefs.KEY_USER_TOKEN, userToken)
                                     statusMsg = "Selected Vault credential: ${cred.name}"
                                 },
                             )
@@ -895,7 +1038,7 @@ fun DesktopCloudBackupCard(
                                     serverInfo = info
                                     if (info.handle.isNotBlank()) handle = info.handle
                                     prefs.putString(DesktopCloudBackupPrefs.KEY_SERVER_URL, serverUrl.trim().trimEnd('/'))
-                                    prefs.putString(DesktopCloudBackupPrefs.KEY_USER_TOKEN, userToken.trim())
+                                    DesktopCloudBackupPrefs.putSecret(prefs, DesktopCloudBackupPrefs.KEY_USER_TOKEN, userToken.trim())
                                     prefs.putString(DesktopCloudBackupPrefs.KEY_HANDLE, handle)
                                     val devId = prefs.getString(DesktopCloudBackupPrefs.KEY_DEVICE_ID).ifBlank {
                                         UUID.randomUUID().toString().also { prefs.putString(DesktopCloudBackupPrefs.KEY_DEVICE_ID, it) }
@@ -1464,17 +1607,15 @@ fun DesktopCloudBackupCard(
                                             statusMsg = "Restoring snapshot ${snap.id}..."
                                             try {
                                                 val brk = Base64.getDecoder().decode(brkB64)
-                                                val targetKey = snap.objectKeys.firstOrNull { it.startsWith("chats/") } ?: snap.manifestObjectKey
-                                                val dl = withContext(Dispatchers.IO) { client.presignGet(serverUrl, sessionToken, listOf(targetKey)) }.downloadUrls.first()
-                                                val rawEnc = withContext(Dispatchers.IO) { client.downloadBytes(serverUrl, sessionToken, dl) }
-                                                val plain = DesktopCloudBackupCrypto.decryptBytes(brk, rawEnc).toString(Charsets.UTF_8)
-                                                brk.fill(0)
-                                                val payload = AppJson.decodeFromString(DesktopBackupPayload.serializer(), plain)
-                                                container.chatRepository.saveMessagesIfAbsent(payload.messages.map { it.toEntity() })
-                                                container.chatRepository.upsertReactionsIfNewer(payload.reactions.map { it.toEntity() })
-                                                payload.workflows.forEach { container.workflowRepository.saveWorkflow(it) }
-                                                payload.preconditions.forEach { container.preconditionRepository.savePrecondition(it) }
-                                                statusMsg = "Restored ${payload.messages.size} messages & ${payload.workflows.size} workflows"
+                                                try {
+                                                    val msg =
+                                                        withContext(Dispatchers.IO) {
+                                                            restoreDesktopCloudSnapshot(container, client, serverUrl, sessionToken, brk, snap)
+                                                        }
+                                                    statusMsg = msg
+                                                } finally {
+                                                    brk.fill(0)
+                                                }
                                             } catch (e: Exception) {
                                                 statusMsg = "Restore failed: ${e.message}"
                                             } finally {
@@ -1526,68 +1667,265 @@ private fun formatBytesDesktop(bytes: Long): String {
     return String.format(Locale.US, "%.1f %s", v, units[idx])
 }
 
+internal suspend fun restoreDesktopCloudSnapshot(
+    container: DesktopAppContainer,
+    client: DesktopCloudBackupClient,
+    serverUrl: String,
+    sessionToken: String,
+    brk: ByteArray,
+    snap: DesktopSnapshotRecord,
+): String {
+    val configKey = DesktopCloudBackupCrypto.deriveSubkey(brk, DesktopCloudBackupCrypto.INFO_CONFIG)
+    val chatKey = DesktopCloudBackupCrypto.deriveSubkey(brk, DesktopCloudBackupCrypto.INFO_CHAT)
+    try {
+        val manifestTargets =
+            if (snap.manifestObjectKey.isNotBlank()) {
+                client.presignGet(serverUrl, sessionToken, listOf(snap.manifestObjectKey)).downloadUrls
+            } else {
+                emptyList()
+            }
+        val manifestV2 =
+            manifestTargets.firstOrNull()?.let { target ->
+                runCatching {
+                    val raw = client.downloadBytes(serverUrl, sessionToken, target)
+                    val plain = DesktopCloudBackupCrypto.decryptBytes(chatKey, raw).toString(Charsets.UTF_8)
+                    AppJson.decodeFromString(DesktopCloudSnapshotManifest.serializer(), plain)
+                }.getOrNull()
+            }
+        if (manifestV2 != null) {
+            var restoredMsgs = 0
+            var restoredWfs = 0
+            var restoredCreds = 0
+            if (manifestV2.configObjectKey.isNotBlank()) {
+                val cfgTarget = client.presignGet(serverUrl, sessionToken, listOf(manifestV2.configObjectKey)).downloadUrls.firstOrNull()
+                if (cfgTarget != null) {
+                    val cfgPlain = DesktopCloudBackupCrypto.decryptBytes(configKey, client.downloadBytes(serverUrl, sessionToken, cfgTarget)).toString(Charsets.UTF_8)
+                    val bundle = AppJson.decodeFromString(DesktopBackupConfigBundle.serializer(), cfgPlain)
+                    bundle.workflows.forEach { container.workflowRepository.saveWorkflow(it) }
+                    bundle.credentials.forEach { container.credentialRepository.saveCredential(it) }
+                    bundle.preconditions.forEach { container.preconditionRepository.savePrecondition(it) }
+                    restoredWfs = bundle.workflows.size
+                    restoredCreds = bundle.credentials.size
+                }
+            }
+            val msgKeys =
+                manifestV2.chatMessageChunkKeys.ifEmpty {
+                    listOfNotNull(manifestV2.messagesObjectKey.takeIf { it.isNotBlank() })
+                }
+            if (msgKeys.isNotEmpty()) {
+                val msgTargets = client.presignGet(serverUrl, sessionToken, msgKeys).downloadUrls
+                val entities = mutableListOf<ChatMessageEntity>()
+                msgTargets.forEach { t ->
+                    val gz = DesktopCloudBackupCrypto.decryptBytes(chatKey, client.downloadBytes(serverUrl, sessionToken, t))
+                    val text = DesktopCloudBackupCrypto.gunzipBytes(gz).toString(Charsets.UTF_8)
+                    text.lineSequence().filter { it.isNotBlank() }.forEach { line ->
+                        entities += AppJson.decodeFromString(DesktopChatMessageDto.serializer(), line).toEntity()
+                    }
+                }
+                if (entities.isNotEmpty()) {
+                    container.chatRepository.saveMessagesIfAbsent(entities)
+                    restoredMsgs = entities.size
+                }
+            }
+            val reactKeys =
+                manifestV2.chatReactionChunkKeys.ifEmpty {
+                    listOfNotNull(manifestV2.reactionsObjectKey.takeIf { it.isNotBlank() })
+                }
+            if (reactKeys.isNotEmpty()) {
+                val reactTargets = client.presignGet(serverUrl, sessionToken, reactKeys).downloadUrls
+                val reacts = mutableListOf<ChatReactionEntity>()
+                reactTargets.forEach { t ->
+                    val gz = DesktopCloudBackupCrypto.decryptBytes(chatKey, client.downloadBytes(serverUrl, sessionToken, t))
+                    val text = DesktopCloudBackupCrypto.gunzipBytes(gz).toString(Charsets.UTF_8)
+                    text.lineSequence().filter { it.isNotBlank() }.forEach { line ->
+                        reacts += AppJson.decodeFromString(DesktopChatReactionDto.serializer(), line).toEntity()
+                    }
+                }
+                if (reacts.isNotEmpty()) {
+                    container.chatRepository.upsertReactionsIfNewer(reacts)
+                }
+            }
+            return "Restored $restoredMsgs messages, $restoredWfs workflows & $restoredCreds credentials"
+        }
+
+        // Legacy Desktop v1 fallback
+        val targetKey = snap.objectKeys.firstOrNull { it.startsWith("chats/") } ?: snap.manifestObjectKey
+        val dl = client.presignGet(serverUrl, sessionToken, listOf(targetKey)).downloadUrls.first()
+        val rawEnc = client.downloadBytes(serverUrl, sessionToken, dl)
+        val plain = DesktopCloudBackupCrypto.decryptBytes(brk, rawEnc).toString(Charsets.UTF_8)
+        val payload = AppJson.decodeFromString(DesktopBackupPayload.serializer(), plain)
+        container.chatRepository.saveMessagesIfAbsent(payload.messages.map { it.toEntity() })
+        container.chatRepository.upsertReactionsIfNewer(payload.reactions.map { it.toEntity() })
+        payload.workflows.forEach { container.workflowRepository.saveWorkflow(it) }
+        payload.preconditions.forEach { container.preconditionRepository.savePrecondition(it) }
+        return "Restored ${payload.messages.size} messages & ${payload.workflows.size} workflows"
+    } finally {
+        configKey.fill(0)
+        chatKey.fill(0)
+    }
+}
+
 internal suspend fun performDesktopCloudBackup(
     container: DesktopAppContainer,
     client: DesktopCloudBackupClient = DesktopCloudBackupClient(),
 ): String {
     val prefs = container.settingsStorage
     val serverUrl = prefs.getString(DesktopCloudBackupPrefs.KEY_SERVER_URL).trim()
-    val sessionToken = prefs.getString(DesktopCloudBackupPrefs.KEY_SESSION_TOKEN).trim()
-    val brkB64 = prefs.getString(DesktopCloudBackupPrefs.KEY_BRK_B64).trim()
+    val sessionToken = DesktopCloudBackupPrefs.getSecret(prefs, DesktopCloudBackupPrefs.KEY_SESSION_TOKEN).trim()
+    val brkB64 = DesktopCloudBackupPrefs.getSecret(prefs, DesktopCloudBackupPrefs.KEY_BRK_B64).trim()
     require(serverUrl.isNotBlank() && sessionToken.isNotBlank() && brkB64.isNotBlank()) {
         "Desktop cloud backup is not configured or unlocked"
     }
     val brk = Base64.getDecoder().decode(brkB64)
-    val msgs = container.chatRepository.getModifiedMessagesSince(0L)
-    val reacts = container.chatRepository.getReactionsUpdatedSince(0L)
-    val wfs = container.workflowRepository.getAllWorkflowsFlow().first()
-    val pcs = container.preconditionRepository.getAllPreconditionsFlow().first()
-    val payloadJson =
-        AppJson.encodeToString(
-            DesktopBackupPayload(
-                messages = msgs.map { it.toDto() },
-                reactions = reacts.map { it.toDto() },
-                workflows = wfs,
-                preconditions = pcs,
-            ),
-        )
-    val encryptedPayload = DesktopCloudBackupCrypto.encryptBytes(brk, payloadJson.toByteArray(Charsets.UTF_8))
+    val configKey = DesktopCloudBackupCrypto.deriveSubkey(brk, DesktopCloudBackupCrypto.INFO_CONFIG)
+    val chatKey = DesktopCloudBackupCrypto.deriveSubkey(brk, DesktopCloudBackupCrypto.INFO_CHAT)
+    val mediaIndexKey = DesktopCloudBackupCrypto.deriveSubkey(brk, DesktopCloudBackupCrypto.INFO_MEDIA_INDEX)
+    try {
+        val msgs = mutableListOf<ChatMessageEntity>()
+        var afterTs = Long.MIN_VALUE
+        var afterId = ""
+        while (true) {
+            val page = container.chatRepository.getMessagesPageAfter(afterTs, afterId, 500)
+            if (page.isEmpty()) break
+            msgs += page
+            val last = page.last()
+            afterTs = last.timestamp
+            afterId = last.id
+            if (page.size < 500) break
+        }
+        val reacts = container.chatRepository.getReactionsUpdatedSince(0L)
+        val wfs = container.workflowRepository.getAllWorkflowsFlow().first()
+        val creds = container.credentialRepository.getAllCredentials()
+        val pcs = container.preconditionRepository.getAllPreconditionsFlow().first()
 
-    val snapId = UUID.randomUUID().toString().take(12)
-    val payloadKey = "chats/desktop_$snapId.enc"
-    val manifestKey = "manifests/desktop_$snapId.json"
-    val manifestBytes =
-        AppJson.encodeToString(
-            DesktopBackupManifest(
-                payloadObjectKey = payloadKey,
-                createdAtMs = System.currentTimeMillis(),
-                messageCount = msgs.size,
-            ),
-        ).toByteArray(Charsets.UTF_8)
-    val encryptedManifest = DesktopCloudBackupCrypto.encryptBytes(brk, manifestBytes)
-    brk.fill(0)
+        val snapshotId = UUID.randomUUID().toString().replace("-", "").take(16)
+        val stagedBlobs = linkedMapOf<String, ByteArray>()
+        val commitObjects = mutableListOf<DesktopCommitObjectInput>()
 
-    withContext(Dispatchers.IO) {
-        val presign =
-            client.presignPut(
-                serverUrl,
-                sessionToken,
-                listOf(
-                    DesktopPresignPutItem(payloadKey, encryptedPayload.size.toLong()),
-                    DesktopPresignPutItem(manifestKey, encryptedManifest.size.toLong()),
+        // 1. Config bundle (Android-compatible BackupBundle JSON, encrypted with configKey)
+        val cfgJson =
+            AppJson.encodeToString(
+                DesktopBackupConfigBundle(
+                    exportedAt = System.currentTimeMillis(),
+                    workflows = wfs,
+                    credentials = creds,
+                    preconditions = pcs,
                 ),
             )
-        presign.uploadUrls.forEach { t ->
-            val data = if (t.key == payloadKey) encryptedPayload else encryptedManifest
-            client.uploadBytes(serverUrl, sessionToken, t, data)
+        val cfgCanonical = cfgJson.replace(Regex("\"exportedAt\"\\s*:\\s*\\d+"), "\"exportedAt\":0").toByteArray(Charsets.UTF_8)
+        val cfgBlind = DesktopCloudBackupCrypto.computeBlindMediaKey(mediaIndexKey, DesktopCloudBackupCrypto.sha256Hex(cfgCanonical))
+        val configObjKey = "config/$cfgBlind.enc"
+        val encConfig = DesktopCloudBackupCrypto.encryptBytes(configKey, cfgJson.toByteArray(Charsets.UTF_8))
+        stagedBlobs[configObjKey] = encConfig
+        commitObjects += DesktopCommitObjectInput(configObjKey, "config", encConfig.size.toLong())
+
+        // 2. Chat messages JSONL.gz (Android-compatible v2 chunk, encrypted with chatKey)
+        val msgChunkKeys = mutableListOf<String>()
+        var chatBytes = 0L
+        var lastModifiedMs = 0L
+        if (msgs.isNotEmpty()) {
+            val sb = StringBuilder()
+            msgs.forEach { m ->
+                sb.append(AppJson.encodeToString(DesktopChatMessageDto.serializer(), m.toDto())).append('\n')
+                if (m.editedAt > lastModifiedMs) lastModifiedMs = m.editedAt
+                if (m.deletedAt > lastModifiedMs) lastModifiedMs = m.deletedAt
+            }
+            val gzMsgs = DesktopCloudBackupCrypto.gzipBytes(sb.toString().toByteArray(Charsets.UTF_8))
+            val encMsgs = DesktopCloudBackupCrypto.encryptBytes(chatKey, gzMsgs)
+            val deltaKey = "chats/delta-$snapshotId.jsonl.gz.enc"
+            stagedBlobs[deltaKey] = encMsgs
+            msgChunkKeys += deltaKey
+            chatBytes += encMsgs.size.toLong()
+            commitObjects += DesktopCommitObjectInput(deltaKey, "chats", encMsgs.size.toLong())
         }
-        client.commitSnapshot(serverUrl, sessionToken, manifestKey, payloadKey, encryptedPayload.size.toLong(), msgs.size)
+
+        // 3. Chat reactions JSONL.gz (Android-compatible v2 chunk, encrypted with chatKey)
+        val reactChunkKeys = mutableListOf<String>()
+        var lastReactMs = 0L
+        if (reacts.isNotEmpty()) {
+            val sb = StringBuilder()
+            reacts.forEach { r ->
+                sb.append(AppJson.encodeToString(DesktopChatReactionDto.serializer(), r.toDto())).append('\n')
+                if (r.updatedAt > lastReactMs) lastReactMs = r.updatedAt
+            }
+            val gzReacts = DesktopCloudBackupCrypto.gzipBytes(sb.toString().toByteArray(Charsets.UTF_8))
+            val encReacts = DesktopCloudBackupCrypto.encryptBytes(chatKey, gzReacts)
+            val rDeltaKey = "chats/rdelta-$snapshotId.jsonl.gz.enc"
+            stagedBlobs[rDeltaKey] = encReacts
+            reactChunkKeys += rDeltaKey
+            chatBytes += encReacts.size.toLong()
+            commitObjects += DesktopCommitObjectInput(rDeltaKey, "chats", encReacts.size.toLong())
+        }
+
+        // 4. Snapshot manifest (Android-compatible CloudSnapshotManifest, encrypted with chatKey)
+        val manifestKey = "snapshots/$snapshotId/manifest.json.enc"
+        val manifest =
+            DesktopCloudSnapshotManifest(
+                snapshotId = snapshotId,
+                createdAt = System.currentTimeMillis(),
+                includesConfig = true,
+                includesChats = true,
+                includesMedia = false,
+                configObjectKey = configObjKey,
+                chatMessageChunkKeys = msgChunkKeys,
+                chatReactionChunkKeys = reactChunkKeys,
+                lastMessageTimestamp = msgs.lastOrNull()?.timestamp ?: Long.MIN_VALUE,
+                lastMessageId = msgs.lastOrNull()?.id.orEmpty(),
+                lastModifiedAtMs = lastModifiedMs,
+                lastReactionUpdatedAtMs = lastReactMs,
+                workflowsCount = wfs.size,
+                credentialsCount = creds.size,
+                preconditionsCount = pcs.size,
+                messagesCount = msgs.size,
+                reactionsCount = reacts.size,
+                mediaCount = 0,
+            )
+        val encManifest =
+            DesktopCloudBackupCrypto.encryptBytes(
+                chatKey,
+                AppJson.encodeToString(DesktopCloudSnapshotManifest.serializer(), manifest).toByteArray(Charsets.UTF_8),
+            )
+        stagedBlobs[manifestKey] = encManifest
+        commitObjects += DesktopCommitObjectInput(manifestKey, "manifest", encManifest.size.toLong())
+
+        val totalUploadedBytes = stagedBlobs.values.sumOf { it.size.toLong() }
+        withContext(Dispatchers.IO) {
+            val presign =
+                client.presignPut(
+                    serverUrl,
+                    sessionToken,
+                    stagedBlobs.map { (k, v) -> DesktopPresignPutItem(k, v.size.toLong()) },
+                )
+            val existing = presign.existingKeys.toSet()
+            presign.uploadUrls.forEach { t ->
+                if (t.key !in existing) {
+                    val data = stagedBlobs[t.key] ?: return@forEach
+                    client.uploadBytes(serverUrl, sessionToken, t, data)
+                }
+            }
+            client.commitSnapshotObjects(
+                serverUrl = serverUrl,
+                sessionToken = sessionToken,
+                kind = "full",
+                manifestKey = manifestKey,
+                objects = commitObjects,
+                chatBytes = chatBytes,
+                mediaBytes = 0L,
+                messageCount = msgs.size,
+                mediaCount = 0,
+            )
+        }
+        prefs.putString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_MS, System.currentTimeMillis().toString())
+        prefs.putString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_BYTES, totalUploadedBytes.toString())
+        prefs.putString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_MESSAGES, msgs.size.toString())
+        prefs.putString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_WORKFLOWS, wfs.size.toString())
+        return "Backed up ${msgs.size} messages, ${wfs.size} workflows & ${creds.size} credentials"
+    } finally {
+        brk.fill(0)
+        configKey.fill(0)
+        chatKey.fill(0)
+        mediaIndexKey.fill(0)
     }
-    prefs.putString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_MS, System.currentTimeMillis().toString())
-    prefs.putString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_BYTES, encryptedPayload.size.toString())
-    prefs.putString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_MESSAGES, msgs.size.toString())
-    prefs.putString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_WORKFLOWS, wfs.size.toString())
-    return "Backed up ${msgs.size} messages & ${wfs.size} workflows"
 }
 
 object DesktopCloudBackupScheduler {
@@ -1615,8 +1953,8 @@ object DesktopCloudBackupScheduler {
                             }
                         val hasCreds =
                             prefs.getString(DesktopCloudBackupPrefs.KEY_SERVER_URL).isNotBlank() &&
-                                prefs.getString(DesktopCloudBackupPrefs.KEY_SESSION_TOKEN).isNotBlank() &&
-                                prefs.getString(DesktopCloudBackupPrefs.KEY_BRK_B64).isNotBlank()
+                                DesktopCloudBackupPrefs.getSecret(prefs, DesktopCloudBackupPrefs.KEY_SESSION_TOKEN).isNotBlank() &&
+                                DesktopCloudBackupPrefs.getSecret(prefs, DesktopCloudBackupPrefs.KEY_BRK_B64).isNotBlank()
                         if (intervalMs > 0L && hasCreds) {
                             val lastSyncMs = prefs.getString(DesktopCloudBackupPrefs.KEY_LAST_SYNC_MS).toLongOrNull() ?: 0L
                             if (System.currentTimeMillis() - lastSyncMs >= intervalMs) {

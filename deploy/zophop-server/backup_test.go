@@ -54,6 +54,15 @@ func TestCleanupLoopSkipsBackups(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// 4. Server-managed backup master key -> MUST NOT be deleted
+	masterKeyFile := filepath.Join(dir, ".backup_master_key")
+	if err := os.WriteFile(masterKeyFile, []byte("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(masterKeyFile, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
 	cleanupExpiredEphemeralFiles(cfg, time.Now())
 
 	if _, err := os.Stat(ephemeralPath); !os.IsNotExist(err) {
@@ -64,6 +73,9 @@ func TestCleanupLoopSkipsBackups(t *testing.T) {
 	}
 	if _, err := os.Stat(metaDB); err != nil {
 		t.Fatalf("expected backup_meta.db to be preserved, got err: %v", err)
+	}
+	if _, err := os.Stat(masterKeyFile); err != nil {
+		t.Fatalf("expected .backup_master_key to be preserved, got err: %v", err)
 	}
 }
 

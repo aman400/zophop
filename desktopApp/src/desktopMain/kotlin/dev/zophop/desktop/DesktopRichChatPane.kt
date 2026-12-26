@@ -1519,7 +1519,7 @@ fun DesktopChatsPane(
         }
         val latestSendDocumentsHelper by rememberUpdatedState(sendDocumentsHelper)
         val chatDropTarget =
-            remember {
+            remember(activeChatId) {
                 @OptIn(ExperimentalComposeUiApi::class)
                 object : DragAndDropTarget {
                     override fun onEntered(event: DragAndDropEvent) {
