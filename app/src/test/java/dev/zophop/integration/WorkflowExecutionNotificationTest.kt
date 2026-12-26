@@ -224,7 +224,6 @@ class WorkflowExecutionNotificationTest {
             val settingsRepo = EncryptedSettingsRepository(context)
             settingsRepo.saveSettings(
                 settingsRepo.getSettings().copy(
-                    globalWorkflowsEnabled = true,
                     showWorkflowNotifications = true,
                 ),
             )

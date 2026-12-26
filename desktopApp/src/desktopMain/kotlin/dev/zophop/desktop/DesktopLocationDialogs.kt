@@ -61,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -595,6 +596,7 @@ internal fun DesktopLocationMapPreview(
     Box(
         modifier =
             modifier
+                .clipToBounds()
                 .background(
                     Brush.linearGradient(
                         colors =
@@ -872,7 +874,8 @@ fun DesktopLiveLocationMapDialog(
                             .weight(1f, fill = false)
                             .height(480.dp)
                             .background(Color(0xFFE6EDF2))
-                            .graphicsLayer()
+                            .clipToBounds()
+                            .graphicsLayer(clip = true)
                             .onSizeChanged { viewportSize = it }
                             .pointerInput(Unit) {
                                 detectDragGestures { change, dragAmount ->

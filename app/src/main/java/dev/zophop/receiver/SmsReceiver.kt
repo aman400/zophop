@@ -64,11 +64,7 @@ class SmsReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler).launch {
             try {
                 val settings = settingsRepository.getSettings()
-                if (!settings.globalWorkflowsEnabled) {
-                    Log.i("SmsReceiver", "Global workflows disabled; ignoring incoming SMS")
-                } else {
-                    processSmsWorkflows(context, sender, fullBody, settings)
-                }
+                processSmsWorkflows(context, sender, fullBody, settings)
             } catch (e: Exception) {
                 Log.e("SmsReceiver", "Error processing SMS workflows: ${e.message}", e)
             } finally {

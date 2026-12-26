@@ -26,28 +26,34 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SearchOff
-import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -55,6 +61,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -74,6 +81,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.net.toUri
@@ -93,8 +102,6 @@ import dev.zophop.core.ui.components.shouldShowNotificationPermissionRationale
 import dev.zophop.core.ui.formatClockTime
 import dev.zophop.core.ui.resolveUse24HourTime
 import dev.zophop.domain.engine.plugin.ExternalPluginServiceInfo
-import dev.zophop.feature.backup.ExportBackupDialog
-import dev.zophop.feature.backup.ImportBackupDialog
 import dev.zophop.feature.calls.ui.hasFullScreenCallIntentPermission
 import dev.zophop.feature.calls.ui.openFullScreenIntentSettings
 import dev.zophop.feature.calls.ui.rememberCallPermissionController
@@ -104,6 +111,29 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
+private enum class SettingsGroup(
+    val title: String,
+    val subtitle: String,
+) {
+    AUTOMATION_ENGINE(
+        title = "Automation & Engine",
+        subtitle = "Execution alerts, concurrency & queue limits",
+    ),
+    APPEARANCE_DISPLAY(
+        title = "Appearance & Display",
+        subtitle = "Theme mode, color palette & 12h/24h time format",
+    ),
+    PERMISSIONS_SYSTEM(
+        title = "Permissions & Security",
+        subtitle = "Vault security lock, SMS, Location, Phone, Notifications & Battery",
+    ),
+    PLUGINS_ABOUT(
+        title = "Plugins & About",
+        subtitle = "Installed node plugins, app version & GitHub updates",
+    ),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     viewModel: MainViewModel,
@@ -122,8 +152,8 @@ fun SettingsScreen(
 
     var pendingEnableWorkflowNotifications by remember { mutableStateOf(false) }
     var showNotificationPermissionRationaleDialog by remember { mutableStateOf(false) }
-    var showExportBackupDialog by remember { mutableStateOf(false) }
-    var showImportBackupDialog by remember { mutableStateOf(false) }
+    var showCloudBackupDialog by remember { mutableStateOf(false) }
+    var activeGroup by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<SettingsGroup?>(null) }
     val uiPrefs = remember(context) { context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE) }
 
     LaunchedEffect(hasNotificationPermission) {
@@ -182,91 +212,46 @@ fun SettingsScreen(
                 "${it.manifest.displayName} ${it.manifest.description} ${it.packageName}"
             }
         }
-    val showGlobalSwitch =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "Global Automations Switch",
-            "Global Workflows Engine Enabled master toggle pause resume quick settings tile",
+    val matches = remember(trimmedQuery, pluginKeywords) { computeSettingsSearchMatches(trimmedQuery, pluginKeywords) }
+
+    val activity = LocalActivity.current
+    val onRequestWorkflowAlertsWithoutPermission: () -> Unit = {
+        pendingEnableWorkflowNotifications = true
+        if (shouldShowNotificationPermissionRationale(context, activity, uiPrefs)) {
+            showNotificationPermissionRationaleDialog = true
+        } else {
+            uiPrefs.edit { putBoolean(KEY_NOTIF_PERMISSION_REQUESTED, true) }
+            onRequestNotificationPermission()
+        }
+    }
+
+    val renderPermissionsSection: @Composable () -> Unit = {
+        SettingsPermissionsSection(
+            hasSmsPermission = hasSmsPermission,
+            onRequestSmsPermission = onRequestSmsPermission,
+            hasSendSmsPermission = permissionsState.hasSendSmsPermission,
+            onRequestSendSmsPermission = permissionsState.onRequestSendSmsPermission,
+            hasLocationPermission = permissionsState.hasLocationPermission,
+            onRequestLocationPermission = permissionsState.onRequestLocationPermission,
+            hasPhoneStatePermission = permissionsState.hasPhoneStatePermission,
+            onRequestPhoneStatePermission = permissionsState.onRequestPhoneStatePermission,
+            hasBluetoothPermission = callPermissionController.hasBluetoothPermission,
+            onRequestBluetoothPermission = {
+                callPermissionController.requestBluetooth { permissionsState.refresh() }
+            },
+            hasNotificationPermission = hasNotificationPermission,
+            onRequestNotificationPermission = onRequestNotificationPermission,
+            hasNotificationListenerPermission = uiState.hasNotificationListenerPermission,
+            onRequestNotificationListenerPermission = { openNotificationListenerSettings(context) },
+            isBatteryOptimized = uiState.isBatteryOptimized,
+            onRequestIgnoreBatteryOptimizations = { openBatteryOptimizationSettings(context) },
+            discoveredPlugins = discoveredPlugins,
+            hasMicrophonePermission = callPermissionController.hasMicrophonePermission,
+            onRequestMicrophonePermission = { callPermissionController.requestMicrophone {} },
+            hasFullScreenIntentPermission = permissionsState.hasFullScreenIntentPermission,
+            onRequestFullScreenIntentPermission = permissionsState.onRequestFullScreenIntentPermission,
         )
-    val showExecutionAlerts =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "Workflow Execution Alerts",
-            "Show Live Execution Notifications background alerts notification",
-        )
-    val showTheme =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "Appearance & Theme",
-            "dark light system palette theme color emerald ocean violet sunset rose slate",
-        )
-    val showTimeFormat =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "Time Format",
-            "12-hour 24-hour system clock am pm timestamp chats logs workflows",
-        )
-    val showChatSettings =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "Chat & P2P Settings",
-            "smart chat actions sounds p2p device listener port network mode wss signaling relay stun turn wake",
-        )
-    val showCredentialsLink =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "Credentials & Vault",
-            "blob server ntfy gotify relay bearer token basic auth credentials vault",
-        )
-    val showVaultLock =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "Vault Security & Lock",
-            "Lock Credentials with Device Lock biometrics fingerprint pin pattern password vault",
-        )
-    val showConcurrency =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "Concurrency & Execution Queue",
-            "Max Parallel Executions Max Queue Size Queue Expiry Timeout retry delay",
-        )
-    val showPermissions =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "App Permissions",
-            "Receive SMS Send SMS Location GPS Phone State SIM Microphone Voice Calls Audio Bluetooth Devices Show Notifications Full-Screen Call Alerts Read App Notifications Battery Keep App Running Optimization $pluginKeywords",
-        )
-    val showBackup =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "Backup & Data Management",
-            "Export Import Restore JSON PIN password portable backup",
-        )
-    val showInstalledPlugins =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "Installed Node Plugins",
-            "Node Plugin Ecosystem external modules $pluginKeywords",
-        )
-    val showAbout =
-        matchesSettingsQuery(
-            trimmedQuery,
-            "About ZopHop",
-            "v${BuildConfig.VERSION_NAME} official website docs documentation check update github release",
-        )
-    val hasAnySettingsMatch =
-        showGlobalSwitch ||
-            showExecutionAlerts ||
-            showTheme ||
-            showTimeFormat ||
-            showChatSettings ||
-            showCredentialsLink ||
-            showVaultLock ||
-            showConcurrency ||
-            showPermissions ||
-            showBackup ||
-            showInstalledPlugins ||
-            showAbout
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -274,218 +259,67 @@ fun SettingsScreen(
                 Modifier
                     .fillMaxSize()
                     .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "settings_top_spacer") { Spacer(modifier = Modifier.height(12.dp)) }
 
-            if (!hasAnySettingsMatch && trimmedQuery.isNotEmpty()) {
-                item(key = "settings_search_empty") {
-                    SettingsSearchEmptyCard(
-                        query = trimmedQuery,
-                        onClearSearch = onClearSearch,
-                    )
-                }
-            }
-
-            if (showGlobalSwitch) {
-                item(key = "settings_global_switch") {
-                    GlobalWorkflowsSwitchCard(
-                        checked = uiState.globalWorkflowsEnabled,
-                        onCheckedChange = { viewModel.toggleGlobalWorkflowsEnabled(it) },
-                    )
-                }
-            }
-
-            if (showExecutionAlerts) {
-                item(key = "settings_execution_alerts") {
-                    val activity = LocalActivity.current
-                    WorkflowExecutionAlertsCard(
-                        checked = uiState.showWorkflowNotifications,
-                        hasNotificationPermission = hasNotificationPermission,
-                        onCheckedChange = { enable ->
-                            pendingEnableWorkflowNotifications = false
-                            viewModel.toggleShowWorkflowNotifications(enable)
-                        },
-                        onRequestEnableWithoutPermission = {
-                            pendingEnableWorkflowNotifications = true
-                            if (shouldShowNotificationPermissionRationale(context, activity, uiPrefs)) {
-                                showNotificationPermissionRationaleDialog = true
-                            } else {
-                                uiPrefs.edit { putBoolean(KEY_NOTIF_PERMISSION_REQUESTED, true) }
-                                onRequestNotificationPermission()
-                            }
-                        },
-                    )
-                }
-            }
-
-            if (showTheme) {
-                item(key = "settings_theme") {
-                    SettingsThemeSection(
-                        selectedMode = AppThemeMode.fromId(uiState.themeMode),
-                        onSelectMode = { mode -> viewModel.updateThemeMode(mode.id) },
-                        selectedPalette = AppThemePalette.fromId(uiState.themePalette),
-                        onSelectPalette = { palette -> viewModel.updateThemePalette(palette.id) },
-                    )
-                }
-            }
-
-            if (showTimeFormat) {
-                item(key = "settings_time_format") {
-                    TimeFormatSettingsCard(
-                        selectedFormat = AppTimeFormat.fromId(uiState.timeFormat),
-                        onSelectFormat = { format -> viewModel.updateTimeFormat(format.id) },
-                    )
-                }
-            }
-
-            if (showChatSettings) {
-                item(key = "settings_chat_p2p_nav") {
-                    SettingsNavigationCard(
-                        icon = Icons.AutoMirrored.Filled.Chat,
-                        title = "Chat & P2P Settings",
-                        subtitle = "Smart actions, sounds, P2P listener, WSS signaling & STUN/TURN relay",
-                        onClick = onOpenChatSettings,
-                        testTag = "settings_chat_p2p_card",
-                    )
-                }
-            }
-
-            if (showCredentialsLink) {
-                item(key = "settings_credentials_nav") {
-                    SettingsNavigationCard(
-                        icon = Icons.Default.Key,
-                        title = "Credentials & Vault",
-                        subtitle = "Configure Blob Server, Relay Server, ntfy, Gotify & other credentials",
-                        onClick = onOpenCredentials,
-                        testTag = "settings_credentials_card",
-                    )
-                }
-            }
-
-            if (showVaultLock) {
-                item(key = "settings_vault_lock") {
-                    VaultSecurityLockCard(
-                        checked = uiState.lockCredentialsWithBiometric,
-                        onCheckedChange = { authenticateSecurityToggle(it) },
-                    )
-                }
-            }
-
-            if (showConcurrency) {
-                item(key = "settings_concurrency") {
-                    ConcurrencyAndQueueCard(
-                        maxParallel = uiState.maxParallelExecutions,
-                        onMaxParallelChange = { viewModel.updateMaxParallelExecutions(it) },
-                        maxQueue = uiState.maxExecutionQueueSize,
-                        onMaxQueueChange = { viewModel.updateMaxExecutionQueueSize(it) },
-                        queueTimeoutMinutes = uiState.expiryMinutes.toIntOrNull() ?: 10,
-                        onQueueTimeoutMinutesChange = { viewModel.updateExpiryMinutes(it.toString()) },
-                    )
-                }
-            }
-
-            // System Permissions & Optimization Section
-            if (showPermissions) {
-                item(key = "settings_permissions") {
-                    SettingsPermissionsSection(
-                        hasSmsPermission = hasSmsPermission,
-                        onRequestSmsPermission = onRequestSmsPermission,
-                        hasSendSmsPermission = permissionsState.hasSendSmsPermission,
-                        onRequestSendSmsPermission = permissionsState.onRequestSendSmsPermission,
-                        hasLocationPermission = permissionsState.hasLocationPermission,
-                        onRequestLocationPermission = permissionsState.onRequestLocationPermission,
-                        hasPhoneStatePermission = permissionsState.hasPhoneStatePermission,
-                        onRequestPhoneStatePermission = permissionsState.onRequestPhoneStatePermission,
-                        hasBluetoothPermission = callPermissionController.hasBluetoothPermission,
-                        onRequestBluetoothPermission = {
-                            callPermissionController.requestBluetooth {
-                                permissionsState.refresh()
-                            }
-                        },
-                        hasNotificationPermission = hasNotificationPermission,
-                        onRequestNotificationPermission = onRequestNotificationPermission,
-                        hasNotificationListenerPermission = uiState.hasNotificationListenerPermission,
-                        onRequestNotificationListenerPermission = {
-                            try {
-                                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                            } catch (_: Exception) {
-                            }
-                        },
-                        isBatteryOptimized = uiState.isBatteryOptimized,
-                        onRequestIgnoreBatteryOptimizations = {
-                            try {
-                                // Prompting battery exemption is essential for continuous SMS/P2P reliability.
-                                @SuppressLint("BatteryLife")
-                                val intent =
-                                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                        data = "package:${context.packageName}".toUri()
-                                    }
-                                context.startActivity(intent)
-                            } catch (_: Exception) {
-                                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                            }
-                        },
-                        discoveredPlugins = discoveredPlugins,
-                        hasMicrophonePermission = callPermissionController.hasMicrophonePermission,
-                        onRequestMicrophonePermission = {
-                            callPermissionController.requestMicrophone {}
-                        },
-                        hasFullScreenIntentPermission = permissionsState.hasFullScreenIntentPermission,
-                        onRequestFullScreenIntentPermission = permissionsState.onRequestFullScreenIntentPermission,
-                    )
-                }
-            }
-
-            if (showBackup) {
-                item(key = "settings_backup") {
-                    BackupAndRestoreCard(
-                        onExport = { showExportBackupDialog = true },
-                        onImport = { showImportBackupDialog = true },
-                    )
-                }
-            }
-
-            if (showInstalledPlugins) {
-                item(key = "settings_plugins") {
-                    InstalledNodePluginsCard(discoveredPlugins = discoveredPlugins)
-                }
-            }
-
-            if (showAbout) {
-                item(key = "settings_about") {
-                    AboutAppCard(
-                        onVisitWebsite = {
-                            try {
-                                val intent = Intent(Intent.ACTION_VIEW, "https://aman400.github.io/zophop".toUri())
-                                context.startActivity(intent)
-                            } catch (_: Exception) {
-                            }
-                        },
-                    )
-                }
+            if (trimmedQuery.isEmpty()) {
+                settingsRootMenuItems(
+                    onSelectGroup = { activeGroup = it },
+                    onOpenChatSettings = onOpenChatSettings,
+                    onOpenBackup = { showCloudBackupDialog = true },
+                )
+            } else {
+                settingsSearchResultItems(
+                    query = trimmedQuery,
+                    matches = matches,
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    discoveredPlugins = discoveredPlugins,
+                    hasNotificationPermission = hasNotificationPermission,
+                    onClearSearch = onClearSearch,
+                    onOpenChatSettings = onOpenChatSettings,
+                    onOpenBackup = { showCloudBackupDialog = true },
+                    onRequestWorkflowAlertsWithoutPermission = onRequestWorkflowAlertsWithoutPermission,
+                    onDisablePendingAlerts = { pendingEnableWorkflowNotifications = false },
+                    onToggleVaultLock = { authenticateSecurityToggle(it) },
+                    renderPermissionsSection = renderPermissionsSection,
+                    onVisitWebsite = { openWebsite(context) },
+                )
             }
 
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
     }
 
-    if (showExportBackupDialog) {
-        ExportBackupDialog(
-            backupService = viewModel.backupService,
-            isBiometricLockEnabled = uiState.lockCredentialsWithBiometric,
-            workflowsCount = workflows.size,
-            credentialsCount = credentials.size,
-            preconditionsCount = preconditions.size,
-            onDismiss = { showExportBackupDialog = false },
+    activeGroup?.let { group ->
+        SettingsGroupDetailDialog(
+            group = group,
+            uiState = uiState,
+            viewModel = viewModel,
+            discoveredPlugins = discoveredPlugins,
+            hasNotificationPermission = hasNotificationPermission,
+            onDismiss = { activeGroup = null },
+            onRequestWorkflowAlertsWithoutPermission = onRequestWorkflowAlertsWithoutPermission,
+            onDisablePendingAlerts = { pendingEnableWorkflowNotifications = false },
+            onToggleVaultLock = { authenticateSecurityToggle(it) },
+            renderPermissionsSection = renderPermissionsSection,
+            onVisitWebsite = { openWebsite(context) },
         )
     }
 
-    if (showImportBackupDialog) {
-        ImportBackupDialog(
+    if (showCloudBackupDialog) {
+        CloudBackupDialog(
+            backupBridge = viewModel.backupBridge,
             backupService = viewModel.backupService,
-            isBiometricLockEnabled = uiState.lockCredentialsWithBiometric,
-            onDismiss = { showImportBackupDialog = false },
+            availableCredentials = credentials,
+            defaultRelayUrl = uiState.p2pRelayUrl,
+            defaultRelayToken = uiState.p2pRelayToken,
+            onOpenCredentials = {
+                showCloudBackupDialog = false
+                onOpenCredentials()
+            },
+            onDismiss = { showCloudBackupDialog = false },
         )
     }
 
@@ -503,118 +337,398 @@ fun SettingsScreen(
     }
 }
 
-@Composable
-private fun BackupAndRestoreCard(
-    onExport: () -> Unit,
-    onImport: () -> Unit,
+private data class SettingsSearchMatches(
+    val showExecutionAlerts: Boolean,
+    val showTheme: Boolean,
+    val showTimeFormat: Boolean,
+    val showChatSettings: Boolean,
+    val showVaultLock: Boolean,
+    val showConcurrency: Boolean,
+    val showPermissions: Boolean,
+    val showBackup: Boolean,
+    val showInstalledPlugins: Boolean,
+    val showAbout: Boolean,
 ) {
-    OutlinedCard(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Upload,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = "Backup & Data Management",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
+    val hasAny: Boolean
+        get() =
+            showExecutionAlerts ||
+                showTheme ||
+                showTimeFormat ||
+                showChatSettings ||
+                showVaultLock ||
+                showConcurrency ||
+                showPermissions ||
+                showBackup ||
+                showInstalledPlugins ||
+                showAbout
+}
 
-            Text(
-                text = "Export workflows, credentials (optionally protected with a PIN/password), and preconditions to a portable JSON backup file, or restore from an existing backup.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+private fun computeSettingsSearchMatches(
+    trimmedQuery: String,
+    pluginKeywords: String,
+): SettingsSearchMatches =
+    SettingsSearchMatches(
+        showExecutionAlerts =
+            matchesSettingsQuery(
+                trimmedQuery,
+                "Workflow Execution Alerts",
+                "Show Live Execution Notifications background alerts notification",
+            ),
+        showTheme =
+            matchesSettingsQuery(
+                trimmedQuery,
+                "Appearance & Theme",
+                "dark light system palette theme color emerald ocean violet sunset rose slate",
+            ),
+        showTimeFormat =
+            matchesSettingsQuery(
+                trimmedQuery,
+                "Time Format",
+                "12-hour 24-hour system clock am pm timestamp chats logs workflows",
+            ),
+        showChatSettings =
+            matchesSettingsQuery(
+                trimmedQuery,
+                "Chat & P2P Settings",
+                "smart chat actions sounds p2p device listener port network mode wss signaling relay stun turn wake",
+            ),
+        showVaultLock =
+            matchesSettingsQuery(
+                trimmedQuery,
+                "Vault Security & Lock",
+                "Lock Credentials with Device Lock biometrics fingerprint pin pattern password vault",
+            ),
+        showConcurrency =
+            matchesSettingsQuery(
+                trimmedQuery,
+                "Concurrency & Execution Queue",
+                "Max Parallel Executions Max Queue Size Queue Expiry Timeout retry delay",
+            ),
+        showPermissions =
+            matchesSettingsQuery(
+                trimmedQuery,
+                "App Permissions",
+                "Receive SMS Send SMS Location GPS Phone State SIM Microphone Voice Calls Audio Bluetooth Devices Show Notifications Full-Screen Call Alerts Read App Notifications Battery Keep App Running Optimization $pluginKeywords",
+            ),
+        showBackup =
+            matchesSettingsQuery(
+                trimmedQuery,
+                "Backup & Data Management",
+                "Export Import Restore JSON PIN password portable backup",
+            ),
+        showInstalledPlugins =
+            matchesSettingsQuery(
+                trimmedQuery,
+                "Installed Node Plugins",
+                "Node Plugin Ecosystem external modules $pluginKeywords",
+            ),
+        showAbout =
+            matchesSettingsQuery(
+                trimmedQuery,
+                "About ZopHop",
+                "v${BuildConfig.VERSION_NAME} official website docs documentation check update github release",
+            ),
+    )
+
+private fun androidx.compose.foundation.lazy.LazyListScope.settingsRootMenuItems(
+    onSelectGroup: (SettingsGroup) -> Unit,
+    onOpenChatSettings: () -> Unit,
+    onOpenBackup: () -> Unit,
+) {
+    item(key = "settings_group_automation") {
+        SettingsNavigationCard(
+            icon = Icons.Default.Bolt,
+            title = SettingsGroup.AUTOMATION_ENGINE.title,
+            subtitle = SettingsGroup.AUTOMATION_ENGINE.subtitle,
+            onClick = { onSelectGroup(SettingsGroup.AUTOMATION_ENGINE) },
+            testTag = "settings_group_automation",
+        )
+    }
+    item(key = "settings_group_appearance") {
+        SettingsNavigationCard(
+            icon = Icons.Default.Palette,
+            title = SettingsGroup.APPEARANCE_DISPLAY.title,
+            subtitle = SettingsGroup.APPEARANCE_DISPLAY.subtitle,
+            onClick = { onSelectGroup(SettingsGroup.APPEARANCE_DISPLAY) },
+            testTag = "settings_group_appearance",
+        )
+    }
+    item(key = "settings_chat_p2p_nav") {
+        SettingsNavigationCard(
+            icon = Icons.AutoMirrored.Filled.Chat,
+            title = "Chat & P2P Settings",
+            subtitle = "Smart actions, sounds, P2P listener, WSS signaling & STUN/TURN relay",
+            onClick = onOpenChatSettings,
+            testTag = "settings_chat_p2p_card",
+        )
+    }
+    item(key = "settings_group_backup") {
+        SettingsNavigationCard(
+            icon = Icons.Default.CloudUpload,
+            title = "Backup & Data",
+            subtitle = "Cloud & Chat Backup (ZopHop Server + S3), local .zophopbackup export & import",
+            onClick = onOpenBackup,
+            testTag = "settings_group_backup",
+        )
+    }
+    item(key = "settings_group_permissions") {
+        SettingsNavigationCard(
+            icon = Icons.Default.Security,
+            title = SettingsGroup.PERMISSIONS_SYSTEM.title,
+            subtitle = SettingsGroup.PERMISSIONS_SYSTEM.subtitle,
+            onClick = { onSelectGroup(SettingsGroup.PERMISSIONS_SYSTEM) },
+            testTag = "settings_group_permissions",
+        )
+    }
+    item(key = "settings_group_plugins_about") {
+        SettingsNavigationCard(
+            icon = Icons.Default.Extension,
+            title = SettingsGroup.PLUGINS_ABOUT.title,
+            subtitle = SettingsGroup.PLUGINS_ABOUT.subtitle,
+            onClick = { onSelectGroup(SettingsGroup.PLUGINS_ABOUT) },
+            testTag = "settings_group_plugins_about",
+        )
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.settingsSearchResultItems(
+    query: String,
+    matches: SettingsSearchMatches,
+    uiState: MainUiState,
+    viewModel: MainViewModel,
+    discoveredPlugins: List<ExternalPluginServiceInfo>,
+    hasNotificationPermission: Boolean,
+    onClearSearch: (() -> Unit)?,
+    onOpenChatSettings: () -> Unit,
+    onOpenBackup: () -> Unit,
+    onRequestWorkflowAlertsWithoutPermission: () -> Unit,
+    onDisablePendingAlerts: () -> Unit,
+    onToggleVaultLock: (Boolean) -> Unit,
+    renderPermissionsSection: @Composable () -> Unit,
+    onVisitWebsite: () -> Unit,
+) {
+    if (!matches.hasAny) {
+        item(key = "settings_search_empty") {
+            SettingsSearchEmptyCard(query = query, onClearSearch = onClearSearch)
+        }
+    }
+    if (matches.showExecutionAlerts) {
+        item(key = "settings_execution_alerts") {
+            WorkflowExecutionAlertsCard(
+                checked = uiState.showWorkflowNotifications,
+                hasNotificationPermission = hasNotificationPermission,
+                onCheckedChange = { enable ->
+                    onDisablePendingAlerts()
+                    viewModel.toggleShowWorkflowNotifications(enable)
+                },
+                onRequestEnableWithoutPermission = onRequestWorkflowAlertsWithoutPermission,
             )
+        }
+    }
+    if (matches.showTheme) {
+        item(key = "settings_theme") {
+            SettingsThemeSection(
+                selectedMode = AppThemeMode.fromId(uiState.themeMode),
+                onSelectMode = { mode -> viewModel.updateThemeMode(mode.id) },
+                selectedPalette = AppThemePalette.fromId(uiState.themePalette),
+                onSelectPalette = { palette -> viewModel.updateThemePalette(palette.id) },
+            )
+        }
+    }
+    if (matches.showTimeFormat) {
+        item(key = "settings_time_format") {
+            TimeFormatSettingsCard(
+                selectedFormat = AppTimeFormat.fromId(uiState.timeFormat),
+                onSelectFormat = { format -> viewModel.updateTimeFormat(format.id) },
+            )
+        }
+    }
+    if (matches.showChatSettings) {
+        item(key = "settings_chat_p2p_nav") {
+            SettingsNavigationCard(
+                icon = Icons.AutoMirrored.Filled.Chat,
+                title = "Chat & P2P Settings",
+                subtitle = "Smart actions, sounds, P2P listener, WSS signaling & STUN/TURN relay",
+                onClick = onOpenChatSettings,
+                testTag = "settings_chat_p2p_card",
+            )
+        }
+    }
+    if (matches.showVaultLock) {
+        item(key = "settings_vault_lock") {
+            VaultSecurityLockCard(checked = uiState.lockCredentialsWithBiometric, onCheckedChange = onToggleVaultLock)
+        }
+    }
+    if (matches.showConcurrency) {
+        item(key = "settings_concurrency") {
+            ConcurrencyAndQueueCard(
+                maxParallel = uiState.maxParallelExecutions,
+                onMaxParallelChange = { viewModel.updateMaxParallelExecutions(it) },
+                maxQueue = uiState.maxExecutionQueueSize,
+                onMaxQueueChange = { viewModel.updateMaxExecutionQueueSize(it) },
+                queueTimeoutMinutes = uiState.expiryMinutes.toIntOrNull() ?: 10,
+                onQueueTimeoutMinutesChange = { viewModel.updateExpiryMinutes(it.toString()) },
+            )
+        }
+    }
+    if (matches.showPermissions) {
+        item(key = "settings_permissions") { renderPermissionsSection() }
+    }
+    if (matches.showBackup) {
+        item(key = "settings_backup") {
+            SettingsNavigationCard(
+                icon = Icons.Default.CloudUpload,
+                title = "Backup & Data",
+                subtitle = "Cloud & Chat Backup (ZopHop Server + S3), local .zophopbackup export & import",
+                onClick = onOpenBackup,
+                testTag = "settings_group_backup",
+            )
+        }
+    }
+    if (matches.showInstalledPlugins) {
+        item(key = "settings_plugins") { InstalledNodePluginsCard(discoveredPlugins = discoveredPlugins) }
+    }
+    if (matches.showAbout) {
+        item(key = "settings_about") { AboutAppCard(onVisitWebsite = onVisitWebsite) }
+    }
+}
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsGroupDetailDialog(
+    group: SettingsGroup,
+    uiState: MainUiState,
+    viewModel: MainViewModel,
+    discoveredPlugins: List<ExternalPluginServiceInfo>,
+    hasNotificationPermission: Boolean,
+    onDismiss: () -> Unit,
+    onRequestWorkflowAlertsWithoutPermission: () -> Unit,
+    onDisablePendingAlerts: () -> Unit,
+    onToggleVaultLock: (Boolean) -> Unit,
+    renderPermissionsSection: @Composable () -> Unit,
+    onVisitWebsite: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(group.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                group.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                )
+            },
+        ) { innerPadding ->
+            LazyColumn(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Button(
-                    onClick = onExport,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Export", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                item { Spacer(modifier = Modifier.height(4.dp)) }
+                when (group) {
+                    SettingsGroup.AUTOMATION_ENGINE -> {
+                        item(key = "group_execution_alerts") {
+                            WorkflowExecutionAlertsCard(
+                                checked = uiState.showWorkflowNotifications,
+                                hasNotificationPermission = hasNotificationPermission,
+                                onCheckedChange = { enable ->
+                                    onDisablePendingAlerts()
+                                    viewModel.toggleShowWorkflowNotifications(enable)
+                                },
+                                onRequestEnableWithoutPermission = onRequestWorkflowAlertsWithoutPermission,
+                            )
+                        }
+                        item(key = "group_concurrency") {
+                            ConcurrencyAndQueueCard(
+                                maxParallel = uiState.maxParallelExecutions,
+                                onMaxParallelChange = { viewModel.updateMaxParallelExecutions(it) },
+                                maxQueue = uiState.maxExecutionQueueSize,
+                                onMaxQueueChange = { viewModel.updateMaxExecutionQueueSize(it) },
+                                queueTimeoutMinutes = uiState.expiryMinutes.toIntOrNull() ?: 10,
+                                onQueueTimeoutMinutesChange = { viewModel.updateExpiryMinutes(it.toString()) },
+                            )
+                        }
+                    }
+                    SettingsGroup.APPEARANCE_DISPLAY -> {
+                        item(key = "group_theme") {
+                            SettingsThemeSection(
+                                selectedMode = AppThemeMode.fromId(uiState.themeMode),
+                                onSelectMode = { mode -> viewModel.updateThemeMode(mode.id) },
+                                selectedPalette = AppThemePalette.fromId(uiState.themePalette),
+                                onSelectPalette = { palette -> viewModel.updateThemePalette(palette.id) },
+                            )
+                        }
+                        item(key = "group_time_format") {
+                            TimeFormatSettingsCard(
+                                selectedFormat = AppTimeFormat.fromId(uiState.timeFormat),
+                                onSelectFormat = { format -> viewModel.updateTimeFormat(format.id) },
+                            )
+                        }
+                    }
+                    SettingsGroup.PERMISSIONS_SYSTEM -> {
+                        item(key = "group_vault_lock") {
+                            VaultSecurityLockCard(
+                                checked = uiState.lockCredentialsWithBiometric,
+                                onCheckedChange = onToggleVaultLock,
+                            )
+                        }
+                        item(key = "group_permissions") { renderPermissionsSection() }
+                    }
+                    SettingsGroup.PLUGINS_ABOUT -> {
+                        item(key = "group_plugins") { InstalledNodePluginsCard(discoveredPlugins = discoveredPlugins) }
+                        item(key = "group_about") { AboutAppCard(onVisitWebsite = onVisitWebsite) }
+                    }
                 }
-                OutlinedButton(
-                    onClick = onImport,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Import", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                item { Spacer(modifier = Modifier.height(24.dp)) }
             }
         }
     }
 }
 
-@Composable
-private fun GlobalWorkflowsSwitchCard(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    OutlinedCard(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AccountTree,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = "Global Automations Switch",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
+private fun openNotificationListenerSettings(context: Context) {
+    try {
+        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+    } catch (_: Exception) {
+    }
+}
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Global Workflows Engine Enabled",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "Master toggle to pause or resume all workflow processing. Individual workflow states are preserved across toggles and can also be controlled from the Quick Settings Tile.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = checked,
-                    onCheckedChange = onCheckedChange,
-                )
+private fun openBatteryOptimizationSettings(context: Context) {
+    try {
+        @SuppressLint("BatteryLife")
+        val intent =
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = "package:${context.packageName}".toUri()
             }
-        }
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    }
+}
+
+private fun openWebsite(context: Context) {
+    try {
+        val intent = Intent(Intent.ACTION_VIEW, "https://aman400.github.io/zophop".toUri())
+        context.startActivity(intent)
+    } catch (_: Exception) {
     }
 }
 

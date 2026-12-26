@@ -55,7 +55,6 @@ import java.util.Base64
 private class RichTestSettingsRepository(
     initial: AppSettings =
         AppSettings(
-            globalWorkflowsEnabled = true,
             p2pServerEnabled = true,
             p2pChatRequireVpn = false,
             p2pChatRequireHealthCheck = false,

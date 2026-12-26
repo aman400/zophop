@@ -5,6 +5,7 @@ plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.compose.multiplatform)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 val osName = System.getProperty("os.name").lowercase()
@@ -99,6 +100,13 @@ compose.desktop {
             packageName = "ZopHop"
             packageVersion = appVersion
             description = "ZopHop Secure P2P Messaging, Calling & Workflows"
+            modules(
+                "java.sql",
+                "java.naming",
+                "java.management",
+                "jdk.crypto.ec",
+                "jdk.unsupported",
+            )
 
             macOS {
                 bundleID = "dev.zophop.desktop"
@@ -132,6 +140,9 @@ compose.desktop {
             linux {
                 packageName = "zophop"
                 iconFile.set(project.file("src/desktopMain/resources/zophop.png"))
+                menuGroup = "ZopHop"
+                appCategory = "Network"
+                debMaintainer = "ZopHop <support@zophop.dev>"
             }
         }
     }

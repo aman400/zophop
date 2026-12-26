@@ -64,6 +64,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -453,7 +454,7 @@ class CompanionHubManager
         suspend fun updateCompanionCapabilities(
             desktopPeerId: String,
             capabilities: Set<String>,
-        ) {
+        ) = withContext(Dispatchers.IO) {
             val valid = capabilities.filter(CompanionCapability::isValid).distinct()
             companionRepository.updateCapabilities(desktopPeerId, AppJson.encodeToString(valid))
             val configPayload = buildConfigSyncPayload(valid)
@@ -556,6 +557,7 @@ class CompanionHubManager
             } else {
                 val latestSeq = companionRepository.getLatestSeq()
                 val allowSinks = req.includeWorkflowSinks && CompanionCapability.WORKFLOW_SINK_READ in caps
+                val allowCallHistory = CompanionCapability.CALL_HISTORY_READ in caps
 
                 when (req.scope) {
                     CompanionSyncScope.FULL_SNAPSHOT -> {
@@ -568,7 +570,11 @@ class CompanionHubManager
                         val messages = mutableListOf<CompanionMessageSnapshot>()
                         val reactions = mutableListOf<CompanionReactionSnapshot>()
                         for (thread in filteredThreads) {
-                            val chatMsgs = chatRepository.getMessagesForChatFlow(thread.chatId, limitPerChat).first()
+                            val chatMsgs =
+                                chatRepository
+                                    .getMessagesForChatFlow(thread.chatId, limitPerChat)
+                                    .first()
+                                    .filter { allowCallHistory || !it.messageType.equals(ChatMessageType.CALL, ignoreCase = true) }
                             messages.addAll(chatMsgs.map(::toMessageSnapshot))
                             val chatReacts = chatRepository.getReactionsForChatFlow(thread.chatId).first()
                             reactions.addAll(chatReacts.map(::toReactionSnapshot))
@@ -607,6 +613,7 @@ class CompanionHubManager
                             val older =
                                 allChatMsgs
                                     .filter { req.beforeTimestamp <= 0L || it.timestamp < req.beforeTimestamp }
+                                    .filter { allowCallHistory || !it.messageType.equals(ChatMessageType.CALL, ignoreCase = true) }
                                     .sortedByDescending { it.timestamp }
                                     .take(req.limitPerChat.coerceIn(10, 100))
                             val batch =
@@ -650,7 +657,19 @@ class CompanionHubManager
                     ),
                 )
             } else {
-                val events =
+                val allowChatRead = CompanionCapability.CHAT_READ in caps
+                val allowWorkflowSink = CompanionCapability.WORKFLOW_SINK_READ in caps
+                val allowCallHistory = CompanionCapability.CALL_HISTORY_READ in caps
+                val allowLocation = CompanionCapability.LOCATION_VIEW in caps
+                val messageEventTypes =
+                    setOf(
+                        CompanionEventType.MESSAGE_UPSERT,
+                        CompanionEventType.MESSAGE_STATUS_UPDATED,
+                        CompanionEventType.MESSAGE_DELETED,
+                        CompanionEventType.MESSAGE_PIN_CHANGED,
+                        CompanionEventType.MESSAGE_STAR_CHANGED,
+                    )
+                val rawEvents =
                     companionRepository.getEventsSince(req.sinceSeq, CompanionRepository.DEFAULT_EVENT_PAGE_SIZE)
                         .map { ev ->
                             CompanionEventPacket(
@@ -664,7 +683,24 @@ class CompanionHubManager
                                 timestampMs = ev.createdAtMs,
                             )
                         }
-                val lastSeqInPage = events.lastOrNull()?.seq ?: req.sinceSeq
+                val events =
+                    rawEvents.filter { ev ->
+                        val isSink = ev.chatId.isNotBlank() && !ev.chatId.startsWith("p2p:")
+                        when (ev.eventType) {
+                            in messageEventTypes ->
+                                allowChatRead &&
+                                    (!isSink || allowWorkflowSink) &&
+                                    (allowCallHistory || !isCallEventPayload(ev.payloadJson))
+                            CompanionEventType.CHAT_MARKED_READ,
+                            CompanionEventType.REACTION_UPSERT,
+                            -> allowChatRead && (!isSink || allowWorkflowSink)
+                            CompanionEventType.LIVE_LOCATION_UPDATE,
+                            CompanionEventType.LIVE_LOCATION_STOP,
+                            -> allowLocation
+                            else -> true
+                        }
+                    }
+                val lastSeqInPage = rawEvents.lastOrNull()?.seq ?: req.sinceSeq
                 sendSyncBatch(
                     device.desktopPeerId,
                     CompanionSyncBatch(
@@ -748,6 +784,7 @@ class CompanionHubManager
                     CompanionCommandAck(cmd.commandId, ok = true)
                 }
                 CompanionCommandType.FIND_MY_DEVICE_RING -> {
+                    requireCap(caps, CompanionCapability.LOCATION_VIEW)
                     ensureFindMyDeviceListener()
                     FindMyDeviceAlarmHelper.startRinging(
                         context = appContext,
@@ -756,11 +793,12 @@ class CompanionHubManager
                     CompanionCommandAck(cmd.commandId, ok = true)
                 }
                 CompanionCommandType.FIND_MY_DEVICE_STOP -> {
+                    requireCap(caps, CompanionCapability.LOCATION_VIEW)
                     ensureFindMyDeviceListener()
                     FindMyDeviceAlarmHelper.stopRinging(appContext)
                     CompanionCommandAck(cmd.commandId, ok = true)
                 }
-                CompanionCommandType.UPDATE_LOCAL_PROFILE -> executeUpdateLocalProfileCommand(cmd)
+                CompanionCommandType.UPDATE_LOCAL_PROFILE -> executeUpdateLocalProfileCommand(caps, cmd)
                 else -> CompanionCommandAck(cmd.commandId, ok = false, error = "Unsupported command: ${cmd.commandType}")
             }
 
@@ -1098,7 +1136,11 @@ class CompanionHubManager
             }
         }
 
-        private suspend fun executeUpdateLocalProfileCommand(cmd: CompanionCommandPacket): CompanionCommandAck {
+        private suspend fun executeUpdateLocalProfileCommand(
+            caps: Set<String>,
+            cmd: CompanionCommandPacket,
+        ): CompanionCommandAck {
+            requireCap(caps, CompanionCapability.SETTINGS_VIEW)
             val payload =
                 runCatching { AppJson.decodeFromString<P2pProfileSyncPayload>(cmd.payloadJson) }.getOrNull()
                     ?: return CompanionCommandAck(cmd.commandId, ok = false, error = "Invalid profile payload")
@@ -1443,10 +1485,12 @@ class CompanionHubManager
                     payloadJson = snapshotJson,
                 )
             val encoded = AppJson.encodeToString(packet)
+            val isCallMsg = message.messageType.equals(ChatMessageType.CALL, ignoreCase = true)
             companionRepository.getActiveDevices().forEach { dev ->
                 val caps = parseCapabilities(dev.capabilitiesJson)
                 if (CompanionCapability.CHAT_READ !in caps) return@forEach
                 if (isSink && CompanionCapability.WORKFLOW_SINK_READ !in caps) return@forEach
+                if (isCallMsg && CompanionCapability.CALL_HISTORY_READ !in caps) return@forEach
                 scope.launch {
                     sendToCompanion(dev.desktopPeerId, P2pConstants.COMPANION_EVENT_TOPIC, encoded)
                 }
@@ -1479,9 +1523,20 @@ class CompanionHubManager
                     payloadJson = payloadJson,
                 )
             val encoded = AppJson.encodeToString(packet)
+            val isSink = chatId.isNotBlank() && !chatId.startsWith("p2p:")
             companionRepository.getActiveDevices().forEach { dev ->
                 val caps = parseCapabilities(dev.capabilitiesJson)
-                if (CompanionCapability.CHAT_READ !in caps) return@forEach
+                val allowed =
+                    when (eventType) {
+                        CompanionEventType.CHAT_MARKED_READ,
+                        CompanionEventType.REACTION_UPSERT,
+                        -> CompanionCapability.CHAT_READ in caps && (!isSink || CompanionCapability.WORKFLOW_SINK_READ in caps)
+                        CompanionEventType.LIVE_LOCATION_UPDATE,
+                        CompanionEventType.LIVE_LOCATION_STOP,
+                        -> CompanionCapability.LOCATION_VIEW in caps
+                        else -> CompanionCapability.CHAT_READ in caps
+                    }
+                if (!allowed) return@forEach
                 scope.launch {
                     sendToCompanion(dev.desktopPeerId, P2pConstants.COMPANION_EVENT_TOPIC, encoded)
                 }
@@ -1513,27 +1568,52 @@ class CompanionHubManager
         private suspend fun buildConfigSyncPayload(capabilities: List<String>): CompanionConfigSyncPayload {
             val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
             val settings = settingsRepository.getSettings()
+            val allowSettings = CompanionCapability.SETTINGS_VIEW in capabilities
+            val allowCredentials = CompanionCapability.CREDENTIALS_VIEW in capabilities
+
+            val relayCred =
+                loadAllowedCredential(allowCredentials, settings.p2pRelayCredentialId)
+            val turnCred =
+                loadAllowedCredential(allowCredentials, settings.p2pCallTurnCredentialId)
             val blobCred =
-                credentialRepository
-                    .getAllCredentials()
-                    .firstOrNull { cred ->
-                        cred.type == CredentialType.BLOB_AUTH &&
-                            !cred.dataMap["serverUrl"].isNullOrBlank()
-                    }
+                if (allowCredentials) {
+                    credentialRepository
+                        .getAllCredentials()
+                        .firstOrNull { cred ->
+                            cred.type == CredentialType.BLOB_AUTH &&
+                                !cred.dataMap["serverUrl"].isNullOrBlank()
+                        }
+                } else {
+                    null
+                }
+
+            val urlKeys = listOf("relayUrl", "serverUrl", "url")
+            val secretKeys = listOf("token", "password")
+            val resolvedStunUrls =
+                when {
+                    allowCredentials ->
+                        firstNonBlank(turnCred?.dataMap, listOf("stunUrls"))
+                            ?: if (allowSettings) settings.p2pCallStunUrls else ""
+                    allowSettings -> settings.p2pCallStunUrls
+                    else -> ""
+                }
+
             return CompanionConfigSyncPayload(
                 primaryPeerId = identity.peerId,
                 primaryDeviceName = identity.deviceName,
                 primaryUsername = identity.username,
-                relayEnabled = settings.p2pRelayEnabled,
-                relayUrl = settings.p2pRelayUrl,
-                relayToken = settings.p2pRelayToken,
-                callIceEnabled = settings.p2pCallIceEnabled,
-                callStunUrls = settings.p2pCallStunUrls,
-                callTurnUrl = settings.p2pCallTurnUrl,
-                callTurnUsername = settings.p2pCallTurnUsername,
-                callTurnPassword = settings.p2pCallTurnPassword,
-                callForceRelay = settings.p2pCallForceRelay,
-                mapLibreStyleUrl = settings.mapLibreStyleUrl,
+                relayEnabled = allowSettings && settings.p2pRelayEnabled,
+                relayUrl = if (allowCredentials) firstNonBlank(relayCred?.dataMap, urlKeys) ?: settings.p2pRelayUrl else "",
+                relayToken = if (allowCredentials) firstNonBlank(relayCred?.dataMap, secretKeys) ?: settings.p2pRelayToken else "",
+                callIceEnabled = allowSettings && settings.p2pCallIceEnabled,
+                callStunUrls = resolvedStunUrls,
+                callTurnUrl = if (allowCredentials) firstNonBlank(turnCred?.dataMap, urlKeys) ?: settings.p2pCallTurnUrl else "",
+                callTurnUsername =
+                    if (allowCredentials) firstNonBlank(turnCred?.dataMap, listOf("username")) ?: settings.p2pCallTurnUsername else "",
+                callTurnPassword =
+                    if (allowCredentials) firstNonBlank(turnCred?.dataMap, secretKeys, trim = false) ?: settings.p2pCallTurnPassword else "",
+                callForceRelay = allowSettings && settings.p2pCallForceRelay,
+                mapLibreStyleUrl = if (allowSettings) settings.mapLibreStyleUrl else "",
                 blobServerUrl = blobCred?.dataMap?.get("serverUrl").orEmpty().trim(),
                 blobServerToken = blobCred?.dataMap?.get("token").orEmpty().trim(),
                 capabilities = capabilities,
@@ -1541,11 +1621,35 @@ class CompanionHubManager
             )
         }
 
+        private suspend fun loadAllowedCredential(
+            allowCredentials: Boolean,
+            credentialId: String,
+        ) = if (allowCredentials && credentialId.isNotBlank()) {
+            credentialRepository.getCredentialById(credentialId.trim())
+        } else {
+            null
+        }
+
+        private fun firstNonBlank(
+            dataMap: Map<String, String>?,
+            keys: List<String>,
+            trim: Boolean = true,
+        ): String? =
+            keys.firstNotNullOfOrNull { key ->
+                dataMap?.get(key)?.let { if (trim) it.trim() else it }?.takeIf { it.isNotBlank() }
+            }
+
+        private fun isCallEventPayload(payloadJson: String): Boolean =
+            runCatching {
+                AppJson.decodeFromString(CompanionMessageSnapshot.serializer(), payloadJson)
+                    .messageType.equals(ChatMessageType.CALL, ignoreCase = true)
+            }.getOrDefault(true)
+
         private fun parseCapabilities(rawJson: String): Set<String> {
-            if (rawJson.isBlank()) return CompanionCapability.DEFAULT_CAPABILITIES
+            if (rawJson.isBlank()) return emptySet()
             return runCatching {
                 AppJson.decodeFromString<List<String>>(rawJson).filter(CompanionCapability::isValid).toSet()
-            }.getOrDefault(CompanionCapability.DEFAULT_CAPABILITIES)
+            }.getOrDefault(emptySet())
         }
 
         private fun requireCap(

@@ -122,7 +122,6 @@ data class MainUiState(
     val autoClearEnabled: Boolean = false,
     val autoClearMinutes: String = "1440",
     val lockCredentialsWithBiometric: Boolean = false,
-    val globalWorkflowsEnabled: Boolean = true,
     val dismissedBiometricBanner: Boolean = false,
     val themeMode: String = AppThemeMode.SYSTEM.id,
     val themePalette: String = AppThemePalette.EMERALD_AMBER.id,
@@ -644,7 +643,6 @@ class MainViewModel @Inject constructor(
                 autoClearEnabled = s.autoClearEnabled,
                 autoClearMinutes = s.autoClearMinutes.toString(),
                 lockCredentialsWithBiometric = s.lockCredentialsWithBiometric,
-                globalWorkflowsEnabled = s.globalWorkflowsEnabled,
                 dismissedBiometricBanner = s.dismissedBiometricBanner,
                 themeMode = AppThemeMode.fromId(s.themeMode).id,
                 themePalette = AppThemePalette.fromId(s.themePalette).id,
@@ -779,12 +777,6 @@ class MainViewModel @Inject constructor(
     fun toggleLockCredentialsWithBiometric(enable: Boolean) {
         _uiState.value = _uiState.value.copy(lockCredentialsWithBiometric = enable)
         saveCurrentSettings()
-    }
-
-    fun toggleGlobalWorkflowsEnabled(enable: Boolean) {
-        _uiState.value = _uiState.value.copy(globalWorkflowsEnabled = enable)
-        saveCurrentSettings()
-        syncP2pListenerAndService()
     }
 
     fun toggleP2pServerEnabled(enabled: Boolean) {
@@ -2156,7 +2148,6 @@ class MainViewModel @Inject constructor(
                 autoClearEnabled = current.autoClearEnabled,
                 autoClearMinutes = current.autoClearMinutes.toIntOrNull() ?: 1440,
                 lockCredentialsWithBiometric = current.lockCredentialsWithBiometric,
-                globalWorkflowsEnabled = current.globalWorkflowsEnabled,
                 dismissedBiometricBanner = current.dismissedBiometricBanner,
                 themeMode = current.themeMode,
                 themePalette = current.themePalette,

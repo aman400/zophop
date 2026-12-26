@@ -1,4 +1,4 @@
-name: Build & Publish Blob Server Image
+name: Build & Publish ZopHop Server Image
 
 on:
   push:
@@ -16,11 +16,11 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository_owner }}/blob-server
+  IMAGE_NAME: ${{ github.repository_owner }}/zophop
 
 jobs:
   build-and-publish:
-    name: Test, Build & Push Blob Server to GHCR
+    name: Test, Build & Push ZopHop Server to GHCR
     runs-on: ubuntu-latest
 
     steps:
@@ -32,10 +32,10 @@ jobs:
         with:
           go-version: '1.23'
           cache: true
-          cache-dependency-path: deploy/turn-relay/blob/go.sum
+          cache-dependency-path: deploy/zophop-server/go.sum
 
-      - name: Run Blob Server Tests
-        working-directory: deploy/turn-relay/blob
+      - name: Run ZopHop Server Tests
+        working-directory: deploy/zophop-server
         run: go test -v -race ./...
 
       - name: Set up QEMU
@@ -67,8 +67,8 @@ jobs:
       - name: Build and Push Multi-Arch Image
         uses: docker/build-push-action@v6
         with:
-          context: deploy/turn-relay/blob
-          file: deploy/turn-relay/blob/Dockerfile
+          context: deploy/zophop-server
+          file: deploy/zophop-server/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

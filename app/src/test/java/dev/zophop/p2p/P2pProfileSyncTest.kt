@@ -65,7 +65,6 @@ import java.io.File
 private class ProfileSyncTestSettingsRepository : SettingsRepository {
     private var current =
         AppSettings(
-            globalWorkflowsEnabled = true,
             p2pServerEnabled = true,
             p2pChatRequireVpn = false,
             p2pChatRequireHealthCheck = false,

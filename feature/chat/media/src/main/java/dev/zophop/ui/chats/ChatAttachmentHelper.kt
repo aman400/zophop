@@ -47,10 +47,14 @@ import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.ChatRichPayload
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -211,17 +215,21 @@ object ChatAttachmentHelper {
         context: Context,
         uris: List<Uri>,
         preserveOriginalQuality: Boolean = false,
+        onPhotoPrepared: ((index: Int, total: Int, result: AttachmentPrepResult<PreparedMediaAttachment>) -> Unit)? = null,
     ): MultiplePhotosPrepResult =
         coroutineScope {
             if (uris.isEmpty()) {
                 return@coroutineScope MultiplePhotosPrepResult(emptyList(), 0, "", false)
             }
-            val semaphore = Semaphore(permits = 2)
+            val total = uris.size
+            val semaphore = Semaphore(permits = 3)
             val results =
-                uris.map { uri ->
+                uris.mapIndexed { index, uri ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
-                            preparePhotoFromUri(context, uri, preserveOriginalQuality)
+                            val res = preparePhotoFromUri(context, uri, preserveOriginalQuality)
+                            onPhotoPrepared?.invoke(index, total, res)
+                            res
                         }
                     }
                 }.awaitAll()
@@ -513,9 +521,14 @@ object ChatAttachmentHelper {
     suspend fun prepareFileFromUri(
         context: Context,
         uri: Uri,
+        onMetadataReady: ((fileName: String, totalBytes: Long) -> Unit)? = null,
+        onProgress: ((copiedBytes: Long, totalBytes: Long) -> Unit)? = null,
     ): AttachmentPrepResult<PreparedMediaAttachment> =
         withContext(Dispatchers.IO) {
+            val ctx = currentCoroutineContext()
+            var savedMediaId: String? = null
             runCatching {
+                ctx.ensureActive()
                 val resolver = context.contentResolver
                 val (displayName, reportedSize) = queryDisplayNameAndSize(context, uri)
                 val freeSpace = context.filesDir.usableSpace
@@ -526,6 +539,8 @@ object ChatAttachmentHelper {
                 }
 
                 val safeName = ChatRichContentCodec.sanitizeFileName(displayName.ifBlank { "file.bin" })
+                onMetadataReady?.invoke(safeName, reportedSize)
+                ctx.ensureActive()
                 val mimeType =
                     resolver.getType(uri)?.trim()?.takeIf { it.isNotBlank() }
                         ?: guessMimeTypeFromFileName(safeName)
@@ -539,12 +554,15 @@ object ChatAttachmentHelper {
                     if (bytes.isEmpty()) {
                         return@withContext AttachmentPrepResult.Failure("Selected file is empty")
                     }
+                    onProgress?.invoke(bytes.size.toLong(), bytes.size.toLong())
+                    ctx.ensureActive()
                     val pdfMeta =
                         if (isPdfMimeOrName(mimeType, safeName)) {
                             extractPdfPreviewFromBytes(context, bytes)
                         } else {
                             PdfAttachmentMetadata()
                         }
+                    ctx.ensureActive()
                     val payload =
                         ChatRichPayload(
                             mediaId = mediaId,
@@ -562,14 +580,29 @@ object ChatAttachmentHelper {
 
                 val saveResult =
                     resolver.openInputStream(uri)?.use { input ->
-                        ChatMediaStore.saveEncryptedMediaFromStream(context, mediaId, input)
+                        ChatMediaStore.saveEncryptedMediaFromStream(
+                            context = context,
+                            mediaId = mediaId,
+                            inputStream = input,
+                            expectedBytes = reportedSize,
+                            onProgress = onProgress,
+                            isCancelled = { !ctx.isActive },
+                        )
                     } ?: return@withContext AttachmentPrepResult.Failure("Unable to read selected file")
+                if (saveResult.cancelled || !ctx.isActive) {
+                    ChatMediaStore.deleteMedia(context, mediaId)
+                    throw CancellationException("File preparation cancelled")
+                }
+                if (saveResult.insufficientStorage) {
+                    return@withContext AttachmentPrepResult.Failure("Not enough free storage space to save file")
+                }
                 if (saveResult.sizeExceeded) {
                     return@withContext AttachmentPrepResult.Failure("File exceeds size limit")
                 }
                 if (!saveResult.success) {
                     return@withContext AttachmentPrepResult.Failure("Selected file is empty or unreadable")
                 }
+                savedMediaId = mediaId
 
                 val pdfMeta =
                     if (isPdfMimeOrName(mimeType, safeName)) {
@@ -577,6 +610,7 @@ object ChatAttachmentHelper {
                     } else {
                         PdfAttachmentMetadata()
                     }
+                ctx.ensureActive()
                 val payload =
                     ChatRichPayload(
                         mediaId = mediaId,
@@ -597,6 +631,10 @@ object ChatAttachmentHelper {
                     ),
                 )
             }.getOrElse { err ->
+                if (err is CancellationException) {
+                    savedMediaId?.let { ChatMediaStore.deleteMedia(context, it) }
+                    throw err
+                }
                 val isPermErr = err is SecurityException
                 AttachmentPrepResult.Failure(
                     reason =
@@ -628,9 +666,14 @@ object ChatAttachmentHelper {
     suspend fun prepareVideoFromUri(
         context: Context,
         uri: Uri,
+        onMetadataReady: ((fileName: String, totalBytes: Long) -> Unit)? = null,
+        onProgress: ((copiedBytes: Long, totalBytes: Long) -> Unit)? = null,
     ): AttachmentPrepResult<PreparedMediaAttachment> =
         withContext(Dispatchers.IO) {
+            val ctx = currentCoroutineContext()
+            var savedMediaId: String? = null
             runCatching {
+                ctx.ensureActive()
                 val resolver = context.contentResolver
                 val (displayName, reportedSize) = queryDisplayNameAndSize(context, uri)
                 val freeSpace = context.filesDir.usableSpace
@@ -644,14 +687,27 @@ object ChatAttachmentHelper {
                     ChatRichContentCodec.sanitizeFileName(
                         displayName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
                     )
+                onMetadataReady?.invoke(safeName, reportedSize)
+                ctx.ensureActive()
                 val mimeType =
                     resolver.getType(uri)?.trim()?.takeIf { it.isNotBlank() } ?: "video/mp4"
                 val mediaId = UUID.randomUUID().toString()
 
                 val saveResult =
                     resolver.openInputStream(uri)?.use { input ->
-                        ChatMediaStore.saveEncryptedMediaFromStream(context, mediaId, input, expectedBytes = reportedSize)
+                        ChatMediaStore.saveEncryptedMediaFromStream(
+                            context = context,
+                            mediaId = mediaId,
+                            inputStream = input,
+                            expectedBytes = reportedSize,
+                            onProgress = onProgress,
+                            isCancelled = { !ctx.isActive },
+                        )
                     } ?: return@withContext AttachmentPrepResult.Failure("Unable to read selected video")
+                if (saveResult.cancelled || !ctx.isActive) {
+                    ChatMediaStore.deleteMedia(context, mediaId)
+                    throw CancellationException("Video preparation cancelled")
+                }
                 if (saveResult.insufficientStorage) {
                     return@withContext AttachmentPrepResult.Failure("Not enough free storage space to save video")
                 }
@@ -661,8 +717,10 @@ object ChatAttachmentHelper {
                 if (!saveResult.success) {
                     return@withContext AttachmentPrepResult.Failure("Selected video is empty or unreadable")
                 }
+                savedMediaId = mediaId
 
                 val videoMeta = extractVideoMetadata(context, uri)
+                ctx.ensureActive()
                 val payload =
                     ChatRichPayload(
                         mediaId = mediaId,
@@ -683,6 +741,10 @@ object ChatAttachmentHelper {
                     ),
                 )
             }.getOrElse { err ->
+                if (err is CancellationException) {
+                    savedMediaId?.let { ChatMediaStore.deleteMedia(context, it) }
+                    throw err
+                }
                 val isPermErr = err is SecurityException
                 AttachmentPrepResult.Failure(
                     reason =
@@ -737,8 +799,17 @@ object ChatAttachmentHelper {
                         ?.coerceAtLeast(0L)
                         ?: 0L
                 val frame =
-                    retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        ?: retriever.getFrameAtTime()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            0L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            THUMBNAIL_MAX_DIMENSION_PX,
+                            THUMBNAIL_MAX_DIMENSION_PX,
+                        ) ?: retriever.getFrameAtTime()
+                    } else {
+                        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.getFrameAtTime()
+                    }
                 if (frame != null) {
                     val thumbB64 = encodeThumbnailBase64(frame)
                     val w = frame.width
@@ -833,7 +904,10 @@ object ChatAttachmentHelper {
                 return null
             }
             val pfd = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = PdfRenderer(pfd)
+            val renderer =
+                runCatching { PdfRenderer(pfd) }
+                    .onFailure { runCatching { pfd.close() } }
+                    .getOrThrow()
             ChatPdfViewerSession(pfd = pfd, renderer = renderer, tempFile = tempFile)
         } catch (_: Throwable) {
             runCatching { tempFile.delete() }
@@ -1642,8 +1716,10 @@ object ChatMediaBitmapCache {
     const val THUMB_MAX_DIM_PX = 512
     const val BUBBLE_MAX_DIM_PX = 960
     const val VIEWER_MAX_DIM_PX = 2048
-    private const val CACHE_SIZE_KB = 16 * 1024
+    private const val CACHE_SIZE_KB = 32 * 1024
     private const val BYTES_PER_PIXEL = 4
+
+    private val nonAnimatedMediaIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val cache =
         object : LruCache<String, ImageBitmap>(CACHE_SIZE_KB) {
@@ -1686,6 +1762,7 @@ object ChatMediaBitmapCache {
     ): Drawable? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
         if (payload.mediaId.isBlank() || !isAnimatedCandidate(payload)) return null
+        if (nonAnimatedMediaIds.contains(payload.mediaId)) return null
 
         val cachedBytes = synchronized(animatedBytesCache) { animatedBytesCache.get(payload.mediaId) }
         val inlineBytes =
@@ -1703,7 +1780,12 @@ object ChatMediaBitmapCache {
                     val source = ImageDecoder.createSource(ByteBuffer.wrap(inlineBytes))
                     ImageDecoder.decodeDrawable(source)
                 }.getOrNull()
-            return if (decoded is AnimatedImageDrawable) decoded else null
+            return if (decoded is AnimatedImageDrawable) {
+                decoded
+            } else {
+                nonAnimatedMediaIds.add(payload.mediaId)
+                null
+            }
         }
 
         val tempFile = File(context.cacheDir, "anim_dec_${UUID.randomUUID()}.img")
@@ -1716,7 +1798,12 @@ object ChatMediaBitmapCache {
                         val source = ImageDecoder.createSource(tempFile)
                         ImageDecoder.decodeDrawable(source)
                     }.getOrNull()
-                if (decoded is AnimatedImageDrawable) decoded else null
+                if (decoded is AnimatedImageDrawable) {
+                    decoded
+                } else {
+                    nonAnimatedMediaIds.add(payload.mediaId)
+                    null
+                }
             }
         } finally {
             runCatching { tempFile.delete() }
@@ -1762,28 +1849,42 @@ object ChatMediaBitmapCache {
         maxDimensionPx: Int,
     ): ImageBitmap? {
         val cached = getCached(payload.mediaId, maxDimensionPx)
+        val isBubblePreview = maxDimensionPx <= BUBBLE_MAX_DIM_PX
         val isImagePayload =
             payload.mimeType.isBlank() || payload.mimeType.startsWith("image/", ignoreCase = true)
-        return if (cached != null) {
-            cached
-        } else {
-            val decodedFromStore =
-                if (isImagePayload && payload.mediaId.isNotBlank()) {
-                    decodeImageFromStore(context, payload, maxDimensionPx)
-                } else {
-                    null
-                }
-            if (decodedFromStore != null) {
-                cacheBitmap(payload.mediaId, maxDimensionPx, decodedFromStore)
-                decodedFromStore
-            } else {
-                val thumbBytes =
-                    payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let {
-                        runCatching { Base64.getDecoder().decode(it) }.getOrNull()
+        return cached
+            ?: run {
+                val thumbFirst =
+                    if (isBubblePreview && payload.thumbnailBase64.isNotBlank()) {
+                        decodeThumbnailBase64(payload.thumbnailBase64, maxDimensionPx)
+                    } else {
+                        null
                     }
-                thumbBytes?.let { decodeSampledBitmap(it, maxDimensionPx) }
+                val resolved =
+                    thumbFirst
+                        ?: if (isImagePayload && payload.mediaId.isNotBlank()) {
+                            decodeImageFromStore(context, payload, maxDimensionPx)
+                        } else {
+                            null
+                        }
+                        ?: if (payload.thumbnailBase64.isNotBlank()) {
+                            decodeThumbnailBase64(payload.thumbnailBase64, maxDimensionPx)
+                        } else {
+                            null
+                        }
+                if (resolved != null) {
+                    cacheBitmap(payload.mediaId, maxDimensionPx, resolved)
+                }
+                resolved
             }
-        }
+    }
+
+    private fun decodeThumbnailBase64(
+        base64: String,
+        maxDimensionPx: Int,
+    ): ImageBitmap? {
+        val thumbBytes = runCatching { Base64.getDecoder().decode(base64) }.getOrNull() ?: return null
+        return decodeSampledBitmap(thumbBytes, maxDimensionPx)
     }
 
     private fun decodeImageFromStore(
@@ -1840,7 +1941,7 @@ object ChatMediaBitmapCache {
             var s = 1
             var w = outWidth
             var h = outHeight
-            while (w > maxDimensionPx * 2 || h > maxDimensionPx * 2) {
+            while (w > maxDimensionPx || h > maxDimensionPx) {
                 s *= 2
                 w /= 2
                 h /= 2

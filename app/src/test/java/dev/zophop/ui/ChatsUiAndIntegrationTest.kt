@@ -3230,7 +3230,7 @@ class ChatsUiAndIntegrationTest {
             val credRepo = RoomCredentialRepository(inMemoryDb.credentialDao())
             val workflowRepo = RoomWorkflowRepository(inMemoryDb.workflowDao(), inMemoryDb.preconditionDao())
             val settingsRepo = EncryptedSettingsRepository(application)
-            settingsRepo.saveSettings(AppSettings(globalWorkflowsEnabled = true, p2pServerEnabled = true))
+            settingsRepo.saveSettings(AppSettings(p2pServerEnabled = true))
 
             P2pIdentityStore.upsertPeer(
                 credRepo,
@@ -3311,7 +3311,7 @@ class ChatsUiAndIntegrationTest {
             val credRepo = RoomCredentialRepository(inMemoryDb.credentialDao())
             val workflowRepo = RoomWorkflowRepository(inMemoryDb.workflowDao(), inMemoryDb.preconditionDao())
             val settingsRepo = EncryptedSettingsRepository(application)
-            settingsRepo.saveSettings(AppSettings(globalWorkflowsEnabled = true, p2pServerEnabled = true))
+            settingsRepo.saveSettings(AppSettings(p2pServerEnabled = true))
 
             P2pIdentityStore.upsertPeer(
                 credRepo,
@@ -3391,7 +3391,7 @@ class ChatsUiAndIntegrationTest {
             val credRepo = RoomCredentialRepository(inMemoryDb.credentialDao())
             val workflowRepo = RoomWorkflowRepository(inMemoryDb.workflowDao(), inMemoryDb.preconditionDao())
             val settingsRepo = EncryptedSettingsRepository(application)
-            settingsRepo.saveSettings(AppSettings(globalWorkflowsEnabled = true, p2pServerEnabled = true))
+            settingsRepo.saveSettings(AppSettings(p2pServerEnabled = true))
 
             val firstRunInitializer = DefaultWorkflowInitializer(workflowRepo, application)
             firstRunInitializer.checkAndInitialize()

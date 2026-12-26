@@ -30,6 +30,7 @@ import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
 import dev.zophop.feature.chat.domain.ChatsViewModel
+import dev.zophop.feature.location.map.MapLibreStyleConfig
 import dev.zophop.feature.location.map.MapLibreStyleResolver
 import dev.zophop.plugin.p2p.DiscoveredMdnsPeer
 import dev.zophop.plugin.p2p.P2pIdentityStore
@@ -82,14 +83,7 @@ class ChatBubbleActivity : FragmentActivity() {
         val externalReplyVersion by viewModel.externalReplyTargetsVersion.collectAsState()
         val liveLocationSessions by viewModel.liveLocationSessions.collectAsState()
         val peerLocationPolicies by viewModel.peerLocationPolicies.collectAsState()
-        val mapLibreStyleConfig =
-            remember(settings, credentials) {
-                val cred =
-                    settings.mapLibreStyleCredentialId.takeIf { it.isNotBlank() }?.let { id ->
-                        credentials.firstOrNull { it.id == id }
-                    }
-                MapLibreStyleResolver.resolve(settings, cred)
-            }
+        val mapLibreStyleConfig = remember { MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL) }
 
         val themeMode = AppThemeMode.fromId(settings.themeMode)
         val themePalette = AppThemePalette.fromId(settings.themePalette)

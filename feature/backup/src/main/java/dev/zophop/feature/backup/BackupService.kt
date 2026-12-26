@@ -3,6 +3,7 @@ package dev.zophop.feature.backup
 import dev.zophop.data.PreconditionEntity
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.Workflow
+import java.io.File
 
 /**
  * Service interface for orchestrating backup export, parsing, decryption,
@@ -22,6 +23,26 @@ interface BackupService {
     fun isBiometricLockEnabled(): Boolean = false
 
     suspend fun exportBackup(options: ExportOptions): String
+
+    suspend fun exportArchive(
+        options: ExportOptions,
+        outFile: File,
+    ): BackupArchiveManifest = throw UnsupportedOperationException("Archive export not supported")
+
+    suspend fun inspectArchive(archiveFile: File): BackupArchiveManifest =
+        throw UnsupportedOperationException("Archive inspection not supported")
+
+    suspend fun importArchive(
+        archiveFile: File,
+        passphrase: CharSequence? = null,
+        strategy: ImportConflictStrategy = ImportConflictStrategy.SKIP_EXISTING,
+        restoreConfig: Boolean = true,
+        restoreChats: Boolean = true,
+        restoreMedia: Boolean = true,
+        restoreWorkflows: Boolean = true,
+        restorePreconditions: Boolean = true,
+        restoreCredentials: Boolean = true,
+    ): ImportResult = throw UnsupportedOperationException("Archive import not supported")
 
     suspend fun parseImport(jsonText: String): ParsedBackupData
 

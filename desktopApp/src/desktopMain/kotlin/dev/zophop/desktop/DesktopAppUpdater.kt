@@ -75,6 +75,7 @@ object DesktopAppUpdater {
         client: OkHttpClient = httpClient,
         apiUrl: String = LATEST_RELEASE_API_URL,
         osName: String = System.getProperty("os.name").orEmpty(),
+        osArch: String = System.getProperty("os.arch").orEmpty(),
     ): Result<DesktopUpdateCheckResult> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -95,7 +96,7 @@ object DesktopAppUpdater {
                         throw IOException("GitHub API returned HTTP ${response.code}")
                     }
                     val body = response.body.string()
-                    val release = parseLatestRelease(body, osName = osName)
+                    val release = parseLatestRelease(body, osName = osName, osArch = osArch)
                     if (isNewerVersion(release.versionName, currentVersion)) {
                         DesktopUpdateCheckResult.UpdateAvailable(currentVersion, release)
                     } else {
@@ -108,6 +109,7 @@ object DesktopAppUpdater {
     internal fun parseLatestRelease(
         jsonBody: String,
         osName: String = System.getProperty("os.name").orEmpty(),
+        osArch: String = System.getProperty("os.arch").orEmpty(),
     ): DesktopReleaseInfo {
         val obj = Json.parseToJsonElement(jsonBody).jsonObject
         val tagName = obj["tag_name"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
@@ -117,7 +119,7 @@ object DesktopAppUpdater {
         val htmlUrl = obj["html_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { RELEASES_PAGE_URL }
 
         val assets = obj["assets"]?.jsonArray.orEmpty()
-        val selected = selectInstallerAsset(assets, osName)
+        val selected = selectInstallerAsset(assets, osName, osArch)
         return DesktopReleaseInfo(
             tagName = tagName,
             versionName = versionName,
@@ -143,10 +145,11 @@ object DesktopAppUpdater {
     private fun selectInstallerAsset(
         assets: List<JsonElement>,
         osName: String,
+        osArch: String,
     ): Triple<String, String, Long>? {
         val ext = installerExtensionForOs(osName) ?: return null
-        return assets
-            .mapNotNull { element ->
+        val candidates =
+            assets.mapNotNull { element ->
                 val asset = element.jsonObject
                 val name = asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
                 val url = asset["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
@@ -155,7 +158,20 @@ object DesktopAppUpdater {
                 } else {
                     Triple(url, name, asset["size"]?.jsonPrimitive?.longOrNull ?: 0L)
                 }
-            }.firstOrNull()
+            }
+        if (candidates.size <= 1) return candidates.firstOrNull()
+        val arch = osArch.lowercase()
+        val isArm = "aarch64" in arch || "arm64" in arch
+        val preferred =
+            candidates.firstOrNull { (_, name, _) ->
+                val lower = name.lowercase()
+                if (isArm) {
+                    "arm64" in lower || "aarch64" in lower
+                } else {
+                    "x86_64" in lower || "x64" in lower || "amd64" in lower || "intel" in lower
+                }
+            }
+        return preferred ?: candidates.firstOrNull()
     }
 
     internal fun normalizeVersion(raw: String): String =

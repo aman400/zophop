@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -67,7 +68,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -152,7 +152,10 @@ import java.text.BreakIterator
 import java.util.Base64
 import java.util.Collections
 import java.util.Locale
+import javax.imageio.IIOImage
 import javax.imageio.ImageIO
+import javax.imageio.ImageWriteParam
+import javax.imageio.stream.MemoryCacheImageOutputStream
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.Clip
 import kotlin.math.PI
@@ -168,6 +171,7 @@ private val BUBBLE_TAIL_HEIGHT = 11.dp
 private val BUBBLE_CORNER_RADIUS = 11.dp
 private const val PHOTO_CLUB_WINDOW_MS = 120_000L
 private const val MAX_BITMAP_CACHE = 96
+private const val MAX_FULL_BITMAP_CACHE = 12
 private const val MAX_THUMBNAIL_DIM_PX = 320
 private val URL_REGEX = Regex("""https?://[^\s<>()"]+""")
 private const val CODEPOINT_COMBINING_KEYCAP = 0x20E3
@@ -465,6 +469,25 @@ private fun canClubPhotos(
     return sameSenderAndDir && sameDayAndNotWorkflow && replyCompatible && (sameExplicitAlbum || withinAutoWindow)
 }
 
+private const val MAX_PARSED_DESKTOP_PAYLOAD_CACHE = 256
+private val parsedDesktopPayloadCache: MutableMap<String, ChatRichPayload?> =
+    Collections.synchronizedMap(
+        object : LinkedHashMap<String, ChatRichPayload?>(MAX_PARSED_DESKTOP_PAYLOAD_CACHE, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ChatRichPayload?>?): Boolean =
+                size > MAX_PARSED_DESKTOP_PAYLOAD_CACHE
+        },
+    )
+
+internal fun parseDesktopPayloadCached(payloadJson: String): ChatRichPayload? {
+    if (payloadJson.isBlank()) return null
+    parsedDesktopPayloadCache[payloadJson]?.let { return it }
+    val parsed = ChatRichContentCodec.parsePayload(payloadJson)
+    if (parsed != null) {
+        parsedDesktopPayloadCache[payloadJson] = parsed
+    }
+    return parsed
+}
+
 internal fun buildDesktopTimelineItems(messages: List<ChatMessageEntity>): List<DesktopTimelineItem> {
     if (messages.isEmpty()) return emptyList()
     val uniqueMessages = messages.distinctBy { it.id }
@@ -488,7 +511,7 @@ internal fun buildDesktopTimelineItems(messages: List<ChatMessageEntity>): List<
         }
         val photoPayload =
             if (!msg.isDeleted && msg.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true)) {
-                ChatRichContentCodec.parsePayload(msg.payloadJson)
+                parseDesktopPayloadCached(msg.payloadJson)
             } else {
                 null
             }
@@ -517,6 +540,13 @@ internal object DesktopMediaHelper {
             object : LinkedHashMap<String, ImageBitmap>(MAX_BITMAP_CACHE, 0.75f, true) {
                 override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
                     size > MAX_BITMAP_CACHE
+            },
+        )
+    private val fullBitmapCache: MutableMap<String, ImageBitmap> =
+        Collections.synchronizedMap(
+            object : LinkedHashMap<String, ImageBitmap>(MAX_FULL_BITMAP_CACHE, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
+                    size > MAX_FULL_BITMAP_CACHE
             },
         )
 
@@ -571,6 +601,132 @@ internal object DesktopMediaHelper {
         )
     }
 
+    /**
+     * Stages a photo into [targetFile] with WhatsApp-like standard compression (max 1440px JPEG
+     * targeting inline transfer limits for instant multi-photo uploads). Animated GIFs/WebPs or
+     * [preserveOriginal] == true are copied untouched.
+     */
+    fun stageAndBuildPhotoPayload(
+        sourceFile: File,
+        targetFile: File,
+        mediaId: String,
+        preserveOriginal: Boolean,
+    ): ChatRichPayload {
+        val ext = sourceFile.extension.lowercase(Locale.ROOT)
+        val shouldKeepRaw = preserveOriginal || ext == "gif" || ext == "webp"
+        if (!shouldKeepRaw) {
+            val compressed = runCatching { compressToJpegFile(sourceFile, targetFile, maxDimPx = 1440) }.getOrNull()
+            if (compressed != null) {
+                val (w, h, thumb) = compressed
+                val outName =
+                    sourceFile.name.substringBeforeLast('.').ifBlank { "photo" } + ".jpg"
+                return ChatRichPayload(
+                    mediaId = mediaId,
+                    fileName = outName,
+                    mimeType = "image/jpeg",
+                    width = w,
+                    height = h,
+                    sizeBytes = targetFile.length(),
+                    thumbnailBase64 = thumb,
+                    transferStatus = ChatTransferState.UPLOADING,
+                )
+            }
+        }
+        sourceFile.copyTo(targetFile, overwrite = true)
+        return buildPhotoPayload(targetFile, mediaId).copy(
+            fileName = sourceFile.name,
+            transferStatus = ChatTransferState.UPLOADING,
+        )
+    }
+
+    private fun readSubsampledBufferedImage(
+        file: File,
+        maxDimPx: Int,
+    ): BufferedImage? =
+        runCatching {
+            ImageIO.createImageInputStream(file)?.use { iis ->
+                val readers = ImageIO.getImageReaders(iis)
+                if (!readers.hasNext()) return@use null
+                val reader = readers.next()
+                try {
+                    reader.input = iis
+                    val w = reader.getWidth(0).coerceAtLeast(1)
+                    val h = reader.getHeight(0).coerceAtLeast(1)
+                    val maxSide = maxOf(w, h)
+                    var step = 1
+                    while (maxSide / step > maxDimPx * 2) {
+                        step *= 2
+                    }
+                    val param = reader.defaultReadParam
+                    if (step > 1) {
+                        param.setSourceSubsampling(step, step, 0, 0)
+                    }
+                    reader.read(0, param)
+                } finally {
+                    reader.dispose()
+                }
+            }
+        }.getOrNull()
+
+    private fun compressToJpegFile(
+        sourceFile: File,
+        targetFile: File,
+        maxDimPx: Int,
+    ): Triple<Int, Int, String>? {
+        val src = readSubsampledBufferedImage(sourceFile, maxDimPx) ?: return null
+        val maxSide = maxOf(src.width, src.height).coerceAtLeast(1)
+        val scale = if (maxSide > maxDimPx) maxDimPx.toFloat() / maxSide.toFloat() else 1f
+        val tw = (src.width * scale).toInt().coerceAtLeast(1)
+        val th = (src.height * scale).toInt().coerceAtLeast(1)
+        val rgb = BufferedImage(tw, th, BufferedImage.TYPE_INT_RGB)
+        val g = rgb.createGraphics()
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            g.color = java.awt.Color.WHITE
+            g.fillRect(0, 0, tw, th)
+            g.drawImage(src, 0, 0, tw, th, null)
+        } finally {
+            g.dispose()
+        }
+        val writer = ImageIO.getImageWritersByFormatName("jpeg").asSequence().firstOrNull() ?: return null
+        var bestBytes: ByteArray? = null
+        try {
+            for (quality in floatArrayOf(0.82f, 0.72f, 0.60f, 0.48f)) {
+                val out = ByteArrayOutputStream()
+                val param = writer.defaultWriteParam
+                if (param.canWriteCompressed()) {
+                    param.compressionMode = ImageWriteParam.MODE_EXPLICIT
+                    param.compressionQuality = quality
+                }
+                MemoryCacheImageOutputStream(out).use { ios ->
+                    writer.output = ios
+                    writer.write(null, IIOImage(rgb, null, null), param)
+                }
+                val bytes = out.toByteArray()
+                bestBytes = bytes
+                if (bytes.size <= dev.zophop.data.ChatRichLimits.MAX_AUDIO_ATTACHMENT_BYTES) break
+            }
+        } finally {
+            writer.dispose()
+        }
+        val finalBytes = bestBytes ?: return null
+        targetFile.parentFile?.mkdirs()
+        targetFile.writeBytes(finalBytes)
+        return Triple(tw, th, encodeThumbnailBase64(rgb))
+    }
+
+    fun loadFilePreviewBitmap(
+        file: File,
+        maxDimPx: Int = 1280,
+    ): ImageBitmap? {
+        if (!file.exists() || !file.isFile) return null
+        val key = "file_preview|${file.absolutePath}|${file.lastModified()}|$maxDimPx"
+        bitmapCache[key]?.let { return it }
+        val decoded = decodeDownsampledBitmap(file, maxDimPx) ?: return null
+        bitmapCache[key] = decoded
+        return decoded
+    }
+
     private fun encodeThumbnailBase64(src: BufferedImage): String =
         runCatching {
             val scale = (MAX_THUMBNAIL_DIM_PX.toFloat() / maxOf(src.width, src.height).coerceAtLeast(1)).coerceAtMost(1f)
@@ -587,14 +743,15 @@ internal object DesktopMediaHelper {
         }.getOrDefault("")
 
     private const val MAX_PREVIEW_DIM_PX = 640
+    private const val MAX_FULL_VIEWER_DIM_PX = 2560
 
     fun getCachedPayloadBitmap(
         payload: ChatRichPayload,
         preferFull: Boolean = false,
     ): ImageBitmap? {
         if (payload.mediaId.isBlank()) return null
-        val key = "${payload.mediaId}|${if (preferFull) "full" else "thumb"}"
-        return bitmapCache[key]
+        val cache = if (preferFull) fullBitmapCache else bitmapCache
+        return cache[payload.mediaId]
     }
 
     private fun decodeDownsampledBitmap(
@@ -602,7 +759,7 @@ internal object DesktopMediaHelper {
         maxDimPx: Int,
     ): ImageBitmap? =
         runCatching {
-            val src = ImageIO.read(file) ?: return null
+            val src = readSubsampledBufferedImage(file, maxDimPx) ?: return null
             val maxSide = maxOf(src.width, src.height)
             if (maxSide <= maxDimPx) {
                 src.toComposeImageBitmap()
@@ -627,9 +784,9 @@ internal object DesktopMediaHelper {
         payload: ChatRichPayload,
         preferFull: Boolean = false,
     ): ImageBitmap? {
-        val key = "${payload.mediaId}|${if (preferFull) "full" else "thumb"}"
+        val cache = if (preferFull) fullBitmapCache else bitmapCache
         if (payload.mediaId.isNotBlank()) {
-            bitmapCache[key]?.let { return it }
+            cache[payload.mediaId]?.let { return it }
         }
         val fromThumb: () -> ImageBitmap? = {
             payload.thumbnailBase64.takeIf { it.isNotBlank() }?.let { b64 ->
@@ -642,7 +799,7 @@ internal object DesktopMediaHelper {
         val fromFile: () -> ImageBitmap? = {
             container.resolveMediaFile(payload.mediaId, payload.fileName)?.let { file ->
                 if (preferFull) {
-                    runCatching { ImageIO.read(file)?.toComposeImageBitmap() }.getOrNull()
+                    decodeDownsampledBitmap(file, MAX_FULL_VIEWER_DIM_PX)
                 } else {
                     decodeDownsampledBitmap(file, MAX_PREVIEW_DIM_PX)
                 }
@@ -655,7 +812,7 @@ internal object DesktopMediaHelper {
                 fromThumb() ?: fromFile()
             }
         if (resolved != null && payload.mediaId.isNotBlank()) {
-            bitmapCache[key] = resolved
+            cache[payload.mediaId] = resolved
         }
         return resolved
     }
@@ -1594,6 +1751,7 @@ internal fun DesktopRichBubbleContent(
     isOutgoing: Boolean,
     isDark: Boolean,
     onOpenPhotoViewer: () -> Unit,
+    onOpenVideoPlayer: (() -> Unit)? = null,
     onCallBack: (isVideo: Boolean) -> Unit,
     onNotice: (String) -> Unit,
     liveSession: DesktopLiveLocationSession? = null,
@@ -1601,14 +1759,13 @@ internal fun DesktopRichBubbleContent(
     markerAvatarUri: String = "",
     onOpenLocationMap: (() -> Unit)? = null,
     onStopLiveSharing: (() -> Unit)? = null,
+    canSyncMedia: Boolean = true,
+    canViewLocation: Boolean = true,
 ) {
     val textColor = if (isOutgoing) palette.outgoingText else palette.incomingText
     val metaColor = if (isOutgoing) palette.outgoingMeta else palette.incomingMeta
     val linkColor = if (isOutgoing) palette.outgoingLink else palette.incomingLink
     val accentColor = palette.accent
-    val companionState by container.companionClient.state.collectAsState()
-    val canSyncMedia = companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.MEDIA_SYNC)
-    val canViewLocation = companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.LOCATION_VIEW)
     val upperType = message.messageType.uppercase(Locale.ROOT)
     val isMediaType =
         upperType == ChatMessageType.PHOTO ||
@@ -1660,7 +1817,9 @@ internal fun DesktopRichBubbleContent(
                 metaColor = metaColor,
                 linkColor = linkColor,
                 onOpenVideo = {
-                    if (!DesktopMediaHelper.openExternalFile(container, payload)) {
+                    if (onOpenVideoPlayer != null) {
+                        onOpenVideoPlayer()
+                    } else if (!DesktopMediaHelper.openExternalFile(container, payload)) {
                         onNotice("Video file not available locally")
                     }
                 },
@@ -1754,9 +1913,10 @@ private fun DesktopPhotoBubbleContent(
     linkColor: Color,
     onOpenViewer: () -> Unit,
 ) {
+    val hasThumb = payload.thumbnailBase64.isNotEmpty()
     val cachedBitmap = remember(payload.mediaId) { DesktopMediaHelper.getCachedPayloadBitmap(payload) }
     val bitmap by
-        produceState<ImageBitmap?>(initialValue = cachedBitmap, key1 = payload.mediaId, key2 = payload.thumbnailBase64) {
+        produceState<ImageBitmap?>(initialValue = cachedBitmap, key1 = payload.mediaId, key2 = hasThumb) {
             if (value == null) {
                 value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
             }
@@ -1883,9 +2043,10 @@ private fun DesktopAlbumPhotoTile(
     modifier: Modifier = Modifier,
     overlayText: String = "",
 ) {
+    val hasThumb = payload.thumbnailBase64.isNotEmpty()
     val cachedBitmap = remember(payload.mediaId) { DesktopMediaHelper.getCachedPayloadBitmap(payload) }
     val bitmap by
-        produceState<ImageBitmap?>(initialValue = cachedBitmap, key1 = payload.mediaId, key2 = payload.thumbnailBase64) {
+        produceState<ImageBitmap?>(initialValue = cachedBitmap, key1 = payload.mediaId, key2 = hasThumb) {
             if (value == null) {
                 value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
             }
@@ -1915,6 +2076,72 @@ private fun DesktopAlbumPhotoTile(
             ) {
                 Text(overlayText, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White)
             }
+        } else if (ChatTransferState.isActiveTransfer(payload) || ChatTransferState.isFailed(payload) || ChatTransferState.isPaused(payload)) {
+            val isActive = ChatTransferState.isActiveTransfer(payload)
+            val isFailed = ChatTransferState.isFailed(payload)
+            val pct =
+                if (payload.totalChunks > 0) {
+                    ((payload.completedChunks * 100) / payload.totalChunks).coerceIn(0, 100)
+                } else {
+                    0
+                }
+            Box(
+                modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (isActive) 0.28f else 0.42f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isActive) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.62f),
+                        modifier = Modifier.size(42.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (payload.totalChunks > 0 && pct > 0) {
+                                CircularProgressIndicator(
+                                    progress = { pct / 100f },
+                                    color = Color.White,
+                                    trackColor = Color.White.copy(alpha = 0.28f),
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(32.dp),
+                                )
+                                Text(
+                                    text = "$pct%",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                )
+                            } else if (LocalDesktopListScrolling.current) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudUpload,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.88f),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    trackColor = Color.White.copy(alpha = 0.24f),
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isFailed) Color(0xFFB91C1C).copy(alpha = 0.88f) else Color(0xFF92400E).copy(alpha = 0.88f),
+                    ) {
+                        Text(
+                            text = if (isFailed) "Failed" else "Paused",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1929,9 +2156,10 @@ private fun DesktopVideoBubbleContent(
     linkColor: Color,
     onOpenVideo: () -> Unit,
 ) {
+    val hasThumb = payload.thumbnailBase64.isNotEmpty()
     val cachedThumb = remember(payload.mediaId) { DesktopMediaHelper.getCachedPayloadBitmap(payload) }
     val thumb by
-        produceState<ImageBitmap?>(initialValue = cachedThumb, key1 = payload.mediaId, key2 = payload.thumbnailBase64) {
+        produceState<ImageBitmap?>(initialValue = cachedThumb, key1 = payload.mediaId, key2 = hasThumb) {
             if (value == null) {
                 value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
             }
@@ -2023,10 +2251,11 @@ private fun DesktopFileBubbleContent(
                 append("${payload.pageCount} ${if (payload.pageCount == 1) "page" else "pages"}")
             }
         }
+    val hasThumb = payload.thumbnailBase64.isNotEmpty()
     val cachedPdfThumb = remember(payload.mediaId, isPdf) { if (isPdf) DesktopMediaHelper.getCachedPayloadBitmap(payload) else null }
     val pdfThumb by
-        produceState<ImageBitmap?>(initialValue = cachedPdfThumb, key1 = payload.mediaId, key2 = payload.thumbnailBase64, key3 = isPdf) {
-            if (value == null && isPdf && payload.thumbnailBase64.isNotBlank()) {
+        produceState<ImageBitmap?>(initialValue = cachedPdfThumb, key1 = payload.mediaId, key2 = hasThumb, key3 = isPdf) {
+            if (value == null && isPdf && hasThumb) {
                 value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
             }
         }
@@ -2640,9 +2869,12 @@ internal fun DesktopMediaViewerDialog(
     var index by remember(items, initialIndex) { mutableStateOf(initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))) }
     val current = items.getOrNull(index) ?: return
     val (msg, payload) = current
+    val hasThumb = payload.thumbnailBase64.isNotEmpty()
     val fullBitmap by
-        produceState<ImageBitmap?>(initialValue = null, key1 = payload.mediaId, key2 = payload.thumbnailBase64) {
-            value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload, preferFull = true) }
+        produceState<ImageBitmap?>(initialValue = DesktopMediaHelper.getCachedPayloadBitmap(payload, preferFull = true), key1 = payload.mediaId, key2 = hasThumb) {
+            if (value == null) {
+                value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload, preferFull = true) }
+            }
         }
 
     Dialog(

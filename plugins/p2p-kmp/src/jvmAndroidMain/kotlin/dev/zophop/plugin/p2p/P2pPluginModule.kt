@@ -75,19 +75,19 @@ object P2pPluginModule : NodePluginModule {
     private val blobAuthCredentialSpec =
         CredentialSpec(
             typeId = CredentialType.BLOB_AUTH,
-            displayName = "Blob Auth Token",
-            description = "Bearer token authentication for your ZopHop Blob Server (used for >1.5MB files).",
+            displayName = "ZopHop Server",
+            description = "Authentication for your self-hosted ZopHop Server (encrypted backups & >1.5MB file transfers).",
             fields =
                 listOf(
                     ConfigFieldSpec.TextField(
                         key = "serverUrl",
-                        label = "Blob Server URL",
-                        placeholder = "https://blob.yourdomain.com",
+                        label = "ZopHop Server URL",
+                        placeholder = "https://server.yourdomain.com",
                     ),
                     ConfigFieldSpec.TextField(
                         key = "token",
-                        label = "Auth Token",
-                        placeholder = "Optional static token",
+                        label = "User Token",
+                        placeholder = "zph_u_... (from Admin Dashboard / Account Portal)",
                         isSecret = true,
                     ),
                 ),
@@ -102,8 +102,13 @@ object P2pPluginModule : NodePluginModule {
                 listOf(
                     ConfigFieldSpec.TextField(
                         key = "relayUrl",
-                        label = "Relay Server URL",
+                        label = "Relay Server URL (WSS or TURN URI)",
                         placeholder = "wss://turn.yourdomain.com/p2p/v1/relay",
+                    ),
+                    ConfigFieldSpec.TextField(
+                        key = "stunUrls",
+                        label = "STUN Servers (optional, comma-separated)",
+                        placeholder = "stun:stun.l.google.com:19302",
                     ),
                     ConfigFieldSpec.TextField(
                         key = "username",

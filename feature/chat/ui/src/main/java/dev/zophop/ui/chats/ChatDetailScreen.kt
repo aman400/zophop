@@ -19,14 +19,34 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -45,10 +65,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.mimeTypes
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.data.ChatDeliveryStatus
@@ -86,7 +118,9 @@ import dev.zophop.ui.chats.detail.buildChatTimelineItems
 import dev.zophop.ui.chats.detail.computeInChatMatchingIndices
 import dev.zophop.ui.chats.detail.formatDetailDateSeparator
 import dev.zophop.ui.chats.detail.prewarmChatBubbleCaches
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -100,6 +134,128 @@ import kotlin.time.Duration.Companion.milliseconds
 
 val LocalAudioPlaybackState = compositionLocalOf { AudioPlaybackState() }
 val LocalAudioPlaybackStateFlow = compositionLocalOf<StateFlow<AudioPlaybackState>?> { null }
+
+private data class PendingAttachmentProcessing(
+    val fileName: String,
+    val processedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val isVideo: Boolean = false,
+    val job: Job? = null,
+)
+
+@Composable
+private fun AttachmentProcessingBanner(
+    state: PendingAttachmentProcessing?,
+    palette: ChatWindowPalette,
+    onCancel: () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = state != null,
+        enter = fadeIn(tween(140)) + slideInVertically { it / 2 },
+        exit = fadeOut(tween(110)),
+    ) {
+        val current = state ?: return@AnimatedVisibility
+        val progress =
+            if (current.totalBytes > 0L) {
+                (current.processedBytes.toFloat() / current.totalBytes.toFloat()).coerceIn(0f, 1f)
+            } else {
+                null
+            }
+        val subtitle =
+            if (current.totalBytes > 0L) {
+                val pct = ((progress ?: 0f) * 100f).toInt()
+                "${ChatRichContentFormatter.formatByteSize(current.processedBytes)} / ${
+                    ChatRichContentFormatter.formatByteSize(current.totalBytes)
+                } ($pct%)"
+            } else {
+                if (current.isVideo) "Processing video…" else "Processing file…"
+            }
+        Surface(
+            color = palette.composerFieldBg,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = palette.incomingBorder.copy(alpha = 0.5f))
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector =
+                                    if (current.isVideo) {
+                                        Icons.Default.Videocam
+                                    } else {
+                                        Icons.Default.Description
+                                    },
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = current.fileName.ifBlank { if (current.isVideo) "Preparing video…" else "Preparing file…" },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.incomingText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (progress != null) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                                color = palette.accent,
+                                trackColor = palette.accent.copy(alpha = 0.18f),
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                                color = palette.accent,
+                                trackColor = palette.accent.copy(alpha = 0.18f),
+                            )
+                        }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.incomingMeta,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TextButton(onClick = onCancel) {
+                        Text("Cancel", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
+    }
+}
 
 fun formatDateSeparator(
     epochMillis: Long,
@@ -320,10 +476,84 @@ fun ChatDetailScreen(
     var showAttachmentPicker by remember { mutableStateOf(false) }
     var pendingMediaPreview by remember { mutableStateOf<Pair<String, PreparedMediaAttachment>?>(null) }
     var pendingMultiPhotos by remember { mutableStateOf<List<PreparedMediaAttachment>>(emptyList()) }
+    var pendingMultiPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var preparingMultiPhotoCount by remember { mutableIntStateOf(0) }
+    var pendingMultiPhotoCaption by remember { mutableStateOf("") }
+    var pendingMultiPhotoHd by remember { mutableStateOf(false) }
     var appendMultiPhotosOnPick by remember { mutableStateOf(false) }
+    var multiPhotoPrepJob by remember(chatId) { mutableStateOf<Job?>(null) }
+    var multiPhotoPrepGeneration by remember(chatId) { mutableIntStateOf(0) }
+    var activeDropPermissions by remember(chatId) { mutableStateOf<android.view.DragAndDropPermissions?>(null) }
     var pendingContactSheet by remember { mutableStateOf<ChatRichPayload?>(null) }
     var pendingLocationSheet by remember { mutableStateOf<ChatRichPayload?>(null) }
     var pendingCameraUriAndFile by remember { mutableStateOf<Pair<Uri, File>?>(null) }
+    var processingAttachment by remember(chatId) { mutableStateOf<PendingAttachmentProcessing?>(null) }
+
+    DisposableEffect(chatId) {
+        onDispose {
+            processingAttachment?.job?.cancel()
+            processingAttachment = null
+            multiPhotoPrepJob?.cancel()
+            multiPhotoPrepJob = null
+            runCatching { activeDropPermissions?.release() }
+            activeDropPermissions = null
+        }
+    }
+
+    val startAttachmentPrep: (
+        initialName: String,
+        isVideo: Boolean,
+        block: suspend (
+            onMetadataReady: (String, Long) -> Unit,
+            onProgress: (Long, Long) -> Unit,
+        ) -> Unit,
+    ) -> Unit = { initialName, isVideo, block ->
+        processingAttachment?.job?.cancel()
+        lateinit var activeJob: Job
+        activeJob =
+            coroutineScope.launch(start = CoroutineStart.LAZY) {
+                val onMeta: (String, Long) -> Unit = { name, total ->
+                    coroutineScope.launch(Dispatchers.Main.immediate) {
+                        val current = processingAttachment
+                        if (current?.job === activeJob) {
+                            processingAttachment =
+                                current.copy(
+                                    fileName = name.ifBlank { current.fileName },
+                                    totalBytes = total,
+                                )
+                        }
+                    }
+                }
+                val onProg: (Long, Long) -> Unit = { copied, total ->
+                    coroutineScope.launch(Dispatchers.Main.immediate) {
+                        val current = processingAttachment
+                        if (current?.job === activeJob) {
+                            processingAttachment =
+                                current.copy(
+                                    processedBytes = copied,
+                                    totalBytes = if (total > 0L) total else current.totalBytes,
+                                )
+                        }
+                    }
+                }
+                try {
+                    block(onMeta, onProg)
+                } finally {
+                    if (processingAttachment?.job === activeJob) {
+                        processingAttachment = null
+                    }
+                }
+            }
+        processingAttachment =
+            PendingAttachmentProcessing(
+                fileName = initialName,
+                processedBytes = 0L,
+                totalBytes = -1L,
+                isVideo = isVideo,
+                job = activeJob,
+            )
+        activeJob.start()
+    }
 
     val audioRecorder = remember(chatId, context) { ChatAudioRecorder(context, coroutineScope) }
     val audioPlayerController = remember(chatId, context) { ChatAudioPlayerController(context) }
@@ -539,28 +769,71 @@ fun ChatDetailScreen(
         }
 
     val photoPickerLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)) { uris ->
+        rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)) { uris ->
             val shouldAppend = appendMultiPhotosOnPick
             appendMultiPhotosOnPick = false
             if (uris.isNotEmpty()) {
-                coroutineScope.launch {
-                    val prep = ChatAttachmentHelper.prepareMultiplePhotosFromUris(context, uris)
-                    if (prep.hasPermissionError && prep.attachments.isEmpty()) {
-                        permissionControllerRef?.onPhotoAccessDenied(prep.firstErrorReason.ifBlank { null })
-                    } else if (prep.skippedCount > 0) {
-                        val suffix =
-                            prep.firstErrorReason.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
-                        Toast.makeText(context, "${prep.skippedCount} photo(s) skipped$suffix", Toast.LENGTH_SHORT).show()
+                val cappedUris =
+                    if (shouldAppend) {
+                        val remaining = (30 - pendingMultiPhotos.size).coerceAtLeast(0)
+                        uris.take(remaining)
+                    } else {
+                        uris.take(30)
                     }
-                    if (prep.attachments.isNotEmpty()) {
-                        pendingMultiPhotos =
-                            if (shouldAppend) {
-                                (pendingMultiPhotos + prep.attachments).take(10)
-                            } else {
-                                prep.attachments
-                            }
-                    }
+                if (cappedUris.isEmpty()) {
+                    Toast.makeText(context, "Maximum 30 photos per album", Toast.LENGTH_SHORT).show()
+                    return@rememberLauncherForActivityResult
                 }
+                if (!shouldAppend) {
+                    pendingMultiPhotos = emptyList()
+                    pendingMultiPhotoUris = cappedUris
+                    pendingMultiPhotoCaption = ""
+                    pendingMultiPhotoHd = false
+                } else {
+                    pendingMultiPhotoUris = (pendingMultiPhotoUris + cappedUris).take(30)
+                }
+                val preserveHd = pendingMultiPhotoHd
+                val baseList = if (shouldAppend) pendingMultiPhotos else emptyList()
+                val slotResults = arrayOfNulls<PreparedMediaAttachment>(cappedUris.size)
+                multiPhotoPrepJob?.cancel()
+                val myGen = ++multiPhotoPrepGeneration
+                preparingMultiPhotoCount = cappedUris.size
+                multiPhotoPrepJob =
+                    coroutineScope.launch {
+                        val prep =
+                            ChatAttachmentHelper.prepareMultiplePhotosFromUris(
+                                context = context,
+                                uris = cappedUris,
+                                preserveOriginalQuality = preserveHd,
+                                onPhotoPrepared = { idx, _, res ->
+                                    coroutineScope.launch(Dispatchers.Main) {
+                                        if (multiPhotoPrepGeneration != myGen) return@launch
+                                        if (res is AttachmentPrepResult.Success && idx in slotResults.indices) {
+                                            slotResults[idx] = res.value
+                                            val ready = slotResults.filterNotNull()
+                                            pendingMultiPhotos = (baseList + ready).take(30)
+                                        }
+                                        if (preparingMultiPhotoCount > 0) {
+                                            preparingMultiPhotoCount--
+                                        }
+                                    }
+                                },
+                            )
+                        if (multiPhotoPrepGeneration != myGen) return@launch
+                        preparingMultiPhotoCount = 0
+                        if (prep.hasPermissionError && prep.attachments.isEmpty()) {
+                            permissionControllerRef?.onPhotoAccessDenied(prep.firstErrorReason.ifBlank { null })
+                        } else if (prep.skippedCount > 0) {
+                            val suffix =
+                                prep.firstErrorReason.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+                            Toast.makeText(context, "${prep.skippedCount} photo(s) skipped$suffix", Toast.LENGTH_SHORT).show()
+                        }
+                        if (prep.attachments.isNotEmpty()) {
+                            pendingMultiPhotos = (baseList + prep.attachments).take(30)
+                        } else if (baseList.isEmpty()) {
+                            pendingMultiPhotoUris = emptyList()
+                        }
+                    }
             }
         }
 
@@ -587,8 +860,12 @@ fun ChatDetailScreen(
             if (success && captured != null) {
                 coroutineScope.launch {
                     when (val res = ChatAttachmentHelper.preparePhotoFromUri(context, captured.first)) {
-                        is AttachmentPrepResult.Success ->
+                        is AttachmentPrepResult.Success -> {
+                            pendingMultiPhotoUris = emptyList()
+                            pendingMultiPhotoCaption = ""
+                            pendingMultiPhotoHd = false
                             pendingMultiPhotos = listOf(res.value)
+                        }
                         is AttachmentPrepResult.Failure ->
                             if (res.isPermissionError) {
                                 permissionControllerRef?.onCameraPermissionDenied(res.reason)
@@ -610,18 +887,29 @@ fun ChatDetailScreen(
             val captured = pendingCameraVideoUriAndFile
             pendingCameraVideoUriAndFile = null
             if (success && captured != null) {
-                coroutineScope.launch {
-                    when (val res = ChatAttachmentHelper.prepareVideoFromUri(context, captured.first)) {
-                        is AttachmentPrepResult.Success ->
-                            pendingMediaPreview = ChatMessageType.VIDEO to res.value
-                        is AttachmentPrepResult.Failure ->
-                            if (res.isPermissionError) {
-                                permissionControllerRef?.onCameraPermissionDenied(res.reason)
-                            } else {
-                                Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
-                            }
+                startAttachmentPrep("Preparing video…", true) { onMeta, onProg ->
+                    try {
+                        when (
+                            val res =
+                                ChatAttachmentHelper.prepareVideoFromUri(
+                                    context = context,
+                                    uri = captured.first,
+                                    onMetadataReady = onMeta,
+                                    onProgress = onProg,
+                                )
+                        ) {
+                            is AttachmentPrepResult.Success ->
+                                pendingMediaPreview = ChatMessageType.VIDEO to res.value
+                            is AttachmentPrepResult.Failure ->
+                                if (res.isPermissionError) {
+                                    permissionControllerRef?.onCameraPermissionDenied(res.reason)
+                                } else {
+                                    Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    } finally {
+                        runCatching { captured.second.delete() }
                     }
-                    runCatching { captured.second.delete() }
                 }
             } else if (captured != null) {
                 runCatching { captured.second.delete() }
@@ -667,8 +955,16 @@ fun ChatDetailScreen(
     val filePickerLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
-                coroutineScope.launch {
-                    when (val res = ChatAttachmentHelper.prepareFileFromUri(context, uri)) {
+                startAttachmentPrep("Preparing file…", false) { onMeta, onProg ->
+                    when (
+                        val res =
+                            ChatAttachmentHelper.prepareFileFromUri(
+                                context = context,
+                                uri = uri,
+                                onMetadataReady = onMeta,
+                                onProgress = onProg,
+                            )
+                    ) {
                         is AttachmentPrepResult.Success ->
                             pendingMediaPreview = ChatMessageType.FILE to res.value
                         is AttachmentPrepResult.Failure ->
@@ -988,6 +1284,188 @@ fun ChatDetailScreen(
                 },
             )
         }
+    var isDragOverChat by remember(chatId) { mutableStateOf(false) }
+    val hostView = LocalView.current
+    val canDropMedia = onSendRichMessage != null
+    val latestCanDropMedia by rememberUpdatedState(canDropMedia)
+    val latestOnSendRichMessage by rememberUpdatedState(onSendRichMessage)
+    val chatDropTarget =
+        remember(context, hostView, chatId) {
+            object : DragAndDropTarget {
+                override fun onEntered(event: DragAndDropEvent) {
+                    if (latestCanDropMedia) isDragOverChat = true
+                }
+
+                override fun onExited(event: DragAndDropEvent) {
+                    isDragOverChat = false
+                }
+
+                override fun onEnded(event: DragAndDropEvent) {
+                    isDragOverChat = false
+                }
+
+                override fun onDrop(event: DragAndDropEvent): Boolean {
+                    isDragOverChat = false
+                    val androidEvent = event.toAndroidDragEvent()
+                    val clipData = androidEvent.clipData
+                    val canHandle =
+                        latestCanDropMedia &&
+                            latestOnSendRichMessage != null &&
+                            clipData != null &&
+                            clipData.itemCount > 0
+                    return if (!canHandle) {
+                        false
+                    } else {
+                        var curCtx: android.content.Context? = context
+                        var activity: Activity? = null
+                        while (curCtx is android.content.ContextWrapper) {
+                            if (curCtx is Activity) {
+                                activity = curCtx
+                                break
+                            }
+                            curCtx = curCtx.baseContext
+                        }
+                        val dropPermissions =
+                            if (activity != null) {
+                                runCatching { activity.requestDragAndDropPermissions(androidEvent) }.getOrNull()
+                            } else {
+                                null
+                            }
+                        val imageUris = mutableListOf<Uri>()
+                        val videoUris = mutableListOf<Uri>()
+                        val otherUris = mutableListOf<Uri>()
+                        val resolver = context.contentResolver
+                        val description = clipData.description
+                        val mimeCount = description?.mimeTypeCount ?: 0
+                        for (i in 0 until clipData.itemCount) {
+                            val uri = clipData.getItemAt(i)?.uri ?: continue
+                            val mime = resolver.getType(uri).orEmpty().lowercase()
+                            val descMime =
+                                if (mimeCount > 0) {
+                                    description?.getMimeType(i.coerceAtMost(mimeCount - 1)).orEmpty().lowercase()
+                                } else {
+                                    ""
+                                }
+                            when {
+                                mime.startsWith("image/") || descMime.startsWith("image/") -> imageUris += uri
+                                mime.startsWith("video/") || descMime.startsWith("video/") -> videoUris += uri
+                                else -> otherUris += uri
+                            }
+                        }
+                        if (imageUris.isEmpty() && videoUris.isEmpty() && otherUris.isEmpty()) {
+                            runCatching { dropPermissions?.release() }
+                            false
+                        } else {
+                            if (imageUris.isNotEmpty()) {
+                                val remaining = (30 - pendingMultiPhotos.size).coerceAtLeast(0)
+                                val capped = imageUris.take(remaining)
+                                if (capped.isNotEmpty()) {
+                                    // Keep drop permissions alive until send/dismiss/replace so HD toggle can re-read URIs.
+                                    if (dropPermissions != null) {
+                                        runCatching { activeDropPermissions?.release() }
+                                        activeDropPermissions = dropPermissions
+                                    }
+                                    val baseList = pendingMultiPhotos
+                                    val shouldAppend = baseList.isNotEmpty()
+                                    if (!shouldAppend) {
+                                        pendingMultiPhotoUris = capped
+                                        pendingMultiPhotoCaption = ""
+                                        pendingMultiPhotoHd = false
+                                    } else {
+                                        pendingMultiPhotoUris = (pendingMultiPhotoUris + capped).take(30)
+                                    }
+                                    val slotResults = arrayOfNulls<PreparedMediaAttachment>(capped.size)
+                                    multiPhotoPrepJob?.cancel()
+                                    val myGen = ++multiPhotoPrepGeneration
+                                    preparingMultiPhotoCount = capped.size
+                                    multiPhotoPrepJob =
+                                        coroutineScope.launch {
+                                            val prep =
+                                                ChatAttachmentHelper.prepareMultiplePhotosFromUris(
+                                                    context = context,
+                                                    uris = capped,
+                                                    preserveOriginalQuality = pendingMultiPhotoHd,
+                                                    onPhotoPrepared = { idx, _, res ->
+                                                        coroutineScope.launch(Dispatchers.Main) {
+                                                            if (multiPhotoPrepGeneration != myGen) return@launch
+                                                            if (res is AttachmentPrepResult.Success && idx in slotResults.indices) {
+                                                                slotResults[idx] = res.value
+                                                                val ready = slotResults.filterNotNull()
+                                                                pendingMultiPhotos = (baseList + ready).take(30)
+                                                            }
+                                                            if (preparingMultiPhotoCount > 0) {
+                                                                preparingMultiPhotoCount--
+                                                            }
+                                                        }
+                                                    },
+                                                )
+                                            if (multiPhotoPrepGeneration != myGen) return@launch
+                                            preparingMultiPhotoCount = 0
+                                            if (prep.attachments.isNotEmpty()) {
+                                                pendingMultiPhotos = (baseList + prep.attachments).take(30)
+                                            } else if (prep.skippedCount > 0) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "${prep.skippedCount} photo(s) skipped${prep.firstErrorReason.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()}",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
+                                } else {
+                                    runCatching { dropPermissions?.release() }
+                                    Toast.makeText(context, "Maximum 30 photos per album", Toast.LENGTH_SHORT).show()
+                                }
+                            } else if (videoUris.isNotEmpty()) {
+                                val firstVideoUri = videoUris.first()
+                                startAttachmentPrep("Preparing video…", true) { onMeta, onProg ->
+                                    try {
+                                        when (
+                                            val res =
+                                                ChatAttachmentHelper.prepareVideoFromUri(
+                                                    context = context,
+                                                    uri = firstVideoUri,
+                                                    onMetadataReady = onMeta,
+                                                    onProgress = onProg,
+                                                )
+                                        ) {
+                                            is AttachmentPrepResult.Success ->
+                                                pendingMediaPreview = ChatMessageType.VIDEO to res.value
+                                            is AttachmentPrepResult.Failure ->
+                                                Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
+                                        }
+                                    } finally {
+                                        runCatching { dropPermissions?.release() }
+                                    }
+                                }
+                            } else {
+                                val firstFileUri = otherUris.first()
+                                startAttachmentPrep("Preparing file…", false) { onMeta, onProg ->
+                                    try {
+                                        when (
+                                            val res =
+                                                ChatAttachmentHelper.prepareFileFromUri(
+                                                    context = context,
+                                                    uri = firstFileUri,
+                                                    onMetadataReady = onMeta,
+                                                    onProgress = onProg,
+                                                )
+                                        ) {
+                                            is AttachmentPrepResult.Success ->
+                                                pendingMediaPreview = ChatMessageType.FILE to res.value
+                                            is AttachmentPrepResult.Failure ->
+                                                Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
+                                        }
+                                    } finally {
+                                        runCatching { dropPermissions?.release() }
+                                    }
+                                }
+                            }
+                            true
+                        }
+                    }
+                }
+            }
+        }
     CompositionLocalProvider(
         LocalAudioPlaybackStateFlow provides audioPlayerController.playbackState,
         LocalChatMentionConfig provides mentionConfig,
@@ -997,7 +1475,19 @@ fun ChatDetailScreen(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .background(palette.wallpaperBg),
+                    .background(palette.wallpaperBg)
+                    .dragAndDropTarget(
+                        shouldStartDragAndDrop = { event ->
+                            latestCanDropMedia &&
+                                event.mimeTypes().any { mime ->
+                                    mime.startsWith("image/", ignoreCase = true) ||
+                                        mime.startsWith("video/", ignoreCase = true) ||
+                                        mime.startsWith("application/", ignoreCase = true) ||
+                                        mime == "*/*"
+                                }
+                        },
+                        target = chatDropTarget,
+                    ),
         ) {
             WhatsAppWallpaperPattern(dotColor = palette.wallpaperDot)
 
@@ -1134,115 +1624,174 @@ fun ChatDetailScreen(
                 },
                 bottomBar = {
                     if (canSendAnyMessage) {
-                        ChatDetailComposerHost(
-                            chatId = chatId,
-                            palette = palette,
-                            isDark = isDark,
-                            replyTargetMessage = replyTargetMessage,
-                            editingTargetMessage = editingTargetMessage,
-                            isEmojiKeyboardOpen = isEmojiKeyboardOpen,
-                            voiceRecordMode = voiceRecordMode,
-                            canSendRichMessage = onSendRichMessage != null,
-                            enterToSend = enterToSend,
-                            hasPausedPreview = draftPreviewAudio != null,
-                            audioRecorder = audioRecorder,
-                            audioPlayerController = audioPlayerController,
-                            keyboardController = keyboardController,
-                            onSendTypingSignal = onSendTypingSignal,
-                            onDismissReply = { replyTargetMessage = null },
-                            onDismissEdit = { editingTargetMessage = null },
-                            onConfirmEdit = { editingMsg, newBody ->
-                                onEditMessage?.invoke(editingMsg.id, newBody)
-                            },
-                            onEmojiKeyboardOpenChange = { isEmojiKeyboardOpen = it },
-                            onOpenAttachmentPicker = { showAttachmentPicker = true },
-                            onOpenQuickCamera = { permissionController.requestCamera() },
-                            onReceiveRichUris =
-                                onSendRichMessage?.let { sendRich ->
-                                    { uris, fromKeyboard, retainToken ->
-                                        coroutineScope.launch {
-                                            val clipboardPhotos = mutableListOf<PreparedMediaAttachment>()
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            AttachmentProcessingBanner(
+                                state = processingAttachment,
+                                palette = palette,
+                                onCancel = {
+                                    processingAttachment?.job?.cancel()
+                                    processingAttachment = null
+                                },
+                            )
+                            ChatDetailComposerHost(
+                                chatId = chatId,
+                                palette = palette,
+                                isDark = isDark,
+                                replyTargetMessage = replyTargetMessage,
+                                editingTargetMessage = editingTargetMessage,
+                                isEmojiKeyboardOpen = isEmojiKeyboardOpen,
+                                voiceRecordMode = voiceRecordMode,
+                                canSendRichMessage = onSendRichMessage != null,
+                                enterToSend = enterToSend,
+                                hasPausedPreview = draftPreviewAudio != null,
+                                audioRecorder = audioRecorder,
+                                audioPlayerController = audioPlayerController,
+                                keyboardController = keyboardController,
+                                onSendTypingSignal = onSendTypingSignal,
+                                onDismissReply = { replyTargetMessage = null },
+                                onDismissEdit = { editingTargetMessage = null },
+                                onConfirmEdit = { editingMsg, newBody ->
+                                    onEditMessage?.invoke(editingMsg.id, newBody)
+                                },
+                                onEmojiKeyboardOpenChange = { isEmojiKeyboardOpen = it },
+                                onOpenAttachmentPicker = { showAttachmentPicker = true },
+                                onOpenQuickCamera = { permissionController.requestCamera() },
+                                onReceiveRichUris =
+                                    onSendRichMessage?.let { sendRich ->
+                                        { uris, fromKeyboard, retainToken ->
+                                            startAttachmentPrep("Preparing attachment…", false) { onMeta, onProg ->
+                                                val clipboardPhotos = mutableListOf<PreparedMediaAttachment>()
 
-                                            fun dispatchDirectMedia(
-                                                msgType: String,
-                                                attachment: PreparedMediaAttachment,
-                                            ) {
-                                                val replyMsg = replyTargetMessage
-                                                replyTargetMessage = null
-                                                val optimisticMsg =
-                                                    ChatMessageEntity(
-                                                        id =
-                                                            attachment.payload.mediaId.ifBlank {
-                                                                "opt_${UUID.randomUUID()}"
-                                                            },
-                                                        chatId = chatId,
-                                                        chatTitle = chatTitle,
-                                                        sender = "You",
-                                                        body = "",
-                                                        messageType = msgType,
-                                                        payloadJson =
-                                                            ChatRichContentCodec.encodePayload(
-                                                                attachment.payload,
-                                                            ),
-                                                        direction = ChatDirection.OUTGOING,
-                                                        deliveryStatus = ChatDeliveryStatus.PENDING,
-                                                        timestamp = System.currentTimeMillis(),
-                                                        isRead = true,
-                                                        replyToMessageId = replyMsg?.id.orEmpty(),
-                                                        replyToSender = replyMsg?.sender.orEmpty(),
-                                                        replyToPreview =
-                                                            replyMsg
-                                                                ?.let { ChatRichContentFormatter.formatReplyPreview(it) }
-                                                                .orEmpty(),
+                                                fun dispatchDirectMedia(
+                                                    msgType: String,
+                                                    attachment: PreparedMediaAttachment,
+                                                ) {
+                                                    val replyMsg = replyTargetMessage
+                                                    replyTargetMessage = null
+                                                    val optimisticMsg =
+                                                        ChatMessageEntity(
+                                                            id =
+                                                                attachment.payload.mediaId.ifBlank {
+                                                                    "opt_${UUID.randomUUID()}"
+                                                                },
+                                                            chatId = chatId,
+                                                            chatTitle = chatTitle,
+                                                            sender = "You",
+                                                            body = "",
+                                                            messageType = msgType,
+                                                            payloadJson =
+                                                                ChatRichContentCodec.encodePayload(
+                                                                    attachment.payload,
+                                                                ),
+                                                            direction = ChatDirection.OUTGOING,
+                                                            deliveryStatus = ChatDeliveryStatus.PENDING,
+                                                            timestamp = System.currentTimeMillis(),
+                                                            isRead = true,
+                                                            replyToMessageId = replyMsg?.id.orEmpty(),
+                                                            replyToSender = replyMsg?.sender.orEmpty(),
+                                                            replyToPreview =
+                                                                replyMsg
+                                                                    ?.let { ChatRichContentFormatter.formatReplyPreview(it) }
+                                                                    .orEmpty(),
+                                                        )
+                                                    optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
+                                                    coroutineScope.launch { listState.scrollToItem(0) }
+                                                    sendRich(
+                                                        msgType,
+                                                        "",
+                                                        attachment.payload,
+                                                        attachment.mediaBytes,
+                                                        replyMsg,
                                                     )
-                                                optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
-                                                coroutineScope.launch { listState.scrollToItem(0) }
-                                                sendRich(
-                                                    msgType,
-                                                    "",
-                                                    attachment.payload,
-                                                    attachment.mediaBytes,
-                                                    replyMsg,
-                                                )
-                                            }
+                                                }
 
-                                            for (uri in uris) {
-                                                val mime =
-                                                    runCatching { context.contentResolver.getType(uri).orEmpty() }
-                                                        .getOrDefault("")
-                                                val isVideo = mime.startsWith("video/", ignoreCase = true)
-                                                val isImage =
-                                                    mime.startsWith("image/", ignoreCase = true) || mime.isBlank()
-                                                when {
-                                                    isVideo -> {
-                                                        when (val res = ChatAttachmentHelper.prepareVideoFromUri(context, uri)) {
-                                                            is AttachmentPrepResult.Success ->
-                                                                if (fromKeyboard) {
-                                                                    dispatchDirectMedia(ChatMessageType.VIDEO, res.value)
-                                                                } else {
-                                                                    pendingMediaPreview = ChatMessageType.VIDEO to res.value
-                                                                }
-                                                            is AttachmentPrepResult.Failure ->
-                                                                Toast
-                                                                    .makeText(context, res.reason, Toast.LENGTH_SHORT)
-                                                                    .show()
-                                                        }
-                                                    }
-                                                    isImage -> {
-                                                        val photoRes =
-                                                            ChatAttachmentHelper.preparePhotoFromUri(
-                                                                context = context,
-                                                                uri = uri,
-                                                                preserveAnimatedOrTransparent = true,
-                                                            )
-                                                        if (photoRes is AttachmentPrepResult.Success) {
-                                                            if (fromKeyboard) {
-                                                                dispatchDirectMedia(ChatMessageType.PHOTO, photoRes.value)
-                                                            } else {
-                                                                clipboardPhotos += photoRes.value
+                                                for (uri in uris) {
+                                                    val mime =
+                                                        runCatching { context.contentResolver.getType(uri).orEmpty() }
+                                                            .getOrDefault("")
+                                                    val isVideo = mime.startsWith("video/", ignoreCase = true)
+                                                    val isImage =
+                                                        mime.startsWith("image/", ignoreCase = true) || mime.isBlank()
+                                                    when {
+                                                        isVideo -> {
+                                                            when (
+                                                                val res =
+                                                                    ChatAttachmentHelper.prepareVideoFromUri(
+                                                                        context = context,
+                                                                        uri = uri,
+                                                                        onMetadataReady = onMeta,
+                                                                        onProgress = onProg,
+                                                                    )
+                                                            ) {
+                                                                is AttachmentPrepResult.Success ->
+                                                                    if (fromKeyboard) {
+                                                                        dispatchDirectMedia(ChatMessageType.VIDEO, res.value)
+                                                                    } else {
+                                                                        pendingMediaPreview = ChatMessageType.VIDEO to res.value
+                                                                    }
+                                                                is AttachmentPrepResult.Failure ->
+                                                                    Toast
+                                                                        .makeText(context, res.reason, Toast.LENGTH_SHORT)
+                                                                        .show()
                                                             }
-                                                        } else if (mime.isBlank()) {
-                                                            when (val fileRes = ChatAttachmentHelper.prepareFileFromUri(context, uri)) {
+                                                        }
+                                                        isImage -> {
+                                                            val photoRes =
+                                                                ChatAttachmentHelper.preparePhotoFromUri(
+                                                                    context = context,
+                                                                    uri = uri,
+                                                                    preserveAnimatedOrTransparent = true,
+                                                                )
+                                                            if (photoRes is AttachmentPrepResult.Success) {
+                                                                if (fromKeyboard) {
+                                                                    dispatchDirectMedia(ChatMessageType.PHOTO, photoRes.value)
+                                                                } else {
+                                                                    clipboardPhotos += photoRes.value
+                                                                }
+                                                            } else if (mime.isBlank()) {
+                                                                when (
+                                                                    val fileRes =
+                                                                        ChatAttachmentHelper.prepareFileFromUri(
+                                                                            context = context,
+                                                                            uri = uri,
+                                                                            onMetadataReady = onMeta,
+                                                                            onProgress = onProg,
+                                                                        )
+                                                                ) {
+                                                                    is AttachmentPrepResult.Success ->
+                                                                        if (fromKeyboard) {
+                                                                            dispatchDirectMedia(ChatMessageType.FILE, fileRes.value)
+                                                                        } else {
+                                                                            pendingMediaPreview =
+                                                                                ChatMessageType.FILE to fileRes.value
+                                                                        }
+                                                                    is AttachmentPrepResult.Failure ->
+                                                                        Toast
+                                                                            .makeText(
+                                                                                context,
+                                                                                fileRes.reason,
+                                                                                Toast.LENGTH_SHORT,
+                                                                            ).show()
+                                                                }
+                                                            } else if (photoRes is AttachmentPrepResult.Failure) {
+                                                                Toast
+                                                                    .makeText(
+                                                                        context,
+                                                                        photoRes.reason,
+                                                                        Toast.LENGTH_SHORT,
+                                                                    ).show()
+                                                            }
+                                                        }
+                                                        else -> {
+                                                            when (
+                                                                val fileRes =
+                                                                    ChatAttachmentHelper.prepareFileFromUri(
+                                                                        context = context,
+                                                                        uri = uri,
+                                                                        onMetadataReady = onMeta,
+                                                                        onProgress = onProg,
+                                                                    )
+                                                            ) {
                                                                 is AttachmentPrepResult.Success ->
                                                                     if (fromKeyboard) {
                                                                         dispatchDirectMedia(ChatMessageType.FILE, fileRes.value)
@@ -1252,105 +1801,141 @@ fun ChatDetailScreen(
                                                                     }
                                                                 is AttachmentPrepResult.Failure ->
                                                                     Toast
-                                                                        .makeText(
-                                                                            context,
-                                                                            fileRes.reason,
-                                                                            Toast.LENGTH_SHORT,
-                                                                        ).show()
+                                                                        .makeText(context, fileRes.reason, Toast.LENGTH_SHORT)
+                                                                        .show()
                                                             }
-                                                        } else if (photoRes is AttachmentPrepResult.Failure) {
-                                                            Toast
-                                                                .makeText(
-                                                                    context,
-                                                                    photoRes.reason,
-                                                                    Toast.LENGTH_SHORT,
-                                                                ).show()
-                                                        }
-                                                    }
-                                                    else -> {
-                                                        when (val fileRes = ChatAttachmentHelper.prepareFileFromUri(context, uri)) {
-                                                            is AttachmentPrepResult.Success ->
-                                                                if (fromKeyboard) {
-                                                                    dispatchDirectMedia(ChatMessageType.FILE, fileRes.value)
-                                                                } else {
-                                                                    pendingMediaPreview =
-                                                                        ChatMessageType.FILE to fileRes.value
-                                                                }
-                                                            is AttachmentPrepResult.Failure ->
-                                                                Toast
-                                                                    .makeText(context, fileRes.reason, Toast.LENGTH_SHORT)
-                                                                    .show()
                                                         }
                                                     }
                                                 }
+                                                // Keep InputContentInfo Parcelable token alive until URI reads finish
+                                                retainToken.hashCode()
+                                                if (clipboardPhotos.isNotEmpty()) {
+                                                    pendingMultiPhotoUris = emptyList()
+                                                    pendingMultiPhotos = (pendingMultiPhotos + clipboardPhotos).take(30)
+                                                }
                                             }
-                                            // Keep InputContentInfo Parcelable token alive until URI reads finish
-                                            retainToken.hashCode()
-                                            if (clipboardPhotos.isNotEmpty()) {
-                                                pendingMultiPhotos = (pendingMultiPhotos + clipboardPhotos).take(10)
+                                        }
+                                    },
+                                onSendTextMessage = { textToSend, replyMsg ->
+                                    val optimisticMsg =
+                                        ChatMessageEntity(
+                                            id = "opt_${UUID.randomUUID()}",
+                                            chatId = chatId,
+                                            chatTitle = chatTitle,
+                                            sender = "You",
+                                            body = textToSend,
+                                            direction = ChatDirection.OUTGOING,
+                                            deliveryStatus = ChatDeliveryStatus.PENDING,
+                                            timestamp = System.currentTimeMillis(),
+                                            isRead = true,
+                                            replyToMessageId = replyMsg?.id.orEmpty(),
+                                            replyToSender = replyMsg?.sender.orEmpty(),
+                                            replyToPreview =
+                                                replyMsg?.let {
+                                                    ChatRichContentFormatter.formatReplyPreview(it)
+                                                }.orEmpty(),
+                                        )
+                                    optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
+
+                                    coroutineScope.launch {
+                                        listState.scrollToItem(0)
+                                    }
+
+                                    if (onSendMessageWithReply != null) {
+                                        onSendMessageWithReply(textToSend, replyMsg)
+                                    } else {
+                                        onSendMessage?.invoke(textToSend)
+                                    }
+                                },
+                                onStartVoiceRecording = startVoiceRecording,
+                                onCancelVoiceRecording = {
+                                    voiceRecordMode = VoiceRecordUiMode.IDLE
+                                    draftPreviewAudio = null
+                                    coroutineScope.launch {
+                                        audioRecorder.cancelAsync()
+                                    }
+                                },
+                                onLockVoiceRecording = {
+                                    voiceRecordMode = VoiceRecordUiMode.LOCKED
+                                },
+                                onReleaseVoiceRecording = {
+                                    if (voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING && !isFinalizingVoice) {
+                                        val pressDuration =
+                                            (SystemClock.elapsedRealtime() - holdPressStartElapsedMs).coerceAtLeast(0L)
+                                        val recordedElapsed = audioRecorder.snapshot.value.elapsedMs
+                                        if (maxOf(pressDuration, recordedElapsed) < ChatAudioRecorder.MIN_VALID_RECORDING_MS) {
+                                            voiceRecordMode = VoiceRecordUiMode.IDLE
+                                            Toast.makeText(
+                                                context,
+                                                "Hold to record, release to send",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                            coroutineScope.launch {
+                                                audioRecorder.cancelAsync()
+                                            }
+                                        } else {
+                                            isFinalizingVoice = true
+                                            voiceRecordMode = VoiceRecordUiMode.IDLE
+                                            coroutineScope.launch {
+                                                try {
+                                                    val prepared = audioRecorder.finishAndPrepareAsync()
+                                                    sendPreparedVoiceAttachment(prepared)
+                                                } finally {
+                                                    isFinalizingVoice = false
+                                                }
                                             }
                                         }
                                     }
                                 },
-                            onSendTextMessage = { textToSend, replyMsg ->
-                                val optimisticMsg =
-                                    ChatMessageEntity(
-                                        id = "opt_${UUID.randomUUID()}",
-                                        chatId = chatId,
-                                        chatTitle = chatTitle,
-                                        sender = "You",
-                                        body = textToSend,
-                                        direction = ChatDirection.OUTGOING,
-                                        deliveryStatus = ChatDeliveryStatus.PENDING,
-                                        timestamp = System.currentTimeMillis(),
-                                        isRead = true,
-                                        replyToMessageId = replyMsg?.id.orEmpty(),
-                                        replyToSender = replyMsg?.sender.orEmpty(),
-                                        replyToPreview =
-                                            replyMsg?.let {
-                                                ChatRichContentFormatter.formatReplyPreview(it)
-                                            }.orEmpty(),
-                                    )
-                                optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
-
-                                coroutineScope.launch {
-                                    listState.scrollToItem(0)
-                                }
-
-                                if (onSendMessageWithReply != null) {
-                                    onSendMessageWithReply(textToSend, replyMsg)
-                                } else {
-                                    onSendMessage?.invoke(textToSend)
-                                }
-                            },
-                            onStartVoiceRecording = startVoiceRecording,
-                            onCancelVoiceRecording = {
-                                voiceRecordMode = VoiceRecordUiMode.IDLE
-                                draftPreviewAudio = null
-                                coroutineScope.launch {
-                                    audioRecorder.cancelAsync()
-                                }
-                            },
-                            onLockVoiceRecording = {
-                                voiceRecordMode = VoiceRecordUiMode.LOCKED
-                            },
-                            onReleaseVoiceRecording = {
-                                if (voiceRecordMode == VoiceRecordUiMode.HOLD_RECORDING && !isFinalizingVoice) {
-                                    val pressDuration =
-                                        (SystemClock.elapsedRealtime() - holdPressStartElapsedMs).coerceAtLeast(0L)
-                                    val recordedElapsed = audioRecorder.snapshot.value.elapsedMs
-                                    if (maxOf(pressDuration, recordedElapsed) < ChatAudioRecorder.MIN_VALID_RECORDING_MS) {
-                                        voiceRecordMode = VoiceRecordUiMode.IDLE
-                                        Toast.makeText(
-                                            context,
-                                            "Hold to record, release to send",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                        coroutineScope.launch {
-                                            audioRecorder.cancelAsync()
-                                        }
-                                    } else {
+                                onClickLockVoiceRecording = {
+                                    if (startVoiceRecording()) {
+                                        voiceRecordMode = VoiceRecordUiMode.LOCKED
+                                    }
+                                },
+                                onDeleteLockedRecording = {
+                                    audioPlayerController.stop()
+                                    voiceRecordMode = VoiceRecordUiMode.IDLE
+                                    draftPreviewAudio = null
+                                    coroutineScope.launch {
+                                        audioRecorder.cancelAsync()
+                                    }
+                                },
+                                onToggleLockedPauseResume = {
+                                    if (!isFinalizingVoice) {
                                         isFinalizingVoice = true
+                                        coroutineScope.launch {
+                                            try {
+                                                if (audioRecorder.snapshot.value.isPaused) {
+                                                    audioPlayerController.stop()
+                                                    draftPreviewAudio = null
+                                                    audioRecorder.resumeAsync()
+                                                } else {
+                                                    val preview = audioRecorder.pauseAndReadPreviewAsync()
+                                                    if (preview != null) {
+                                                        draftPreviewAudio = preview
+                                                    }
+                                                }
+                                            } finally {
+                                                isFinalizingVoice = false
+                                            }
+                                        }
+                                    }
+                                },
+                                onToggleDraftPreview = {
+                                    draftPreviewAudio?.let { (bytes, durMs) ->
+                                        audioPlayerController.togglePlayPausePreview(bytes, durMs)
+                                    }
+                                },
+                                onSeekDraftPreview = { fraction ->
+                                    audioPlayerController.seekToFraction(
+                                        ChatAudioPlayerController.DRAFT_PREVIEW_MEDIA_ID,
+                                        fraction,
+                                    )
+                                },
+                                onSendLockedRecording = {
+                                    if (!isFinalizingVoice) {
+                                        isFinalizingVoice = true
+                                        audioPlayerController.stop()
                                         voiceRecordMode = VoiceRecordUiMode.IDLE
                                         coroutineScope.launch {
                                             try {
@@ -1361,70 +1946,10 @@ fun ChatDetailScreen(
                                             }
                                         }
                                     }
-                                }
-                            },
-                            onClickLockVoiceRecording = {
-                                if (startVoiceRecording()) {
-                                    voiceRecordMode = VoiceRecordUiMode.LOCKED
-                                }
-                            },
-                            onDeleteLockedRecording = {
-                                audioPlayerController.stop()
-                                voiceRecordMode = VoiceRecordUiMode.IDLE
-                                draftPreviewAudio = null
-                                coroutineScope.launch {
-                                    audioRecorder.cancelAsync()
-                                }
-                            },
-                            onToggleLockedPauseResume = {
-                                if (!isFinalizingVoice) {
-                                    isFinalizingVoice = true
-                                    coroutineScope.launch {
-                                        try {
-                                            if (audioRecorder.snapshot.value.isPaused) {
-                                                audioPlayerController.stop()
-                                                draftPreviewAudio = null
-                                                audioRecorder.resumeAsync()
-                                            } else {
-                                                val preview = audioRecorder.pauseAndReadPreviewAsync()
-                                                if (preview != null) {
-                                                    draftPreviewAudio = preview
-                                                }
-                                            }
-                                        } finally {
-                                            isFinalizingVoice = false
-                                        }
-                                    }
-                                }
-                            },
-                            onToggleDraftPreview = {
-                                draftPreviewAudio?.let { (bytes, durMs) ->
-                                    audioPlayerController.togglePlayPausePreview(bytes, durMs)
-                                }
-                            },
-                            onSeekDraftPreview = { fraction ->
-                                audioPlayerController.seekToFraction(
-                                    ChatAudioPlayerController.DRAFT_PREVIEW_MEDIA_ID,
-                                    fraction,
-                                )
-                            },
-                            onSendLockedRecording = {
-                                if (!isFinalizingVoice) {
-                                    isFinalizingVoice = true
-                                    audioPlayerController.stop()
-                                    voiceRecordMode = VoiceRecordUiMode.IDLE
-                                    coroutineScope.launch {
-                                        try {
-                                            val prepared = audioRecorder.finishAndPrepareAsync()
-                                            sendPreparedVoiceAttachment(prepared)
-                                        } finally {
-                                            isFinalizingVoice = false
-                                        }
-                                    }
-                                }
-                            },
-                            mentionCandidates = mentionCandidates,
-                        )
+                                },
+                                mentionCandidates = mentionCandidates,
+                            )
+                        }
                     }
                 },
             ) { innerPadding ->
@@ -1610,6 +2135,69 @@ fun ChatDetailScreen(
             }
         }
 
+        if (isDragOverChat && canDropMedia) {
+            val dropAccent = MaterialTheme.colorScheme.primary
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0B141A).copy(alpha = 0.78f))
+                        .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .drawWithContent {
+                                drawContent()
+                                drawRoundRect(
+                                    color = dropAccent,
+                                    cornerRadius = CornerRadius(20.dp.toPx(), 20.dp.toPx()),
+                                    style =
+                                        Stroke(
+                                            width = 3.dp.toPx(),
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f),
+                                        ),
+                                )
+                            },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(24.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = dropAccent.copy(alpha = 0.2f),
+                            modifier = Modifier.size(68.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.AddPhotoAlternate,
+                                    contentDescription = null,
+                                    tint = dropAccent,
+                                    modifier = Modifier.size(34.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Drop photos or files to send",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "Photos open in preview before sending",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.75f),
+                        )
+                    }
+                }
+            }
+        }
+
         ChatDetailRichOverlays(
             messages = messages,
             showEmojiPickerForMessage = showEmojiPickerForMessage,
@@ -1621,6 +2209,57 @@ fun ChatDetailScreen(
             showAttachmentPicker = showAttachmentPicker && onSendRichMessage != null,
             pendingMediaPreview = pendingMediaPreview,
             pendingMultiPhotos = pendingMultiPhotos,
+            preparingMultiPhotoCount = preparingMultiPhotoCount,
+            pendingMultiPhotoCaption = pendingMultiPhotoCaption,
+            isMultiPhotoHd = pendingMultiPhotoHd,
+            onMultiPhotoCaptionChange = { pendingMultiPhotoCaption = it },
+            onToggleMultiPhotoHd =
+                if (pendingMultiPhotoUris.isNotEmpty() && preparingMultiPhotoCount == 0 && pendingMultiPhotoUris.size == pendingMultiPhotos.size) {
+                    {
+                        val nextHd = !pendingMultiPhotoHd
+                        val urisToReencode = pendingMultiPhotoUris
+                        multiPhotoPrepJob?.cancel()
+                        val myGen = ++multiPhotoPrepGeneration
+                        preparingMultiPhotoCount = urisToReencode.size
+                        multiPhotoPrepJob =
+                            coroutineScope.launch {
+                                val prep =
+                                    ChatAttachmentHelper.prepareMultiplePhotosFromUris(
+                                        context = context,
+                                        uris = urisToReencode,
+                                        preserveOriginalQuality = nextHd,
+                                    )
+                                if (multiPhotoPrepGeneration != myGen) return@launch
+                                preparingMultiPhotoCount = 0
+                                if (prep.attachments.isNotEmpty()) {
+                                    pendingMultiPhotoHd = nextHd
+                                    pendingMultiPhotos = prep.attachments
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Could not re-encode photos${prep.firstErrorReason.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()}",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                    }
+                } else {
+                    null
+                },
+            onMoveMultiPhoto = { fromIdx, toIdx ->
+                if (fromIdx in pendingMultiPhotos.indices && toIdx in pendingMultiPhotos.indices && fromIdx != toIdx) {
+                    val mutable = pendingMultiPhotos.toMutableList()
+                    val moved = mutable.removeAt(fromIdx)
+                    mutable.add(toIdx, moved)
+                    pendingMultiPhotos = mutable
+                    if (pendingMultiPhotoUris.size == pendingMultiPhotos.size) {
+                        val mutableUris = pendingMultiPhotoUris.toMutableList()
+                        val movedUri = mutableUris.removeAt(fromIdx)
+                        mutableUris.add(toIdx, movedUri)
+                        pendingMultiPhotoUris = mutableUris
+                    }
+                }
+            },
             pendingContactSheet = pendingContactSheet,
             pendingLocationSheet = pendingLocationSheet,
             onToggleReaction = onToggleReaction,
@@ -1665,11 +2304,23 @@ fun ChatDetailScreen(
             onDismissMediaPreview = { pendingMediaPreview = null },
             onRemoveMultiPhotoAt = { idx ->
                 pendingMultiPhotos = pendingMultiPhotos.filterIndexed { i, _ -> i != idx }
+                if (idx in pendingMultiPhotoUris.indices) {
+                    pendingMultiPhotoUris = pendingMultiPhotoUris.filterIndexed { i, _ -> i != idx }
+                }
             },
             onSendMultiPhotos = { caption ->
+                multiPhotoPrepJob?.cancel()
+                multiPhotoPrepJob = null
+                multiPhotoPrepGeneration++
                 val toSend = pendingMultiPhotos
                 val replyMsg = replyTargetMessage
                 pendingMultiPhotos = emptyList()
+                pendingMultiPhotoUris = emptyList()
+                preparingMultiPhotoCount = 0
+                pendingMultiPhotoCaption = ""
+                pendingMultiPhotoHd = false
+                runCatching { activeDropPermissions?.release() }
+                activeDropPermissions = null
                 replyTargetMessage = null
                 if (toSend.isNotEmpty()) {
                     val albumId = if (toSend.size > 1) UUID.randomUUID().toString() else ""
@@ -1717,7 +2368,18 @@ fun ChatDetailScreen(
                     }
                 }
             },
-            onDismissMultiPhotos = { pendingMultiPhotos = emptyList() },
+            onDismissMultiPhotos = {
+                multiPhotoPrepJob?.cancel()
+                multiPhotoPrepJob = null
+                multiPhotoPrepGeneration++
+                pendingMultiPhotos = emptyList()
+                pendingMultiPhotoUris = emptyList()
+                preparingMultiPhotoCount = 0
+                pendingMultiPhotoCaption = ""
+                pendingMultiPhotoHd = false
+                runCatching { activeDropPermissions?.release() }
+                activeDropPermissions = null
+            },
             onSendContact = { finalContact ->
                 val replyMsg = replyTargetMessage
                 replyTargetMessage = null
@@ -1944,13 +2606,23 @@ private fun filterUnmatchedOptimisticMessages(
         dbMessages.filterTo(ArrayList()) { it.timestamp >= earliestPendingTs }
     return optimisticPending.filter { pending ->
         if (pending.id in dbIds) return@filter false
+        val pendingMediaId =
+            ChatRichContentCodec.parsePayload(pending.payloadJson)?.mediaId.orEmpty()
         val matchIdx =
-            unmatchedRecentDb.indexOfFirst { dbMsg ->
-                dbMsg.direction == pending.direction &&
-                    dbMsg.messageType == pending.messageType &&
-                    dbMsg.body.trim() == pending.body.trim() &&
-                    dbMsg.replyToMessageId == pending.replyToMessageId &&
-                    dbMsg.timestamp >= pending.timestamp - 5_000L
+            if (pendingMediaId.isNotBlank()) {
+                unmatchedRecentDb.indexOfFirst { dbMsg ->
+                    dbMsg.direction == pending.direction &&
+                        dbMsg.messageType == pending.messageType &&
+                        ChatRichContentCodec.parsePayload(dbMsg.payloadJson)?.mediaId == pendingMediaId
+                }
+            } else {
+                unmatchedRecentDb.indexOfFirst { dbMsg ->
+                    dbMsg.direction == pending.direction &&
+                        dbMsg.messageType == pending.messageType &&
+                        dbMsg.body.trim() == pending.body.trim() &&
+                        dbMsg.replyToMessageId == pending.replyToMessageId &&
+                        dbMsg.timestamp >= pending.timestamp - 5_000L
+                }
             }
         if (matchIdx >= 0) {
             unmatchedRecentDb.removeAt(matchIdx)

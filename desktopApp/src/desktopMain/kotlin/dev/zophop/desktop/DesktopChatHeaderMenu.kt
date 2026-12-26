@@ -26,8 +26,6 @@ import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LocationOn
-import androidx.compose.material.icons.outlined.NotificationsActive
-import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
@@ -75,8 +73,7 @@ internal data class ChatHeaderMenuActions(
     val onMarkAsRead: (() -> Unit)?,
     val onOpenSharedMedia: () -> Unit,
     val onOpenLiveLocation: (() -> Unit)?,
-    val onToggleFindMyPhone: (() -> Unit)?,
-    val onOpenSettings: () -> Unit,
+    val onOpenSettings: (() -> Unit)?,
     val onClearHistory: () -> Unit,
 )
 
@@ -86,8 +83,6 @@ internal fun DesktopChatHeaderDropdownMenu(
     isRefreshing: Boolean,
     starredCount: Int,
     sharedItemsCount: Int,
-    isCompanionMode: Boolean,
-    isRingingPhone: Boolean,
     actions: ChatHeaderMenuActions,
     onDismiss: () -> Unit,
 ) {
@@ -194,30 +189,6 @@ internal fun DesktopChatHeaderDropdownMenu(
                 },
             )
         }
-        if (isCompanionMode && actions.onToggleFindMyPhone != null) {
-            StyledMenuRow(
-                icon =
-                    if (isRingingPhone) {
-                        Icons.Outlined.NotificationsOff
-                    } else {
-                        Icons.Outlined.NotificationsActive
-                    },
-                label = if (isRingingPhone) "Stop ringing phone" else "Find my phone",
-                subtitle = if (isRingingPhone) "Silence alarm on Android" else "Ring your linked Android phone",
-                badgeContainer =
-                    if (isRingingPhone) {
-                        cs.errorContainer.copy(alpha = 0.8f)
-                    } else {
-                        cs.primaryContainer.copy(alpha = 0.65f)
-                    },
-                iconTint = if (isRingingPhone) cs.error else cs.primary,
-                labelColor = if (isRingingPhone) cs.error else cs.onSurface,
-                onClick = {
-                    onDismiss()
-                    actions.onToggleFindMyPhone.invoke()
-                },
-            )
-        }
 
         HorizontalDivider(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -225,16 +196,18 @@ internal fun DesktopChatHeaderDropdownMenu(
         )
         MenuSectionLabel("Settings")
 
-        StyledMenuRow(
-            icon = Icons.Outlined.Settings,
-            label = "Chat settings",
-            badgeContainer = cs.surfaceContainerHighest,
-            iconTint = cs.onSurfaceVariant,
-            onClick = {
-                onDismiss()
-                actions.onOpenSettings()
-            },
-        )
+        if (actions.onOpenSettings != null) {
+            StyledMenuRow(
+                icon = Icons.Outlined.Settings,
+                label = "Chat settings",
+                badgeContainer = cs.surfaceContainerHighest,
+                iconTint = cs.onSurfaceVariant,
+                onClick = {
+                    onDismiss()
+                    actions.onOpenSettings()
+                },
+            )
+        }
         StyledMenuRow(
             icon = Icons.Outlined.DeleteOutline,
             label = "Clear chat history",
