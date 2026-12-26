@@ -67,7 +67,9 @@ class ChatAudioRecorder(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val appContext = context.applicationContext ?: context
-    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val audioManager by lazy {
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
     private val stateLock = Any()
 
     @Volatile
@@ -511,7 +513,9 @@ class ChatAudioPlayerController(
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val appContext = context.applicationContext ?: context
-    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val audioManager by lazy {
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
     private val controllerScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val cleanupScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val playerMutex = Mutex()

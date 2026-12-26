@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"crypto/subtle"
 	"encoding/base64"
@@ -830,7 +831,11 @@ func main() {
 		<-sigCh
 		close(stopCleaner)
 		hub.CloseAll()
-		_ = server.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(ctx); err != nil {
+			_ = server.Close()
+		}
 	}()
 
 	log.Printf("[wss-relay] Listening on %s (path=%s auth=%v maxFrame=%dB queueTTL=%s)",

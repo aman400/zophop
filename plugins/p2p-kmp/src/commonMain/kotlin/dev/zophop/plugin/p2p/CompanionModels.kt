@@ -9,7 +9,10 @@ object CompanionCapability {
     const val WORKFLOW_SINK_READ = "WORKFLOW_SINK_READ"
     const val CALL_CONTROL = "CALL_CONTROL"
     const val CALL_MEDIA = "CALL_MEDIA"
+    const val CALL_HISTORY_READ = "CALL_HISTORY_READ"
     const val LOCATION_VIEW = "LOCATION_VIEW"
+    const val CREDENTIALS_VIEW = "CREDENTIALS_VIEW"
+    const val SETTINGS_VIEW = "SETTINGS_VIEW"
 
     val DEFAULT_CAPABILITIES: Set<String> =
         linkedSetOf(
@@ -19,7 +22,10 @@ object CompanionCapability {
             WORKFLOW_SINK_READ,
             CALL_CONTROL,
             CALL_MEDIA,
+            CALL_HISTORY_READ,
             LOCATION_VIEW,
+            CREDENTIALS_VIEW,
+            SETTINGS_VIEW,
         )
 
     fun isValid(capability: String): Boolean = capability in DEFAULT_CAPABILITIES

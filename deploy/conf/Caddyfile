@@ -21,6 +21,24 @@
 	reverse_proxy ntfy:80
 }
 
-{$BLOB_DOMAIN} {
-	reverse_proxy blob-server:8081
+{$ZOPHOP_DOMAIN} {
+	# Route only presigned path-style S3 GET/HEAD/PUT requests to MinIO when self-hosting S3.
+	# Unsigned requests, bucket listing, and non-presigned methods are blocked.
+	@s3presigned {
+		path /{$S3_BUCKET:zophop-backups}/*
+		method GET HEAD PUT
+		query X-Amz-Signature=*
+	}
+	handle @s3presigned {
+		reverse_proxy minio:9000
+	}
+
+	@s3blocked path /{$S3_BUCKET:zophop-backups} /{$S3_BUCKET:zophop-backups}/*
+	handle @s3blocked {
+		respond "Forbidden" 403
+	}
+
+	handle {
+		reverse_proxy zophop-server:8081
+	}
 }

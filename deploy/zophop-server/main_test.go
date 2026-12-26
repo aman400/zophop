@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,23 +13,37 @@ import (
 	"github.com/google/uuid"
 )
 
-func newTestConfig(t *testing.T) blobConfig {
+func newTestBlobMux(t *testing.T) (blobConfig, *MetaStore, string, http.Handler) {
 	t.Helper()
-	return blobConfig{
-		DataDir:              t.TempDir(),
+	dir := t.TempDir()
+	cfg := blobConfig{
+		DataDir:              dir,
 		Port:                 "8081",
-		AuthToken:            "secret-token",
 		AllowUnauthenticated: false,
 		MaxSingleUploadBytes: defaultMaxSingleUploadBytes,
 		MaxChunkBytes:        defaultMaxChunkBytes,
 		MaxTotalChunks:       defaultMaxTotalChunks,
 		TTLDays:              defaultTTLDays,
+		BackupMetaDBPath:     filepath.Join(dir, "backup_meta.db"),
 	}
+	meta, err := OpenMetaStore(cfg.BackupMetaDBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = meta.Close() })
+	u, err := meta.CreateProvisionedUser("blobuser@example.com", "blobuser@example.com", "user", 1024*1024*1024, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := meta.CreateUserToken(u.ID, "test-device", []string{"blob", "backup"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg, meta, tok, newBlobMux(cfg, meta)
 }
 
 func TestAuthRequiredOnAllBlobEndpoints(t *testing.T) {
-	cfg := newTestConfig(t)
-	handler := newBlobMux(cfg)
+	_, _, _, handler := newTestBlobMux(t)
 	validID := uuid.New().String()
 
 	cases := []struct {
@@ -53,8 +68,7 @@ func TestAuthRequiredOnAllBlobEndpoints(t *testing.T) {
 }
 
 func TestInvalidBlobIDRejected(t *testing.T) {
-	cfg := newTestConfig(t)
-	handler := newBlobMux(cfg)
+	cfg, meta, tok, handler := newTestBlobMux(t)
 
 	badIDs := []string{
 		"..\\..\\etc\\passwd",
@@ -64,7 +78,7 @@ func TestInvalidBlobIDRejected(t *testing.T) {
 
 	for _, id := range badIDs {
 		req := httptest.NewRequest(http.MethodGet, "/download/"+id, nil)
-		req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+		req.Header.Set("Authorization", "Bearer "+tok)
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
 		if rr.Code != http.StatusBadRequest {
@@ -72,7 +86,7 @@ func TestInvalidBlobIDRejected(t *testing.T) {
 		}
 
 		statusReq := httptest.NewRequest(http.MethodGet, "/upload/status/"+id, nil)
-		statusReq.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+		statusReq.Header.Set("Authorization", "Bearer "+tok)
 		statusRR := httptest.NewRecorder()
 		handler.ServeHTTP(statusRR, statusReq)
 		if statusRR.Code != http.StatusBadRequest {
@@ -82,25 +96,24 @@ func TestInvalidBlobIDRejected(t *testing.T) {
 
 	// Verify direct handler rejection even when http.ServeMux would otherwise canonicalize "../".
 	dlReq := httptest.NewRequest(http.MethodGet, "/download/../../etc/passwd", nil)
-	dlReq.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	dlReq.Header.Set("Authorization", "Bearer "+tok)
 	dlRR := httptest.NewRecorder()
-	handleDownload(cfg, dlRR, dlReq)
+	handleDownload(cfg, meta, dlRR, dlReq)
 	if dlRR.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 from handleDownload for dot-dot traversal, got %d", dlRR.Code)
 	}
 
 	stReq := httptest.NewRequest(http.MethodGet, "/upload/status/../../etc/passwd", nil)
-	stReq.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	stReq.Header.Set("Authorization", "Bearer "+tok)
 	stRR := httptest.NewRecorder()
-	handleUploadStatus(cfg, stRR, stReq)
+	handleUploadStatus(cfg, meta, stRR, stReq)
 	if stRR.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 from handleUploadStatus for dot-dot traversal, got %d", stRR.Code)
 	}
 }
 
 func TestChunkedUploadStatusCompleteAndDownload(t *testing.T) {
-	cfg := newTestConfig(t)
-	handler := newBlobMux(cfg)
+	_, _, tok, handler := newTestBlobMux(t)
 	blobID := uuid.New().String()
 
 	part0 := bytes.Repeat([]byte("A"), 1024)
@@ -108,7 +121,7 @@ func TestChunkedUploadStatusCompleteAndDownload(t *testing.T) {
 
 	for idx, chunk := range [][]byte{part0, part1} {
 		req := httptest.NewRequest(http.MethodPost, "/upload/chunk", bytes.NewReader(chunk))
-		req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+		req.Header.Set("Authorization", "Bearer "+tok)
 		req.Header.Set("X-Blob-ID", blobID)
 		req.Header.Set("X-Chunk-Index", strconv.Itoa(idx))
 		rr := httptest.NewRecorder()
@@ -119,7 +132,7 @@ func TestChunkedUploadStatusCompleteAndDownload(t *testing.T) {
 	}
 
 	statusReq := httptest.NewRequest(http.MethodGet, "/upload/status/"+blobID, nil)
-	statusReq.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	statusReq.Header.Set("Authorization", "Bearer "+tok)
 	statusRR := httptest.NewRecorder()
 	handler.ServeHTTP(statusRR, statusReq)
 	if statusRR.Code != http.StatusOK {
@@ -134,7 +147,7 @@ func TestChunkedUploadStatusCompleteAndDownload(t *testing.T) {
 	}
 
 	compReq := httptest.NewRequest(http.MethodPost, "/upload/complete", strings.NewReader(""))
-	compReq.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	compReq.Header.Set("Authorization", "Bearer "+tok)
 	compReq.Header.Set("X-Blob-ID", blobID)
 	compReq.Header.Set("X-Total-Chunks", "2")
 	compRR := httptest.NewRecorder()
@@ -144,7 +157,7 @@ func TestChunkedUploadStatusCompleteAndDownload(t *testing.T) {
 	}
 
 	dlReq := httptest.NewRequest(http.MethodGet, "/download/"+blobID, nil)
-	dlReq.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	dlReq.Header.Set("Authorization", "Bearer "+tok)
 	dlRR := httptest.NewRecorder()
 	handler.ServeHTTP(dlRR, dlReq)
 	if dlRR.Code != http.StatusOK {
@@ -157,13 +170,13 @@ func TestChunkedUploadStatusCompleteAndDownload(t *testing.T) {
 }
 
 func TestUnlimitedAndConfiguredMaxTotalChunks(t *testing.T) {
-	unlimitedCfg := newTestConfig(t)
+	unlimitedCfg, unlimitedMeta, tok1, _ := newTestBlobMux(t)
 	unlimitedCfg.MaxTotalChunks = 0
-	unlimitedHandler := newBlobMux(unlimitedCfg)
+	unlimitedHandler := newBlobMux(unlimitedCfg, unlimitedMeta)
 	blobID := uuid.New().String()
 
 	highIdxReq := httptest.NewRequest(http.MethodPost, "/upload/chunk", bytes.NewReader([]byte("chunk")))
-	highIdxReq.Header.Set("Authorization", "Bearer "+unlimitedCfg.AuthToken)
+	highIdxReq.Header.Set("Authorization", "Bearer "+tok1)
 	highIdxReq.Header.Set("X-Blob-ID", blobID)
 	highIdxReq.Header.Set("X-Chunk-Index", "50000")
 	highIdxRR := httptest.NewRecorder()
@@ -172,12 +185,12 @@ func TestUnlimitedAndConfiguredMaxTotalChunks(t *testing.T) {
 		t.Fatalf("expected 200 for high chunk index when MaxTotalChunks=0, got %d: %s", highIdxRR.Code, highIdxRR.Body.String())
 	}
 
-	cappedCfg := newTestConfig(t)
+	cappedCfg, cappedMeta, tok2, _ := newTestBlobMux(t)
 	cappedCfg.MaxTotalChunks = 2
-	cappedHandler := newBlobMux(cappedCfg)
+	cappedHandler := newBlobMux(cappedCfg, cappedMeta)
 
 	capReq := httptest.NewRequest(http.MethodPost, "/upload/chunk", bytes.NewReader([]byte("chunk")))
-	capReq.Header.Set("Authorization", "Bearer "+cappedCfg.AuthToken)
+	capReq.Header.Set("Authorization", "Bearer "+tok2)
 	capReq.Header.Set("X-Blob-ID", uuid.New().String())
 	capReq.Header.Set("X-Chunk-Index", "2")
 	capRR := httptest.NewRecorder()

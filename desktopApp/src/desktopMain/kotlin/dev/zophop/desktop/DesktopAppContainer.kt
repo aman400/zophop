@@ -29,6 +29,7 @@ import dev.zophop.domain.engine.WorkflowEngine
 import dev.zophop.domain.engine.WorkflowExecutionResult
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.model.AppJson
+import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.Workflow
 import dev.zophop.feature.calls.domain.CallCoordinator
 import dev.zophop.feature.calls.domain.CallEndReason
@@ -78,6 +79,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -90,6 +93,26 @@ import kotlin.time.Duration.Companion.milliseconds
 private const val TYPING_STATE_TTL_MS = 4000L
 private const val TYPING_SIGNAL_TIMEOUT_SECONDS = 4L
 private const val MAX_RELAY_CHUNKED_COMPANION_BYTES = 16L * 1024L * 1024L
+
+internal const val COMPANION_SYNCED_RELAY_CRED_ID = "companion_synced_relay_auth"
+internal const val COMPANION_SYNCED_RELAY_CRED_NAME = "Phone Synced WSS Relay"
+internal const val COMPANION_SYNCED_TURN_CRED_ID = "companion_synced_turn_auth"
+internal const val COMPANION_SYNCED_TURN_CRED_NAME = "Phone Synced STUN/TURN"
+
+internal fun resolveRelayUrlFromCredential(credential: Credential?): String {
+    if (credential == null) return ""
+    return credential.dataMap["relayUrl"]?.trim()?.takeIf { it.isNotBlank() }
+        ?: credential.dataMap["serverUrl"]?.trim()?.takeIf { it.isNotBlank() }
+        ?: credential.dataMap["url"]?.trim()?.takeIf { it.isNotBlank() }
+        ?: ""
+}
+
+internal fun resolveRelayTokenFromCredential(credential: Credential?): String {
+    if (credential == null) return ""
+    return credential.dataMap["token"]?.takeIf { it.isNotBlank() }
+        ?: credential.dataMap["password"]?.takeIf { it.isNotBlank() }
+        ?: ""
+}
 
 internal fun resolveDesktopMediaTargetFile(
     mediaDir: File,
@@ -117,6 +140,7 @@ class DesktopAppContainer(
 
     val settingsStorage: JvmSettingsStorage
     val settingsRepository: EncryptedSettingsRepository
+    val vaultAuthManager: DesktopVaultAuthManager
     val database: AppDatabase
     val credentialRepository: RoomCredentialRepository
     val workflowRepository: WorkflowRepository
@@ -168,6 +192,7 @@ class DesktopAppContainer(
         appDir.mkdirs()
         settingsStorage = JvmSettingsStorage(File(appDir, "settings.properties"))
         settingsRepository = EncryptedSettingsRepository(settingsStorage)
+        vaultAuthManager = DesktopVaultAuthManager(settingsStorage)
         val initialSettings = settingsRepository.getSettings()
         activeStorageDir = DesktopCompanionClient.resolveActiveStorageDir(appDir, initialSettings).apply { mkdirs() }
         mediaDir = File(activeStorageDir, "media").apply { mkdirs() }
@@ -311,12 +336,23 @@ class DesktopAppContainer(
 
                         override suspend fun getIceConfig(): CallIceConfig {
                             val s = settingsRepository.getSettings()
+                            val credId = s.p2pCallTurnCredentialId.trim()
+                            val cred =
+                                if (credId.isNotBlank()) {
+                                    credentialRepository.getCredentialById(credId)
+                                } else {
+                                    null
+                                }
+                            val stunUrls = cred?.dataMap?.get("stunUrls")?.trim().orEmpty()
+                            val turnUrl = resolveRelayUrlFromCredential(cred)
+                            val turnUsername = cred?.dataMap?.get("username")?.trim().orEmpty()
+                            val turnPassword = resolveRelayTokenFromCredential(cred)
                             return IceServerConfigParser.buildIceConfig(
                                 enabled = s.p2pCallIceEnabled,
-                                stunUrlsRaw = s.p2pCallStunUrls,
-                                turnUrlRaw = s.p2pCallTurnUrl,
-                                turnUsername = s.p2pCallTurnUsername,
-                                turnPassword = s.p2pCallTurnPassword,
+                                stunUrlsRaw = stunUrls,
+                                turnUrlRaw = turnUrl,
+                                turnUsername = turnUsername,
+                                turnPassword = turnPassword,
                                 forceRelay = s.p2pCallForceRelay,
                             )
                         }
@@ -538,18 +574,42 @@ class DesktopAppContainer(
             } else if (!companionClient.isCompanionMode()) {
                 syncPendingEdits()
             }
+            DesktopCloudBackupScheduler.start(this@DesktopAppContainer)
         }
     }
 
     fun configureRelayFromSettings() {
         val settings = settingsRepository.getSettings()
         val peerId = _localIdentity.value?.peerId.orEmpty()
-        relayClient.configure(
-            enabled = settings.p2pRelayEnabled,
-            rawUrl = settings.p2pRelayUrl,
-            authToken = settings.p2pRelayToken,
-            localPeerId = peerId,
-        )
+        val credId = settings.p2pRelayCredentialId.trim()
+        if (credId.isBlank()) {
+            relayClient.configure(
+                enabled = false,
+                rawUrl = "",
+                authToken = "",
+                localPeerId = peerId,
+            )
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val latest = settingsRepository.getSettings()
+            val latestPeerId = _localIdentity.value?.peerId.orEmpty().ifBlank { peerId }
+            val latestCredId = latest.p2pRelayCredentialId.trim()
+            val cred =
+                if (latestCredId.isNotBlank()) {
+                    credentialRepository.getCredentialById(latestCredId)
+                } else {
+                    null
+                }
+            val resolvedUrl = resolveRelayUrlFromCredential(cred)
+            val resolvedToken = resolveRelayTokenFromCredential(cred)
+            relayClient.configure(
+                enabled = latest.p2pRelayEnabled && resolvedUrl.isNotBlank(),
+                rawUrl = resolvedUrl,
+                authToken = resolvedToken,
+                localPeerId = latestPeerId,
+            )
+        }
     }
 
     suspend fun pingPeer(peer: P2pPeerConfig): Result<Pair<String, Long>> {
@@ -594,37 +654,38 @@ class DesktopAppContainer(
         peer: P2pPeerConfig,
         chatId: String,
         isTyping: Boolean,
-    ): Result<Unit> {
-        if (companionClient.isCompanionMode()) {
-            return companionClient.sendCommand(
-                CompanionCommandPacket(
-                    commandType = CompanionCommandType.SET_TYPING,
-                    chatId = chatId,
-                    targetPeerId = peer.peerId,
-                    isTyping = isTyping,
-                ),
-            )
+    ): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (companionClient.isCompanionMode()) {
+                return@withContext companionClient.sendCommand(
+                    CompanionCommandPacket(
+                        commandType = CompanionCommandType.SET_TYPING,
+                        chatId = chatId,
+                        targetPeerId = peer.peerId,
+                        isTyping = isTyping,
+                    ),
+                )
+            }
+            val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+            val json = TypingJson.encodeToString(P2pTypingSignalPayload(chatId = chatId, isTyping = isTyping))
+            val outcome =
+                p2pClient.sendMessage(
+                    P2pMessageSendRequest(
+                        peer = peer,
+                        localIdentity = identity,
+                        topic = P2pConstants.TYPING_SIGNAL_TOPIC,
+                        body = json,
+                        messageId = UUID.randomUUID().toString(),
+                        requireVpn = false,
+                        timeoutSeconds = TYPING_SIGNAL_TIMEOUT_SECONDS,
+                    ),
+                )
+            if (outcome.isSuccess) {
+                Result.success(Unit)
+            } else {
+                Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Failed to send typing signal" }))
+            }
         }
-        val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-        val json = TypingJson.encodeToString(P2pTypingSignalPayload(chatId = chatId, isTyping = isTyping))
-        val outcome =
-            p2pClient.sendMessage(
-                P2pMessageSendRequest(
-                    peer = peer,
-                    localIdentity = identity,
-                    topic = P2pConstants.TYPING_SIGNAL_TOPIC,
-                    body = json,
-                    messageId = UUID.randomUUID().toString(),
-                    requireVpn = false,
-                    timeoutSeconds = TYPING_SIGNAL_TIMEOUT_SECONDS,
-                ),
-            )
-        return if (outcome.isSuccess) {
-            Result.success(Unit)
-        } else {
-            Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Failed to send typing signal" }))
-        }
-    }
 
     fun mediaTargetFile(
         mediaId: String,
@@ -862,66 +923,277 @@ class DesktopAppContainer(
         messageType: String = ChatMessageType.TEXT,
         payloadJson: String = "",
         mediaBytes: ByteArray? = null,
-    ): Result<Unit> {
-        val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-        val messageId = UUID.randomUUID().toString()
-        val chatId = peerChatId(peer.peerId)
-        val peerTitle = peer.name.ifBlank { peer.deviceName }.ifBlank { peer.peerId.take(8) }
-        val parsedPayload = ChatRichContentCodec.parsePayload(payloadJson)
-        if (parsedPayload != null && mediaBytes != null && mediaBytes.isNotEmpty() && parsedPayload.mediaId.isNotBlank()) {
-            runCatching { saveMediaBytes(parsedPayload.mediaId, parsedPayload.fileName, mediaBytes) }
-        }
-        val entity =
-            ChatMessageEntity(
-                id = messageId,
-                chatId = chatId,
-                chatTitle = peerTitle,
-                sender = identity.deviceName,
-                body = body,
-                topic = P2pConstants.DIRECT_CHAT_TOPIC,
-                sourceType = "P2P",
-                direction = ChatDirection.OUTGOING,
-                targetPeerId = peer.peerId,
-                messageType = messageType,
-                payloadJson = payloadJson,
-                replyToMessageId = replyTo?.id.orEmpty(),
-                replyToSender = replyTo?.sender.orEmpty(),
-                replyToPreview = replyTo?.let { ChatRichContentFormatter.formatReplyPreview(it) }.orEmpty(),
-                replyToType = replyTo?.messageType.orEmpty(),
-                deliveryStatus = ChatDeliveryStatus.PENDING,
-                timestamp = System.currentTimeMillis(),
-            )
-        chatRepository.saveMessage(entity)
-        if (companionClient.isCompanionMode()) {
-            return sendCompanionChatMessageHybrid(
-                entity = entity,
-                peer = peer,
-                mediaBytes = mediaBytes,
-            )
-        }
-        val wireBytes =
-            mediaBytes?.takeIf { it.isNotEmpty() && it.size <= ChatRichLimits.MAX_INLINE_TRANSFER_BYTES }
-        val wireBody =
-            runCatching { ChatRichContentCodec.encodeOutgoingMessageWireBody(entity, wireBytes) }
-                .getOrElse { body }
-        val outcome =
-            p2pClient.sendMessage(
-                P2pMessageSendRequest(
-                    peer = peer,
-                    localIdentity = identity,
+    ): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+            val messageId = UUID.randomUUID().toString()
+            val chatId = peerChatId(peer.peerId)
+            val peerTitle = peer.name.ifBlank { peer.deviceName }.ifBlank { peer.peerId.take(8) }
+            val parsedPayload = ChatRichContentCodec.parsePayload(payloadJson)
+            if (parsedPayload != null && mediaBytes != null && mediaBytes.isNotEmpty() && parsedPayload.mediaId.isNotBlank()) {
+                runCatching { saveMediaBytes(parsedPayload.mediaId, parsedPayload.fileName, mediaBytes) }
+            }
+            val entity =
+                ChatMessageEntity(
+                    id = messageId,
+                    chatId = chatId,
+                    chatTitle = peerTitle,
+                    sender = identity.deviceName,
+                    body = body,
                     topic = P2pConstants.DIRECT_CHAT_TOPIC,
-                    body = wireBody,
-                    messageId = messageId,
-                ),
-            )
-        return if (outcome.isSuccess) {
-            chatRepository.updateDeliveryStatus(messageId, ChatDeliveryStatus.DELIVERED)
-            Result.success(Unit)
-        } else {
-            chatRepository.updateDeliveryStatus(messageId, ChatDeliveryStatus.FAILED, outcome.errorReason)
-            Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Failed to send P2P message" }))
+                    sourceType = "P2P",
+                    direction = ChatDirection.OUTGOING,
+                    targetPeerId = peer.peerId,
+                    messageType = messageType,
+                    payloadJson = payloadJson,
+                    replyToMessageId = replyTo?.id.orEmpty(),
+                    replyToSender = replyTo?.sender.orEmpty(),
+                    replyToPreview = replyTo?.let { ChatRichContentFormatter.formatReplyPreview(it) }.orEmpty(),
+                    replyToType = replyTo?.messageType.orEmpty(),
+                    deliveryStatus = ChatDeliveryStatus.PENDING,
+                    timestamp = System.currentTimeMillis(),
+                )
+            chatRepository.saveMessage(entity)
+            if (companionClient.isCompanionMode()) {
+                return@withContext sendCompanionChatMessageHybrid(
+                    entity = entity,
+                    peer = peer,
+                    mediaBytes = mediaBytes,
+                )
+            }
+            val wireBytes =
+                mediaBytes?.takeIf { it.isNotEmpty() && it.size <= ChatRichLimits.MAX_INLINE_TRANSFER_BYTES }
+            val wireBody =
+                runCatching { ChatRichContentCodec.encodeOutgoingMessageWireBody(entity, wireBytes) }
+                    .getOrElse { body }
+            val outcome =
+                p2pClient.sendMessage(
+                    P2pMessageSendRequest(
+                        peer = peer,
+                        localIdentity = identity,
+                        topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                        body = wireBody,
+                        messageId = messageId,
+                    ),
+                )
+            if (outcome.isSuccess) {
+                chatRepository.updateDeliveryStatus(messageId, ChatDeliveryStatus.DELIVERED)
+                Result.success(Unit)
+            } else {
+                chatRepository.updateDeliveryStatus(messageId, ChatDeliveryStatus.FAILED, outcome.errorReason)
+                Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Failed to send P2P message" }))
+            }
         }
-    }
+
+    /**
+     * Stages all selected media messages immediately into the local DB (so albums render in the
+     * timeline right away with circular upload indicators) and then compresses/uploads them
+     * concurrently with bounded parallelism.
+     */
+    suspend fun sendMediaBatch(
+        peer: P2pPeerConfig,
+        files: List<File>,
+        caption: String,
+        preserveOriginal: Boolean,
+        replyTo: ChatMessageEntity? = null,
+    ): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (files.isEmpty()) return@withContext Result.success(Unit)
+            val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
+            val chatId = peerChatId(peer.peerId)
+            val peerTitle = peer.name.ifBlank { peer.deviceName }.ifBlank { peer.peerId.take(8) }
+            val cleanCaption = caption.trim()
+            val photoCount = files.count { DesktopMediaHelper.isImageFile(it) }
+            val sharedAlbumId = if (photoCount >= 2) UUID.randomUUID().toString() else ""
+            val baseTimestamp = System.currentTimeMillis()
+            var nextPhotoIdx = 0
+
+            data class StagedMediaEntry(
+                val sourceFile: File,
+                val mediaId: String,
+                val msgType: String,
+                val entity: ChatMessageEntity,
+                val albumIndex: Int,
+                val albumTotal: Int,
+                val albumId: String,
+            )
+
+            val stagedEntries =
+                files.mapIndexed { idx, file ->
+                    val mediaId = UUID.randomUUID().toString()
+                    val isImage = DesktopMediaHelper.isImageFile(file)
+                    val msgType = if (isImage) ChatMessageType.PHOTO else ChatMessageType.VIDEO
+                    val aIdx = if (isImage && sharedAlbumId.isNotBlank()) nextPhotoIdx++ else 0
+                    val aTotal = if (isImage && sharedAlbumId.isNotBlank()) photoCount else 0
+                    val aId = if (isImage) sharedAlbumId else ""
+                    val initialPayload =
+                        ChatRichPayload(
+                            mediaId = mediaId,
+                            fileName = file.name,
+                            mimeType = DesktopMediaHelper.guessMimeType(file.name),
+                            sizeBytes = file.length(),
+                            albumId = aId,
+                            albumIndex = aIdx,
+                            albumTotal = aTotal,
+                            transferStatus = dev.zophop.data.ChatTransferState.UPLOADING,
+                        )
+                    val activeReply = if (idx == 0) replyTo else null
+                    val body =
+                        when {
+                            idx == 0 && cleanCaption.isNotEmpty() -> cleanCaption
+                            isImage -> ""
+                            else -> file.name
+                        }
+                    val entity =
+                        ChatMessageEntity(
+                            id = UUID.randomUUID().toString(),
+                            chatId = chatId,
+                            chatTitle = peerTitle,
+                            sender = identity.deviceName,
+                            body = body,
+                            topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                            sourceType = "P2P",
+                            direction = ChatDirection.OUTGOING,
+                            targetPeerId = peer.peerId,
+                            messageType = msgType,
+                            payloadJson = ChatRichContentCodec.encodePayload(initialPayload),
+                            replyToMessageId = activeReply?.id.orEmpty(),
+                            replyToSender = activeReply?.sender.orEmpty(),
+                            replyToPreview = activeReply?.let { ChatRichContentFormatter.formatReplyPreview(it) }.orEmpty(),
+                            replyToType = activeReply?.messageType.orEmpty(),
+                            deliveryStatus = ChatDeliveryStatus.PENDING,
+                            timestamp = baseTimestamp + idx,
+                        )
+                    chatRepository.saveMessage(entity)
+                    StagedMediaEntry(file, mediaId, msgType, entity, aIdx, aTotal, aId)
+                }
+
+            val semaphore = Semaphore(permits = 3)
+            val firstError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            kotlinx.coroutines.coroutineScope {
+                stagedEntries.forEach { entry ->
+                    launch {
+                        semaphore.withPermit {
+                            val cachedTarget = mediaTargetFile(entry.mediaId, entry.sourceFile.name)
+                            var activeTarget = cachedTarget
+                            val stageRes =
+                                runCatching {
+                                    mediaDir.mkdirs()
+                                    val usable = mediaDir.usableSpace
+                                    val needed = entry.sourceFile.length() + ChatRichLimits.MIN_FREE_DISK_MARGIN_BYTES
+                                    if (usable in 1L until needed) {
+                                        throw java.io.IOException("Not enough free disk space to stage attachment")
+                                    }
+                                    if (entry.msgType == ChatMessageType.PHOTO) {
+                                        val finalTarget =
+                                            if (!preserveOriginal &&
+                                                entry.sourceFile.extension.lowercase(java.util.Locale.ROOT) !in setOf("gif", "webp")
+                                            ) {
+                                                mediaTargetFile(
+                                                    entry.mediaId,
+                                                    entry.sourceFile.name.substringBeforeLast('.') + ".jpg",
+                                                )
+                                            } else {
+                                                cachedTarget
+                                            }
+                                        activeTarget = finalTarget
+                                        val built =
+                                            DesktopMediaHelper.stageAndBuildPhotoPayload(
+                                                sourceFile = entry.sourceFile,
+                                                targetFile = finalTarget,
+                                                mediaId = entry.mediaId,
+                                                preserveOriginal = preserveOriginal,
+                                            )
+                                        built.copy(
+                                            albumId = entry.albumId,
+                                            albumIndex = entry.albumIndex,
+                                            albumTotal = entry.albumTotal,
+                                            transferStatus = dev.zophop.data.ChatTransferState.COMPLETED,
+                                        ) to finalTarget
+                                    } else {
+                                        entry.sourceFile.copyTo(cachedTarget, overwrite = true)
+                                        ChatRichPayload(
+                                            mediaId = entry.mediaId,
+                                            fileName = entry.sourceFile.name,
+                                            mimeType = DesktopMediaHelper.guessMimeType(entry.sourceFile.name),
+                                            sizeBytes = cachedTarget.length(),
+                                            transferStatus = dev.zophop.data.ChatTransferState.COMPLETED,
+                                        ) to cachedTarget
+                                    }
+                                }
+                            if (stageRes.isFailure) {
+                                activeTarget.delete()
+                                if (activeTarget != cachedTarget) cachedTarget.delete()
+                                val errMsg = stageRes.exceptionOrNull()?.message ?: "Failed to stage attachment"
+                                chatRepository.updateDeliveryStatus(entry.entity.id, ChatDeliveryStatus.FAILED, errMsg)
+                                firstError.compareAndSet(null, stageRes.exceptionOrNull())
+                                return@withPermit
+                            }
+                            val (finalPayload, targetFile) = stageRes.getOrThrow()
+                            val completedPayloadJson = ChatRichContentCodec.encodePayload(finalPayload)
+                            val uploadingPayloadJson =
+                                ChatRichContentCodec.encodePayload(
+                                    finalPayload.copy(transferStatus = dev.zophop.data.ChatTransferState.UPLOADING),
+                                )
+                            chatRepository.updateMessagePayloadJson(entry.entity.id, uploadingPayloadJson)
+                            val wireEntity = entry.entity.copy(payloadJson = completedPayloadJson)
+                            val rawBytes =
+                                targetFile.takeIf { it.length() <= ChatRichLimits.MAX_INLINE_TRANSFER_BYTES }
+                                    ?.let { runCatching { it.readBytes() }.getOrNull() }
+                            val sendRes =
+                                if (companionClient.isCompanionMode()) {
+                                    sendCompanionChatMessageHybrid(
+                                        entity = wireEntity,
+                                        peer = peer,
+                                        mediaBytes = rawBytes,
+                                    )
+                                } else {
+                                    val wireBytes =
+                                        rawBytes?.takeIf { it.isNotEmpty() && it.size <= ChatRichLimits.MAX_INLINE_TRANSFER_BYTES }
+                                    val wireBody =
+                                        runCatching {
+                                            ChatRichContentCodec.encodeOutgoingMessageWireBody(wireEntity, wireBytes)
+                                        }.getOrElse { wireEntity.body }
+                                    val outcome =
+                                        p2pClient.sendMessage(
+                                            P2pMessageSendRequest(
+                                                peer = peer,
+                                                localIdentity = identity,
+                                                topic = P2pConstants.DIRECT_CHAT_TOPIC,
+                                                body = wireBody,
+                                                messageId = wireEntity.id,
+                                            ),
+                                        )
+                                    if (outcome.isSuccess) {
+                                        chatRepository.updateDeliveryStatus(wireEntity.id, ChatDeliveryStatus.DELIVERED)
+                                        Result.success(Unit)
+                                    } else {
+                                        chatRepository.updateDeliveryStatus(
+                                            wireEntity.id,
+                                            ChatDeliveryStatus.FAILED,
+                                            outcome.errorReason,
+                                        )
+                                        Result.failure(
+                                            IllegalStateException(outcome.errorReason.ifBlank { "Failed to send media" }),
+                                        )
+                                    }
+                                }
+                            if (sendRes.isSuccess) {
+                                chatRepository.updateMessagePayloadJson(entry.entity.id, completedPayloadJson)
+                            } else {
+                                val failedPayloadJson =
+                                    ChatRichContentCodec.encodePayload(
+                                        finalPayload.copy(transferStatus = dev.zophop.data.ChatTransferState.FAILED),
+                                    )
+                                chatRepository.updateMessagePayloadJson(entry.entity.id, failedPayloadJson)
+                                firstError.compareAndSet(null, sendRes.exceptionOrNull())
+                            }
+                        }
+                    }
+                }
+            }
+            firstError.get()?.let { Result.failure(it) } ?: Result.success(Unit)
+        }
 
     suspend fun retryChatMessage(
         peer: P2pPeerConfig,
@@ -1108,7 +1380,7 @@ class DesktopAppContainer(
         message: ChatMessageEntity,
         emoji: String,
         peer: P2pPeerConfig? = null,
-    ) {
+    ) = withContext(Dispatchers.IO) {
         val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
         val existing = chatRepository.getReaction(message.id, identity.peerId)
         val remove = existing != null && !existing.isRemoved && existing.emoji == emoji
@@ -1138,7 +1410,7 @@ class DesktopAppContainer(
                     ),
                 )
             }
-            return
+            return@withContext
         }
         val targetPeer = peer ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, message.targetPeerId)
         if (targetPeer != null) {
@@ -1162,52 +1434,55 @@ class DesktopAppContainer(
         }
     }
 
-    suspend fun togglePinWithSync(message: ChatMessageEntity) {
-        chatRepository.togglePinnedStatus(message.id)
-        if (companionClient.isCompanionMode()) {
-            scope.launch {
-                companionClient.sendCommand(
-                    CompanionCommandPacket(
-                        commandType = CompanionCommandType.TOGGLE_PIN,
-                        chatId = message.chatId,
-                        targetPeerId = message.targetPeerId,
-                        messageId = message.id,
-                    ),
-                )
+    suspend fun togglePinWithSync(message: ChatMessageEntity) =
+        withContext(Dispatchers.IO) {
+            chatRepository.togglePinnedStatus(message.id)
+            if (companionClient.isCompanionMode()) {
+                scope.launch {
+                    companionClient.sendCommand(
+                        CompanionCommandPacket(
+                            commandType = CompanionCommandType.TOGGLE_PIN,
+                            chatId = message.chatId,
+                            targetPeerId = message.targetPeerId,
+                            messageId = message.id,
+                        ),
+                    )
+                }
             }
         }
-    }
 
-    suspend fun toggleStarWithSync(message: ChatMessageEntity) {
-        chatRepository.toggleStarredStatus(message.id)
-        if (companionClient.isCompanionMode()) {
-            scope.launch {
-                companionClient.sendCommand(
-                    CompanionCommandPacket(
-                        commandType = CompanionCommandType.TOGGLE_STAR,
-                        chatId = message.chatId,
-                        targetPeerId = message.targetPeerId,
-                        messageId = message.id,
-                    ),
-                )
+    suspend fun toggleStarWithSync(message: ChatMessageEntity) =
+        withContext(Dispatchers.IO) {
+            chatRepository.toggleStarredStatus(message.id)
+            if (companionClient.isCompanionMode()) {
+                scope.launch {
+                    companionClient.sendCommand(
+                        CompanionCommandPacket(
+                            commandType = CompanionCommandType.TOGGLE_STAR,
+                            chatId = message.chatId,
+                            targetPeerId = message.targetPeerId,
+                            messageId = message.id,
+                        ),
+                    )
+                }
             }
         }
-    }
 
-    suspend fun markChatAsReadWithSync(chatId: String) {
-        if (chatId.isBlank()) return
-        chatRepository.markChatAsRead(chatId)
-        if (companionClient.isCompanionMode()) {
-            scope.launch {
-                companionClient.sendCommand(
-                    CompanionCommandPacket(
-                        commandType = CompanionCommandType.MARK_CHAT_READ,
-                        chatId = chatId,
-                    ),
-                )
+    suspend fun markChatAsReadWithSync(chatId: String) =
+        withContext(Dispatchers.IO) {
+            if (chatId.isBlank()) return@withContext
+            chatRepository.markChatAsRead(chatId)
+            if (companionClient.isCompanionMode()) {
+                scope.launch {
+                    companionClient.sendCommand(
+                        CompanionCommandPacket(
+                            commandType = CompanionCommandType.MARK_CHAT_READ,
+                            chatId = chatId,
+                        ),
+                    )
+                }
             }
         }
-    }
 
     suspend fun deleteMessageWithSync(
         message: ChatMessageEntity,

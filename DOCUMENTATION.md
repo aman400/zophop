@@ -77,8 +77,8 @@ ZopHop is an open-source, on-device Android automation, encrypted P2P messaging,
 | `:feature:preconditions` | Reusable Vault Preconditions list, Chained Pipeline editor, inline testing & cancellation. |
 | `:feature:backup` | Portable JSON backup export/import, dependency resolution, and PBKDF2/AES password encryption. |
 | `:plugins:*` | Built-in SPI plugin modules (`sms`, `notification`, `ntfy`, `gotify`, `call`, `gps`, `p2p`). |
-| `:external:telegram` | Standalone external plugin APK (`ZopHop-Telegram-Plugin-v4.2.0.apk`) communicating over AIDL IPC. |
-| `:external:smtp` | Standalone external plugin APK (`ZopHop-SMTP-Plugin-v4.2.0.apk`) for STARTTLS/SMTPS/Plain email delivery over AIDL IPC. |
+| `:external:telegram` | Standalone external plugin APK (`ZopHop-Telegram-Plugin-v4.3.0.apk`) communicating over AIDL IPC. |
+| `:external:smtp` | Standalone external plugin APK (`ZopHop-SMTP-Plugin-v4.3.0.apk`) for STARTTLS/SMTPS/Plain email delivery over AIDL IPC. |
 
 ---
 
@@ -171,8 +171,8 @@ Each workflow card displays:
 | **Send SMS Action** | `dev.zophop.plugin.sms.SEND_SMS_ACTION` | Sends an outbound SMS via device SIM using recipient & body templates. | Requires `SEND_SMS` |
 | **Get Current Location** | `dev.zophop.plugin.gps.GET_LOCATION_ACTION` | Fetches GPS/Network/Passive coordinates and Google Maps URL. | `latitude`, `longitude`, `accuracy`, `maps_url` |
 | **Disconnect / Answer Call** | `dev.zophop.plugin.call.DISCONNECT_CALL_ACTION` / `ANSWER_CALL_ACTION` | Rejects or answers incoming calls paired with `CALL_TRIGGER` (Android 9.0+). | `call_status` |
-| **Telegram Notification** *(External APK)* | `dev.zophop.plugin.telegram.TELEGRAM_ACTION` | Sends formatted messages to Telegram chats/channels via `@BotFather` token (`TELEGRAM_AUTH`). | Install `ZopHop-Telegram-Plugin-v4.2.0.apk` |
-| **Send Email (SMTP)** *(External APK)* | `dev.zophop.plugin.smtp.SMTP_ACTION` | Sends plain-text or HTML emails via STARTTLS, SMTPS, or Plain SMTP (`SMTP_AUTH`). | Install `ZopHop-SMTP-Plugin-v4.2.0.apk` |
+| **Telegram Notification** *(External APK)* | `dev.zophop.plugin.telegram.TELEGRAM_ACTION` | Sends formatted messages to Telegram chats/channels via `@BotFather` token (`TELEGRAM_AUTH`). | Install `ZopHop-Telegram-Plugin-v4.3.0.apk` |
+| **Send Email (SMTP)** *(External APK)* | `dev.zophop.plugin.smtp.SMTP_ACTION` | Sends plain-text or HTML emails via STARTTLS, SMTPS, or Plain SMTP (`SMTP_AUTH`). | Install `ZopHop-SMTP-Plugin-v4.3.0.apk` |
 
 ---
 
@@ -305,7 +305,7 @@ Every precondition defines what happens when a check does not pass:
 | `NTFY_AUTH` | `serverUrl`, `topic`, `token` | ntfy Push Action & HTTP Webhook adapter |
 | `GOTIFY_AUTH` | `serverUrl`, `appToken` | Gotify Push Action & HTTP Webhook adapter (`X-Gotify-Key`) |
 | `P2P_PEER` / `P2P_IDENTITY` | `peerId`, `primaryEndpoint`, `fallbackEndpoint`, `pinSha256`, `sharedSecret` | Encrypted P2P Mesh triggers, actions, direct chats & local TLS listener |
-| `BLOB_AUTH` | `serverUrl`, `token` | Self-hosted encrypted Blob Server fallback for >1.5 MiB large file transfers (also accepts `BEARER_TOKEN`) |
+| `BLOB_AUTH` | `serverUrl`, `token` | **ZopHop Server** (`zophop-server`) for encrypted Cloud & Chat Backups and >1.5 MiB large file transfers (also compatible with `RELAY_AUTH` and `BEARER_TOKEN`) |
 | Plugin Specs (e.g. `TELEGRAM_AUTH`, `SMTP_AUTH`) | Defined dynamically by plugins | Discovered automatically via `CredentialSpecRegistry` |
 
 - **Hardware Encryption**: Stored via AES-256 GCM `EncryptedSharedPreferences` backed by Android KeyStore `MasterKey`.
@@ -368,8 +368,14 @@ Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated
 </p>
 
 - **Selective Export & Dependency Auto-Resolution**: Choose specific workflows, and ZopHop automatically bundles referenced Vault credentials and Precondition rules (`Auto-Include Dependencies`), or optionally exports all credentials and rules.
-- **Password-Encrypted Backups**: Toggle **Encrypt Secrets with Password** to encrypt credential secrets with PBKDF2/AES so backups can be safely transferred across devices.
-- **Import Conflict Resolution**: When restoring via **Save to File**, **Copy**, or **Share**, choose between `OVERWRITE`, `KEEP_BOTH`, or `SKIP_EXISTING`.
+- **Password-Encrypted Backups & Local Archives (`.zophopbackup`)**: Toggle **Encrypt Secrets with Password** for JSON backups, or export/import streaming `.zophopbackup` ZIP archives with **separate Chats and Media** (Photos, Videos, Audio, Documents).
+- **Encrypted Cloud & Chat Backup (Server Token + S3 / MinIO)**:
+  - Open **Settings → Backup & Data Management → Cloud & Chat Backup** (full-screen).
+  - **Vault Credential Integration**: Select a saved **`BLOB_AUTH`** (**ZopHop Server**) Vault credential containing your **Backup Server URL** and per-user **Server Token**.
+  - **Backup Key Modes**: Choose either **Easy Restore (Server-Managed)** (server wraps the backup root key using `BACKUP_MASTER_KEY`) or **Zero-Knowledge (Passphrase + Recovery Key)** (client-side PBKDF2-encrypted key envelope).
+  - **Recovery Email Verification (SMTP)**: Enter a recovery email, tap **Send Code**, and verify the 6-digit OTP for account portal sign-in and recovery.
+  - **Incremental Chats & Media + Scheduling**: Toggle **Include Chat History** (delta chunks) and **Include Media** (deduplicated via per-user `HMAC-SHA256` blind keys) separately, enable **Back up over Wi-Fi only**, and choose **Off / Daily / Weekly** automatic backups.
+- **Import Conflict Resolution**: When restoring via **Save to File**, **Copy**, or **Share**, choose between `OVERWRITE`, `KEEP_BOTH`, or `SKIP_EXISTING`. On fresh devices missing `P2P_IDENTITY`, ZopHop auto-suggests restoring your peer identity so chats remain linked.
 - **App Permissions & Plugin Discovery**: View and grant built-in permissions (`RECEIVE_SMS`, `SEND_SMS`, `ACCESS_FINE_LOCATION`, `READ_PHONE_STATE`, `RECORD_AUDIO`, `CAMERA` prompted on video/photo capture, `BLUETOOTH_CONNECT`, `POST_NOTIFICATIONS`, `USE_FULL_SCREEN_INTENT`, Notification Listener, Battery Optimization) and inspect installed external node plugins.
 
 ---
@@ -377,7 +383,7 @@ Switch between **System**, **Light**, and **Dark** modes and pick from 6 curated
 ## 10. First-Time Setup & Self-Hosted Server Guides
 
 ### Step 1: Install Signed APKs & Starter Workflow
-1. Download the APK matching your device architecture (recommended for smaller download size, e.g., `ZopHop-arm64-v8a-v4.2.0.apk` for modern Android phones, `ZopHop-armeabi-v7a-v4.2.0.apk` for 32-bit ARM, or `ZopHop-x86_64-v4.2.0.apk` / `ZopHop-x86-v4.2.0.apk`), or the universal all-ABI `ZopHop-v4.2.0.apk` (and optionally `ZopHop-Telegram-Plugin-v4.2.0.apk` / `ZopHop-SMTP-Plugin-v4.2.0.apk`) from [GitHub Releases](https://github.com/aman400/zophop/releases). The docs webpage and in-app updater automatically pick the matching ABI APK and fall back to the universal APK if needed.
+1. Download the APK matching your device architecture (recommended for smaller download size, e.g., `ZopHop-arm64-v8a-v4.3.0.apk` for modern Android phones, `ZopHop-armeabi-v7a-v4.3.0.apk` for 32-bit ARM, or `ZopHop-x86_64-v4.3.0.apk` / `ZopHop-x86-v4.3.0.apk`), or the universal all-ABI `ZopHop-v4.3.0.apk` (and optionally `ZopHop-Telegram-Plugin-v4.3.0.apk` / `ZopHop-SMTP-Plugin-v4.3.0.apk`) from [GitHub Releases](https://github.com/aman400/zophop/releases). The docs webpage and in-app updater automatically pick the matching ABI APK and fall back to the universal APK if needed.
 2. Install on Android 8.0 (API 26) or higher.
    - If Google Play Protect prompts on sideloaded builds, tap **More details** → **Install anyway**.
 3. On first launch, `DefaultWorkflowInitializer` seeds a one-time **Initial Starter Workflow** (`Manual Action Trigger` → `Message Payload Formatter` → `Send System Notification`) and persists initialization in `zophop_workflow_init_prefs` so deleting it keeps it deleted permanently.
@@ -431,19 +437,22 @@ services:
 ```
 In Gotify Web UI → **Apps** → **Create Application** `ZopHop` → copy the generated `X-Gotify-Key` into ZopHop's Vault (`GOTIFY_AUTH`).
 
-#### Self-Hosted STUN/TURN, WSS Signaling, Blob Server & Wake Stack (`deploy/turn-relay/`)
-For off-LAN P2P audio/video calls, CGNAT signaling, and encrypted >1.5 MiB fallback file transfers on a low-resource **1 GB RAM / 1 vCPU** server, ZopHop ships a ready-to-run Docker Compose stack in [deploy/turn-relay/README.md](deploy/turn-relay/README.md) pulling prebuilt multi-arch GHCR images (`ghcr.io/aman400/wss-relay:latest` and `ghcr.io/aman400/blob-server:latest`) alongside `coturn` (`3478/udp+tcp`, `5349/tcp` TLS, `49152-49251/udp`), `ntfy`, `caddy` for automatic Let's Encrypt certificates, and a `cert-sync` cron sidecar:
+#### Self-Hosted STUN/TURN, WSS Signaling, ZopHop Server & Wake Stack (`deploy/`)
+For off-LAN P2P audio/video calls, CGNAT signaling, encrypted >1.5 MiB fallback file transfers, and encrypted **Cloud & Chat Backups** (Server Token + S3/MinIO), ZopHop ships a ready-to-run Docker Compose stack in [deploy/README.md](deploy/README.md) pulling prebuilt multi-arch GHCR images (`ghcr.io/aman400/wss-relay:latest` and `ghcr.io/aman400/zophop:latest`) alongside `coturn`, `minio` (default S3-compatible object store), `ntfy`, `caddy` for automatic Let's Encrypt certificates, and a `cert-sync` cron sidecar:
 
 ```bash
-cd deploy/turn-relay
+cd deploy
 cp .env.example .env
 cp turnserver.conf.example turnserver.conf
-# Edit TURN_DOMAIN, NTFY_DOMAIN, BLOB_DOMAIN, RELAY_AUTH_TOKEN, BLOB_AUTH_TOKEN in .env and turnserver.conf
+# Edit TURN_DOMAIN, NTFY_DOMAIN, ZOPHOP_DOMAIN, RELAY_AUTH_TOKEN,
+# BACKUP_MASTER_KEY, S3_* (or use bundled MinIO), and optional SMTP_* in .env
 docker compose pull
 docker compose up -d
 ```
 
-Configure STUN/TURN/WSS settings in **Settings → P2P Voice Calls (STUN/TURN & Wake)** / **WSS Signaling Relay**, and configure your Blob Server URL & token in **Vault → Add Credential (`BLOB_AUTH`)**.
+1. **Configure Vault Credentials**: Open **Vault → Add Credential → ZopHop Server (`BLOB_AUTH`)** and enter your `https://server.yourdomain.com` URL and per-user token from `/admin` (or `/account`). Both Android and Desktop (`DesktopBlobTransferClient`) use this credential for >1.5 MiB offline transfers and backups.
+2. **Configure Cloud & Chat Backup (Android & Desktop)**: Open **Settings → Backup & Data Management → Cloud & Chat Backup**, select your saved **ZopHop Server** credential, connect & unlock using **Easy Restore** or **Zero-Knowledge (Passphrase + Recovery Key)**, and pick **Off / Daily / Weekly** incremental backups.
+3. **Configure Calls & Signaling**: Set STUN/TURN/WSS in **Settings → P2P Voice Calls (STUN/TURN & Wake)** and **WSS Signaling Relay**.
 
 ---
 
@@ -502,6 +511,6 @@ To prevent aggressive OEM task killers from delaying background receivers:
 
 ## 15. Building Custom Plugins (Plugin SDK)
 
-ZopHop distributes `com.github.aman400.zophop:plugin-api:v4.2.0` and `com.github.aman400.zophop:core-model:v4.2.0` publicly via JitPack (and as standalone `.aar` files on GitHub Releases) so anyone can create custom Trigger, Parser, Logic, or Action nodes as standalone Android APKs.
+ZopHop distributes `com.github.aman400.zophop:plugin-api:v4.3.0` and `com.github.aman400.zophop:core-model:v4.3.0` publicly via JitPack (and as standalone `.aar` files on GitHub Releases) so anyone can create custom Trigger, Parser, Logic, or Action nodes as standalone Android APKs.
 
 For full interactive documentation of all bridges (`INodePluginService.aidl`, `NodePluginModule`, `NodeExecutor`, `HttpCredentialAdapter`, `ExecutionContext`, `ExecutionLogFormatter`), models (`NodePluginManifest`, `ConfigFieldSpec`, `CredentialSpec`), caller verification, and a **complete step-by-step Slack Notification Plugin example**, open **[docs/plugins.html](docs/plugins.html)** ([Online HTML Docs](https://aman400.github.io/zophop/plugins.html)).

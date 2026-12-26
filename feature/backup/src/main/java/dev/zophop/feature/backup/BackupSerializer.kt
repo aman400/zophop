@@ -42,6 +42,7 @@ object BackupSerializer {
         preconditions: List<PreconditionEntity> = emptyList(),
         password: String? = null,
         decryptLocalStorageValue: (String) -> String = { DatabaseEncryption.decrypt(it) },
+        includePrivateKeys: Boolean = !password.isNullOrBlank(),
     ): String {
         val hasPassword = !password.isNullOrBlank()
         val verificationToken =
@@ -65,7 +66,7 @@ object BackupSerializer {
             credentials.map { cred ->
                 val isP2pIdentity = cred.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true)
                 val exportableEntries =
-                    if (!hasPassword && isP2pIdentity) {
+                    if (!hasPassword && !includePrivateKeys && isP2pIdentity) {
                         cred.dataMap.filterKeys { k ->
                             !k.equals("privateKey", ignoreCase = true) &&
                                 !k.equals("previousPrivateKey", ignoreCase = true)

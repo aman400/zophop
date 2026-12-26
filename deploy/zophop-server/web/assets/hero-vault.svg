@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 180" fill="none">
+  <defs>
+    <radialGradient id="hg" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#18181B"/>
+      <stop offset="100%" stop-color="#09090B"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="180" cy="90" rx="160" ry="78" fill="url(#hg)"/>
+  <!-- Connection paths -->
+  <path d="M84 90 H136" stroke="#34D399" stroke-width="2" stroke-dasharray="4 4"/>
+  <path d="M224 90 H276" stroke="#38BDF8" stroke-width="2" stroke-dasharray="4 4"/>
+  <!-- Left: Phone / Device -->
+  <rect x="34" y="54" width="50" height="72" rx="10" fill="url(#card)" stroke="#27272A" stroke-width="2"/>
+  <rect x="42" y="64" width="34" height="44" rx="4" fill="#10B981" fill-opacity="0.14"/>
+  <circle cx="59" cy="116" r="2.5" fill="#52525B"/>
+  <path d="M53 86 L58 91 L66 81" stroke="#34D399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Center: Encrypted Shield Vault -->
+  <rect x="136" y="42" width="88" height="96" rx="18" fill="url(#card)" stroke="#10B981" stroke-opacity="0.45" stroke-width="2"/>
+  <path d="M180 62 L200 70 V86 C200 99 191 110 180 114 C169 110 160 99 160 86 V70 L180 62Z" fill="#10B981" fill-opacity="0.18" stroke="#34D399" stroke-width="2"/>
+  <rect x="174" y="84" width="12" height="10" rx="2.5" fill="#34D399"/>
+  <path d="M176 84 V80 A4 4 0 0 1 184 80 V84" stroke="#34D399" stroke-width="2"/>
+  <!-- Right: S3 / MinIO Bucket -->
+  <ellipse cx="301" cy="64" rx="25" ry="9" fill="#0EA5E9" fill-opacity="0.2" stroke="#38BDF8" stroke-width="2"/>
+  <path d="M276 64 V112 C276 117 287 121 301 121 C315 121 326 117 326 112 V64" fill="url(#card)" stroke="#38BDF8" stroke-width="2"/>
+  <path d="M276 88 C276 93 287 97 301 97 C315 97 326 93 326 88" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1.5"/>
+  <!-- Floating key badge -->
+  <circle cx="222" cy="46" r="12" fill="#F59E0B" fill-opacity="0.2" stroke="#FBBF24" stroke-width="1.5"/>
+  <circle cx="220" cy="46" r="3" stroke="#FBBF24" stroke-width="1.5"/>
+  <path d="M223 46 H228 M226 46 V49" stroke="#FBBF24" stroke-width="1.5" stroke-linecap="round"/>
+</svg>

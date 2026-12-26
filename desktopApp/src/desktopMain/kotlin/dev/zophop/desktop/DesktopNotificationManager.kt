@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -12,7 +13,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.awt.AlphaComposite
 import java.awt.BasicStroke
+import java.awt.CheckboxMenuItem
 import java.awt.Color
+import java.awt.EventQueue
 import java.awt.MenuItem
 import java.awt.PopupMenu
 import java.awt.RenderingHints
@@ -49,7 +52,7 @@ data class DesktopInAppNotification(
 
 /**
  * Cross-platform Desktop notification, ringtone, Dock/Taskbar badge, and OS attention manager.
- * - macOS: native Notification Center banners via osascript + Dock badge + Dock bounce
+ * - macOS: SystemTray notifications attributed to ZopHop + Dock badge + Dock bounce (avoids osascript/Script Editor)
  * - Linux: notify-send (critical urgency for calls) with SystemTray fallback
  * - Windows / fallback: SystemTray balloon notifications with rendered ZopHop tray icon
  */
@@ -78,11 +81,13 @@ class DesktopNotificationManager(
     var openChatHandler: (chatId: String) -> Unit = onOpenChat
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val osName = System.getProperty("os.name").orEmpty().lowercase()
-    private val isMac = "mac" in osName || "darwin" in osName
     private val isLinux = "nux" in osName || "nix" in osName
 
     private val _inAppToast = MutableStateFlow<DesktopInAppNotification?>(null)
     val inAppToast: StateFlow<DesktopInAppNotification?> = _inAppToast.asStateFlow()
+
+    private val _soundsEnabled = MutableStateFlow(runCatching { soundEnabledProvider() }.getOrDefault(true))
+    val soundsEnabled: StateFlow<Boolean> = _soundsEnabled.asStateFlow()
 
     private val callAlertLock = Any()
     private val activeIncomingCallId = MutableStateFlow("")
@@ -117,16 +122,52 @@ class DesktopNotificationManager(
     @Volatile
     private var findMyPhoneVisible: Boolean = false
 
-    fun setFindMyPhoneVisible(visible: Boolean) {
-        if (findMyPhoneVisible == visible && trayPopupMenu != null) return
-        findMyPhoneVisible = visible
-        runCatching {
-            val menu = trayPopupMenu ?: return
-            rebuildTrayMenu(menu)
+    private fun runOnEdt(block: () -> Unit) {
+        if (EventQueue.isDispatchThread()) {
+            runCatching(block)
+        } else {
+            runCatching { EventQueue.invokeLater { runCatching(block) } }
         }
     }
 
+    fun updateSoundsEnabled(
+        enabled: Boolean,
+        notify: Boolean = false,
+    ) {
+        _soundsEnabled.value = enabled
+        if (!enabled) {
+            stopIncomingCallAlert()
+            stopOutgoingRingback()
+        }
+        val menu = trayPopupMenu
+        if (menu != null) {
+            runOnEdt { rebuildTrayMenu(menu) }
+        }
+        if (notify) {
+            emitInAppToast(
+                DesktopInAppNotification(
+                    title = if (enabled) "Sounds Enabled" else "Sounds Muted",
+                    body =
+                        if (enabled) {
+                            "Message chimes and call ringtones are now on."
+                        } else {
+                            "Message chimes and call ringtones are muted. Banners still appear."
+                        },
+                    type = DesktopNotificationType.SYSTEM,
+                ),
+            )
+        }
+    }
+
+    fun setFindMyPhoneVisible(visible: Boolean) {
+        if (findMyPhoneVisible == visible && trayPopupMenu != null) return
+        findMyPhoneVisible = visible
+        val menu = trayPopupMenu ?: return
+        runOnEdt { rebuildTrayMenu(menu) }
+    }
+
     private fun rebuildTrayMenu(menu: PopupMenu) {
+        val enabled = _soundsEnabled.value
         menu.removeAll()
         menu.add(
             MenuItem("Open ZopHop").apply {
@@ -134,8 +175,8 @@ class DesktopNotificationManager(
             },
         )
         menu.add(
-            MenuItem("Toggle Sounds").apply {
-                addActionListener { toggleSoundHandler?.invoke() }
+            CheckboxMenuItem(if (enabled) "Sounds: On" else "Sounds: Off", enabled).apply {
+                addItemListener { toggleSoundHandler?.invoke() }
             },
         )
         if (findMyPhoneVisible) {
@@ -154,6 +195,7 @@ class DesktopNotificationManager(
     }
 
     fun ensureTrayIcon() {
+        _soundsEnabled.value = runCatching { soundEnabledProvider() }.getOrDefault(true)
         if (!SystemTray.isSupported()) return
         runCatching {
             val tray = SystemTray.getSystemTray()
@@ -163,7 +205,7 @@ class DesktopNotificationManager(
                 val menu = existing.popupMenu
                 if (menu != null) {
                     trayPopupMenu = menu
-                    rebuildTrayMenu(menu)
+                    runOnEdt { rebuildTrayMenu(menu) }
                 }
                 return
             }
@@ -208,7 +250,6 @@ class DesktopNotificationManager(
             title = cleanTitle,
             body = cleanBody,
             type = DesktopNotificationType.MESSAGE,
-            playSound = soundEnabled,
         )
         if (!windowFocusedProvider()) {
             requestTaskbarAttention(critical = false)
@@ -253,7 +294,6 @@ class DesktopNotificationManager(
             title = title,
             body = body,
             type = DesktopNotificationType.CALL,
-            playSound = false, // We play our own looping ringtone below
         )
         requestTaskbarAttention(critical = true)
         activateWindowHandler()
@@ -283,7 +323,6 @@ class DesktopNotificationManager(
             title = title,
             body = body,
             type = DesktopNotificationType.SYSTEM,
-            playSound = false,
         )
         emitInAppToast(
             DesktopInAppNotification(
@@ -321,6 +360,7 @@ class DesktopNotificationManager(
         stopIncomingCallAlert()
         stopOutgoingRingback()
         toastDismissJob?.cancel()
+        scope.cancel()
         runCatching {
             val icon = trayIcon
             if (icon != null && SystemTray.isSupported()) {
@@ -356,40 +396,19 @@ class DesktopNotificationManager(
         title: String,
         body: String,
         type: DesktopNotificationType,
-        playSound: Boolean,
     ) {
         scope.launch {
             val delivered =
                 when {
-                    isMac -> showMacNotification(title, body, playSound, type)
                     isLinux -> showLinuxNotification(title, body, type)
                     else -> false
                 }
             if (!delivered) {
+                // On macOS, osascript notifications are attributed to Script Editor and open it on click.
+                // Using AWT SystemTray keeps notifications associated with ZopHop.
                 showTrayNotification(title, body, type)
             }
         }
-    }
-
-    private fun showMacNotification(
-        title: String,
-        body: String,
-        playSound: Boolean,
-        type: DesktopNotificationType,
-    ): Boolean {
-        val safeTitle = escapeAppleScript(title.take(MAX_TITLE_LEN))
-        val safeBody = escapeAppleScript(body.take(MAX_BODY_LEN))
-        val soundClause =
-            when {
-                !playSound -> ""
-                type == DesktopNotificationType.CALL -> " sound name \"Glass\""
-                else -> " sound name \"default\""
-            }
-        val script = "display notification \"$safeBody\" with title \"$safeTitle\"$soundClause"
-        return runCatching {
-            val proc = ProcessBuilder("osascript", "-e", script).start()
-            proc.waitFor() == 0
-        }.getOrDefault(false)
     }
 
     private fun showLinuxNotification(
@@ -584,13 +603,6 @@ class DesktopNotificationManager(
             }
         }
     }
-
-    private fun escapeAppleScript(raw: String): String =
-        raw
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\n", " ")
-            .replace("\r", " ")
 
     companion object {
         private const val MAX_SEEN_IDS = 200

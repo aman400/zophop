@@ -141,9 +141,6 @@ class MainViewModelTest {
             viewModel.toggleLockCredentialsWithBiometric(true)
             assertTrue(viewModel.uiState.value.lockCredentialsWithBiometric)
 
-            viewModel.toggleGlobalWorkflowsEnabled(false)
-            assertFalse(viewModel.uiState.value.globalWorkflowsEnabled)
-
             viewModel.dismissBiometricBanner()
             assertTrue(viewModel.uiState.value.dismissedBiometricBanner)
 

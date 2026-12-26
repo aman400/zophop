@@ -62,10 +62,7 @@ class ZopHopNotificationListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val data = extractNotificationData(sbn) ?: return
         serviceScope.launch {
-            val enabled = settingsRepository.getSettings().globalWorkflowsEnabled
-            if (enabled) {
-                processNotificationWorkflows(data)
-            }
+            processNotificationWorkflows(data)
         }
     }
 

@@ -18,6 +18,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -96,6 +97,9 @@ class SettingsScreenOverlapTest {
             )
         }
 
+        composeTestRule.onNodeWithTag("settings_group_automation").performClick()
+        composeTestRule.waitForIdle()
+
         // Alerts switch row must maintain horizontal gap
         val alertsDesc =
             composeTestRule
@@ -110,7 +114,7 @@ class SettingsScreenOverlapTest {
 
         // Concurrency badges must not collide with descriptions
         composeTestRule
-            .onNode(hasScrollAction())
+            .onAllNodes(hasScrollAction())[1]
             .performScrollToNode(hasText("Concurrency & Execution Queue"))
         composeTestRule.waitForIdle()
 
@@ -125,14 +129,15 @@ class SettingsScreenOverlapTest {
                 .bounds()
         assertStrictlyLeftOf("queueTimeoutDesc", queueTimeoutDesc, "queueTimeoutBadge", queueTimeoutBadge, minGapDp = 12f)
 
-        // Backup Export / Import buttons
-        composeTestRule
-            .onNode(hasScrollAction())
-            .performScrollToNode(hasText("Backup & Data Management"))
+        composeTestRule.onNodeWithContentDescription("Back").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_group_backup").performClick()
         composeTestRule.waitForIdle()
 
-        val exportBtn = composeTestRule.onNodeWithText("Export", useUnmergedTree = true).performScrollTo().bounds()
-        val importBtn = composeTestRule.onNodeWithText("Import", useUnmergedTree = true).performScrollTo().bounds()
+        // Cloud & Chat Backup page opens directly with Export File / Import File buttons
+        composeTestRule.onNodeWithText("Cloud & Chat Backup").assertExists()
+        val exportBtn = composeTestRule.onNodeWithText("Export File", useUnmergedTree = true).performScrollTo().bounds()
+        val importBtn = composeTestRule.onNodeWithText("Import File", useUnmergedTree = true).bounds()
         assertStrictlyLeftOf("exportBtn", exportBtn, "importBtn", importBtn, minGapDp = 8f)
     }
 
@@ -339,9 +344,12 @@ class SettingsScreenOverlapTest {
             observedPrimary.value.toLong(),
         )
 
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("theme_mode_DARK"))
+        composeTestRule.onNodeWithTag("settings_group_appearance").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onAllNodes(hasScrollAction())[1].performScrollToNode(hasTestTag("theme_mode_DARK"))
         composeTestRule.onNodeWithTag("theme_mode_DARK").performClick()
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("theme_palette_INDIGO_VIOLET"))
+        composeTestRule.onAllNodes(hasScrollAction())[1].performScrollToNode(hasTestTag("theme_palette_INDIGO_VIOLET"))
         composeTestRule.onNodeWithTag("theme_palette_INDIGO_VIOLET").performClick()
         composeTestRule.waitForIdle()
 
@@ -379,7 +387,10 @@ class SettingsScreenOverlapTest {
         assertEquals("12H", viewModel.uiState.value.timeFormat)
         assertEquals(AppTimeFormat.HOUR_12, observedTimeFormat)
 
-        composeTestRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("time_format_24H"))
+        composeTestRule.onNodeWithTag("settings_group_appearance").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onAllNodes(hasScrollAction())[1].performScrollToNode(hasTestTag("time_format_24H"))
         composeTestRule.onNodeWithTag("time_format_24H").performClick()
         composeTestRule.waitForIdle()
 

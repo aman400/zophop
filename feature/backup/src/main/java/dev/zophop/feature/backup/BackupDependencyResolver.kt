@@ -74,6 +74,20 @@ object BackupDependencyResolver {
         )
     }
 
+    /**
+     * Finds all credential IDs referenced by the given preconditions
+     * (direct [PreconditionEntity.credentialId] and any nodes inside [PreconditionEntity.pipelineJson]).
+     */
+    fun findRelatedCredentialIdsForPreconditions(
+        preconditions: Collection<PreconditionEntity>,
+    ): Set<String> =
+        buildSet {
+            preconditions.forEach { entity ->
+                if (entity.credentialId.isNotBlank()) add(entity.credentialId)
+                addAll(collectNodeCredentialIds(extractPipelineNodes(entity.pipelineJson)))
+            }
+        }
+
     fun findAllNodeTypes(
         workflows: Collection<Workflow>,
         preconditions: Collection<PreconditionEntity> = emptyList(),

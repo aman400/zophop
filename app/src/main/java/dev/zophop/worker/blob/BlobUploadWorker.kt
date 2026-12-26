@@ -70,13 +70,21 @@ internal object BlobUrlSecurity {
         val scheme = uri?.scheme?.lowercase(Locale.ROOT).orEmpty()
         val host = uri?.host?.lowercase(Locale.ROOT).orEmpty()
         val isLocalHost = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        val isPrivateLanHost =
+            host.endsWith(".local") ||
+                PRIVATE_IPV4_REGEX.matches(host)
+        val allowDebugHttp = dev.zophop.BuildConfig.DEBUG && scheme == "http" && isPrivateLanHost
         return when {
             uri == null -> null
             scheme == "https" && host.isNotBlank() -> trimmed
             scheme == "http" && isLocalHost -> trimmed
+            allowDebugHttp -> trimmed
             else -> null
         }
     }
+
+    private val PRIVATE_IPV4_REGEX =
+        Regex("^(10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3}|172\\.(1[6-9]|2\\d|3[0-1])\\.\\d{1,3}\\.\\d{1,3})$")
 }
 
 internal object BlobWorkerHttpClients {

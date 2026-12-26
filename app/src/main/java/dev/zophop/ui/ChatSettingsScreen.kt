@@ -15,11 +15,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -251,23 +249,11 @@ fun ChatSettingsScreen(
                         }
                     }
                 LiveLocationSettingsCard(
-                    styleCredentialId = uiState.mapLibreStyleCredentialId,
-                    styleUrl = uiState.mapLibreStyleUrl,
                     idleMode = uiState.longTermLocationIdleMode,
                     periodicMinutes = uiState.longTermLocationPeriodicMinutes,
                     minDistanceMeters = uiState.longTermLocationMinDistanceMeters,
-                    credentials = credentials,
                     peerItems = peerItems,
                     hasBackgroundPermissionWarning = hasLiveLocWarning,
-                    onSelectStyleCredentialId = {
-                        viewModel.updateMapLibreStyleCredentialId(it)
-                        chatsViewModel?.refreshSettings()
-                    },
-                    onSaveStyleUrl = { url ->
-                        viewModel.updateMapLibreStyleUrl(url)
-                        chatsViewModel?.refreshSettings()
-                        Toast.makeText(context, "Updated MapLibre style URL", Toast.LENGTH_SHORT).show()
-                    },
                     onUpdateLongTermConfig = { mode, minutes, meters ->
                         viewModel.updateLongTermLocationConfig(mode, minutes, meters)
                         chatsViewModel?.refreshSettings()
@@ -282,56 +268,8 @@ fun ChatSettingsScreen(
                             sendAnchorMessage = false,
                         )
                     },
-                    onOpenCredentials = onOpenCredentials,
                     onOpenAppSettings = { LocationPermissionHelper.openAppLocationSettings(context) },
                 )
-            }
-
-            item(key = "chat_settings_credentials_link") {
-                OutlinedCard(
-                    onClick = onOpenCredentials,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .testTag("chat_settings_credentials_card"),
-                    colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-                ) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Key,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "Blob Server, Relay & Messaging Credentials",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "Configure Blob Auth, Relay Server, ntfy, Gotify & other credentials in Vault",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
             }
         }
     }

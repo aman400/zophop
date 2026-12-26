@@ -72,5 +72,14 @@ class JvmSettingsStorage(
     private fun persistLocked() {
         file.parentFile?.mkdirs()
         file.outputStream().use { props.store(it, null) }
+        runCatching {
+            java.nio.file.Files.setPosixFilePermissions(
+                file.toPath(),
+                setOf(
+                    java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                    java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                ),
+            )
+        }
     }
 }

@@ -3,6 +3,7 @@ package dev.zophop.data
 import java.io.File
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 import javax.crypto.SecretKey
 import javax.crypto.spec.SecretKeySpec
 
@@ -10,6 +11,7 @@ internal actual object PlatformKeyStore {
     private const val SERVICE_NAME = "dev.zophop.db"
     private const val ACCOUNT_NAME = "zophop_db_encryption_key"
     private const val AES_KEY_BYTES = 32
+    private const val COMMAND_TIMEOUT_SECONDS = 15L
 
     @Volatile
     private var cachedOsKey: SecretKey? = null
@@ -66,29 +68,55 @@ internal actual object PlatformKeyStore {
         val os = System.getProperty("os.name").orEmpty().lowercase()
         val ok =
             when {
-                os.contains("mac") ->
-                    runCommand(
-                        "/usr/bin/security",
-                        "add-generic-password",
-                        "-U",
-                        "-s",
-                        SERVICE_NAME,
-                        "-a",
-                        ACCOUNT_NAME,
-                        "-w",
-                        encodedKey,
-                    ) != null
+                os.contains("mac") -> writeMacKeychainKey(encodedKey)
                 os.contains("win") -> writeWindowsDpapiKey(encodedKey)
                 else -> writeLinuxSecretToolKey(encodedKey)
             }
         check(ok) { "Failed to persist encryption key to OS keystore" }
     }
 
+    private fun writeMacKeychainKey(encodedKey: String): Boolean =
+        runCatching {
+            // Pass secret via `security -i` stdin so it never appears in process argv (`ps` / audit logs).
+            val safeKey = encodedKey.replace("\\", "\\\\").replace("\"", "\\\"")
+            val commandLine = "add-generic-password -U -s \"$SERVICE_NAME\" -a \"$ACCOUNT_NAME\" -w \"$safeKey\"\n"
+            val proc =
+                ProcessBuilder("/usr/bin/security", "-i")
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+            proc.outputStream.bufferedWriter().use { it.write(commandLine) }
+            val finished = proc.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                false
+            } else {
+                proc.exitValue() == 0
+            }
+        }.getOrDefault(false)
+
     private fun runCommand(vararg command: String): String? =
         runCatching {
-            val proc = ProcessBuilder(*command).redirectErrorStream(false).start()
-            val out = proc.inputStream.bufferedReader().readText().trim()
-            if (proc.waitFor() == 0) out else null
+            val proc =
+                ProcessBuilder(*command)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+            val outBuilder = StringBuilder()
+            val reader =
+                Thread {
+                    runCatching { outBuilder.append(proc.inputStream.bufferedReader().readText()) }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            val finished = proc.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                null
+            } else {
+                reader.join(1_000L)
+                if (proc.exitValue() == 0) outBuilder.toString().trim() else null
+            }
         }.getOrNull()
 
     private fun writeLinuxSecretToolKey(encodedKey: String): Boolean =
@@ -102,9 +130,15 @@ internal actual object PlatformKeyStore {
                     SERVICE_NAME,
                     "account",
                     ACCOUNT_NAME,
-                ).start()
+                ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
             proc.outputStream.bufferedWriter().use { it.write(encodedKey) }
-            proc.waitFor() == 0
+            val finished = proc.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                false
+            } else {
+                proc.exitValue() == 0
+            }
         }.getOrDefault(false)
 
     private fun windowsKeyFile(): File {
@@ -128,13 +162,28 @@ internal actual object PlatformKeyStore {
     private fun writeWindowsDpapiKey(encodedKey: String): Boolean {
         val file = windowsKeyFile()
         file.parentFile?.mkdirs()
+        // Pass the secret via environment variable so it is never embedded in PowerShell script-block logs.
         val script =
             """
             Add-Type -AssemblyName System.Security
-            ${'$'}plain = [System.Text.Encoding]::UTF8.GetBytes('${encodedKey.replace("'", "''")}')
+            ${'$'}plain = [System.Text.Encoding]::UTF8.GetBytes(${'$'}env:ZOPHOP_DPAPI_KEY)
             ${'$'}enc = [System.Security.Cryptography.ProtectedData]::Protect(${'$'}plain, ${'$'}null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
             [System.IO.File]::WriteAllBytes('${file.absolutePath.replace("'", "''")}', ${'$'}enc)
             """.trimIndent()
-        return runCommand("powershell", "-NoProfile", "-NonInteractive", "-Command", script) != null
+        return runCatching {
+            val pb =
+                ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            pb.environment()["ZOPHOP_DPAPI_KEY"] = encodedKey
+            val proc = pb.start()
+            val finished = proc.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                false
+            } else {
+                proc.exitValue() == 0
+            }
+        }.getOrDefault(false)
     }
 }
