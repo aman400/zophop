@@ -6,8 +6,10 @@ import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.DatabaseEncryption
 import dev.zophop.data.PreconditionEntity
 import dev.zophop.data.StreamMediaSaveResult
+import dev.zophop.data.decryptStreamWithKey
 import dev.zophop.domain.model.AppJson
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.Workflow
@@ -15,7 +17,10 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -28,11 +33,6 @@ import java.net.InetSocketAddress
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import dev.zophop.data.DatabaseEncryption
-import dev.zophop.data.decryptStreamWithKey
-import org.junit.Assert.assertArrayEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 
 class CloudBackupIncrementalTest {
     @get:Rule

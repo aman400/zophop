@@ -154,4 +154,20 @@ class ImmichApiClientTest {
             tmp.delete()
         }
     }
+
+    @Test
+    fun formatDuration_supportsMillisecondsColonAndIsoFormats() {
+        assertEquals("", ImmichApiClient.formatDuration(""))
+        assertEquals("", ImmichApiClient.formatDuration("null"))
+        assertEquals("", ImmichApiClient.formatDuration("0"))
+        assertEquals("", ImmichApiClient.formatDuration("0:00:00.00000"))
+        assertEquals("0:01", ImmichApiClient.formatDuration("400"))
+        assertEquals("0:05", ImmichApiClient.formatDuration("5217"))
+        assertEquals("1:05", ImmichApiClient.formatDuration("65000"))
+        assertEquals("1:02:05", ImmichApiClient.formatDuration("3725000"))
+        assertEquals("0:13", ImmichApiClient.formatDuration("0:00:12.600000"))
+        assertEquals("2:04", ImmichApiClient.formatDuration("02:04"))
+        assertEquals("1:02:03", ImmichApiClient.formatDuration("PT1H2M3S"))
+        assertEquals("", ImmichApiClient.formatDuration("invalid"))
+    }
 }

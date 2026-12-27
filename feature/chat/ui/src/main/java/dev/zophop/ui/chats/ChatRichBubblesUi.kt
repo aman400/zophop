@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -69,7 +70,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,7 +90,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRichContentFormatter
@@ -106,7 +105,6 @@ import dev.zophop.ui.chats.detail.describeBlockedMediaMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Base64
@@ -168,16 +166,7 @@ internal fun ChatRichBubbleContent(
                     } else if (!isMediaReady) {
                         Toast.makeText(context, blockedReason, Toast.LENGTH_SHORT).show()
                     } else {
-                        val intent =
-                            ChatVideoPlayerActivity.createIntent(
-                                context = context,
-                                payload = payload,
-                                caption = message.body,
-                            )
-                        if (context !is android.app.Activity) {
-                            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(intent)
+                        onOpenPhotoViewer()
                     }
                 },
             )
@@ -233,7 +222,16 @@ internal fun ChatRichBubbleContent(
                         } else if (!isMediaReady) {
                             Toast.makeText(context, blockedReason, Toast.LENGTH_SHORT).show()
                         } else {
-                            onOpenPhotoViewer()
+                            val intent =
+                                ChatVideoPlayerActivity.createIntent(
+                                    context = context,
+                                    payload = payload,
+                                    caption = message.body,
+                                )
+                            if (context !is android.app.Activity) {
+                                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
                         }
                     },
                 )
@@ -763,16 +761,6 @@ internal fun ChatTransferProgressOverlay(
             isPaused -> MaterialTheme.colorScheme.onSecondaryContainer
             else -> accentColor
         }
-    val cleanReason =
-        errorMessage
-            .removeSuffix("• Tap to retry")
-            .removeSuffix("• Tap to resume")
-            .trim()
-    val showReasonLine =
-        !compact &&
-            (isCancelled || isFailed || isPaused) &&
-            cleanReason.isNotBlank() &&
-            !cleanReason.equals(statusLabel, ignoreCase = true)
 
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -784,6 +772,7 @@ internal fun ChatTransferProgressOverlay(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(
+                modifier = Modifier.height(24.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -843,12 +832,17 @@ internal fun ChatTransferProgressOverlay(
                 }
                 Text(
                     text = statusLabel,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.Bold,
                     color = contentTint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = if (!compact) Modifier.weight(1f, fill = false) else Modifier,
+                    modifier =
+                        if (!compact) {
+                            Modifier.weight(1f, fill = false)
+                        } else {
+                            Modifier.widthIn(min = 34.dp)
+                        },
                 )
                 if (canPause && onPauseTransfer != null) {
                     Box(
@@ -915,16 +909,6 @@ internal fun ChatTransferProgressOverlay(
                     }
                 }
             }
-            if (showReasonLine) {
-                Text(
-                    text = cleanReason,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontSize = 10.sp,
-                    color = contentTint.copy(alpha = 0.85f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
     }
 }
@@ -968,7 +952,7 @@ private fun ChatVideoBubbleContent(
             run {
                 val hasThumb = payload.thumbnailBase64.isNotEmpty()
                 val cachedThumb =
-                    remember(payload.mediaId) {
+                    remember(payload.mediaId, isMediaReady) {
                         ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX)
                     }
                 val thumbBitmap by produceState<ImageBitmap?>(
@@ -977,7 +961,7 @@ private fun ChatVideoBubbleContent(
                     key2 = hasThumb,
                     key3 = isMediaReady,
                 ) {
-                    if (value == null) {
+                    if (cachedThumb == null) {
                         value = withContext(Dispatchers.IO) {
                             ChatMediaBitmapCache.loadPayloadBitmap(
                                 context = context,
@@ -1288,16 +1272,20 @@ private fun ChatPhotoBubbleContent(
 ) {
     val context = LocalContext.current
     val hasThumb = payload.thumbnailBase64.isNotEmpty()
+    val isMediaReady =
+        payload.transferStatus.isBlank() ||
+            payload.transferStatus.equals("COMPLETED", ignoreCase = true)
     val initialBitmap =
-        remember(payload.mediaId) {
+        remember(payload.mediaId, isMediaReady) {
             ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX)
         }
     val previewBitmap by produceState<ImageBitmap?>(
         initialValue = initialBitmap,
         key1 = payload.mediaId,
         key2 = hasThumb,
+        key3 = isMediaReady,
     ) {
-        if (value == null) {
+        if (initialBitmap == null) {
             value =
                 withContext(Dispatchers.IO) {
                     ChatMediaBitmapCache.loadPayloadBitmap(
@@ -1640,7 +1628,7 @@ private fun ChatFileBubbleContent(
                         onPauseTransfer = onPauseTransfer,
                         onCancelTransfer = onCancelTransfer,
                         onResumeTransfer = onResumeTransfer,
-                        modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
                     )
                 }
             }

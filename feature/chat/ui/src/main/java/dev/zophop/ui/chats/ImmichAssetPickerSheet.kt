@@ -149,22 +149,7 @@ private object ImmichThumbnailCache {
     }
 }
 
-private fun formatImmichDuration(raw: String): String {
-    val trimmed = raw.trim()
-    if (trimmed.isBlank() || trimmed == "0:00:00.00000" || trimmed == "0:00:00.000000") return ""
-    val withoutMillis = trimmed.substringBefore('.')
-    val parts = withoutMillis.split(':')
-    if (parts.size != 3) return withoutMillis
-    val h = parts[0].toIntOrNull() ?: 0
-    val m = parts[1].toIntOrNull() ?: 0
-    val s = parts[2].toIntOrNull() ?: 0
-    if (h == 0 && m == 0 && s == 0) return ""
-    return if (h > 0) {
-        "%d:%02d:%02d".format(Locale.US, h, m, s)
-    } else {
-        "%d:%02d".format(Locale.US, m, s)
-    }
-}
+private fun formatImmichDuration(raw: String): String = ImmichApiClient.formatDuration(raw)
 
 private fun groupAssetsByDate(assets: List<ImmichAssetItem>): List<ImmichDateGroup> {
     if (assets.isEmpty()) return emptyList()

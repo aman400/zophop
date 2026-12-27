@@ -163,7 +163,6 @@ import dev.zophop.ui.chats.ChatVoiceRecordingHoldBarHost
 import dev.zophop.ui.chats.ChatWindowPalette
 import dev.zophop.ui.chats.VoiceRecordUiMode
 import dev.zophop.ui.chats.applyMentionSelection
-import dev.zophop.ui.chats.buildChatMessageAnnotatedText
 import dev.zophop.ui.chats.deleteGraphemeFromState
 import dev.zophop.ui.chats.extractActiveMentionToken
 import dev.zophop.ui.chats.filterMentionCandidates
@@ -623,92 +622,92 @@ private fun WhatsAppReplyComposerBar(
                             ChatMarkdownEnterInputTransformation()
                         }
                     OutlinedTextField(
-                            state = draftState,
-                            interactionSource = textFieldInteractionSource,
-                            inputTransformation = markdownEnterTransformation,
-                            outputTransformation = markdownOutputTransformation,
-                            placeholder = {
-                                Text(
-                                    text = "Message",
-                                    color = palette.incomingMeta,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                        state = draftState,
+                        interactionSource = textFieldInteractionSource,
+                        inputTransformation = markdownEnterTransformation,
+                        outputTransformation = markdownOutputTransformation,
+                        placeholder = {
+                            Text(
+                                text = "Message",
+                                color = palette.incomingMeta,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 4),
+                        keyboardOptions =
+                            if (enterToSend) {
+                                KeyboardOptions(imeAction = ImeAction.Send)
+                            } else {
+                                KeyboardOptions.Default
                             },
-                            lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 4),
-                            keyboardOptions =
-                                if (enterToSend) {
-                                    KeyboardOptions(imeAction = ImeAction.Send)
-                                } else {
-                                    KeyboardOptions.Default
-                                },
-                            onKeyboardAction =
-                                if (enterToSend) {
-                                    KeyboardActionHandler {
-                                        if (hasDraft) {
+                        onKeyboardAction =
+                            if (enterToSend) {
+                                KeyboardActionHandler {
+                                    if (hasDraft) {
+                                        onSendClick()
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                        colors =
+                            OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                focusedTextColor = palette.incomingText,
+                                unfocusedTextColor = palette.incomingText,
+                                focusedBorderColor = Color.Transparent,
+                                unfocusedBorderColor = Color.Transparent,
+                            ),
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .focusRequester(focusRequester)
+                                .appendTextContextMenuComponents {
+                                    if (!draftState.selection.collapsed) {
+                                        separator()
+                                        item(key = "md_bold", label = "Bold") {
+                                            onApplyMarkdownFormat(ChatMarkdownFormat.BOLD)
+                                            close()
+                                        }
+                                        item(key = "md_italic", label = "Italic") {
+                                            onApplyMarkdownFormat(ChatMarkdownFormat.ITALIC)
+                                            close()
+                                        }
+                                        item(key = "md_strike", label = "Strike") {
+                                            onApplyMarkdownFormat(ChatMarkdownFormat.STRIKETHROUGH)
+                                            close()
+                                        }
+                                        item(key = "md_code", label = "Code") {
+                                            onApplyMarkdownFormat(ChatMarkdownFormat.INLINE_CODE)
+                                            close()
+                                        }
+                                    }
+                                }
+                                .onPreviewKeyEvent { keyEvent ->
+                                    val shortcutFormat = resolveMarkdownShortcut(keyEvent)
+                                    when {
+                                        shortcutFormat != null -> {
+                                            onApplyMarkdownFormat(shortcutFormat)
+                                            true
+                                        }
+                                        shouldSendOnEnterKeyEvent(keyEvent, enterToSend, hasDraft) -> {
                                             onSendClick()
+                                            true
                                         }
+                                        else -> false
                                     }
-                                } else {
-                                    null
-                                },
-                            colors =
-                                OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color.Transparent,
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedTextColor = palette.incomingText,
-                                    unfocusedTextColor = palette.incomingText,
-                                    focusedBorderColor = Color.Transparent,
-                                    unfocusedBorderColor = Color.Transparent,
+                                }
+                                .then(
+                                    if (receiveContentListener != null) {
+                                        Modifier.contentReceiver(receiveContentListener)
+                                    } else {
+                                        Modifier
+                                    },
                                 ),
-                            modifier =
-                                Modifier
-                                    .weight(1f)
-                                    .focusRequester(focusRequester)
-                                    .appendTextContextMenuComponents {
-                                        if (!draftState.selection.collapsed) {
-                                            separator()
-                                            item(key = "md_bold", label = "Bold") {
-                                                onApplyMarkdownFormat(ChatMarkdownFormat.BOLD)
-                                                close()
-                                            }
-                                            item(key = "md_italic", label = "Italic") {
-                                                onApplyMarkdownFormat(ChatMarkdownFormat.ITALIC)
-                                                close()
-                                            }
-                                            item(key = "md_strike", label = "Strike") {
-                                                onApplyMarkdownFormat(ChatMarkdownFormat.STRIKETHROUGH)
-                                                close()
-                                            }
-                                            item(key = "md_code", label = "Code") {
-                                                onApplyMarkdownFormat(ChatMarkdownFormat.INLINE_CODE)
-                                                close()
-                                            }
-                                        }
-                                    }
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        val shortcutFormat = resolveMarkdownShortcut(keyEvent)
-                                        when {
-                                            shortcutFormat != null -> {
-                                                onApplyMarkdownFormat(shortcutFormat)
-                                                true
-                                            }
-                                            shouldSendOnEnterKeyEvent(keyEvent, enterToSend, hasDraft) -> {
-                                                onSendClick()
-                                                true
-                                            }
-                                            else -> false
-                                        }
-                                    }
-                                    .then(
-                                        if (receiveContentListener != null) {
-                                            Modifier.contentReceiver(receiveContentListener)
-                                        } else {
-                                            Modifier
-                                        },
-                                    ),
-                        )
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier =

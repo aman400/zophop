@@ -3706,12 +3706,12 @@ class ChatsUiAndIntegrationTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("1 queued for auto-retry").assertIsDisplayed()
         composeTestRule.onNodeWithText("Retry all").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Queued (attempt 1/5) • VPN offline", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Queued • Tap to retry").assertIsDisplayed()
 
         composeTestRule.onNodeWithText("Retry all").performClick()
         assertEquals(1, retryAllClicks)
 
-        composeTestRule.onNodeWithText("Queued (attempt 1/5) • VPN offline", substring = true).performClick()
+        composeTestRule.onNodeWithText("Queued • Tap to retry").performClick()
         assertEquals(listOf("m_queued_1"), retriedIds)
     }
 

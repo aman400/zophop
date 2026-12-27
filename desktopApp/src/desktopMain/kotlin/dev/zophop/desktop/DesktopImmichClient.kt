@@ -284,6 +284,59 @@ internal object DesktopImmichClient {
             }
         }.getOrDefault(false)
 
+    fun formatDuration(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank() || trimmed.equals("null", ignoreCase = true)) return ""
+        val totalSeconds = parseDurationSeconds(trimmed) ?: return ""
+        if (totalSeconds <= 0L) return ""
+        val h = totalSeconds / 3600L
+        val m = (totalSeconds % 3600L) / 60L
+        val s = totalSeconds % 60L
+        return if (h > 0L) {
+            "%d:%02d:%02d".format(java.util.Locale.US, h, m, s)
+        } else {
+            "%d:%02d".format(java.util.Locale.US, m, s)
+        }
+    }
+
+    private fun parseDurationSeconds(value: String): Long? {
+        val numericMs = value.toDoubleOrNull()
+        if (numericMs != null && numericMs.isFinite()) {
+            return if (numericMs <= 0.0) 0L else maxOf(1L, kotlin.math.round(numericMs / 1000.0).toLong())
+        }
+        if (value.contains(':')) {
+            val withoutMillis = value.substringBefore('.')
+            val parts = withoutMillis.split(':')
+            val frac = value.substringAfter('.', "").let { if (it.isNotEmpty()) ("0.$it".toDoubleOrNull() ?: 0.0) else 0.0 }
+            val wholeSeconds =
+                when (parts.size) {
+                    3 -> {
+                        val h = parts[0].toLongOrNull() ?: return null
+                        val m = parts[1].toLongOrNull() ?: return null
+                        val s = parts[2].toLongOrNull() ?: return null
+                        h * 3600L + m * 60L + s
+                    }
+                    2 -> {
+                        val m = parts[0].toLongOrNull() ?: return null
+                        val s = parts[1].toLongOrNull() ?: return null
+                        m * 60L + s
+                    }
+                    else -> return null
+                }
+            val exact = wholeSeconds + frac
+            return if (exact <= 0.0) 0L else maxOf(1L, kotlin.math.round(exact).toLong())
+        }
+        if (value.startsWith("P", ignoreCase = true)) {
+            val seconds =
+                runCatching {
+                    val d = java.time.Duration.parse(value)
+                    d.seconds + d.nano / 1_000_000_000.0
+                }.getOrNull() ?: return null
+            return if (seconds <= 0.0) 0L else maxOf(1L, kotlin.math.round(seconds).toLong())
+        }
+        return null
+    }
+
     private fun JsonObject.optString(
         key: String,
         default: String = "",

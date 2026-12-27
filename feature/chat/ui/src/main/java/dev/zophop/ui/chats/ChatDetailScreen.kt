@@ -2200,222 +2200,238 @@ fun ChatDetailScreen(
             }
         }
 
-        ChatDetailRichOverlays(
-            messages = messages,
-            showEmojiPickerForMessage = showEmojiPickerForMessage,
-            reactionDetailsForMessage = reactionDetailsForMessage,
-            reactionsByMessageId = reactionsByMessageId,
-            viewerPhotoMessage = viewerPhotoMessage,
-            viewerPdfMessage = viewerPdfMessage,
-            viewerUnsupportedMessage = viewerUnsupportedMessage,
-            showAttachmentPicker = showAttachmentPicker && onSendRichMessage != null,
-            pendingMediaPreview = pendingMediaPreview,
-            pendingMultiPhotos = pendingMultiPhotos,
-            preparingMultiPhotoCount = preparingMultiPhotoCount,
-            pendingMultiPhotoCaption = pendingMultiPhotoCaption,
-            isMultiPhotoHd = pendingMultiPhotoHd,
-            onMultiPhotoCaptionChange = { pendingMultiPhotoCaption = it },
-            onToggleMultiPhotoHd =
-                if (pendingMultiPhotoUris.isNotEmpty() && preparingMultiPhotoCount == 0 && pendingMultiPhotoUris.size == pendingMultiPhotos.size) {
-                    {
-                        val nextHd = !pendingMultiPhotoHd
-                        val urisToReencode = pendingMultiPhotoUris
-                        multiPhotoPrepJob?.cancel()
-                        val myGen = ++multiPhotoPrepGeneration
-                        preparingMultiPhotoCount = urisToReencode.size
-                        multiPhotoPrepJob =
-                            coroutineScope.launch {
-                                val prep =
-                                    ChatAttachmentHelper.prepareMultiplePhotosFromUris(
-                                        context = context,
-                                        uris = urisToReencode,
-                                        preserveOriginalQuality = nextHd,
-                                    )
-                                if (multiPhotoPrepGeneration != myGen) return@launch
-                                preparingMultiPhotoCount = 0
-                                if (prep.attachments.isNotEmpty()) {
-                                    pendingMultiPhotoHd = nextHd
-                                    pendingMultiPhotos = prep.attachments
-                                } else {
-                                    Toast.makeText(
-                                        context,
-                                        "Could not re-encode photos${prep.firstErrorReason.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()}",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                }
-                            }
-                    }
-                } else {
-                    null
-                },
-            onMoveMultiPhoto = { fromIdx, toIdx ->
-                if (fromIdx in pendingMultiPhotos.indices && toIdx in pendingMultiPhotos.indices && fromIdx != toIdx) {
-                    val mutable = pendingMultiPhotos.toMutableList()
-                    val moved = mutable.removeAt(fromIdx)
-                    mutable.add(toIdx, moved)
-                    pendingMultiPhotos = mutable
-                    if (pendingMultiPhotoUris.size == pendingMultiPhotos.size) {
-                        val mutableUris = pendingMultiPhotoUris.toMutableList()
-                        val movedUri = mutableUris.removeAt(fromIdx)
-                        mutableUris.add(toIdx, movedUri)
-                        pendingMultiPhotoUris = mutableUris
-                    }
-                }
-            },
-            pendingContactSheet = pendingContactSheet,
-            pendingLocationSheet = pendingLocationSheet,
-            onToggleReaction = onToggleReaction,
-            onClearSelection = { selectedMessageIds = emptySet() },
-            onDismissEmojiPicker = { showEmojiPickerForMessage = null },
-            onDismissReactionDetails = { reactionDetailsForMessage = null },
-            onDismissPhotoViewer = { viewerPhotoMessage = null },
-            onDismissPdfViewer = { viewerPdfMessage = null },
-            onDismissUnsupportedViewer = { viewerUnsupportedMessage = null },
-            onPickPhoto = { append -> launchPhotoPicker(append) },
-            onTakePhoto = { permissionController.requestCamera() },
-            onRecordVideo = { permissionController.requestCameraForVideo() },
-            onPickFile = { launchFilePicker() },
-            onPickContact = { permissionController.requestContacts() },
-            onShareLocation = { permissionController.requestLocation() },
-            onPickFromImmich = if (immichConfig != null) { { showImmichPicker = true } } else null,
-            onDismissAttachmentPicker = { showAttachmentPicker = false },
-            onSendMedia = { msgType, caption, attachment ->
-                val replyMsg = replyTargetMessage
-                replyTargetMessage = null
-                pendingMediaPreview = null
-                val optimisticMsg =
-                    ChatMessageEntity(
-                        id = attachment.payload.mediaId.ifBlank { "opt_${UUID.randomUUID()}" },
-                        chatId = chatId,
-                        chatTitle = chatTitle,
-                        sender = "You",
-                        body = caption,
-                        messageType = msgType,
-                        payloadJson = ChatRichContentCodec.encodePayload(attachment.payload),
-                        direction = ChatDirection.OUTGOING,
-                        deliveryStatus = ChatDeliveryStatus.PENDING,
-                        timestamp = System.currentTimeMillis(),
-                        isRead = true,
-                        replyToMessageId = replyMsg?.id.orEmpty(),
-                        replyToSender = replyMsg?.sender.orEmpty(),
-                        replyToPreview = replyMsg?.let { ChatRichContentFormatter.formatReplyPreview(it) }.orEmpty(),
-                    )
-                optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
-                coroutineScope.launch { listState.scrollToItem(0) }
-                onSendRichMessage?.invoke(msgType, caption, attachment.payload, attachment.mediaBytes, replyMsg)
-            },
-            onDismissMediaPreview = { pendingMediaPreview = null },
-            onRemoveMultiPhotoAt = { idx ->
-                pendingMultiPhotos = pendingMultiPhotos.filterIndexed { i, _ -> i != idx }
-                if (idx in pendingMultiPhotoUris.indices) {
-                    pendingMultiPhotoUris = pendingMultiPhotoUris.filterIndexed { i, _ -> i != idx }
-                }
-            },
-            onSendMultiPhotos = { caption ->
-                multiPhotoPrepJob?.cancel()
-                multiPhotoPrepJob = null
-                multiPhotoPrepGeneration++
-                val toSend = pendingMultiPhotos
-                val replyMsg = replyTargetMessage
-                pendingMultiPhotos = emptyList()
-                pendingMultiPhotoUris = emptyList()
-                preparingMultiPhotoCount = 0
-                pendingMultiPhotoCaption = ""
-                pendingMultiPhotoHd = false
-                runCatching { activeDropPermissions?.release() }
-                activeDropPermissions = null
-                replyTargetMessage = null
-                if (toSend.isNotEmpty()) {
-                    val albumId = if (toSend.size > 1) UUID.randomUUID().toString() else ""
-                    val optimisticMsgs =
-                        toSend.mapIndexed { idx, item ->
-                            val payloadWithAlbum = item.payload.copy(albumId = albumId, albumIndex = idx, albumTotal = toSend.size)
-                            ChatMessageEntity(
-                                id = payloadWithAlbum.mediaId.ifBlank { "opt_${UUID.randomUUID()}" },
-                                chatId = chatId,
-                                chatTitle = chatTitle,
-                                sender = "You",
-                                body = if (idx == 0) caption else "",
-                                messageType = ChatMessageType.PHOTO,
-                                payloadJson = ChatRichContentCodec.encodePayload(payloadWithAlbum),
-                                direction = ChatDirection.OUTGOING,
-                                deliveryStatus = ChatDeliveryStatus.PENDING,
-                                timestamp = System.currentTimeMillis() + idx,
-                                isRead = true,
-                                replyToMessageId = if (idx == 0) replyMsg?.id.orEmpty() else "",
-                                replyToSender = if (idx == 0) replyMsg?.sender.orEmpty() else "",
-                                replyToPreview =
-                                    if (idx == 0 && replyMsg != null) {
-                                        ChatRichContentFormatter.formatReplyPreview(replyMsg)
+        val hasActiveRichOverlay =
+            showEmojiPickerForMessage != null ||
+                reactionDetailsForMessage != null ||
+                viewerPhotoMessage != null ||
+                viewerPdfMessage != null ||
+                viewerUnsupportedMessage != null ||
+                (showAttachmentPicker && onSendRichMessage != null) ||
+                pendingMediaPreview != null ||
+                pendingMultiPhotos.isNotEmpty() ||
+                preparingMultiPhotoCount > 0 ||
+                pendingContactSheet != null ||
+                pendingLocationSheet != null
+        if (!isLoadingInitialMessages || hasActiveRichOverlay) {
+            ChatDetailRichOverlays(
+                messages = messages,
+                showEmojiPickerForMessage = showEmojiPickerForMessage,
+                reactionDetailsForMessage = reactionDetailsForMessage,
+                reactionsByMessageId = reactionsByMessageId,
+                viewerPhotoMessage = viewerPhotoMessage,
+                viewerPdfMessage = viewerPdfMessage,
+                viewerUnsupportedMessage = viewerUnsupportedMessage,
+                showAttachmentPicker = showAttachmentPicker && onSendRichMessage != null,
+                pendingMediaPreview = pendingMediaPreview,
+                pendingMultiPhotos = pendingMultiPhotos,
+                preparingMultiPhotoCount = preparingMultiPhotoCount,
+                pendingMultiPhotoCaption = pendingMultiPhotoCaption,
+                isMultiPhotoHd = pendingMultiPhotoHd,
+                onMultiPhotoCaptionChange = { pendingMultiPhotoCaption = it },
+                onToggleMultiPhotoHd =
+                    if (pendingMultiPhotoUris.isNotEmpty() && preparingMultiPhotoCount == 0 && pendingMultiPhotoUris.size == pendingMultiPhotos.size) {
+                        {
+                            val nextHd = !pendingMultiPhotoHd
+                            val urisToReencode = pendingMultiPhotoUris
+                            multiPhotoPrepJob?.cancel()
+                            val myGen = ++multiPhotoPrepGeneration
+                            preparingMultiPhotoCount = urisToReencode.size
+                            multiPhotoPrepJob =
+                                coroutineScope.launch {
+                                    val prep =
+                                        ChatAttachmentHelper.prepareMultiplePhotosFromUris(
+                                            context = context,
+                                            uris = urisToReencode,
+                                            preserveOriginalQuality = nextHd,
+                                        )
+                                    if (multiPhotoPrepGeneration != myGen) return@launch
+                                    preparingMultiPhotoCount = 0
+                                    if (prep.attachments.isNotEmpty()) {
+                                        pendingMultiPhotoHd = nextHd
+                                        pendingMultiPhotos = prep.attachments
                                     } else {
-                                        ""
-                                    },
-                            )
+                                        Toast.makeText(
+                                            context,
+                                            "Could not re-encode photos${prep.firstErrorReason.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()}",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                }
                         }
-                    optimisticPendingMessages = optimisticPendingMessages + optimisticMsgs
-                    coroutineScope.launch { listState.scrollToItem(0) }
-
-                    if (onSendMultiPhotos != null) {
-                        onSendMultiPhotos(toSend, caption, replyMsg)
-                    } else if (onSendRichMessage != null) {
-                        toSend.forEachIndexed { idx, item ->
-                            val payloadWithAlbum = item.payload.copy(albumId = albumId, albumIndex = idx, albumTotal = toSend.size)
-                            onSendRichMessage.invoke(
-                                ChatMessageType.PHOTO,
-                                if (idx == 0) caption else "",
-                                payloadWithAlbum,
-                                item.mediaBytes,
-                                if (idx == 0) replyMsg else null,
-                            )
-                        }
-                    }
-                }
-            },
-            onDismissMultiPhotos = {
-                multiPhotoPrepJob?.cancel()
-                multiPhotoPrepJob = null
-                multiPhotoPrepGeneration++
-                pendingMultiPhotos = emptyList()
-                pendingMultiPhotoUris = emptyList()
-                preparingMultiPhotoCount = 0
-                pendingMultiPhotoCaption = ""
-                pendingMultiPhotoHd = false
-                runCatching { activeDropPermissions?.release() }
-                activeDropPermissions = null
-            },
-            onSendContact = { finalContact ->
-                val replyMsg = replyTargetMessage
-                replyTargetMessage = null
-                pendingContactSheet = null
-                onSendRichMessage?.invoke(ChatMessageType.CONTACT, "", finalContact, null, replyMsg)
-            },
-            onDismissContactSheet = { pendingContactSheet = null },
-            onRefreshLocation = { permissionController.requestLocation() },
-            onSendLocation = { finalLocation, caption ->
-                val replyMsg = replyTargetMessage
-                replyTargetMessage = null
-                pendingLocationSheet = null
-                onSendRichMessage?.invoke(ChatMessageType.LOCATION, caption, finalLocation, null, replyMsg)
-            },
-            onStartLiveLocation =
-                if (connectedDevice != null && (onStartTimedLiveLocation != null || onSetAlwaysLiveLocation != null)) {
-                    { durationMs, isAlways, isApproximate ->
-                        replyTargetMessage = null
-                        pendingLocationSheet = null
-                        pendingLiveShareRequest = Triple(durationMs, isAlways, isApproximate)
-                        if (isAlways) {
-                            liveLocationPermissionController.requestAlwaysPermissions()
-                        } else {
-                            liveLocationPermissionController.requestTimedPermissions()
+                    } else {
+                        null
+                    },
+                onMoveMultiPhoto = { fromIdx, toIdx ->
+                    if (fromIdx in pendingMultiPhotos.indices && toIdx in pendingMultiPhotos.indices && fromIdx != toIdx) {
+                        val mutable = pendingMultiPhotos.toMutableList()
+                        val moved = mutable.removeAt(fromIdx)
+                        mutable.add(toIdx, moved)
+                        pendingMultiPhotos = mutable
+                        if (pendingMultiPhotoUris.size == pendingMultiPhotos.size) {
+                            val mutableUris = pendingMultiPhotoUris.toMutableList()
+                            val movedUri = mutableUris.removeAt(fromIdx)
+                            mutableUris.add(toIdx, movedUri)
+                            pendingMultiPhotoUris = mutableUris
                         }
                     }
-                } else {
+                },
+                pendingContactSheet = pendingContactSheet,
+                pendingLocationSheet = pendingLocationSheet,
+                onToggleReaction = onToggleReaction,
+                onClearSelection = { selectedMessageIds = emptySet() },
+                onDismissEmojiPicker = { showEmojiPickerForMessage = null },
+                onDismissReactionDetails = { reactionDetailsForMessage = null },
+                onDismissPhotoViewer = { viewerPhotoMessage = null },
+                onDismissPdfViewer = { viewerPdfMessage = null },
+                onDismissUnsupportedViewer = { viewerUnsupportedMessage = null },
+                onPickPhoto = { append -> launchPhotoPicker(append) },
+                onTakePhoto = { permissionController.requestCamera() },
+                onRecordVideo = { permissionController.requestCameraForVideo() },
+                onPickFile = { launchFilePicker() },
+                onPickContact = { permissionController.requestContacts() },
+                onShareLocation = { permissionController.requestLocation() },
+                onPickFromImmich = if (immichConfig != null) { { showImmichPicker = true } } else {
                     null
                 },
-            mapLibreStyleConfig = mapLibreStyleConfig,
-            immichConfig = immichConfig,
-            onDismissLocationSheet = { pendingLocationSheet = null },
-        )
+                onDismissAttachmentPicker = { showAttachmentPicker = false },
+                onSendMedia = { msgType, caption, attachment ->
+                    val replyMsg = replyTargetMessage
+                    replyTargetMessage = null
+                    pendingMediaPreview = null
+                    val optimisticMsg =
+                        ChatMessageEntity(
+                            id = attachment.payload.mediaId.ifBlank { "opt_${UUID.randomUUID()}" },
+                            chatId = chatId,
+                            chatTitle = chatTitle,
+                            sender = "You",
+                            body = caption,
+                            messageType = msgType,
+                            payloadJson = ChatRichContentCodec.encodePayload(attachment.payload),
+                            direction = ChatDirection.OUTGOING,
+                            deliveryStatus = ChatDeliveryStatus.PENDING,
+                            timestamp = System.currentTimeMillis(),
+                            isRead = true,
+                            replyToMessageId = replyMsg?.id.orEmpty(),
+                            replyToSender = replyMsg?.sender.orEmpty(),
+                            replyToPreview = replyMsg?.let { ChatRichContentFormatter.formatReplyPreview(it) }.orEmpty(),
+                        )
+                    optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
+                    coroutineScope.launch { listState.scrollToItem(0) }
+                    onSendRichMessage?.invoke(msgType, caption, attachment.payload, attachment.mediaBytes, replyMsg)
+                },
+                onDismissMediaPreview = { pendingMediaPreview = null },
+                onRemoveMultiPhotoAt = { idx ->
+                    pendingMultiPhotos = pendingMultiPhotos.filterIndexed { i, _ -> i != idx }
+                    if (idx in pendingMultiPhotoUris.indices) {
+                        pendingMultiPhotoUris = pendingMultiPhotoUris.filterIndexed { i, _ -> i != idx }
+                    }
+                },
+                onSendMultiPhotos = { caption ->
+                    multiPhotoPrepJob?.cancel()
+                    multiPhotoPrepJob = null
+                    multiPhotoPrepGeneration++
+                    val toSend = pendingMultiPhotos
+                    val replyMsg = replyTargetMessage
+                    pendingMultiPhotos = emptyList()
+                    pendingMultiPhotoUris = emptyList()
+                    preparingMultiPhotoCount = 0
+                    pendingMultiPhotoCaption = ""
+                    pendingMultiPhotoHd = false
+                    runCatching { activeDropPermissions?.release() }
+                    activeDropPermissions = null
+                    replyTargetMessage = null
+                    if (toSend.isNotEmpty()) {
+                        val albumId = if (toSend.size > 1) UUID.randomUUID().toString() else ""
+                        val optimisticMsgs =
+                            toSend.mapIndexed { idx, item ->
+                                val payloadWithAlbum = item.payload.copy(albumId = albumId, albumIndex = idx, albumTotal = toSend.size)
+                                ChatMessageEntity(
+                                    id = payloadWithAlbum.mediaId.ifBlank { "opt_${UUID.randomUUID()}" },
+                                    chatId = chatId,
+                                    chatTitle = chatTitle,
+                                    sender = "You",
+                                    body = if (idx == 0) caption else "",
+                                    messageType = ChatMessageType.PHOTO,
+                                    payloadJson = ChatRichContentCodec.encodePayload(payloadWithAlbum),
+                                    direction = ChatDirection.OUTGOING,
+                                    deliveryStatus = ChatDeliveryStatus.PENDING,
+                                    timestamp = System.currentTimeMillis() + idx,
+                                    isRead = true,
+                                    replyToMessageId = if (idx == 0) replyMsg?.id.orEmpty() else "",
+                                    replyToSender = if (idx == 0) replyMsg?.sender.orEmpty() else "",
+                                    replyToPreview =
+                                        if (idx == 0 && replyMsg != null) {
+                                            ChatRichContentFormatter.formatReplyPreview(replyMsg)
+                                        } else {
+                                            ""
+                                        },
+                                )
+                            }
+                        optimisticPendingMessages = optimisticPendingMessages + optimisticMsgs
+                        coroutineScope.launch { listState.scrollToItem(0) }
+
+                        if (onSendMultiPhotos != null) {
+                            onSendMultiPhotos(toSend, caption, replyMsg)
+                        } else if (onSendRichMessage != null) {
+                            toSend.forEachIndexed { idx, item ->
+                                val payloadWithAlbum = item.payload.copy(albumId = albumId, albumIndex = idx, albumTotal = toSend.size)
+                                onSendRichMessage.invoke(
+                                    ChatMessageType.PHOTO,
+                                    if (idx == 0) caption else "",
+                                    payloadWithAlbum,
+                                    item.mediaBytes,
+                                    if (idx == 0) replyMsg else null,
+                                )
+                            }
+                        }
+                    }
+                },
+                onDismissMultiPhotos = {
+                    multiPhotoPrepJob?.cancel()
+                    multiPhotoPrepJob = null
+                    multiPhotoPrepGeneration++
+                    pendingMultiPhotos = emptyList()
+                    pendingMultiPhotoUris = emptyList()
+                    preparingMultiPhotoCount = 0
+                    pendingMultiPhotoCaption = ""
+                    pendingMultiPhotoHd = false
+                    runCatching { activeDropPermissions?.release() }
+                    activeDropPermissions = null
+                },
+                onSendContact = { finalContact ->
+                    val replyMsg = replyTargetMessage
+                    replyTargetMessage = null
+                    pendingContactSheet = null
+                    onSendRichMessage?.invoke(ChatMessageType.CONTACT, "", finalContact, null, replyMsg)
+                },
+                onDismissContactSheet = { pendingContactSheet = null },
+                onRefreshLocation = { permissionController.requestLocation() },
+                onSendLocation = { finalLocation, caption ->
+                    val replyMsg = replyTargetMessage
+                    replyTargetMessage = null
+                    pendingLocationSheet = null
+                    onSendRichMessage?.invoke(ChatMessageType.LOCATION, caption, finalLocation, null, replyMsg)
+                },
+                onStartLiveLocation =
+                    if (connectedDevice != null && (onStartTimedLiveLocation != null || onSetAlwaysLiveLocation != null)) {
+                        { durationMs, isAlways, isApproximate ->
+                            replyTargetMessage = null
+                            pendingLocationSheet = null
+                            pendingLiveShareRequest = Triple(durationMs, isAlways, isApproximate)
+                            if (isAlways) {
+                                liveLocationPermissionController.requestAlwaysPermissions()
+                            } else {
+                                liveLocationPermissionController.requestTimedPermissions()
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                mapLibreStyleConfig = mapLibreStyleConfig,
+                immichConfig = immichConfig,
+                onDismissLocationSheet = { pendingLocationSheet = null },
+            )
+        }
 
         if (showImmichPicker && immichConfig != null) {
             val activeImmichConfig = immichConfig

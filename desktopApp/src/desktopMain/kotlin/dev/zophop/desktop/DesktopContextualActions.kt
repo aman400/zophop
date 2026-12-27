@@ -89,6 +89,8 @@ object DesktopContextualActionEngine {
     private const val DIRECT_SUFFIX_OTP_BONUS = 20
     private const val HYPHEN_OTP_BONUS = 10
     private const val CACHE_CAPACITY = 256
+    private const val MAX_CONTEXTUAL_SCAN_CHARS = 32_768
+    private const val MAX_URLS_PER_MESSAGE = 100
 
     private val OTP_CONTEXT_REGEX =
         Regex(
@@ -112,9 +114,10 @@ object DesktopContextualActionEngine {
     private val YEAR_PREFIX_REGEX = Regex("""(?:on|in|year|©)\s*$""", RegexOption.IGNORE_CASE)
 
     internal val URL_REGEX = Regex("""\bhttps?://[^\s<>"{}|\\^`\[\]]+""", RegexOption.IGNORE_CASE)
-    internal val EMAIL_REGEX = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
+    internal val EMAIL_REGEX =
+        Regex("""(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}+@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}""")
     internal val PHONE_REGEX =
-        Regex("""(?<![\w.@:/])(?:\+\d[\d\s().-]{5,18}\d|\(?\d{2,5}\)?[\s.-]\d{2,5}(?:[\s.-]\d{2,6})+|[1-9]\d{9})(?![\w.@:/])""")
+        Regex("""(?<![\w.@:/])(?:\+\d[\d\s().-]{5,18}\d|\(?\d{2,5}\)?[\s.-]\d{2,5}(?:[\s.-]\d{2,6}){1,4}|[1-9]\d{9})(?![\w.@:/])""")
     internal val INLINE_CODE_REGEX = Regex("""`([^`\n]+)`""")
 
     private val COORD_REGEX =
@@ -208,30 +211,31 @@ object DesktopContextualActionEngine {
     ): List<DesktopContextualAction> {
         val trimmed = body.trim()
         if (trimmed.length < MIN_BODY_LENGTH) return emptyList()
+        val scanBody = if (trimmed.length > MAX_CONTEXTUAL_SCAN_CHARS) trimmed.substring(0, MAX_CONTEXTUAL_SCAN_CHARS) else trimmed
 
-        val urls = extractUrls(trimmed)
+        val urls = extractUrls(scanBody)
         val actions = mutableListOf<DesktopContextualAction>()
 
         extractOtpAction(
-            body = trimmed,
+            body = scanBody,
             topic = topic,
             workflowName = workflowName,
             urls = urls,
         )?.let(actions::add)
 
         extractMapsAction(
-            body = trimmed,
+            body = scanBody,
             urls = urls,
         )?.let(actions::add)
 
         extractContactAction(
-            body = trimmed,
+            body = scanBody,
             sender = sender,
             direction = direction,
             hasOtp = actions.any { it.type == DesktopContextualActionType.COPY_OTP },
         )?.let(actions::add)
 
-        extractFallbackCalendarAction(trimmed)?.let(actions::add)
+        extractFallbackCalendarAction(scanBody)?.let(actions::add)
 
         extractOpenLinkAction(urls)?.let(actions::add)
 
@@ -252,13 +256,30 @@ object DesktopContextualActionEngine {
             (hasFormatting || digitsCount >= MIN_PLAIN_MOBILE_DIGITS)
     }
 
+    internal fun hasPhoneCandidateDigits(body: String): Boolean {
+        var digits = 0
+        for (i in body.indices) {
+            val ch = body[i]
+            if (ch in '0'..'9') {
+                digits++
+                if (digits >= MIN_PHONE_DIGITS) return true
+            }
+        }
+        return false
+    }
+
     internal fun extractUrls(body: String): List<UrlSpan> =
-        URL_REGEX
-            .findAll(body)
-            .map { match ->
-                val cleaned = match.value.trimEnd('.', ',', ';', ')', ']')
-                UrlSpan(cleaned, match.range.first, match.range.first + cleaned.length)
-            }.toList()
+        if (!body.contains("://")) {
+            emptyList()
+        } else {
+            URL_REGEX
+                .findAll(body)
+                .take(MAX_URLS_PER_MESSAGE)
+                .map { match ->
+                    val cleaned = match.value.trimEnd('.', ',', ';', ')', ']')
+                    UrlSpan(cleaned, match.range.first, match.range.first + cleaned.length)
+                }.toList()
+        }
 
     internal data class UrlSpan(
         val url: String,
@@ -307,9 +328,13 @@ object DesktopContextualActionEngine {
         val excludedRanges =
             buildList {
                 urls.forEach { add(it.start until it.end) }
-                EMAIL_REGEX.findAll(body).forEach { add(it.range) }
-                PHONE_REGEX.findAll(body).forEach { m ->
-                    if (isValidPhoneCandidate(m.value)) add(m.range)
+                if (body.contains('@')) {
+                    EMAIL_REGEX.findAll(body).forEach { add(it.range) }
+                }
+                if (hasPhoneCandidateDigits(body)) {
+                    PHONE_REGEX.findAll(body).forEach { m ->
+                        if (isValidPhoneCandidate(m.value)) add(m.range)
+                    }
                 }
             }
 
@@ -442,12 +467,21 @@ object DesktopContextualActionEngine {
         hasOtp: Boolean,
     ): DesktopContextualAction? {
         val phones =
-            PHONE_REGEX
-                .findAll(body)
-                .map { it.value.trim() }
-                .filter(::isValidPhoneCandidate)
-                .toList()
-        val emails = EMAIL_REGEX.findAll(body).map { it.value.trim() }.toList()
+            if (hasPhoneCandidateDigits(body)) {
+                PHONE_REGEX
+                    .findAll(body)
+                    .map { it.value.trim() }
+                    .filter(::isValidPhoneCandidate)
+                    .toList()
+            } else {
+                emptyList()
+            }
+        val emails =
+            if (body.contains('@')) {
+                EMAIL_REGEX.findAll(body).map { it.value.trim() }.toList()
+            } else {
+                emptyList()
+            }
         if (phones.isEmpty() && emails.isEmpty()) return null
 
         val structuredName = STRUCTURED_NAME_REGEX.find(body)?.groupValues?.getOrNull(1)?.trim().orEmpty()

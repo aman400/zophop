@@ -1549,9 +1549,7 @@ class ChatRichUiTest {
         composeTestRule.onNodeWithText("40%").assertDoesNotExist()
         composeTestRule.onNodeWithText("70%").assertDoesNotExist()
         composeTestRule.onNodeWithText("Cancelled").assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("Cancelled by peer").onFirst().assertIsDisplayed()
         composeTestRule.onNodeWithText("Failed").assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("Peer connection lost").onFirst().assertIsDisplayed()
 
         // Tapping cancelled PDF card does NOT open PDF viewer
         composeTestRule.onNodeWithText("report.pdf").performClick()

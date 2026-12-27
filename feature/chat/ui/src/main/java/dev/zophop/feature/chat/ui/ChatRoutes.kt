@@ -226,8 +226,10 @@ fun ChatDetailRoute(
         }
 
     val canReplyExternal =
-        remember(effectiveChatId, effectiveChatTitle, chatMessages, externalReplyVersion, connectedDevice) {
-            connectedDevice == null &&
+        remember(effectiveChatId, effectiveChatTitle, chatMessages, externalReplyVersion, connectedDevice, isLoadingInitialMessages) {
+            !isLoadingInitialMessages &&
+                connectedDevice == null &&
+                chatMessages.isNotEmpty() &&
                 chatsViewModel.hasExternalReplyTarget(
                     chatId = effectiveChatId,
                     chatTitle = effectiveChatTitle,

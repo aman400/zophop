@@ -35,7 +35,6 @@ import dev.zophop.domain.engine.executors.ChatNotificationHelper
 import dev.zophop.feature.location.map.MapLibreStyleConfig
 import dev.zophop.feature.location.map.MapLibreStyleResolver
 import dev.zophop.ui.chats.ChatAttachmentPickerSheet
-import dev.zophop.ui.chats.ImmichConnectionConfig
 import dev.zophop.ui.chats.ChatContactSendSheet
 import dev.zophop.ui.chats.ChatDetectedEntity
 import dev.zophop.ui.chats.ChatEntityActionDialog
@@ -48,6 +47,7 @@ import dev.zophop.ui.chats.ChatPdfViewerDialog
 import dev.zophop.ui.chats.ChatPhotoViewerDialog
 import dev.zophop.ui.chats.ChatReactionDetailsSheet
 import dev.zophop.ui.chats.ChatUnsupportedFileViewerDialog
+import dev.zophop.ui.chats.ImmichConnectionConfig
 import dev.zophop.ui.chats.PreparedMediaAttachment
 import dev.zophop.ui.chats.shareChatText
 

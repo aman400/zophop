@@ -109,9 +109,10 @@ class ChatPdfViewerSession(
 
 object ChatAttachmentHelper {
     private const val MAX_PHOTO_DIMENSION_PX = 1440
-    private const val THUMBNAIL_MAX_DIMENSION_PX = 240
+    private const val THUMBNAIL_MAX_DIMENSION_PX = 360
     private const val PDF_THUMBNAIL_MAX_WIDTH_PX = 420
-    private const val THUMBNAIL_JPEG_QUALITY = 55
+    private const val THUMBNAIL_JPEG_QUALITY = 72
+    private const val THUMBNAIL_FALLBACK_JPEG_QUALITY = 55
     private const val LOCATION_FIX_TIMEOUT_MS = 6_000L
     private const val GEOCODE_TIMEOUT_MS = 2_000L
     private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
@@ -1660,14 +1661,18 @@ object ChatAttachmentHelper {
 
     private fun encodeThumbnailBase64(bitmap: Bitmap): String {
         val thumb = scaleDownBitmap(bitmap, THUMBNAIL_MAX_DIMENSION_PX)
-        val out = ByteArrayOutputStream()
-        thumb.compress(Bitmap.CompressFormat.JPEG, THUMBNAIL_JPEG_QUALITY, out)
-        if (thumb !== bitmap) thumb.recycle()
-        val bytes = out.toByteArray()
-        return if (bytes.size <= ChatRichLimits.MAX_THUMBNAIL_BYTES) {
-            Base64.getEncoder().encodeToString(bytes)
-        } else {
-            ""
+        try {
+            for (quality in intArrayOf(THUMBNAIL_JPEG_QUALITY, THUMBNAIL_FALLBACK_JPEG_QUALITY)) {
+                val out = ByteArrayOutputStream()
+                thumb.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                val bytes = out.toByteArray()
+                if (bytes.size <= ChatRichLimits.MAX_THUMBNAIL_BYTES) {
+                    return Base64.getEncoder().encodeToString(bytes)
+                }
+            }
+            return ""
+        } finally {
+            if (thumb !== bitmap) thumb.recycle()
         }
     }
 
@@ -1849,37 +1854,27 @@ object ChatMediaBitmapCache {
         maxDimensionPx: Int,
     ): ImageBitmap? {
         val cached = getCached(payload.mediaId, maxDimensionPx)
-        val isBubblePreview = maxDimensionPx <= BUBBLE_MAX_DIM_PX
+        if (cached != null) return cached
         val isImagePayload =
             payload.mimeType.isBlank() || payload.mimeType.startsWith("image/", ignoreCase = true)
         val isVideoPayload = ChatAttachmentHelper.isVideoAttachment(payload)
-        return cached
-            ?: run {
-                val thumbFirst =
-                    if (isBubblePreview && payload.thumbnailBase64.isNotBlank()) {
-                        decodeThumbnailBase64(payload.thumbnailBase64, maxDimensionPx)
-                    } else {
-                        null
-                    }
-                val resolved =
-                    thumbFirst
-                        ?: if (isImagePayload && payload.mediaId.isNotBlank()) {
-                            decodeImageFromStore(context, payload, maxDimensionPx)
-                        } else if (isVideoPayload && payload.mediaId.isNotBlank()) {
-                            decodeVideoThumbnailFromStore(context, payload, maxDimensionPx)
-                        } else {
-                            null
-                        }
-                        ?: if (payload.thumbnailBase64.isNotBlank()) {
-                            decodeThumbnailBase64(payload.thumbnailBase64, maxDimensionPx)
-                        } else {
-                            null
-                        }
-                if (resolved != null) {
-                    cacheBitmap(payload.mediaId, maxDimensionPx, resolved)
-                }
-                resolved
+        val storeBitmap =
+            if (isImagePayload && payload.mediaId.isNotBlank()) {
+                decodeImageFromStore(context, payload, maxDimensionPx)
+            } else if (isVideoPayload && payload.mediaId.isNotBlank()) {
+                decodeVideoThumbnailFromStore(context, payload, maxDimensionPx)
+            } else {
+                null
             }
+        if (storeBitmap != null) {
+            cacheBitmap(payload.mediaId, maxDimensionPx, storeBitmap)
+            return storeBitmap
+        }
+        return if (payload.thumbnailBase64.isNotBlank()) {
+            decodeThumbnailBase64(payload.thumbnailBase64, maxDimensionPx)
+        } else {
+            null
+        }
     }
 
     private fun decodeThumbnailBase64(

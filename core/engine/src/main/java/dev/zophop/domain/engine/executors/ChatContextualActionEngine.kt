@@ -97,9 +97,10 @@ object ChatContextualActionEngine {
             RegexOption.IGNORE_CASE,
         )
 
-    private val EMAIL_REGEX = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
+    private val EMAIL_REGEX =
+        Regex("""(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}+@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}""")
     private val PHONE_REGEX =
-        Regex("""(?<![\w.@:/])(?:\+\d[\d\s().-]{5,18}\d|\(?\d{2,5}\)?[\s.-]\d{2,5}(?:[\s.-]\d{2,6})+|[1-9]\d{9})(?![\w.@:/])""")
+        Regex("""(?<![\w.@:/])(?:\+\d[\d\s().-]{5,18}\d|\(?\d{2,5}\)?[\s.-]\d{2,5}(?:[\s.-]\d{2,6}){1,4}|[1-9]\d{9})(?![\w.@:/])""")
     private val ISO_DATE_REGEX = Regex("""^\d{4}[-/]\d{1,2}[-/]\d{1,2}$""")
     private val TIME_ONLY_REGEX = Regex("""^\d{1,2}:\d{2}(?::\d{2})?$""")
 
@@ -288,9 +289,13 @@ object ChatContextualActionEngine {
         val excludedRanges =
             buildList {
                 urls.forEach { add(it.start until it.end) }
-                EMAIL_REGEX.findAll(body).forEach { add(it.range) }
-                PHONE_REGEX.findAll(body).forEach { m ->
-                    if (isValidPhoneCandidate(m.value)) add(m.range)
+                if (body.contains('@')) {
+                    EMAIL_REGEX.findAll(body).forEach { add(it.range) }
+                }
+                if (hasPhoneCandidateDigits(body)) {
+                    PHONE_REGEX.findAll(body).forEach { m ->
+                        if (isValidPhoneCandidate(m.value)) add(m.range)
+                    }
                 }
             }
 
@@ -433,12 +438,21 @@ object ChatContextualActionEngine {
         hasOtp: Boolean,
     ): ChatContextualAction? {
         val phones =
-            PHONE_REGEX
-                .findAll(body)
-                .map { it.value.trim() }
-                .filter(::isValidPhoneCandidate)
-                .toList()
-        val emails = EMAIL_REGEX.findAll(body).map { it.value.trim() }.toList()
+            if (hasPhoneCandidateDigits(body)) {
+                PHONE_REGEX
+                    .findAll(body)
+                    .map { it.value.trim() }
+                    .filter(::isValidPhoneCandidate)
+                    .toList()
+            } else {
+                emptyList()
+            }
+        val emails =
+            if (body.contains('@')) {
+                EMAIL_REGEX.findAll(body).map { it.value.trim() }.toList()
+            } else {
+                emptyList()
+            }
         if (phones.isEmpty() && emails.isEmpty()) return null
 
         val structuredName = STRUCTURED_NAME_REGEX.find(body)?.groupValues?.getOrNull(1)?.trim().orEmpty()
@@ -589,6 +603,18 @@ object ChatContextualActionEngine {
             host in MAPS_HOSTS ||
             (host.contains("google.") && (path.startsWith("/maps") || host.startsWith("maps."))) ||
             (host == "goo.gl" && path.startsWith("/maps"))
+    }
+
+    private fun hasPhoneCandidateDigits(body: String): Boolean {
+        var digits = 0
+        for (i in body.indices) {
+            val ch = body[i]
+            if (ch in '0'..'9') {
+                digits++
+                if (digits >= MIN_PHONE_DIGITS) return true
+            }
+        }
+        return false
     }
 
     private fun isValidPhoneCandidate(candidate: String): Boolean {

@@ -83,10 +83,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import org.jetbrains.skia.Image as SkiaImage
 import java.io.ByteArrayInputStream
 import java.util.Collections
 import javax.imageio.ImageIO
+import org.jetbrains.skia.Image as SkiaImage
 
 private const val DESKTOP_IMMICH_PAGE_SIZE = 60
 private const val DESKTOP_IMMICH_THUMB_CACHE_MAX = 360
@@ -125,29 +125,14 @@ private object DesktopImmichThumbnailCache {
 private fun decodeImmichThumbnail(bytes: ByteArray): ImageBitmap? {
     if (bytes.isEmpty()) return null
     return runCatching {
-        SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
+        SkiaImage.makeFromEncoded(bytes).use { it.toComposeImageBitmap() }
     }.getOrNull()
         ?: runCatching {
             ImageIO.read(ByteArrayInputStream(bytes))?.toComposeImageBitmap()
         }.getOrNull()
 }
 
-private fun formatImmichDuration(raw: String): String {
-    val trimmed = raw.trim()
-    if (trimmed.isBlank() || trimmed == "0:00:00.00000" || trimmed == "0:00:00.000000") return ""
-    val withoutMillis = trimmed.substringBefore('.')
-    val parts = withoutMillis.split(':')
-    if (parts.size != 3) return withoutMillis
-    val h = parts[0].toIntOrNull() ?: 0
-    val m = parts[1].toIntOrNull() ?: 0
-    val s = parts[2].toIntOrNull() ?: 0
-    if (h == 0 && m == 0 && s == 0) return ""
-    return if (h > 0) {
-        "%d:%02d:%02d".format(h, m, s)
-    } else {
-        "%d:%02d".format(m, s)
-    }
-}
+private fun formatImmichDuration(raw: String): String = DesktopImmichClient.formatDuration(raw)
 
 @Composable
 internal fun DesktopImmichAssetPickerDialog(
@@ -456,106 +441,107 @@ internal fun DesktopImmichAssetPickerDialog(
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         contentAlignment = Alignment.Center,
                     ) {
-                    when {
-                        isLoading -> {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                CircularProgressIndicator()
+                        when {
+                            isLoading -> {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    CircularProgressIndicator()
+                                    Text(
+                                        text = "Loading Immich library…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            loadError != null -> {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                    Text(
+                                        text = loadError ?: "Unable to load Immich library",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                    OutlinedButton(onClick = { refreshNonce++ }) {
+                                        Text("Retry")
+                                    }
+                                }
+                            }
+                            assets.isEmpty() -> {
                                 Text(
-                                    text = "Loading Immich library…",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = "No Immich assets found",
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                        }
-                        loadError != null -> {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(28.dp),
-                                )
-                                Text(
-                                    text = loadError ?: "Unable to load Immich library",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                                OutlinedButton(onClick = { refreshNonce++ }) {
-                                    Text("Retry")
-                                }
-                            }
-                        }
-                        assets.isEmpty() -> {
-                            Text(
-                                text = "No Immich assets found",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        else -> {
-                            LazyVerticalGrid(
-                                state = gridState,
-                                columns = GridCells.Adaptive(minSize = 132.dp),
-                                contentPadding = PaddingValues(bottom = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
-                                items(
-                                    items = assets,
-                                    key = { "${activeConfig.credentialId}_${it.id}" },
-                                    contentType = { "tile" },
-                                ) { asset ->
-                                    val selectionIdx = selectedIds.indexOf(asset.id)
-                                    val isSelected = selectionIdx >= 0
-                                    DesktopImmichAssetTile(
-                                        config = activeConfig,
-                                        asset = asset,
-                                        selectionNumber = if (isSelected) selectionIdx + 1 else null,
-                                        enabled = true,
-                                        onThumbnailError = { msg ->
-                                            if (thumbnailError == null) thumbnailError = msg
-                                        },
-                                        onClick = {
-                                            if (isSelected) {
-                                                selectedIds.remove(asset.id)
-                                            } else if (selectedIds.size < maxSelection) {
-                                                selectedIds.add(asset.id)
-                                            } else {
-                                                onError("You can select up to $maxSelection items at once")
-                                            }
-                                        },
-                                    )
-                                }
-                                if (hasMore) {
-                                    item(
-                                        span = { GridItemSpan(maxLineSpan) },
-                                        contentType = "footer",
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            OutlinedButton(
-                                                onClick = { loadNextPage() },
-                                                enabled = !isLoadingMore,
-                                                shape = RoundedCornerShape(10.dp),
-                                            ) {
-                                                if (isLoadingMore) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(15.dp),
-                                                        strokeWidth = 2.dp,
-                                                    )
-                                                    Spacer(Modifier.width(8.dp))
-                                                    Text("Loading…")
+                            else -> {
+                                LazyVerticalGrid(
+                                    state = gridState,
+                                    columns = GridCells.Adaptive(minSize = 132.dp),
+                                    contentPadding = PaddingValues(bottom = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    items(
+                                        items = assets,
+                                        key = { "${activeConfig.credentialId}_${it.id}" },
+                                        contentType = { "tile" },
+                                    ) { asset ->
+                                        val selectionIdx = selectedIds.indexOf(asset.id)
+                                        val isSelected = selectionIdx >= 0
+                                        DesktopImmichAssetTile(
+                                            config = activeConfig,
+                                            asset = asset,
+                                            selectionNumber = if (isSelected) selectionIdx + 1 else null,
+                                            enabled = true,
+                                            onThumbnailError = { msg ->
+                                                if (thumbnailError == null) thumbnailError = msg
+                                            },
+                                            onClick = {
+                                                if (isSelected) {
+                                                    selectedIds.remove(asset.id)
+                                                } else if (selectedIds.size < maxSelection) {
+                                                    selectedIds.add(asset.id)
                                                 } else {
-                                                    Text("Load more")
+                                                    onError("You can select up to $maxSelection items at once")
+                                                }
+                                            },
+                                        )
+                                    }
+                                    if (hasMore) {
+                                        item(
+                                            span = { GridItemSpan(maxLineSpan) },
+                                            contentType = "footer",
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { loadNextPage() },
+                                                    enabled = !isLoadingMore,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                ) {
+                                                    if (isLoadingMore) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(15.dp),
+                                                            strokeWidth = 2.dp,
+                                                        )
+                                                        Spacer(Modifier.width(8.dp))
+                                                        Text("Loading…")
+                                                    } else {
+                                                        Text("Load more")
+                                                    }
                                                 }
                                             }
                                         }
@@ -564,7 +550,6 @@ internal fun DesktopImmichAssetPickerDialog(
                             }
                         }
                     }
-                }
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
