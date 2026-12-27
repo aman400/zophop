@@ -396,6 +396,10 @@ class ChatsUiAndIntegrationTest {
         }
 
         composeTestRule.onAllNodesWithText("Chats")[0].performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule.onAllNodesWithText("No Chat Messages Yet").fetchSemanticsNodes().isNotEmpty()
+        }
         composeTestRule.onNodeWithText("No Chat Messages Yet").assertExists()
         viewModel.cancelViewModelScopeForTest()
     }
