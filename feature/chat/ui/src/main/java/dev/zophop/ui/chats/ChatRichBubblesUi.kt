@@ -168,7 +168,16 @@ internal fun ChatRichBubbleContent(
                     } else if (!isMediaReady) {
                         Toast.makeText(context, blockedReason, Toast.LENGTH_SHORT).show()
                     } else {
-                        onOpenPhotoViewer()
+                        val intent =
+                            ChatVideoPlayerActivity.createIntent(
+                                context = context,
+                                payload = payload,
+                                caption = message.body,
+                            )
+                        if (context !is android.app.Activity) {
+                            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
                     }
                 },
             )
@@ -191,7 +200,16 @@ internal fun ChatRichBubbleContent(
                     } else if (!isMediaReady) {
                         Toast.makeText(context, blockedReason, Toast.LENGTH_SHORT).show()
                     } else {
-                        onOpenPhotoViewer()
+                        val intent =
+                            ChatVideoPlayerActivity.createIntent(
+                                context = context,
+                                payload = payload,
+                                caption = message.body,
+                            )
+                        if (context !is android.app.Activity) {
+                            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
                     }
                 },
             )
@@ -928,23 +946,6 @@ private fun ChatVideoBubbleContent(
     onOpenViewer: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    var isPlaying by remember { mutableStateOf(false) }
-    var isMuted by remember { mutableStateOf(false) }
-    var isPreparingVideo by remember { mutableStateOf(false) }
-    var videoFile by remember { mutableStateOf<File?>(null) }
-
-    DisposableEffect(payload.mediaId) {
-        onDispose {
-            runCatching { videoFile?.delete() }
-        }
-    }
-
-    LaunchedEffect(isMediaReady) {
-        if (!isMediaReady && isPlaying) {
-            isPlaying = false
-        }
-    }
 
     Column(
         modifier = Modifier
@@ -964,19 +965,7 @@ private fun ChatVideoBubbleContent(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            val file = videoFile
-            val canRenderVideoView = isMediaReady && isPlaying && file != null
-            if (canRenderVideoView) {
-                ActiveInlineVideoPlayer(
-                    file = file,
-                    initialDurationMs = payload.durationMs,
-                    isMuted = isMuted,
-                    onToggleMute = { isMuted = !isMuted },
-                    onStopPlaying = { isPlaying = false },
-                    onOpenViewer = onOpenViewer,
-                    onLongClick = onLongClick,
-                )
-            } else {
+            run {
                 val hasThumb = payload.thumbnailBase64.isNotEmpty()
                 val cachedThumb =
                     remember(payload.mediaId) {
@@ -986,6 +975,7 @@ private fun ChatVideoBubbleContent(
                     initialValue = cachedThumb,
                     key1 = payload.mediaId,
                     key2 = hasThumb,
+                    key3 = isMediaReady,
                 ) {
                     if (value == null) {
                         value = withContext(Dispatchers.IO) {
@@ -1017,51 +1007,18 @@ private fun ChatVideoBubbleContent(
 
                 if (isMediaReady) {
                     Surface(
-                        onClick = {
-                            if (isPreparingVideo) return@Surface
-                            val existingFile = videoFile
-                            if (existingFile?.exists() == true) {
-                                isPlaying = true
-                            } else {
-                                isPreparingVideo = true
-                                coroutineScope.launch {
-                                    val exported =
-                                        withContext(Dispatchers.IO) {
-                                            ChatMediaStore.exportDecryptedToShareCache(
-                                                context,
-                                                payload.mediaId,
-                                                payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
-                                            )
-                                        }
-                                    isPreparingVideo = false
-                                    videoFile = exported
-                                    if (exported?.exists() == true) {
-                                        isPlaying = true
-                                    } else {
-                                        Toast.makeText(context, "Video file unavailable", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }
-                        },
+                        onClick = onOpenViewer,
                         color = Color.Black.copy(alpha = 0.55f),
                         shape = CircleShape,
                         modifier = Modifier.size(54.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            if (isPreparingVideo) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(26.dp),
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = "Play Video",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(34.dp),
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Play Video",
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp),
+                            )
                         }
                     }
                 }

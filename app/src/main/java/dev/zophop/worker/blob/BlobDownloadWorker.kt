@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -96,10 +97,17 @@ class BlobDownloadWorker
             val authToken = resolveAuthToken(blobUrl)
             val client = BlobWorkerHttpClients.downloadClient()
 
-            val reqBuilder = Request.Builder().url("$blobUrl/download/$blobId").get()
-            if (!authToken.isNullOrBlank()) {
-                reqBuilder.addHeader("Authorization", "Bearer $authToken")
-            }
+            val presignedUrl = resolvePresignedDownloadUrl(client, blobUrl, authToken, blobId)
+            val reqBuilder =
+                if (!presignedUrl.isNullOrBlank()) {
+                    Request.Builder().url(presignedUrl).get()
+                } else {
+                    Request.Builder().url("$blobUrl/download/$blobId").get().apply {
+                        if (!authToken.isNullOrBlank()) {
+                            addHeader("Authorization", "Bearer $authToken")
+                        }
+                    }
+                }
 
             if (isStopped) {
                 return DownloadOutcome.TransientFailure("Download interrupted")
@@ -204,6 +212,27 @@ class BlobDownloadWorker
             } else {
                 DownloadOutcome.PermanentFailure("Blob decryption or SHA-256 verification failed")
             }
+        }
+
+        private fun resolvePresignedDownloadUrl(
+            client: OkHttpClient,
+            blobUrl: String,
+            authToken: String?,
+            blobId: String,
+        ): String? {
+            val reqBuilder = Request.Builder().url("$blobUrl/blob/v1/presign-get/$blobId").get()
+            if (!authToken.isNullOrBlank()) {
+                reqBuilder.addHeader("Authorization", "Bearer $authToken")
+            }
+            return runCatching {
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        null
+                    } else {
+                        JSONObject(resp.body.string()).optString("download_url").trim().takeIf { it.isNotBlank() }
+                    }
+                }
+            }.getOrNull()
         }
 
         private suspend fun resolveAuthToken(blobUrl: String): String? {

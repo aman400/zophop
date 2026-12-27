@@ -250,7 +250,7 @@ internal fun ChatMediaPreviewSendSheet(
     val cachedPreview =
         remember(attachment.payload.mediaId, messageType, isPdf) {
             when {
-                messageType == ChatMessageType.PHOTO ->
+                messageType == ChatMessageType.PHOTO || messageType == ChatMessageType.VIDEO ->
                     ChatMediaBitmapCache.getCached(
                         attachment.payload.mediaId,
                         ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
@@ -279,7 +279,8 @@ internal fun ChatMediaPreviewSendSheet(
                                 attachment.mediaBytes,
                                 ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
                             )
-                        (messageType == ChatMessageType.PHOTO || isPdf) && attachment.payload.thumbnailBase64.isNotBlank() ->
+                        (messageType == ChatMessageType.PHOTO || messageType == ChatMessageType.VIDEO || isPdf) &&
+                            attachment.payload.thumbnailBase64.isNotBlank() ->
                             runCatching {
                                 val bytes = Base64.getDecoder().decode(attachment.payload.thumbnailBase64)
                                 ChatMediaBitmapCache.decodeSampledBitmap(
@@ -304,6 +305,7 @@ internal fun ChatMediaPreviewSendSheet(
                 text =
                     when {
                         messageType == ChatMessageType.PHOTO -> "Send Photo"
+                        messageType == ChatMessageType.VIDEO -> "Send Video"
                         isPdf -> "Send PDF"
                         else -> "Send File"
                     },
@@ -311,10 +313,12 @@ internal fun ChatMediaPreviewSendSheet(
                 fontWeight = FontWeight.SemiBold,
             )
             val resolvedPreviewBitmap = previewBitmap
-            if (resolvedPreviewBitmap != null && messageType == ChatMessageType.PHOTO) {
+            if (resolvedPreviewBitmap != null &&
+                (messageType == ChatMessageType.PHOTO || messageType == ChatMessageType.VIDEO)
+            ) {
                 Image(
                     bitmap = resolvedPreviewBitmap,
-                    contentDescription = "Photo preview",
+                    contentDescription = if (messageType == ChatMessageType.VIDEO) "Video preview" else "Photo preview",
                     contentScale = ContentScale.Fit,
                     modifier =
                         Modifier

@@ -209,8 +209,8 @@ class P2pLargeFileTransferRoutingTest {
         chatRepo: RoomChatRepository,
         wfRepo: RoomWorkflowRepository,
         precRepo: RoomPreconditionRepository,
+        settingsRepo: SettingsRepository = RoutingTestSettingsRepository(),
     ): P2pServiceManager {
-        val settingsRepo = RoutingTestSettingsRepository()
         val evaluator = PreconditionEvaluator(application, credentialRepository = credRepo)
         val manager =
             P2pServiceManager(
@@ -225,6 +225,7 @@ class P2pLargeFileTransferRoutingTest {
             )
         manager.p2pClient = P2pClient(allowLoopbackEndpoints = true)
         manager.schedulerHook = { _, _ -> }
+        manager.blobServerCapabilityChecker = { true }
         return manager
     }
 
@@ -382,6 +383,186 @@ class P2pLargeFileTransferRoutingTest {
             assertEquals("BLOB_SERVER", payload.transferMode)
             assertEquals("UPLOADING", payload.transferStatus)
             assertEquals(ChatDeliveryStatus.QUEUED, stored.deliveryStatus)
+        }
+
+    @Test
+    fun largeFile_serverFirstModeWithBlobServer_usesBlobUploadEvenWhenPeerOnline() =
+        runBlocking {
+            val chatRepoA = RoomChatRepository(dbA.chatDao())
+            val credRepoA = RoomCredentialRepository(dbA.credentialDao())
+            val credRepoB = RoomCredentialRepository(dbB.credentialDao())
+            val wfRepoA = RoomWorkflowRepository(dbA.workflowDao(), dbA.preconditionDao())
+            val precRepoA = RoomPreconditionRepository(dbA.preconditionDao())
+
+            val idB = P2pIdentityStore.ensureLocalIdentity(credRepoB)
+            val portB = startPeerBServer(credRepoB, idB) {}.second
+            val peerB =
+                pairLocalAndRemote(
+                    credRepoA,
+                    credRepoB,
+                    idB = idB,
+                    portB = portB,
+                    blobServerUrl = "https://blob.zophop.example",
+                )
+            credRepoA.saveCredential(
+                Credential(
+                    id = "blob_1",
+                    name = "Blob",
+                    type = CredentialType.BLOB_AUTH,
+                    dataMap = mapOf("serverUrl" to "https://blob.zophop.example"),
+                ),
+            )
+            val settingsRepo = RoutingTestSettingsRepository()
+            settingsRepo.saveSettings(
+                settingsRepo.getSettings().copy(
+                    p2pLargeFileTransferMode = AppSettings.FILE_TRANSFER_MODE_SERVER_FIRST,
+                ),
+            )
+            val manager = buildManager(credRepoA, chatRepoA, wfRepoA, precRepoA, settingsRepo)
+            val fakeHandler = FakeP2pFileTransferHandler()
+            manager.p2pFileTransferHandler = fakeHandler
+
+            val msg = createLargeFileMessage(id = "large_server_first_1", peerId = peerB.peerId)
+            chatRepoA.saveMessage(msg)
+
+            manager.syncPendingChatMessages(targetPeerId = peerB.peerId, ignoreBackoff = true)
+
+            assertEquals(0, fakeHandler.started.size)
+            val stored = chatRepoA.getMessageById("large_server_first_1")!!
+            val payload = ChatRichContentCodec.parsePayload(stored.payloadJson)!!
+            assertEquals("BLOB_SERVER", payload.transferMode)
+            assertEquals("UPLOADING", payload.transferStatus)
+        }
+
+    @Test
+    fun largeFile_serverFirstModeWithoutBlobServer_fallsBackToWebRtcP2p() =
+        runBlocking {
+            val chatRepoA = RoomChatRepository(dbA.chatDao())
+            val credRepoA = RoomCredentialRepository(dbA.credentialDao())
+            val credRepoB = RoomCredentialRepository(dbB.credentialDao())
+            val wfRepoA = RoomWorkflowRepository(dbA.workflowDao(), dbA.preconditionDao())
+            val precRepoA = RoomPreconditionRepository(dbA.preconditionDao())
+
+            val idB = P2pIdentityStore.ensureLocalIdentity(credRepoB)
+            val portB = startPeerBServer(credRepoB, idB) {}.second
+            val peerB = pairLocalAndRemote(credRepoA, credRepoB, idB = idB, portB = portB)
+            val settingsRepo = RoutingTestSettingsRepository()
+            settingsRepo.saveSettings(
+                settingsRepo.getSettings().copy(
+                    p2pLargeFileTransferMode = AppSettings.FILE_TRANSFER_MODE_SERVER_FIRST,
+                ),
+            )
+            val manager = buildManager(credRepoA, chatRepoA, wfRepoA, precRepoA, settingsRepo)
+            val fakeHandler = FakeP2pFileTransferHandler()
+            manager.p2pFileTransferHandler = fakeHandler
+
+            val msg = createLargeFileMessage(id = "large_server_first_fallback_1", peerId = peerB.peerId)
+            chatRepoA.saveMessage(msg)
+
+            manager.syncPendingChatMessages(targetPeerId = peerB.peerId, ignoreBackoff = true)
+
+            assertEquals(1, fakeHandler.started.size)
+            val stored = chatRepoA.getMessageById("large_server_first_fallback_1")!!
+            val payload = ChatRichContentCodec.parsePayload(stored.payloadJson)!!
+            assertEquals("P2P_WEBRTC", payload.transferMode)
+            assertEquals("NEGOTIATING", payload.transferStatus)
+        }
+
+    @Test
+    fun largeFile_p2pOnlyModeWithBlobServer_pausesInsteadOfBlobUpload() =
+        runBlocking {
+            val chatRepoA = RoomChatRepository(dbA.chatDao())
+            val credRepoA = RoomCredentialRepository(dbA.credentialDao())
+            val credRepoB = RoomCredentialRepository(dbB.credentialDao())
+            val wfRepoA = RoomWorkflowRepository(dbA.workflowDao(), dbA.preconditionDao())
+            val precRepoA = RoomPreconditionRepository(dbA.preconditionDao())
+
+            val idB = P2pIdentityStore.ensureLocalIdentity(credRepoB)
+            val peerB =
+                pairLocalAndRemote(
+                    credRepoA,
+                    credRepoB,
+                    idB = idB,
+                    portB = 0,
+                    blobServerUrl = "https://blob.zophop.example",
+                )
+            credRepoA.saveCredential(
+                Credential(
+                    id = "blob_1",
+                    name = "Blob",
+                    type = CredentialType.BLOB_AUTH,
+                    dataMap = mapOf("serverUrl" to "https://blob.zophop.example"),
+                ),
+            )
+            val settingsRepo = RoutingTestSettingsRepository()
+            settingsRepo.saveSettings(
+                settingsRepo.getSettings().copy(
+                    p2pLargeFileTransferMode = AppSettings.FILE_TRANSFER_MODE_P2P_ONLY,
+                ),
+            )
+            val manager = buildManager(credRepoA, chatRepoA, wfRepoA, precRepoA, settingsRepo)
+            val fakeHandler = FakeP2pFileTransferHandler()
+            manager.p2pFileTransferHandler = fakeHandler
+
+            val msg = createLargeFileMessage(id = "large_p2p_only_1", peerId = peerB.peerId)
+            chatRepoA.saveMessage(msg)
+
+            manager.syncPendingChatMessages(targetPeerId = peerB.peerId, ignoreBackoff = true)
+
+            assertEquals(0, fakeHandler.started.size)
+            val stored = chatRepoA.getMessageById("large_p2p_only_1")!!
+            val payload = ChatRichContentCodec.parsePayload(stored.payloadJson)!!
+            assertEquals("P2P_WEBRTC", payload.transferMode)
+            assertEquals("PAUSED", payload.transferStatus)
+        }
+
+    @Test
+    fun largeFile_blobServerUnsupported_pausesInsteadOfBlobUpload() =
+        runBlocking {
+            val chatRepoA = RoomChatRepository(dbA.chatDao())
+            val credRepoA = RoomCredentialRepository(dbA.credentialDao())
+            val credRepoB = RoomCredentialRepository(dbB.credentialDao())
+            val wfRepoA = RoomWorkflowRepository(dbA.workflowDao(), dbA.preconditionDao())
+            val precRepoA = RoomPreconditionRepository(dbA.preconditionDao())
+
+            val idB = P2pIdentityStore.ensureLocalIdentity(credRepoB)
+            val peerB =
+                pairLocalAndRemote(
+                    credRepoA,
+                    credRepoB,
+                    idB = idB,
+                    portB = 0,
+                    blobServerUrl = "https://blob.zophop.example",
+                )
+            credRepoA.saveCredential(
+                Credential(
+                    id = "blob_1",
+                    name = "Blob",
+                    type = CredentialType.BLOB_AUTH,
+                    dataMap = mapOf("serverUrl" to "https://blob.zophop.example"),
+                ),
+            )
+            val settingsRepo = RoutingTestSettingsRepository()
+            settingsRepo.saveSettings(
+                settingsRepo.getSettings().copy(
+                    p2pLargeFileTransferMode = AppSettings.FILE_TRANSFER_MODE_SERVER_FIRST,
+                ),
+            )
+            val manager = buildManager(credRepoA, chatRepoA, wfRepoA, precRepoA, settingsRepo)
+            manager.blobServerCapabilityChecker = { false }
+            val fakeHandler = FakeP2pFileTransferHandler()
+            manager.p2pFileTransferHandler = fakeHandler
+
+            val msg = createLargeFileMessage(id = "large_unsupported_1", peerId = peerB.peerId)
+            chatRepoA.saveMessage(msg)
+
+            manager.syncPendingChatMessages(targetPeerId = peerB.peerId, ignoreBackoff = true)
+
+            assertEquals(0, fakeHandler.started.size)
+            val stored = chatRepoA.getMessageById("large_unsupported_1")!!
+            val payload = ChatRichContentCodec.parsePayload(stored.payloadJson)!!
+            assertEquals("P2P_WEBRTC", payload.transferMode)
+            assertEquals("PAUSED", payload.transferStatus)
         }
 
     @Test

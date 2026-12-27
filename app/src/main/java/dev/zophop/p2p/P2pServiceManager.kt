@@ -2962,15 +2962,37 @@ class P2pServiceManager
             val errorReason: String = "",
         )
 
+        internal var blobServerCapabilityChecker: (suspend (String) -> Boolean)? = null
+
+        private suspend fun isBlobServerSupported(validBlobUrl: String?): Boolean {
+            if (validBlobUrl.isNullOrBlank()) return false
+            val checker = blobServerCapabilityChecker
+            return checker?.invoke(validBlobUrl)
+                ?: dev.zophop.worker.blob.BlobServerCapabilities.isBlobSupported(credentialRepository, validBlobUrl)
+        }
+
         private suspend fun resolveBlobServerUrl(peer: P2pPeerConfig?): String {
             val peerUrl = peer?.blobServerUrl?.trim().orEmpty()
             if (peerUrl.isNotBlank()) return peerUrl
-            return credentialRepository.getAllCredentials()
-                .firstOrNull { it.type == CredentialType.BLOB_AUTH && !it.dataMap["serverUrl"].isNullOrBlank() }
-                ?.dataMap
-                ?.get("serverUrl")
-                ?.trim()
-                .orEmpty()
+            val allCreds = credentialRepository.getAllCredentials()
+            val selectedId = settingsRepository.getSettings().p2pBlobCredentialId.trim()
+            val selectedCred =
+                if (selectedId.isNotBlank()) {
+                    allCreds.firstOrNull {
+                        it.id == selectedId &&
+                            it.type == CredentialType.BLOB_AUTH &&
+                            !it.dataMap["serverUrl"].isNullOrBlank()
+                    }
+                } else {
+                    null
+                }
+            val resolvedCred =
+                selectedCred
+                    ?: allCreds.firstOrNull {
+                        it.type == CredentialType.BLOB_AUTH &&
+                            !it.dataMap["serverUrl"].isNullOrBlank()
+                    }
+            return resolvedCred?.dataMap?.get("serverUrl")?.trim().orEmpty()
         }
 
         private suspend fun maybeStartLargeTransferNegotiation(
@@ -2987,6 +3009,11 @@ class P2pServiceManager
             if (!needsLargeTransfer) return null
 
             val handler = p2pFileTransferHandler
+            val transferModePref = settingsRepository.getSettings().p2pLargeFileTransferMode
+            val resolvedBlobUrl = BlobUrlSecurity.normalizeAndValidate(resolveBlobServerUrl(peer))
+            val preferBlobServer =
+                transferModePref == AppSettings.FILE_TRANSFER_MODE_SERVER_FIRST &&
+                    isBlobServerSupported(resolvedBlobUrl)
             return when {
                 payloadObj.transferMode == "BLOB_SERVER" && payloadObj.transferStatus == "UPLOADING" -> {
                     InternalSendResult(
@@ -3002,6 +3029,16 @@ class P2pServiceManager
                         isTerminal = false,
                         isWaitingForBackgroundUpload = true,
                         errorReason = "Streaming P2P file transfer in progress...",
+                    )
+                }
+                preferBlobServer -> {
+                    startBlobFallbackOrPause(
+                        repo = repo,
+                        latestBefore = latestBefore,
+                        peer = peer,
+                        payloadObj = payloadObj,
+                        isMediaInProgress = isMediaInProgress,
+                        pauseReason = "Paused • Waiting for peer to come online",
                     )
                 }
                 handler != null && isPeerReachableForDirectP2p(peer.peerId) -> {
@@ -3067,8 +3104,16 @@ class P2pServiceManager
             isMediaInProgress: Boolean,
             pauseReason: String,
         ): InternalSendResult {
-            val rawBlobUrl = resolveBlobServerUrl(peer)
-            val validBlobUrl = BlobUrlSecurity.normalizeAndValidate(rawBlobUrl)
+            val transferModePref = settingsRepository.getSettings().p2pLargeFileTransferMode
+            val allowBlobServer = transferModePref != AppSettings.FILE_TRANSFER_MODE_P2P_ONLY
+            val rawBlobUrl = if (allowBlobServer) resolveBlobServerUrl(peer) else ""
+            val normalizedBlobUrl = BlobUrlSecurity.normalizeAndValidate(rawBlobUrl)
+            val validBlobUrl =
+                if (normalizedBlobUrl != null && isBlobServerSupported(normalizedBlobUrl)) {
+                    normalizedBlobUrl
+                } else {
+                    null
+                }
             return when {
                 validBlobUrl != null && payloadObj.sizeBytes > ChatRichLimits.MAX_ZMEDIA1_BLOB_BYTES -> {
                     val failedPayload = payloadObj.copy(transferStatus = "FAILED")
@@ -3109,7 +3154,7 @@ class P2pServiceManager
                         errorReason = "Uploading attachment to Blob Server...",
                     )
                 }
-                rawBlobUrl.isNotBlank() -> {
+                rawBlobUrl.isNotBlank() && normalizedBlobUrl == null -> {
                     val failedPayload = payloadObj.copy(transferStatus = "FAILED")
                     repo.updateMessagePayloadJson(latestBefore.id, ChatRichContentCodec.encodePayload(failedPayload))
                     InternalSendResult(

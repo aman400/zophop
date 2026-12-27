@@ -191,6 +191,12 @@ class WebRtcCallMediaEngine
 
         override fun getEglBaseContext(): Any = ensureEglBase().eglBaseContext
 
+        @Volatile
+        private var currentVideoQuality = dev.zophop.feature.calls.domain.CallVideoQualityPreset.HD
+
+        @Volatile
+        private var currentAudioQuality = dev.zophop.feature.calls.domain.CallAudioQualityPreset.STANDARD
+
         override suspend fun createOffer(
             callId: String,
             displayName: String,
@@ -200,6 +206,8 @@ class WebRtcCallMediaEngine
         ): Result<String> =
             runCatching {
                 currentMediaType = mediaType
+                currentVideoQuality = iceConfig.videoQuality
+                currentAudioQuality = iceConfig.audioQuality
                 isCameraSuspendedForBackground = false
                 desiredLocalVideoEnabled = mediaType == P2pCallMediaType.VIDEO && hasCameraPermission()
                 prepareAudioSession(preferSpeaker = mediaType == P2pCallMediaType.VIDEO)
@@ -222,6 +230,8 @@ class WebRtcCallMediaEngine
         ): Result<String> =
             runCatching {
                 currentMediaType = mediaType
+                currentVideoQuality = iceConfig.videoQuality
+                currentAudioQuality = iceConfig.audioQuality
                 isCameraSuspendedForBackground = false
                 desiredLocalVideoEnabled = mediaType == P2pCallMediaType.VIDEO && hasCameraPermission()
                 prepareAudioSession(preferSpeaker = mediaType == P2pCallMediaType.VIDEO)
@@ -593,7 +603,16 @@ class WebRtcCallMediaEngine
             val source = factory.createAudioSource(audioConstraints)
             val track = factory.createAudioTrack(LOCAL_AUDIO_TRACK_ID, source)
             track.setEnabled(!desiredMuted)
-            pc.addTrack(track, listOf(LOCAL_MEDIA_STREAM_ID))
+            val audioSender = pc.addTrack(track, listOf(LOCAL_MEDIA_STREAM_ID))
+            runCatching {
+                val params = audioSender?.parameters
+                params?.encodings?.forEach { enc ->
+                    enc.maxBitrateBps = currentAudioQuality.maxBitrateBps
+                }
+                if (params != null) {
+                    audioSender.setParameters(params)
+                }
+            }
             peerConnection = pc
             audioSource = source
             localAudioTrack = track
@@ -616,7 +635,19 @@ class WebRtcCallMediaEngine
             localVideoSink?.let { sink ->
                 runCatching { vTrack.addSink(sink) }
             }
-            pc.addTrack(vTrack, listOf(LOCAL_MEDIA_STREAM_ID))
+            val sender = pc.addTrack(vTrack, listOf(LOCAL_MEDIA_STREAM_ID))
+            val vq = currentVideoQuality
+            runCatching {
+                val params = sender?.parameters
+                params?.encodings?.forEach { enc ->
+                    enc.maxBitrateBps = vq.maxBitrateBps
+                    enc.minBitrateBps = vq.minBitrateBps
+                    enc.maxFramerate = vq.maxFps
+                }
+                if (params != null) {
+                    sender.setParameters(params)
+                }
+            }
             if (desiredLocalVideoEnabled && hasCameraPermission() && !isCameraSuspendedForBackground) {
                 startCameraCaptureLocked()
             }
@@ -650,8 +681,9 @@ class WebRtcCallMediaEngine
                     surfaceTextureHelper = it
                 }
             runCatching {
+                val vq = currentVideoQuality
                 capturer.initialize(textureHelper, appContext, vSource.capturerObserver)
-                capturer.startCapture(VIDEO_CAPTURE_WIDTH, VIDEO_CAPTURE_HEIGHT, VIDEO_CAPTURE_FPS)
+                capturer.startCapture(vq.maxWidth, vq.maxHeight, vq.maxFps)
                 videoCapturer = capturer
                 isCapturingVideo = true
                 isFrontCamera = frontFacing

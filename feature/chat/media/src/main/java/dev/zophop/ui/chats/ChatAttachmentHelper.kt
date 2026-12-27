@@ -1852,6 +1852,7 @@ object ChatMediaBitmapCache {
         val isBubblePreview = maxDimensionPx <= BUBBLE_MAX_DIM_PX
         val isImagePayload =
             payload.mimeType.isBlank() || payload.mimeType.startsWith("image/", ignoreCase = true)
+        val isVideoPayload = ChatAttachmentHelper.isVideoAttachment(payload)
         return cached
             ?: run {
                 val thumbFirst =
@@ -1864,6 +1865,8 @@ object ChatMediaBitmapCache {
                     thumbFirst
                         ?: if (isImagePayload && payload.mediaId.isNotBlank()) {
                             decodeImageFromStore(context, payload, maxDimensionPx)
+                        } else if (isVideoPayload && payload.mediaId.isNotBlank()) {
+                            decodeVideoThumbnailFromStore(context, payload, maxDimensionPx)
                         } else {
                             null
                         }
@@ -1886,6 +1889,63 @@ object ChatMediaBitmapCache {
         val thumbBytes = runCatching { Base64.getDecoder().decode(base64) }.getOrNull() ?: return null
         return decodeSampledBitmap(thumbBytes, maxDimensionPx)
     }
+
+    private fun decodeVideoThumbnailFromStore(
+        context: Context,
+        payload: ChatRichPayload,
+        maxDimensionPx: Int,
+    ): ImageBitmap? {
+        val streamSource = ZMedia2MediaDataSource.open(context, payload.mediaId)
+        if (streamSource != null) {
+            return try {
+                extractFrameWithRetriever(maxDimensionPx) { retriever ->
+                    retriever.setDataSource(streamSource)
+                }
+            } finally {
+                runCatching { streamSource.close() }
+            }
+        }
+        val mediaFile = ChatMediaStore.getMediaFile(context, payload.mediaId) ?: return null
+        if (!mediaFile.exists() || mediaFile.length() > 64L * 1024L * 1024L) return null
+        val tempFile = File(context.cacheDir, "vid_thumb_${UUID.randomUUID()}.mp4")
+        return try {
+            if (!ChatMediaStore.decryptToFile(context, payload.mediaId, tempFile)) {
+                null
+            } else {
+                extractFrameWithRetriever(maxDimensionPx) { retriever ->
+                    retriever.setDataSource(tempFile.absolutePath)
+                }
+            }
+        } finally {
+            runCatching { tempFile.delete() }
+        }
+    }
+
+    private inline fun extractFrameWithRetriever(
+        maxDimensionPx: Int,
+        configureSource: (MediaMetadataRetriever) -> Unit,
+    ): ImageBitmap? =
+        runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                configureSource(retriever)
+                val frame =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            0L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            maxDimensionPx,
+                            maxDimensionPx,
+                        ) ?: retriever.getFrameAtTime()
+                    } else {
+                        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.getFrameAtTime()
+                    }
+                frame?.asImageBitmap()
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrNull()
 
     private fun decodeImageFromStore(
         context: Context,

@@ -42,7 +42,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextOverflow
+import dev.zophop.data.AppSettings
 import dev.zophop.data.LiveLocationMode
+import dev.zophop.domain.model.CredentialType
 import dev.zophop.feature.chat.domain.ChatsViewModel
 import dev.zophop.feature.location.permission.LocationPermissionHelper
 import dev.zophop.feature.location.ui.LiveLocationPeerSettingItem
@@ -210,6 +224,32 @@ fun ChatSettingsScreen(
                 )
             }
 
+            item(key = "chat_settings_large_file_transfer") {
+                val blobCredentials =
+                    remember(credentials) {
+                        credentials.filter {
+                            it.type == CredentialType.BLOB_AUTH &&
+                                !it.dataMap["serverUrl"].isNullOrBlank()
+                        }
+                    }
+                val hasBlobServerConfigured = blobCredentials.isNotEmpty()
+                LaunchedEffect(hasBlobServerConfigured, uiState.p2pBlobCredentialId) {
+                    viewModel.refreshBlobServerCapability()
+                }
+                LargeFileTransferModeCard(
+                    selectedMode = uiState.p2pLargeFileTransferMode,
+                    blobCredentials = blobCredentials,
+                    selectedCredentialId = uiState.p2pBlobCredentialId,
+                    isBlobServerSupported = uiState.isBlobServerSupported,
+                    onSelectCredentialId = { viewModel.updateP2pBlobCredentialId(it) },
+                    onRefreshCapability = { viewModel.refreshBlobServerCapability(forceRefresh = true) },
+                    onSelectMode = { mode ->
+                        viewModel.updateP2pLargeFileTransferMode(mode)
+                    },
+                    onOpenCredentials = onOpenCredentials,
+                )
+            }
+
             item(key = "chat_settings_call_traversal") {
                 P2pCallTraversalSettingsCard(
                     iceEnabled = uiState.p2pCallIceEnabled,
@@ -229,6 +269,10 @@ fun ChatSettingsScreen(
                     isLockEnabled = uiState.lockCredentialsWithBiometric,
                     selectedTurnCredentialId = uiState.p2pCallTurnCredentialId,
                     onSelectTurnCredentialId = { viewModel.updateP2pCallTurnCredentialId(it) },
+                    videoQuality = uiState.p2pCallVideoQuality,
+                    audioQuality = uiState.p2pCallAudioQuality,
+                    onSelectVideoQuality = { viewModel.updateP2pCallQuality(videoQuality = it) },
+                    onSelectAudioQuality = { viewModel.updateP2pCallQuality(audioQuality = it) },
                     onOpenCredentials = onOpenCredentials,
                 )
             }
@@ -431,6 +475,223 @@ internal fun EnterToSendCard(
                 onCheckedChange = onCheckedChange,
                 modifier = Modifier.testTag("enter_to_send_switch"),
             )
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+internal fun LargeFileTransferModeCard(
+    selectedMode: String,
+    blobCredentials: List<dev.zophop.domain.model.Credential> = emptyList(),
+    selectedCredentialId: String = "",
+    isBlobServerSupported: Boolean?,
+    onSelectCredentialId: (String) -> Unit = {},
+    onRefreshCapability: () -> Unit = {},
+    onSelectMode: (String) -> Unit,
+    onOpenCredentials: () -> Unit,
+) {
+    var showServerMenu by remember { mutableStateOf(false) }
+    val selectedCredential =
+        remember(blobCredentials, selectedCredentialId) {
+            blobCredentials.firstOrNull { it.id == selectedCredentialId }
+                ?: blobCredentials.firstOrNull()
+        }
+    val hasBlobServerConfigured = selectedCredential != null
+    val selectedServerUrl = selectedCredential?.dataMap?.get("serverUrl")?.trim().orEmpty()
+    val canUseBlobServer = hasBlobServerConfigured && isBlobServerSupported == true
+    val options =
+        listOf(
+            Triple(
+                AppSettings.FILE_TRANSFER_MODE_P2P_FIRST,
+                "P2P Direct (ZopHop Server fallback)",
+                if (canUseBlobServer) {
+                    "Streams directly over WebRTC P2P when online; falls back to ZopHop Server (or S3) when offline."
+                } else {
+                    "Streams directly over WebRTC P2P (ZopHop Server fallback unavailable)."
+                },
+            ),
+            Triple(
+                AppSettings.FILE_TRANSFER_MODE_SERVER_FIRST,
+                "ZopHop Server (if configured & supported)",
+                "Uploads >1.5 MiB attachments directly to ZopHop Server / S3 when configured and supported; falls back to P2P otherwise.",
+            ),
+            Triple(
+                AppSettings.FILE_TRANSFER_MODE_P2P_ONLY,
+                "P2P Direct Only",
+                "Always transfers directly peer-to-peer; pauses until the peer comes online without using ZopHop Server.",
+            ),
+        )
+    OutlinedCard(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("chat_settings_large_file_transfer_card"),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CloudUpload,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Large File Transfers (>1.5 MiB)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text =
+                            when {
+                                !hasBlobServerConfigured ->
+                                    "No ZopHop Server configured (P2P will be used)"
+                                isBlobServerSupported == null ->
+                                    "Checking $selectedServerUrl…"
+                                isBlobServerSupported ->
+                                    "Ready • $selectedServerUrl"
+                                else ->
+                                    "File transfers disabled or unreachable • $selectedServerUrl"
+                            },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (hasBlobServerConfigured) {
+                    IconButton(
+                        onClick = onRefreshCapability,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Re-check ZopHop Server",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (blobCredentials.isNotEmpty()) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        OutlinedButton(
+                            onClick = { showServerMenu = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Key,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text =
+                                    selectedCredential?.let { cred ->
+                                        val url = cred.dataMap["serverUrl"].orEmpty().trim()
+                                        if (url.isNotBlank()) "${cred.name} ($url)" else cred.name
+                                    } ?: "Select ZopHop Server",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = null,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showServerMenu,
+                            onDismissRequest = { showServerMenu = false },
+                        ) {
+                            blobCredentials.forEach { cred ->
+                                val url = cred.dataMap["serverUrl"].orEmpty().trim()
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(cred.name, fontWeight = FontWeight.Medium)
+                                            if (url.isNotBlank()) {
+                                                Text(
+                                                    url,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        showServerMenu = false
+                                        onSelectCredentialId(cred.id)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                TextButton(onClick = onOpenCredentials) {
+                    Text(if (blobCredentials.isEmpty()) "Configure ZopHop Server" else "Manage in Vault")
+                }
+            }
+
+            options.forEach { (mode, title, subtitle) ->
+                val isOptionEnabled =
+                    mode != AppSettings.FILE_TRANSFER_MODE_SERVER_FIRST || canUseBlobServer
+                val isSelected = selectedMode == mode
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = isOptionEnabled) { onSelectMode(mode) }
+                            .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    RadioButton(
+                        selected = isSelected,
+                        onClick = { onSelectMode(mode) },
+                        enabled = isOptionEnabled,
+                        modifier = Modifier.testTag("file_transfer_mode_$mode"),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color =
+                                if (isOptionEnabled) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                },
+                        )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color =
+                                if (isOptionEnabled) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                },
+                        )
+                    }
+                }
+            }
         }
     }
 }

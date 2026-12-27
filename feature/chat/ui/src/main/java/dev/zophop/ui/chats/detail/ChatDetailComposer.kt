@@ -87,8 +87,6 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.TextFormat
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -215,7 +213,6 @@ internal fun ChatDetailComposerHost(
             TextFieldState()
         }
     var showFormatBar by remember(chatId) { mutableStateOf(false) }
-    var showMarkdownPreview by remember(chatId) { mutableStateOf(false) }
     val activeMentionToken by remember(draftTextState, mentionCandidates) {
         derivedStateOf {
             if (mentionCandidates.isEmpty()) {
@@ -336,7 +333,6 @@ internal fun ChatDetailComposerHost(
                         replace(0, length, edit.text)
                         selection = TextRange(edit.selectionStart, edit.selectionEnd)
                     }
-                    showMarkdownPreview = false
                     composerFocusRequester.requestFocus()
                 }
                 Box(modifier = Modifier.fillMaxWidth()) {
@@ -347,13 +343,9 @@ internal fun ChatDetailComposerHost(
                         isEmojiKeyboardOpen = isEmojiKeyboardOpen,
                         isEditing = editingTargetMessage != null,
                         isFormatBarOpen = showFormatBar,
-                        isPreviewOpen = showMarkdownPreview,
-                        onTogglePreview = { showMarkdownPreview = !showMarkdownPreview },
                         onApplyMarkdownFormat = applyComposerFormat,
                         onToggleFormatBar = {
-                            val next = !showFormatBar
-                            showFormatBar = next
-                            if (!next) showMarkdownPreview = false
+                            showFormatBar = !showFormatBar
                             composerFocusRequester.requestFocus()
                         },
                         onToggleEmojiKeyboard = {
@@ -398,14 +390,12 @@ internal fun ChatDetailComposerHost(
                             if (editingMsg != null) {
                                 draftTextState.clearText()
                                 showFormatBar = false
-                                showMarkdownPreview = false
                                 onDismissEdit()
                                 onConfirmEdit(editingMsg, textToSend)
                             } else {
                                 val replyMsg = replyTargetMessage
                                 draftTextState.clearText()
                                 showFormatBar = false
-                                showMarkdownPreview = false
                                 onDismissReply()
                                 onSendTextMessage(textToSend, replyMsg)
                             }
@@ -493,8 +483,6 @@ private fun WhatsAppReplyComposerBar(
     isEmojiKeyboardOpen: Boolean,
     isEditing: Boolean = false,
     isFormatBarOpen: Boolean = false,
-    isPreviewOpen: Boolean = false,
-    onTogglePreview: () -> Unit = {},
     onApplyMarkdownFormat: (ChatMarkdownFormat) -> Unit = {},
     onToggleFormatBar: () -> Unit = {},
     onToggleEmojiKeyboard: () -> Unit,
@@ -515,13 +503,7 @@ private fun WhatsAppReplyComposerBar(
 ) {
     val hasDraft by remember(draftState) { derivedStateOf { draftState.text.isNotBlank() } }
     val hasSelection by remember(draftState) { derivedStateOf { !draftState.selection.collapsed } }
-    val hasMarkdownSyntax by remember(draftState, isFormatBarOpen) {
-        derivedStateOf {
-            isFormatBarOpen && ChatMarkdownParser.mightContainMarkdown(draftState.text)
-        }
-    }
     val showMicMode = !hasDraft && canRecordVoice
-    val showIntegratedPreview = isFormatBarOpen && isPreviewOpen && hasMarkdownSyntax
 
     val textFieldInteractionSource = remember { MutableInteractionSource() }
     val latestOnTextFieldTapped by rememberUpdatedState(onTextFieldTapped)
@@ -592,9 +574,6 @@ private fun WhatsAppReplyComposerBar(
                         ChatComposerMarkdownBar(
                             draftState = draftState,
                             palette = palette,
-                            canPreview = hasMarkdownSyntax,
-                            isPreviewOpen = showIntegratedPreview,
-                            onTogglePreview = onTogglePreview,
                             onFormat = onApplyMarkdownFormat,
                         )
                         HorizontalDivider(
@@ -643,19 +622,7 @@ private fun WhatsAppReplyComposerBar(
                         remember {
                             ChatMarkdownEnterInputTransformation()
                         }
-                    if (showIntegratedPreview) {
-                        ChatMarkdownInlinePreviewContent(
-                            rawText = draftState.text.toString(),
-                            palette = palette,
-                            onTapToEdit = onTogglePreview,
-                            modifier =
-                                Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 56.dp)
-                                    .padding(horizontal = 12.dp, vertical = 14.dp),
-                        )
-                    } else {
-                        OutlinedTextField(
+                    OutlinedTextField(
                             state = draftState,
                             interactionSource = textFieldInteractionSource,
                             inputTransformation = markdownEnterTransformation,
@@ -742,7 +709,6 @@ private fun WhatsAppReplyComposerBar(
                                         },
                                     ),
                         )
-                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier =
@@ -910,9 +876,6 @@ private fun ChatComposerEditingBanner(
 private fun ChatComposerMarkdownBar(
     draftState: TextFieldState,
     palette: ChatWindowPalette,
-    canPreview: Boolean,
-    isPreviewOpen: Boolean,
-    onTogglePreview: () -> Unit,
     onFormat: (ChatMarkdownFormat) -> Unit,
 ) {
     val activeFormats by remember(draftState) {
@@ -967,25 +930,6 @@ private fun ChatComposerMarkdownBar(
                 onFormat,
             )
         }
-        if (canPreview) {
-            ComposerToolbarDivider(palette.incomingBorder)
-            IconButton(
-                onClick = onTogglePreview,
-                modifier =
-                    Modifier
-                        .size(30.dp)
-                        .semantics {
-                            contentDescription = if (isPreviewOpen) "Edit markdown" else "Preview formatted message"
-                        },
-            ) {
-                Icon(
-                    imageVector = if (isPreviewOpen) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                    contentDescription = null,
-                    tint = if (isPreviewOpen) palette.accent else palette.incomingMeta,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
     }
 }
 
@@ -1036,39 +980,6 @@ private fun ChatMarkdownIconButton(
                 modifier = Modifier.size(18.dp),
             )
         }
-    }
-}
-
-@Composable
-private fun ChatMarkdownInlinePreviewContent(
-    rawText: String,
-    palette: ChatWindowPalette,
-    onTapToEdit: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val previewAnnotated =
-        remember(rawText, palette.accent) {
-            buildChatMessageAnnotatedText(
-                body = rawText,
-                entities = emptyList(),
-                highlightQuery = "",
-                linkColor = palette.accent,
-                enableLinkClicks = false,
-                onEntityClick = {},
-            )
-        }
-    Surface(
-        onClick = onTapToEdit,
-        color = Color.Transparent,
-        modifier = modifier,
-    ) {
-        Text(
-            text = previewAnnotated,
-            style = MaterialTheme.typography.bodyLarge,
-            color = palette.incomingText,
-            maxLines = 4,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

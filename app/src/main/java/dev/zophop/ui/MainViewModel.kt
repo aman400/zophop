@@ -146,10 +146,15 @@ data class MainUiState(
     val p2pCallForceRelay: Boolean = false,
     val p2pCallWakeNodeId: String = "",
     val p2pCallTurnCredentialId: String = "",
+    val p2pCallVideoQuality: String = AppSettings.CALL_VIDEO_QUALITY_HD,
+    val p2pCallAudioQuality: String = AppSettings.CALL_AUDIO_QUALITY_STANDARD,
     val p2pRelayEnabled: Boolean = false,
     val p2pRelayUrl: String = "",
     val p2pRelayToken: String = "",
     val p2pRelayCredentialId: String = "",
+    val p2pBlobCredentialId: String = "",
+    val p2pLargeFileTransferMode: String = AppSettings.FILE_TRANSFER_MODE_P2P_FIRST,
+    val isBlobServerSupported: Boolean? = null,
     val mapLibreStyleCredentialId: String = "",
     val mapLibreStyleUrl: String = "",
     val longTermLocationIdleMode: String = AppSettings.LONG_TERM_IDLE_ON_DEMAND,
@@ -667,10 +672,14 @@ class MainViewModel @Inject constructor(
                 p2pCallForceRelay = s.p2pCallForceRelay,
                 p2pCallWakeNodeId = s.p2pCallWakeNodeId,
                 p2pCallTurnCredentialId = s.p2pCallTurnCredentialId,
+                p2pCallVideoQuality = s.p2pCallVideoQuality,
+                p2pCallAudioQuality = s.p2pCallAudioQuality,
                 p2pRelayEnabled = s.p2pRelayEnabled,
                 p2pRelayUrl = s.p2pRelayUrl,
                 p2pRelayToken = s.p2pRelayToken,
                 p2pRelayCredentialId = s.p2pRelayCredentialId,
+                p2pBlobCredentialId = s.p2pBlobCredentialId,
+                p2pLargeFileTransferMode = s.p2pLargeFileTransferMode,
                 mapLibreStyleCredentialId = s.mapLibreStyleCredentialId,
                 mapLibreStyleUrl = s.mapLibreStyleUrl,
                 longTermLocationIdleMode = s.longTermLocationIdleMode,
@@ -888,6 +897,19 @@ class MainViewModel @Inject constructor(
         saveCurrentSettings()
     }
 
+    fun updateP2pCallQuality(
+        videoQuality: String? = null,
+        audioQuality: String? = null,
+    ) {
+        val current = _uiState.value
+        _uiState.value =
+            current.copy(
+                p2pCallVideoQuality = videoQuality ?: current.p2pCallVideoQuality,
+                p2pCallAudioQuality = audioQuality ?: current.p2pCallAudioQuality,
+            )
+        saveCurrentSettings()
+    }
+
     fun updateP2pRelayEnabled(enabled: Boolean) {
         _uiState.value = _uiState.value.copy(p2pRelayEnabled = enabled)
         saveCurrentSettings()
@@ -898,6 +920,57 @@ class MainViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(p2pRelayCredentialId = credentialId.trim())
         saveCurrentSettings()
         syncP2pListenerAndService()
+    }
+
+    fun updateP2pBlobCredentialId(credentialId: String) {
+        _uiState.value = _uiState.value.copy(p2pBlobCredentialId = credentialId.trim())
+        saveCurrentSettings()
+        refreshBlobServerCapability(forceRefresh = true)
+    }
+
+    fun updateP2pLargeFileTransferMode(mode: String) {
+        val normalized =
+            when (mode) {
+                AppSettings.FILE_TRANSFER_MODE_SERVER_FIRST -> AppSettings.FILE_TRANSFER_MODE_SERVER_FIRST
+                AppSettings.FILE_TRANSFER_MODE_P2P_ONLY -> AppSettings.FILE_TRANSFER_MODE_P2P_ONLY
+                else -> AppSettings.FILE_TRANSFER_MODE_P2P_FIRST
+            }
+        _uiState.value = _uiState.value.copy(p2pLargeFileTransferMode = normalized)
+        saveCurrentSettings()
+    }
+
+    fun refreshBlobServerCapability(forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            val allCreds = credentialRepository.getAllCredentials()
+            val selectedId = _uiState.value.p2pBlobCredentialId.trim()
+            val selectedCred =
+                if (selectedId.isNotBlank()) {
+                    allCreds.firstOrNull {
+                        it.id == selectedId &&
+                            it.type == CredentialType.BLOB_AUTH &&
+                            !it.dataMap["serverUrl"].isNullOrBlank()
+                    }
+                } else {
+                    null
+                }
+            val serverUrl =
+                (selectedCred ?: allCreds.firstOrNull {
+                    it.type == CredentialType.BLOB_AUTH &&
+                        !it.dataMap["serverUrl"].isNullOrBlank()
+                })?.dataMap?.get("serverUrl")?.trim().orEmpty()
+            if (serverUrl.isBlank()) {
+                _uiState.value = _uiState.value.copy(isBlobServerSupported = false)
+                return@launch
+            }
+            _uiState.value = _uiState.value.copy(isBlobServerSupported = null)
+            val supported =
+                dev.zophop.worker.blob.BlobServerCapabilities.isBlobSupported(
+                    credentialRepository = credentialRepository,
+                    rawServerUrl = serverUrl,
+                    forceRefresh = forceRefresh,
+                )
+            _uiState.value = _uiState.value.copy(isBlobServerSupported = supported)
+        }
     }
 
     fun updateP2pRelayConfig(
@@ -2172,10 +2245,14 @@ class MainViewModel @Inject constructor(
                 p2pCallForceRelay = current.p2pCallForceRelay,
                 p2pCallWakeNodeId = current.p2pCallWakeNodeId,
                 p2pCallTurnCredentialId = current.p2pCallTurnCredentialId,
+                p2pCallVideoQuality = current.p2pCallVideoQuality,
+                p2pCallAudioQuality = current.p2pCallAudioQuality,
                 p2pRelayEnabled = current.p2pRelayEnabled,
                 p2pRelayUrl = current.p2pRelayUrl,
                 p2pRelayToken = current.p2pRelayToken,
                 p2pRelayCredentialId = current.p2pRelayCredentialId,
+                p2pBlobCredentialId = current.p2pBlobCredentialId,
+                p2pLargeFileTransferMode = current.p2pLargeFileTransferMode,
                 mapLibreStyleCredentialId = current.mapLibreStyleCredentialId,
                 mapLibreStyleUrl = current.mapLibreStyleUrl,
                 longTermLocationIdleMode = current.longTermLocationIdleMode,

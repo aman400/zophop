@@ -284,3 +284,119 @@ func (s *S3ObjectStore) PresignGet(ctx context.Context, key string, ttl time.Dur
 	}
 	return req.URL, true, nil
 }
+
+type CompletedMultipartPart struct {
+	PartNumber int32  `json:"part_number"`
+	ETag       string `json:"etag"`
+}
+
+type MultipartObjectStore interface {
+	CreateMultipartUpload(ctx context.Context, key string) (string, error)
+	PresignUploadPart(ctx context.Context, key, uploadID string, partNumber int32, ttl time.Duration) (string, error)
+	CompleteMultipartUpload(ctx context.Context, key, uploadID string, parts []CompletedMultipartPart) error
+	AbortMultipartUpload(ctx context.Context, key, uploadID string) error
+	DeleteExpiredObjects(ctx context.Context, prefix string, cutoff time.Time) (int, error)
+}
+
+func (s *S3ObjectStore) CreateMultipartUpload(ctx context.Context, key string) (string, error) {
+	clean, err := sanitizeObjectKey(key)
+	if err != nil {
+		return "", err
+	}
+	resp, err := s.Client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+		Bucket: aws.String(s.Bucket),
+		Key:    aws.String(clean),
+	})
+	if err != nil {
+		return "", err
+	}
+	if resp.UploadId == nil || *resp.UploadId == "" {
+		return "", fmt.Errorf("s3 returned empty upload_id")
+	}
+	return *resp.UploadId, nil
+}
+
+func (s *S3ObjectStore) PresignUploadPart(ctx context.Context, key, uploadID string, partNumber int32, ttl time.Duration) (string, error) {
+	clean, err := sanitizeObjectKey(key)
+	if err != nil {
+		return "", err
+	}
+	req, err := s.PresignClient.PresignUploadPart(ctx, &s3.UploadPartInput{
+		Bucket:     aws.String(s.Bucket),
+		Key:        aws.String(clean),
+		UploadId:   aws.String(uploadID),
+		PartNumber: aws.Int32(partNumber),
+	}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return "", err
+	}
+	return req.URL, nil
+}
+
+func (s *S3ObjectStore) CompleteMultipartUpload(ctx context.Context, key, uploadID string, parts []CompletedMultipartPart) error {
+	clean, err := sanitizeObjectKey(key)
+	if err != nil {
+		return err
+	}
+	completed := make([]types.CompletedPart, 0, len(parts))
+	for _, p := range parts {
+		completed = append(completed, types.CompletedPart{
+			PartNumber: aws.Int32(p.PartNumber),
+			ETag:       aws.String(p.ETag),
+		})
+	}
+	_, err = s.Client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket:   aws.String(s.Bucket),
+		Key:      aws.String(clean),
+		UploadId: aws.String(uploadID),
+		MultipartUpload: &types.CompletedMultipartUpload{
+			Parts: completed,
+		},
+	})
+	return err
+}
+
+func (s *S3ObjectStore) AbortMultipartUpload(ctx context.Context, key, uploadID string) error {
+	clean, err := sanitizeObjectKey(key)
+	if err != nil {
+		return err
+	}
+	_, err = s.Client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
+		Bucket:   aws.String(s.Bucket),
+		Key:      aws.String(clean),
+		UploadId: aws.String(uploadID),
+	})
+	return err
+}
+
+func (s *S3ObjectStore) DeleteExpiredObjects(ctx context.Context, prefix string, cutoff time.Time) (int, error) {
+	cleanPrefix, err := sanitizeObjectKey(prefix)
+	if err != nil {
+		return 0, err
+	}
+	if !strings.HasSuffix(cleanPrefix, "/") {
+		cleanPrefix += "/"
+	}
+	deleted := 0
+	paginator := s3.NewListObjectsV2Paginator(s.Client, &s3.ListObjectsV2Input{
+		Bucket: aws.String(s.Bucket),
+		Prefix: aws.String(cleanPrefix),
+	})
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(ctx)
+		if err != nil {
+			return deleted, err
+		}
+		for _, obj := range page.Contents {
+			if obj.Key == nil || obj.LastModified == nil {
+				continue
+			}
+			if obj.LastModified.Before(cutoff) {
+				if delErr := s.DeleteObject(ctx, *obj.Key); delErr == nil {
+					deleted++
+				}
+			}
+		}
+	}
+	return deleted, nil
+}

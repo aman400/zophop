@@ -1187,6 +1187,32 @@ fun ChatYouTubeVideoPlayer(
             }
         }
 
+        val isPreparingPlayback = (isPlaying && !isPrepared) || isBuffering
+        if (isPreparingPlayback && !hasVideoError && !isInPipMode && !controlsVisible) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Color.Black.copy(alpha = 0.68f),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = if (isPrepared) "Buffering…" else "Preparing video…",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
+
         AnimatedVisibility(
             visible = controlsVisible && !hasVideoError,
             enter = fadeIn(tween(160)),
@@ -1197,6 +1223,7 @@ fun ChatYouTubeVideoPlayer(
                 title = payload.fileName.ifBlank { "Video" },
                 caption = caption,
                 isPlaying = isPlaying,
+                isPreparing = isPreparingPlayback,
                 isEnded = isEnded,
                 isMuted = isMuted,
                 playbackSpeed = playbackSpeed,
@@ -1391,6 +1418,7 @@ private fun VideoViewerControlsOverlay(
     title: String,
     caption: String,
     isPlaying: Boolean,
+    isPreparing: Boolean,
     isEnded: Boolean,
     isMuted: Boolean,
     playbackSpeed: Float,
@@ -1465,22 +1493,30 @@ private fun VideoViewerControlsOverlay(
                         .size(72.dp)
                         .background(Color.Black.copy(alpha = 0.58f), CircleShape),
             ) {
-                Icon(
-                    imageVector =
-                        when {
-                            isEnded -> Icons.Default.Replay
-                            isPlaying -> Icons.Default.Pause
-                            else -> Icons.Default.PlayArrow
-                        },
-                    contentDescription =
-                        when {
-                            isEnded -> "Replay"
-                            isPlaying -> "Pause"
-                            else -> "Play"
-                        },
-                    tint = Color.White,
-                    modifier = Modifier.size(44.dp),
-                )
+                if (isPreparing) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(34.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector =
+                            when {
+                                isEnded -> Icons.Default.Replay
+                                isPlaying -> Icons.Default.Pause
+                                else -> Icons.Default.PlayArrow
+                            },
+                        contentDescription =
+                            when {
+                                isEnded -> "Replay"
+                                isPlaying -> "Pause"
+                                else -> "Play"
+                            },
+                        tint = Color.White,
+                        modifier = Modifier.size(44.dp),
+                    )
+                }
             }
             IconButton(
                 onClick = onForward10,

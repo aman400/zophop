@@ -65,6 +65,14 @@ class BlobTransferSecurityAndStoreTest {
             "http://localhost:8081",
             BlobUrlSecurity.normalizeAndValidate("http://localhost:8081"),
         )
+        assertEquals(
+            "http://100.64.0.13:8081",
+            BlobUrlSecurity.normalizeAndValidate("http://100.64.0.13:8081/"),
+        )
+        assertEquals(
+            "http://server.tailnet.ts.net:8081",
+            BlobUrlSecurity.normalizeAndValidate("http://server.tailnet.ts.net:8081/"),
+        )
         assertNull(BlobUrlSecurity.normalizeAndValidate("http://blob.zophop.example"))
         assertNull(BlobUrlSecurity.normalizeAndValidate("ftp://blob.zophop.example"))
         assertNull(BlobUrlSecurity.normalizeAndValidate(""))
