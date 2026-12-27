@@ -1852,30 +1852,23 @@ object ChatMediaBitmapCache {
         context: Context,
         payload: ChatRichPayload,
         maxDimensionPx: Int,
-    ): ImageBitmap? {
-        val cached = getCached(payload.mediaId, maxDimensionPx)
-        if (cached != null) return cached
-        val isImagePayload =
-            payload.mimeType.isBlank() || payload.mimeType.startsWith("image/", ignoreCase = true)
-        val isVideoPayload = ChatAttachmentHelper.isVideoAttachment(payload)
-        val storeBitmap =
-            if (isImagePayload && payload.mediaId.isNotBlank()) {
-                decodeImageFromStore(context, payload, maxDimensionPx)
-            } else if (isVideoPayload && payload.mediaId.isNotBlank()) {
-                decodeVideoThumbnailFromStore(context, payload, maxDimensionPx)
-            } else {
-                null
+    ): ImageBitmap? =
+        getCached(payload.mediaId, maxDimensionPx)
+            ?: run {
+                val isImagePayload =
+                    payload.mimeType.isBlank() || payload.mimeType.startsWith("image/", ignoreCase = true)
+                val isVideoPayload = ChatAttachmentHelper.isVideoAttachment(payload)
+                val storeBitmap =
+                    when {
+                        payload.mediaId.isBlank() -> null
+                        isImagePayload -> decodeImageFromStore(context, payload, maxDimensionPx)
+                        isVideoPayload -> decodeVideoThumbnailFromStore(context, payload, maxDimensionPx)
+                        else -> null
+                    }?.also { cacheBitmap(payload.mediaId, maxDimensionPx, it) }
+                storeBitmap ?: payload.thumbnailBase64
+                    .takeIf { it.isNotBlank() }
+                    ?.let { decodeThumbnailBase64(it, maxDimensionPx) }
             }
-        if (storeBitmap != null) {
-            cacheBitmap(payload.mediaId, maxDimensionPx, storeBitmap)
-            return storeBitmap
-        }
-        return if (payload.thumbnailBase64.isNotBlank()) {
-            decodeThumbnailBase64(payload.thumbnailBase64, maxDimensionPx)
-        } else {
-            null
-        }
-    }
 
     private fun decodeThumbnailBase64(
         base64: String,
@@ -1891,25 +1884,35 @@ object ChatMediaBitmapCache {
         maxDimensionPx: Int,
     ): ImageBitmap? {
         val streamSource = ZMedia2MediaDataSource.open(context, payload.mediaId)
-        if (streamSource != null) {
-            return try {
+        return if (streamSource != null) {
+            try {
                 extractFrameWithRetriever(maxDimensionPx) { retriever ->
                     retriever.setDataSource(streamSource)
                 }
             } finally {
                 runCatching { streamSource.close() }
             }
+        } else {
+            decodeLegacyVideoThumbnailFromStore(context, payload.mediaId, maxDimensionPx)
         }
-        val mediaFile = ChatMediaStore.getMediaFile(context, payload.mediaId) ?: return null
-        if (!mediaFile.exists() || mediaFile.length() > 64L * 1024L * 1024L) return null
+    }
+
+    private fun decodeLegacyVideoThumbnailFromStore(
+        context: Context,
+        mediaId: String,
+        maxDimensionPx: Int,
+    ): ImageBitmap? {
+        val mediaFile = ChatMediaStore.getMediaFile(context, mediaId)
+        val canDecode = mediaFile != null && mediaFile.exists() && mediaFile.length() <= 64L * 1024L * 1024L
+        if (!canDecode) return null
         val tempFile = File(context.cacheDir, "vid_thumb_${UUID.randomUUID()}.mp4")
         return try {
-            if (!ChatMediaStore.decryptToFile(context, payload.mediaId, tempFile)) {
-                null
-            } else {
+            if (ChatMediaStore.decryptToFile(context, mediaId, tempFile)) {
                 extractFrameWithRetriever(maxDimensionPx) { retriever ->
                     retriever.setDataSource(tempFile.absolutePath)
                 }
+            } else {
+                null
             }
         } finally {
             runCatching { tempFile.delete() }

@@ -135,22 +135,28 @@ object ImmichApiClient {
                 .takeIf { it.isNotBlank() }
                 ?.let { id -> immichCreds.firstOrNull { it.id == id } }
                 ?: immichCreds.firstOrNull()
-                ?: return null
         val serverUrl =
-            ImmichUrlSecurity.normalizeAndValidate(
-                selected.dataMap["serverUrl"].orEmpty(),
-                allowDebugHttp = allowDebugHttp,
-            ) ?: return null
+            selected?.let { cred ->
+                ImmichUrlSecurity.normalizeAndValidate(
+                    cred.dataMap["serverUrl"].orEmpty(),
+                    allowDebugHttp = allowDebugHttp,
+                )
+            }
         val apiKey =
-            selected.dataMap["apiKey"]?.trim()?.takeIf { it.isNotBlank() }
-                ?: selected.dataMap["token"]?.trim()?.takeIf { it.isNotBlank() }
-                ?: return null
-        return ImmichConnectionConfig(
-            credentialId = selected.id,
-            name = selected.name,
-            serverUrl = serverUrl,
-            apiKey = apiKey,
-        )
+            selected?.let { cred ->
+                cred.dataMap["apiKey"]?.trim()?.takeIf { it.isNotBlank() }
+                    ?: cred.dataMap["token"]?.trim()?.takeIf { it.isNotBlank() }
+            }
+        return if (selected != null && serverUrl != null && apiKey != null) {
+            ImmichConnectionConfig(
+                credentialId = selected.id,
+                name = selected.name,
+                serverUrl = serverUrl,
+                apiKey = apiKey,
+            )
+        } else {
+            null
+        }
     }
 
     fun verifyConnection(
@@ -478,9 +484,12 @@ object ImmichApiClient {
      */
     fun formatDuration(raw: String): String {
         val trimmed = raw.trim()
-        if (trimmed.isBlank() || trimmed.equals("null", ignoreCase = true)) return ""
-        val totalSeconds = parseDurationSeconds(trimmed) ?: return ""
-        if (totalSeconds <= 0L) return ""
+        val totalSeconds =
+            trimmed
+                .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                ?.let(::parseDurationSeconds)
+                ?.takeIf { it > 0L }
+                ?: return ""
         val h = totalSeconds / 3600L
         val m = (totalSeconds % 3600L) / 60L
         val s = totalSeconds % 60L
@@ -492,42 +501,45 @@ object ImmichApiClient {
     }
 
     private fun parseDurationSeconds(value: String): Long? {
-        val numericMs = value.toDoubleOrNull()
-        if (numericMs != null && numericMs.isFinite()) {
-            return if (numericMs <= 0.0) 0L else maxOf(1L, kotlin.math.round(numericMs / 1000.0).toLong())
+        val seconds: Double? =
+            when {
+                value.toDoubleOrNull()?.isFinite() == true -> value.toDouble() / 1000.0
+                value.contains(':') -> parseColonDurationSeconds(value)
+                value.startsWith("P", ignoreCase = true) -> parseIsoDurationSeconds(value)
+                else -> null
+            }
+        return seconds?.let { sec ->
+            if (sec <= 0.0) 0L else maxOf(1L, kotlin.math.round(sec).toLong())
         }
-        if (value.contains(':')) {
-            val withoutMillis = value.substringBefore('.')
-            val parts = withoutMillis.split(':')
-            val frac = value.substringAfter('.', "").let { if (it.isNotEmpty()) ("0.$it".toDoubleOrNull() ?: 0.0) else 0.0 }
-            val wholeSeconds =
-                when (parts.size) {
-                    3 -> {
-                        val h = parts[0].toLongOrNull() ?: return null
-                        val m = parts[1].toLongOrNull() ?: return null
-                        val s = parts[2].toLongOrNull() ?: return null
-                        h * 3600L + m * 60L + s
-                    }
-                    2 -> {
-                        val m = parts[0].toLongOrNull() ?: return null
-                        val s = parts[1].toLongOrNull() ?: return null
-                        m * 60L + s
-                    }
-                    else -> return null
-                }
-            val exact = wholeSeconds + frac
-            return if (exact <= 0.0) 0L else maxOf(1L, kotlin.math.round(exact).toLong())
-        }
-        if (value.startsWith("P", ignoreCase = true)) {
-            val seconds =
-                runCatching {
-                    val d = java.time.Duration.parse(value)
-                    d.seconds + d.nano / 1_000_000_000.0
-                }.getOrNull() ?: return null
-            return if (seconds <= 0.0) 0L else maxOf(1L, kotlin.math.round(seconds).toLong())
-        }
-        return null
     }
+
+    private fun parseColonDurationSeconds(value: String): Double? {
+        val parts = value.substringBefore('.').split(':')
+        val frac =
+            value
+                .substringAfter('.', "")
+                .takeIf { it.isNotEmpty() }
+                ?.let { "0.$it".toDoubleOrNull() ?: 0.0 }
+                ?: 0.0
+        val nums = parts.mapNotNull { it.toLongOrNull() }
+        val wholeSeconds =
+            if (nums.size != parts.size) {
+                null
+            } else {
+                when (nums.size) {
+                    3 -> nums[0] * 3600L + nums[1] * 60L + nums[2]
+                    2 -> nums[0] * 60L + nums[1]
+                    else -> null
+                }
+            }
+        return wholeSeconds?.let { it + frac }
+    }
+
+    private fun parseIsoDurationSeconds(value: String): Double? =
+        runCatching {
+            val d = java.time.Duration.parse(value)
+            d.seconds + d.nano / 1_000_000_000.0
+        }.getOrNull()
 
     private fun JsonObject.optString(
         key: String,

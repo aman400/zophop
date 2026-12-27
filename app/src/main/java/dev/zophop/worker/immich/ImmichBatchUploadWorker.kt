@@ -19,6 +19,8 @@ import dev.zophop.data.CredentialRepository
 import dev.zophop.data.SettingsRepository
 import dev.zophop.ui.chats.ImmichApiClient
 import dev.zophop.ui.chats.ImmichBulkCheckItem
+import dev.zophop.ui.chats.ImmichBulkCheckResult
+import dev.zophop.ui.chats.ImmichConnectionConfig
 import dev.zophop.ui.chats.ImmichMediaSyncStore
 import dev.zophop.ui.chats.ImmichPendingUpload
 import kotlinx.coroutines.Dispatchers
@@ -139,107 +141,134 @@ class ImmichBatchUploadWorker
                 var hasTransientFailure = false
                 val completedIds = mutableSetOf<String>()
                 val stageDir = File(context.cacheDir, "immich_stage").apply { mkdirs() }
-                val batches = pending.chunked(BATCH_SIZE)
-                for (batch in batches) {
+                for (batch in pending.chunked(BATCH_SIZE)) {
                     if (isStopped) {
                         hasTransientFailure = true
                         break
                     }
-                    val itemsById = mutableMapOf<String, ImmichPendingUpload>()
-                    val checkItems = mutableListOf<ImmichBulkCheckItem>()
-                    for (item in batch) {
-                        if (ImmichMediaSyncStore.isMediaSaved(context, item.mediaId)) {
-                            completedIds += item.mediaId
-                            continue
-                        }
-                        val sha1 =
-                            runCatching {
-                                ImmichApiClient.computeSha1HexFrom { out ->
-                                    ChatMediaStore.decryptToStream(context, item.mediaId, out)
-                                }
-                            }.getOrNull()
-                        if (sha1 == null) {
-                            // Local media missing/deleted; drop from pending queue
-                            completedIds += item.mediaId
-                            continue
-                        }
-                        itemsById[item.mediaId] = item
-                        checkItems += ImmichBulkCheckItem(id = item.mediaId, checksum = sha1)
-                    }
-
-                    if (checkItems.isEmpty()) continue
-
-                    val bulkRes =
-                        ImmichApiClient.checkBulkUpload(
-                            serverUrl = config.serverUrl,
-                            apiKey = config.apiKey,
-                            items = checkItems,
-                        )
-                    if (bulkRes.isFailure) {
+                    if (processBatch(config, batch, stageDir, completedIds)) {
                         hasTransientFailure = true
-                        continue
-                    }
-
-                    val resultsById = bulkRes.getOrThrow().associateBy { it.id }
-                    for ((mediaId, item) in itemsById) {
-                        if (isStopped) {
-                            hasTransientFailure = true
-                            break
-                        }
-                        val check = resultsById[mediaId]
-                        if (check != null && check.isDuplicate) {
-                            ImmichMediaSyncStore.markMediaSaved(context, mediaId, check.assetId)
-                            completedIds += mediaId
-                            continue
-                        }
-                        if (check != null && check.action.equals("reject", ignoreCase = true)) {
-                            // Unsupported format or permanently rejected
-                            completedIds += mediaId
-                            continue
-                        }
-                        val rawName = item.fileName.ifBlank { "$mediaId.bin" }
-                        val ext = rawName.substringAfterLast('.', "").takeIf { it.isNotBlank() && it.length <= 10 }
-                        val tempFile =
-                            File.createTempFile(
-                                "immich_",
-                                if (ext != null) ".$ext" else ".bin",
-                                stageDir,
-                            )
-                        try {
-                            if (!ChatMediaStore.decryptToFile(context, mediaId, tempFile) || tempFile.length() <= 0L) {
-                                completedIds += mediaId
-                                continue
-                            }
-                            val uploadRes =
-                                ImmichApiClient.uploadAsset(
-                                    serverUrl = config.serverUrl,
-                                    apiKey = config.apiKey,
-                                    file = tempFile,
-                                    fileName = rawName,
-                                    mimeType = item.mimeType,
-                                    deviceAssetId = "zophop_$mediaId",
-                                    createdAtMillis = item.createdAtMillis,
-                                )
-                            if (uploadRes.isSuccess) {
-                                ImmichMediaSyncStore.markMediaSaved(
-                                    context,
-                                    mediaId,
-                                    uploadRes.getOrThrow().assetId,
-                                )
-                                completedIds += mediaId
-                            } else {
-                                Log.w(TAG, "Failed uploading $mediaId to Immich", uploadRes.exceptionOrNull())
-                                hasTransientFailure = true
-                            }
-                        } finally {
-                            tempFile.delete()
-                        }
                     }
                 }
 
                 ImmichMediaSyncStore.removePendingUploads(context, completedIds)
                 if (hasTransientFailure) Result.retry() else Result.success()
             }
+
+        private suspend fun processBatch(
+            config: ImmichConnectionConfig,
+            batch: List<ImmichPendingUpload>,
+            stageDir: File,
+            completedIds: MutableSet<String>,
+        ): Boolean {
+            val itemsById = mutableMapOf<String, ImmichPendingUpload>()
+            val checkItems = mutableListOf<ImmichBulkCheckItem>()
+            for (item in batch) {
+                collectCheckItem(item, itemsById, checkItems, completedIds)
+            }
+            val bulkRes =
+                if (checkItems.isNotEmpty()) {
+                    ImmichApiClient.checkBulkUpload(
+                        serverUrl = config.serverUrl,
+                        apiKey = config.apiKey,
+                        items = checkItems,
+                    )
+                } else {
+                    null
+                }
+            return when {
+                bulkRes == null -> false
+                bulkRes.isFailure -> true
+                else -> {
+                    val resultsById = bulkRes.getOrThrow().associateBy { it.id }
+                    var hasTransientFailure = false
+                    for ((mediaId, item) in itemsById) {
+                        if (isStopped) {
+                            hasTransientFailure = true
+                            break
+                        }
+                        if (uploadCheckedItem(config, mediaId, item, resultsById[mediaId], stageDir, completedIds)) {
+                            hasTransientFailure = true
+                        }
+                    }
+                    hasTransientFailure
+                }
+            }
+        }
+
+        private fun collectCheckItem(
+            item: ImmichPendingUpload,
+            itemsById: MutableMap<String, ImmichPendingUpload>,
+            checkItems: MutableList<ImmichBulkCheckItem>,
+            completedIds: MutableSet<String>,
+        ) {
+            if (ImmichMediaSyncStore.isMediaSaved(context, item.mediaId)) {
+                completedIds += item.mediaId
+                return
+            }
+            val sha1 =
+                runCatching {
+                    ImmichApiClient.computeSha1HexFrom { out ->
+                        ChatMediaStore.decryptToStream(context, item.mediaId, out)
+                    }
+                }.getOrNull()
+            if (sha1 == null) {
+                // Local media missing/deleted; drop from pending queue
+                completedIds += item.mediaId
+                return
+            }
+            itemsById[item.mediaId] = item
+            checkItems += ImmichBulkCheckItem(id = item.mediaId, checksum = sha1)
+        }
+
+        private suspend fun uploadCheckedItem(
+            config: ImmichConnectionConfig,
+            mediaId: String,
+            item: ImmichPendingUpload,
+            check: ImmichBulkCheckResult?,
+            stageDir: File,
+            completedIds: MutableSet<String>,
+        ): Boolean {
+            if (check != null && check.isDuplicate) {
+                ImmichMediaSyncStore.markMediaSaved(context, mediaId, check.assetId)
+                completedIds += mediaId
+                return false
+            }
+            if (check != null && check.action.equals("reject", ignoreCase = true)) {
+                completedIds += mediaId
+                return false
+            }
+            val rawName = item.fileName.ifBlank { "$mediaId.bin" }
+            val ext = rawName.substringAfterLast('.', "").takeIf { it.isNotBlank() && it.length <= 10 }
+            val tempFile = File.createTempFile("immich_", if (ext != null) ".$ext" else ".bin", stageDir)
+            return try {
+                if (!ChatMediaStore.decryptToFile(context, mediaId, tempFile) || tempFile.length() <= 0L) {
+                    completedIds += mediaId
+                    false
+                } else {
+                    val uploadRes =
+                        ImmichApiClient.uploadAsset(
+                            serverUrl = config.serverUrl,
+                            apiKey = config.apiKey,
+                            file = tempFile,
+                            fileName = rawName,
+                            mimeType = item.mimeType,
+                            deviceAssetId = "zophop_$mediaId",
+                            createdAtMillis = item.createdAtMillis,
+                        )
+                    if (uploadRes.isSuccess) {
+                        ImmichMediaSyncStore.markMediaSaved(context, mediaId, uploadRes.getOrThrow().assetId)
+                        completedIds += mediaId
+                        false
+                    } else {
+                        Log.w(TAG, "Failed uploading $mediaId to Immich", uploadRes.exceptionOrNull())
+                        true
+                    }
+                }
+            } finally {
+                tempFile.delete()
+            }
+        }
 
         companion object {
             private const val TAG = "ImmichBatchUploadWorker"

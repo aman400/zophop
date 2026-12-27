@@ -298,16 +298,21 @@ class CloudBackupClient(
                     if (read <= 0) break
                     sink.write(buffer, 0, read)
                     written += read
-                    if (onBytesWritten != null) {
-                        val now = System.nanoTime()
-                        if (now - lastReportNs >= 120_000_000L) {
-                            lastReportNs = now
-                            onBytesWritten(written, totalLength)
-                        }
-                    }
+                    lastReportNs = maybeReportProgress(written, lastReportNs)
                 }
             }
             onBytesWritten?.invoke(written, totalLength)
+        }
+
+        private fun maybeReportProgress(
+            written: Long,
+            lastReportNs: Long,
+        ): Long {
+            val callback = onBytesWritten ?: return lastReportNs
+            val now = System.nanoTime()
+            if (now - lastReportNs < 120_000_000L) return lastReportNs
+            callback(written, totalLength)
+            return now
         }
     }
 
@@ -339,7 +344,7 @@ class CloudBackupClient(
                     Thread.sleep(1000L * attempt)
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
-                    throw e
+                    break
                 }
             }
         }

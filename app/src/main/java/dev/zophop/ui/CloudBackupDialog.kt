@@ -2838,6 +2838,7 @@ private data class SnapshotRowUi(
     val record: CloudSnapshotRecord,
 )
 
+@Suppress("CyclomaticComplexMethod", "TooGenericExceptionCaught")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RemoteSnapshotHistoryDialog(

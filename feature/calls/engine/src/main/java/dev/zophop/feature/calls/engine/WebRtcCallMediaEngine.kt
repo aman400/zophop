@@ -1527,9 +1527,6 @@ class WebRtcCallMediaEngine
             private const val LOCAL_AUDIO_TRACK_ID = "zophop-audio-0"
             private const val LOCAL_VIDEO_TRACK_ID = "zophop-video-0"
             private const val LOCAL_MEDIA_STREAM_ID = "zophop-stream-0"
-            private const val VIDEO_CAPTURE_WIDTH = 1280
-            private const val VIDEO_CAPTURE_HEIGHT = 720
-            private const val VIDEO_CAPTURE_FPS = 30
             private const val SDP_OPERATION_TIMEOUT_MS = 10_000L
             private const val REMOTE_SPEAKING_POLL_INTERVAL_MS = 250L
             private const val REMOTE_SPEAKING_AUDIO_LEVEL_THRESHOLD = 0.02

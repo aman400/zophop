@@ -155,7 +155,6 @@ internal fun ChatRichBubbleContent(
                 metaColor = metaColor,
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
-                errorMessage = message.errorMessage,
                 onPauseTransfer = onPauseTransfer,
                 onCancelTransfer = onCancelTransfer,
                 onResumeTransfer = onResumeTransfer,
@@ -177,7 +176,6 @@ internal fun ChatRichBubbleContent(
                 textColor = textColor,
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
-                errorMessage = message.errorMessage,
                 isMediaReady = isMediaReady,
                 onPauseTransfer = onPauseTransfer,
                 onCancelTransfer = onCancelTransfer,
@@ -210,7 +208,6 @@ internal fun ChatRichBubbleContent(
                     textColor = textColor,
                     accentColor = accentColor,
                     isOutgoing = isOutgoing,
-                    errorMessage = message.errorMessage,
                     isMediaReady = isMediaReady,
                     onPauseTransfer = onPauseTransfer,
                     onCancelTransfer = onCancelTransfer,
@@ -244,7 +241,6 @@ internal fun ChatRichBubbleContent(
                     accentColor = accentColor,
                     isOutgoing = isOutgoing,
                     isDark = isDark,
-                    errorMessage = message.errorMessage,
                     onPauseTransfer = onPauseTransfer,
                     onCancelTransfer = onCancelTransfer,
                     onResumeTransfer = onResumeTransfer,
@@ -274,7 +270,6 @@ internal fun ChatRichBubbleContent(
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
                 isDark = isDark,
-                errorMessage = message.errorMessage,
                 isMediaReady = isMediaReady,
                 onTogglePlay = {
                     if (isSelectionInterceptActive && onSelectionInterceptClick != null) {
@@ -357,7 +352,6 @@ internal fun ChatAudioBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
-    errorMessage: String = "",
     isMediaReady: Boolean = true,
     onTogglePlay: () -> Unit,
     onSeekFraction: (Float) -> Unit,
@@ -482,7 +476,6 @@ internal fun ChatAudioBubbleContent(
                     payload = payload,
                     accentColor = accentColor,
                     isOutgoing = isOutgoing,
-                    errorMessage = errorMessage,
                     compact = false,
                     onPauseTransfer = onPauseTransfer,
                     onCancelTransfer = onCancelTransfer,
@@ -698,7 +691,6 @@ internal fun ChatTransferProgressOverlay(
     accentColor: Color,
     modifier: Modifier = Modifier,
     isOutgoing: Boolean = true,
-    errorMessage: String = "",
     compact: Boolean = false,
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
@@ -921,7 +913,6 @@ private fun ChatVideoBubbleContent(
     textColor: Color,
     accentColor: Color = Color(0xFF00A884),
     isOutgoing: Boolean = true,
-    errorMessage: String = "",
     isMediaReady: Boolean = true,
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
@@ -1038,7 +1029,6 @@ private fun ChatVideoBubbleContent(
                     payload = payload,
                     accentColor = accentColor,
                     isOutgoing = isOutgoing,
-                    errorMessage = errorMessage,
                     compact = true,
                     onPauseTransfer = onPauseTransfer,
                     onCancelTransfer = onCancelTransfer,
@@ -1061,201 +1051,6 @@ private fun ChatVideoBubbleContent(
 
 @Suppress("LongParameterList")
 @Composable
-private fun ActiveInlineVideoPlayer(
-    file: File,
-    initialDurationMs: Long,
-    isMuted: Boolean,
-    onToggleMute: () -> Unit,
-    onStopPlaying: () -> Unit,
-    onOpenViewer: () -> Unit,
-    onLongClick: (() -> Unit)?,
-) {
-    var isPrepared by remember(file.absolutePath) { mutableStateOf(false) }
-    var currentPosMs by remember(file.absolutePath) { mutableLongStateOf(0L) }
-    var durationMs by remember(file.absolutePath) { mutableLongStateOf(initialDurationMs) }
-    var videoViewRef by remember(file.absolutePath) { mutableStateOf<android.widget.VideoView?>(null) }
-    var mediaPlayerRef by remember(file.absolutePath) { mutableStateOf<android.media.MediaPlayer?>(null) }
-
-    DisposableEffect(file.absolutePath) {
-        onDispose {
-            mediaPlayerRef = null
-            runCatching { videoViewRef?.stopPlayback() }
-        }
-    }
-
-    LaunchedEffect(isMuted, mediaPlayerRef) {
-        val vol = if (isMuted) 0f else 1f
-        runCatching { mediaPlayerRef?.setVolume(vol, vol) }
-    }
-
-    LaunchedEffect(isPrepared, videoViewRef) {
-        if (isPrepared && videoViewRef != null) {
-            while (isActive) {
-                runCatching {
-                    val pos = videoViewRef?.currentPosition?.toLong() ?: 0L
-                    currentPosMs = pos.coerceAtLeast(0L)
-                }
-                delay(250)
-            }
-        }
-    }
-
-    AndroidView(
-        factory = { ctx ->
-            android.widget.VideoView(ctx).apply {
-                setVideoPath(file.absolutePath)
-                setOnPreparedListener { mp ->
-                    mediaPlayerRef = mp
-                    isPrepared = true
-                    if (durationMs <= 0L) {
-                        durationMs = mp.duration.toLong().coerceAtLeast(0L)
-                    }
-                    mp.isLooping = true
-                    val vol = if (isMuted) 0f else 1f
-                    mp.setVolume(vol, vol)
-                    start()
-                }
-                setOnErrorListener { _, _, _ ->
-                    mediaPlayerRef = null
-                    onStopPlaying()
-                    onOpenViewer()
-                    true
-                }
-                videoViewRef = this
-            }
-        },
-        update = { vv -> videoViewRef = vv },
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .combinedClickable(onClick = onOpenViewer, onLongClick = onLongClick),
-    )
-
-    Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.25f))
-                .padding(8.dp),
-    ) {
-        ChatVideoPlaybackOverlay(
-            isPlaying = true,
-            isMuted = isMuted,
-            currentPosMs = currentPosMs,
-            durationMs = durationMs,
-            onTogglePlay = {
-                runCatching { videoViewRef?.pause() }
-                onStopPlaying()
-            },
-            onToggleMute = onToggleMute,
-            onSeek = { targetMs ->
-                currentPosMs = targetMs
-                videoViewRef?.seekTo(targetMs.toInt())
-            },
-            onOpenViewer = onOpenViewer,
-        )
-    }
-}
-
-@Composable
-private fun ChatVideoPlaybackOverlay(
-    isPlaying: Boolean,
-    isMuted: Boolean,
-    currentPosMs: Long,
-    durationMs: Long,
-    onTogglePlay: () -> Unit,
-    onToggleMute: () -> Unit,
-    onSeek: (Long) -> Unit,
-    onOpenViewer: () -> Unit,
-) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        IconButton(
-            onClick = onTogglePlay,
-            modifier =
-                Modifier
-                    .align(Alignment.Center)
-                    .size(44.dp)
-                    .background(Color.Black.copy(alpha = 0.5f), CircleShape),
-        ) {
-            Icon(
-                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = if (isPlaying) "Pause" else "Play",
-                tint = Color.White,
-                modifier = Modifier.size(28.dp),
-            )
-        }
-
-        IconButton(
-            onClick = onOpenViewer,
-            modifier =
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .size(32.dp)
-                    .background(Color.Black.copy(alpha = 0.5f), CircleShape),
-        ) {
-            Icon(
-                imageVector = Icons.Default.Fullscreen,
-                contentDescription = "Full Screen",
-                tint = Color.White,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter),
-        ) {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "${ChatRichContentFormatter.formatAudioDuration(currentPosMs)} / ${ChatRichContentFormatter.formatAudioDuration(durationMs)}",
-                    style = TextStyle(fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Medium),
-                )
-                IconButton(
-                    onClick = onToggleMute,
-                    modifier = Modifier.size(28.dp),
-                ) {
-                    Icon(
-                        imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                        contentDescription = "Mute Toggle",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
-            if (durationMs > 0L) {
-                Slider(
-                    value = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
-                    onValueChange = { fraction ->
-                        onSeek((fraction * durationMs).toLong())
-                    },
-                    colors =
-                        SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = Color(0xFF00A884),
-                            inactiveTrackColor = Color.White.copy(alpha = 0.35f),
-                        ),
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .height(24.dp),
-                )
-            }
-        }
-    }
-}
-
-@Suppress("LongParameterList")
-@Composable
 private fun ChatPhotoBubbleContent(
     payload: ChatRichPayload,
     caption: String,
@@ -1263,7 +1058,6 @@ private fun ChatPhotoBubbleContent(
     metaColor: Color,
     accentColor: Color = Color(0xFF00A884),
     isOutgoing: Boolean = true,
-    errorMessage: String = "",
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
     onResumeTransfer: (() -> Unit)? = null,
@@ -1378,7 +1172,6 @@ private fun ChatPhotoBubbleContent(
                 payload = payload,
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
-                errorMessage = errorMessage,
                 compact = true,
                 onPauseTransfer = onPauseTransfer,
                 onCancelTransfer = onCancelTransfer,
@@ -1406,7 +1199,6 @@ private fun ChatFileBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
-    errorMessage: String = "",
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
     onResumeTransfer: (() -> Unit)? = null,
@@ -1623,7 +1415,6 @@ private fun ChatFileBubbleContent(
                         payload = payload,
                         accentColor = iconTint,
                         isOutgoing = isOutgoing,
-                        errorMessage = errorMessage,
                         compact = false,
                         onPauseTransfer = onPauseTransfer,
                         onCancelTransfer = onCancelTransfer,

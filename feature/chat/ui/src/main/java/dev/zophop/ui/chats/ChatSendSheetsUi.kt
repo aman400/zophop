@@ -92,7 +92,7 @@ import java.util.Base64
 @Composable
 internal fun ChatAttachmentPickerSheet(
     onPickPhoto: () -> Unit,
-    onTakePhoto: () -> Unit,
+    @Suppress("UnusedParameter") onTakePhoto: () -> Unit,
     onRecordVideo: () -> Unit = {},
     onPickFile: () -> Unit,
     onPickContact: () -> Unit,

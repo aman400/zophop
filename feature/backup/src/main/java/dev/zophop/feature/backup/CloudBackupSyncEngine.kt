@@ -129,6 +129,7 @@ class CloudBackupSyncEngine(
             onProgress = onProgress,
         ) ?: error("No changes since last backup")
 
+    @Suppress("CyclomaticComplexMethod")
     suspend fun uploadSnapshotIfChanged(
         bridge: BackupBridge,
         backupService: BackupService,
@@ -208,7 +209,8 @@ class CloudBackupSyncEngine(
                     configResult.preconditionsCount == 0
 
             // Never commit a 0-byte diff snapshot when nothing changed since the previous snapshot (or on an empty install).
-            if ((previousManifest != null && configUnchanged && chatsUnchanged && mediaUnchanged) || isEmptyFirstBackup) {
+            val hasNoPreviousChanges = previousManifest != null && configUnchanged && chatsUnchanged && mediaUnchanged
+            if (hasNoPreviousChanges || isEmptyFirstBackup) {
                 onProgress(0L, 0L, "No changes since last backup")
                 return null
             }
@@ -743,7 +745,9 @@ class CloudBackupSyncEngine(
                         if (total > 0L) {
                             val pct = ((done * 100L) / total).toInt().coerceIn(0, 100)
                             val nowNs = System.nanoTime()
-                            if (pct != lastPct && (pct == 100 || pct - lastPct >= 5 || nowNs - lastReportNs >= 250_000_000L)) {
+                            val dueByPercent = pct == 100 || pct - lastPct >= 5
+                            val dueByTime = nowNs - lastReportNs >= 250_000_000L
+                            if (pct != lastPct && (dueByPercent || dueByTime)) {
                                 lastPct = pct
                                 lastReportNs = nowNs
                                 onStage("Encrypting $pct% • $label")

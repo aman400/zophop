@@ -515,6 +515,7 @@ private fun AlbumPhotoTile(
     }
 }
 
+@Suppress("CyclomaticComplexMethod")
 @Composable
 fun ChatPhotoViewerDialog(
     photos: List<Pair<ChatRichPayload, String>>,
@@ -1320,7 +1321,8 @@ fun ChatYouTubeVideoPlayer(
         }
 
         val isPreparingPlayback = (isPlaying && !isPrepared) || isBuffering
-        if (isPreparingPlayback && !hasVideoError && !isInPipMode && !controlsVisible) {
+        val showPreparingOverlay = isPreparingPlayback && !hasVideoError && !isInPipMode
+        if (showPreparingOverlay && !controlsVisible) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = Color.Black.copy(alpha = 0.68f),

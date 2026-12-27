@@ -180,6 +180,7 @@ private fun groupAssetsByDate(assets: List<ImmichAssetItem>): List<ImmichDateGro
     }
 }
 
+@Suppress("CyclomaticComplexMethod")
 @Composable
 internal fun ImmichAssetPickerSheet(
     config: ImmichConnectionConfig,
