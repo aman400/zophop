@@ -654,6 +654,7 @@ internal fun WhatsAppMessageBubble(
                 emptyList()
             } else {
                 getCachedChatEntities(message.body)
+                    ?: if (message.body.length <= 2_000) detectChatEntities(message.body) else null
             }
         }
     val detectedEntities by
@@ -1141,7 +1142,20 @@ private fun rememberChatContextualActions(
             if (!enabled) {
                 emptyList()
             } else {
-                synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) }.orEmpty()
+                synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) }
+                    ?: ChatContextualActionEngine.extractFastActions(
+                        body = message.body,
+                        sender = message.sender,
+                        topic = message.topic,
+                        workflowName = message.workflowName,
+                        direction = message.direction,
+                    ).also { fast ->
+                        if (!ChatContextualActionEngine.mayNeedOsClassifier(message.body, fast)) {
+                            synchronized(contextualActionsCache) {
+                                contextualActionsCache.put(cacheKey, fast)
+                            }
+                        }
+                    }
             }
         }
     val actionsState =
