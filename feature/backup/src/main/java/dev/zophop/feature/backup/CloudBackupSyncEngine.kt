@@ -4,10 +4,14 @@ import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.domain.model.AppJson
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
@@ -113,7 +117,28 @@ class CloudBackupSyncEngine(
         options: ExportOptions,
         scratchDir: File,
         onProgress: suspend (uploadedBytes: Long, totalBytes: Long, stage: String) -> Unit = { _, _, _ -> },
-    ): CloudSnapshotRecord {
+    ): CloudSnapshotRecord =
+        uploadSnapshotIfChanged(
+            bridge = bridge,
+            backupService = backupService,
+            serverUrl = serverUrl,
+            sessionToken = sessionToken,
+            brk = brk,
+            options = options,
+            scratchDir = scratchDir,
+            onProgress = onProgress,
+        ) ?: error("No changes since last backup")
+
+    suspend fun uploadSnapshotIfChanged(
+        bridge: BackupBridge,
+        backupService: BackupService,
+        serverUrl: String,
+        sessionToken: String,
+        brk: ByteArray,
+        options: ExportOptions,
+        scratchDir: File,
+        onProgress: suspend (uploadedBytes: Long, totalBytes: Long, stage: String) -> Unit = { _, _, _ -> },
+    ): CloudSnapshotRecord? {
         scratchDir.mkdirs()
         onProgress(0L, 0L, "Preparing backup...")
         val session = createSession(serverUrl, sessionToken, brk, scratchDir)
@@ -162,6 +187,31 @@ class CloudBackupSyncEngine(
                 } else {
                     MediaUploadResult(emptyList(), "", 0L, 0L)
                 }
+
+            val configUnchanged =
+                !includesConfig ||
+                    (previousManifest != null && configResult.configObjectKey == previousManifest.configObjectKey)
+            val chatsUnchanged = msgDelta.chunkBytes == 0L && reactDelta.chunkBytes == 0L
+            val mediaUnchanged =
+                !options.includeMedia ||
+                    (mediaResult.mediaBytes == 0L &&
+                        previousManifest != null &&
+                        previousManifest.includesMedia &&
+                        mediaResult.finalMediaItems.size == previousManifest.mediaCount)
+            val isEmptyFirstBackup =
+                previousManifest == null &&
+                    msgDelta.chunkBytes == 0L &&
+                    reactDelta.chunkBytes == 0L &&
+                    mediaResult.mediaBytes == 0L &&
+                    configResult.workflowsCount == 0 &&
+                    configResult.credentialsCount == 0 &&
+                    configResult.preconditionsCount == 0
+
+            // Never commit a 0-byte diff snapshot when nothing changed since the previous snapshot (or on an empty install).
+            if ((previousManifest != null && configUnchanged && chatsUnchanged && mediaUnchanged) || isEmptyFirstBackup) {
+                onProgress(0L, 0L, "No changes since last backup")
+                return null
+            }
 
             val manifestObjKey =
                 stageManifestObject(
@@ -328,8 +378,12 @@ class CloudBackupSyncEngine(
             }
 
             if (previousManifest != null) {
-                val sinceMs = (previousManifest.lastModifiedAtMs - 1L).coerceAtLeast(0L)
-                val modified = bridge.getModifiedChatMessagesSince(sinceMs)
+                val prevModMs = previousManifest.lastModifiedAtMs
+                val sinceMs = prevModMs.coerceAtLeast(0L)
+                val modified =
+                    bridge.getModifiedChatMessagesSince(sinceMs).filter { msg ->
+                        maxOf(msg.editedAt, msg.deletedAt) > prevModMs
+                    }
                 deltaMessagesCount +=
                     writeUniqueMessages(writer, modified, deltaMsgIds) { msg ->
                         newLastModifiedMs = maxOf(newLastModifiedMs, msg.editedAt, msg.deletedAt)
@@ -402,7 +456,11 @@ class CloudBackupSyncEngine(
                 deltaReactionsCount = count
                 newLastReactMs = maxTs
             } else {
-                val updatedReacts = bridge.getChatReactionsUpdatedSince(previousManifest.lastReactionUpdatedAtMs)
+                val prevReactMs = previousManifest.lastReactionUpdatedAtMs
+                val updatedReacts =
+                    bridge.getChatReactionsUpdatedSince(prevReactMs).filter { reaction ->
+                        reaction.updatedAt > prevReactMs
+                    }
                 deltaReactionsCount = writeReactionList(writer, updatedReacts, newLastReactMs).also { newLastReactMs = it.second }.first
             }
         }
@@ -517,32 +575,70 @@ class CloudBackupSyncEngine(
         var uploadedBytes = 0L
         var mediaBytes = 0L
         var totalBytes = stagedFiles.values.sumOf { it.length() }
-        val mediaCheckItems =
-            mediaCandidates.map { item ->
-                CloudPresignPutItem("media/${item.blindKey}", item.sizeBytes + 64L)
-            }
-        val mediaPresign = client.presignPut(session.serverUrl, session.sessionToken, mediaCheckItems)
-        val existingSet = mediaPresign.existingKeys.toHashSet()
-        val targetByKey = mediaPresign.uploadUrls.associateBy { it.key }
+        val existingSet = HashSet<String>()
+        val targetByKey = HashMap<String, CloudPresignedTarget>()
+        // Chunk presign requests well under the server's 500-object limit.
+        for (chunk in mediaCandidates.chunked(250)) {
+            currentCoroutineContext().ensureActive()
+            val checkItems =
+                chunk.map { item ->
+                    CloudPresignPutItem("media/${item.blindKey}", item.sizeBytes + 64L)
+                }
+            val presign = client.presignPut(session.serverUrl, session.sessionToken, checkItems)
+            existingSet.addAll(presign.existingKeys)
+            presign.uploadUrls.forEach { targetByKey[it.key] = it }
+        }
         totalBytes += mediaCandidates.filter { "media/${it.blindKey}" !in existingSet }.sumOf { it.sizeBytes }
         onProgress(uploadedBytes, totalBytes, "Uploading media...")
 
+        val progressChannel =
+            kotlinx.coroutines.channels.Channel<Triple<Long, Long, String>>(
+                kotlinx.coroutines.channels.Channel.CONFLATED,
+            )
         val finalMediaItems = mutableListOf<BackupMediaItem>()
-        for (item in mediaCandidates) {
-            val bytesUploaded =
-                uploadSingleMediaItem(
-                    session = session,
-                    bridge = bridge,
-                    item = item,
-                    existingSet = existingSet,
-                    targetByKey = targetByKey,
-                    finalMediaItems = finalMediaItems,
-                    commitObjects = commitObjects,
-                )
-            if (bytesUploaded > 0L) {
-                mediaBytes += bytesUploaded
-                uploadedBytes += bytesUploaded
-                onProgress(uploadedBytes, totalBytes.coerceAtLeast(uploadedBytes), "Uploading media...")
+        kotlinx.coroutines.coroutineScope {
+            val collector =
+                launch {
+                    for ((done, total, stage) in progressChannel) {
+                        onProgress(done, total, stage)
+                    }
+                }
+            try {
+                for (item in mediaCandidates) {
+                    val itemBase = uploadedBytes
+                    val label = item.fileName.ifBlank { "media" }
+                    val bytesUploaded =
+                        uploadSingleMediaItem(
+                            session = session,
+                            bridge = bridge,
+                            item = item,
+                            existingSet = existingSet,
+                            targetByKey = targetByKey,
+                            finalMediaItems = finalMediaItems,
+                            commitObjects = commitObjects,
+                            onStage = { stageText ->
+                                progressChannel.trySend(
+                                    Triple(itemBase, totalBytes.coerceAtLeast(itemBase), stageText),
+                                )
+                            },
+                            onFileProgress = { written, _ ->
+                                val current = itemBase + written
+                                progressChannel.trySend(
+                                    Triple(current, totalBytes.coerceAtLeast(current), "Uploading $label..."),
+                                )
+                            },
+                        )
+                    if (bytesUploaded > 0L) {
+                        mediaBytes += bytesUploaded
+                        uploadedBytes += bytesUploaded
+                        progressChannel.trySend(
+                            Triple(uploadedBytes, totalBytes.coerceAtLeast(uploadedBytes), "Uploading media..."),
+                        )
+                    }
+                }
+            } finally {
+                progressChannel.close()
+                collector.join()
             }
         }
 
@@ -569,6 +665,8 @@ class CloudBackupSyncEngine(
         targetByKey: Map<String, CloudPresignedTarget>,
         finalMediaItems: MutableList<BackupMediaItem>,
         commitObjects: MutableList<CloudCommitObjectInput>,
+        onStage: (String) -> Unit = {},
+        onFileProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null,
     ): Long {
         val objKey = "media/${item.blindKey}"
         var uploadedBytes = 0L
@@ -588,7 +686,18 @@ class CloudBackupSyncEngine(
         } else {
             val target = targetByKey[objKey]
             if (target != null) {
-                uploadedBytes = uploadNewMediaItem(session, bridge, item, objKey, target, finalMediaItems, commitObjects)
+                uploadedBytes =
+                    uploadNewMediaItem(
+                        session = session,
+                        bridge = bridge,
+                        item = item,
+                        objKey = objKey,
+                        target = target,
+                        finalMediaItems = finalMediaItems,
+                        commitObjects = commitObjects,
+                        onStage = onStage,
+                        onFileProgress = onFileProgress,
+                    )
             }
         }
         return uploadedBytes
@@ -610,16 +719,48 @@ class CloudBackupSyncEngine(
         target: CloudPresignedTarget,
         finalMediaItems: MutableList<BackupMediaItem>,
         commitObjects: MutableList<CloudCommitObjectInput>,
+        onStage: (String) -> Unit = {},
+        onFileProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null,
     ): Long {
         val safeMediaId = requireSafeMediaId(item.mediaId)
         val fileDek = BackupEnvelopeCrypto.deriveSubkey(session.mediaWrapKey, item.blindKey)
         val tmpPlain = File(session.scratchDir, "${session.snapshotId}-$safeMediaId.plain")
         val tmpEnc = File(session.scratchDir, "${session.snapshotId}-$safeMediaId.enc")
+        val label = item.fileName.ifBlank { "media" }
         return try {
-            val exported = tmpPlain.outputStream().use { bridge.decryptMediaToStream(safeMediaId, it) }
+            onStage("Encrypting $label...")
+            val exported = tmpPlain.outputStream().buffered().use { bridge.decryptMediaToStream(safeMediaId, it) }
             if (exported && tmpPlain.length() > 0L) {
-                encryptFileWithKey(tmpPlain, tmpEnc, fileDek)
-                client.uploadObjectToTarget(session.serverUrl, session.sessionToken, target, tmpEnc)
+                val plainSize = tmpPlain.length()
+                val usable = session.scratchDir.usableSpace
+                if (usable in 1L until (plainSize + SCRATCH_DISK_MARGIN_BYTES)) {
+                    throw IOException("Not enough free storage to encrypt $label")
+                }
+                var lastPct = -1
+                var lastReportNs = 0L
+                val encrypted =
+                    encryptFileWithKey(tmpPlain, tmpEnc, fileDek) { done, total ->
+                        if (total > 0L) {
+                            val pct = ((done * 100L) / total).toInt().coerceIn(0, 100)
+                            val nowNs = System.nanoTime()
+                            if (pct != lastPct && (pct == 100 || pct - lastPct >= 5 || nowNs - lastReportNs >= 250_000_000L)) {
+                                lastPct = pct
+                                lastReportNs = nowNs
+                                onStage("Encrypting $pct% • $label")
+                            }
+                        }
+                    }
+                if (!encrypted || tmpEnc.length() <= 0L) {
+                    tmpEnc.delete()
+                    throw IOException("Failed to encrypt $label ($plainSize bytes)")
+                }
+                client.uploadObjectToTarget(
+                    serverUrl = session.serverUrl,
+                    sessionToken = session.sessionToken,
+                    target = target,
+                    file = tmpEnc,
+                    onBytesWritten = onFileProgress,
+                )
                 val wrappedDek =
                     Base64.getEncoder().encodeToString(
                         BackupEnvelopeCrypto.encryptBytesWithKey(
@@ -645,13 +786,19 @@ class CloudBackupSyncEngine(
         plainFile: File,
         encFile: File,
         fileDek: ByteArray,
-    ) {
-        plainFile.inputStream().use { pIn ->
-            encFile.outputStream().use { eOut ->
-                BackupEnvelopeCrypto.encryptStreamWithKey(pIn, eOut, fileDek)
+        onProgress: ((processedPlainBytes: Long, totalPlainBytes: Long) -> Unit)? = null,
+    ): Boolean =
+        plainFile.inputStream().buffered().use { pIn ->
+            encFile.outputStream().buffered().use { eOut ->
+                BackupEnvelopeCrypto.encryptZMedia2StreamWithKey(
+                    input = pIn,
+                    output = eOut,
+                    key = fileDek,
+                    totalPlainBytes = plainFile.length(),
+                    onProgress = onProgress,
+                )
             }
         }
-    }
 
     private fun stageManifestObject(
         session: SnapshotSession,
@@ -718,11 +865,38 @@ class CloudBackupSyncEngine(
         val pendingStagedBytes = stagedPresign.uploadUrls.sumOf { stagedFiles[it.key]?.length() ?: 0L }
         val finalTotalBytes = (uploadedBytes + pendingStagedBytes).coerceAtLeast(1L)
         onProgress(uploadedBytes, finalTotalBytes, "Uploading backup data...")
-        for (target in stagedPresign.uploadUrls) {
-            val f = stagedFiles[target.key] ?: continue
-            client.uploadObjectToTarget(session.serverUrl, session.sessionToken, target, f)
-            uploadedBytes += f.length()
-            onProgress(uploadedBytes, finalTotalBytes, "Uploading backup data...")
+        val progressChannel =
+            kotlinx.coroutines.channels.Channel<Pair<Long, Long>>(
+                kotlinx.coroutines.channels.Channel.CONFLATED,
+            )
+        kotlinx.coroutines.coroutineScope {
+            val collector =
+                launch {
+                    for ((done, total) in progressChannel) {
+                        onProgress(done, total, "Uploading backup data...")
+                    }
+                }
+            try {
+                for (target in stagedPresign.uploadUrls) {
+                    val f = stagedFiles[target.key] ?: continue
+                    val itemBase = uploadedBytes
+                    client.uploadObjectToTarget(
+                        serverUrl = session.serverUrl,
+                        sessionToken = session.sessionToken,
+                        target = target,
+                        file = f,
+                        onBytesWritten = { written, _ ->
+                            val current = itemBase + written
+                            progressChannel.trySend(current to finalTotalBytes.coerceAtLeast(current))
+                        },
+                    )
+                    uploadedBytes += f.length()
+                    progressChannel.trySend(uploadedBytes to finalTotalBytes.coerceAtLeast(uploadedBytes))
+                }
+            } finally {
+                progressChannel.close()
+                collector.join()
+            }
         }
         onProgress(finalTotalBytes, finalTotalBytes, "Finalizing snapshot...")
     }
@@ -1275,6 +1449,7 @@ class CloudBackupSyncEngine(
         )
 
     companion object {
+        private const val SCRATCH_DISK_MARGIN_BYTES = 16L * 1024L * 1024L
         private val SAFE_MEDIA_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
     }
 }

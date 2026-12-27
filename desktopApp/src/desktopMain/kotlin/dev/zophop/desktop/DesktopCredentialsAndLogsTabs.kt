@@ -26,17 +26,20 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NetworkPing
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Visibility
@@ -88,13 +91,16 @@ import dev.zophop.domain.model.Workflow
 import dev.zophop.plugin.api.ConfigFieldSpec
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.ui.chats.peerChatId
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 private val CREATABLE_CREDENTIAL_TYPES =
     listOf(
         CredentialType.RELAY_AUTH,
         CredentialType.BLOB_AUTH,
+        CredentialType.IMMICH_AUTH,
         CredentialType.NTFY_AUTH,
         CredentialType.GOTIFY_AUTH,
         CredentialType.BEARER_TOKEN,
@@ -107,6 +113,7 @@ private val VISIBLE_CALL_CHAT_CREDENTIAL_TYPES =
         CredentialType.P2P_PEER,
         CredentialType.RELAY_AUTH,
         CredentialType.BLOB_AUTH,
+        CredentialType.IMMICH_AUTH,
         CredentialType.NTFY_AUTH,
         CredentialType.GOTIFY_AUTH,
         CredentialType.BEARER_TOKEN,
@@ -934,6 +941,140 @@ private fun CredentialDetailEditorPane(
                             )
                         }
                     }
+                }
+            }
+
+            if (selectedType.equals(CredentialType.IMMICH_AUTH, ignoreCase = true)) {
+                DesktopImmichCredentialSection(credentialDataMap = currentDataMap)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopImmichCredentialSection(credentialDataMap: Map<String, String>) {
+    val scope = rememberCoroutineScope()
+    var isTesting by remember { mutableStateOf(false) }
+    var testStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    val rawUrl = credentialDataMap["serverUrl"].orEmpty().trim()
+    val apiKey =
+        credentialDataMap["apiKey"]?.trim()?.takeIf { it.isNotBlank() }
+            ?: credentialDataMap["token"]?.trim().orEmpty()
+    val validUrl = DesktopImmichClient.normalizeServerUrl(rawUrl)
+
+    OutlinedCard(
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PhotoLibrary,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Immich API Key Setup",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Text(
+                text = "In your Immich web dashboard, open Account Settings → API Keys → New API Key, then paste the key above.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Required API Key Permissions:",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                val permissions =
+                    listOf(
+                        "user.read" to "Verify connection & account info",
+                        "asset.read" to "Browse/search library & duplicate check",
+                        "asset.view" to "Load photo & video thumbnails",
+                        "asset.download" to "Download originals to share in chat",
+                        "asset.upload" to "Save chat photos & auto-save incoming media",
+                    )
+                permissions.forEach { (perm, desc) ->
+                    Text(
+                        text = "• $perm — $desc",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (rawUrl.isNotBlank() && validUrl == null) {
+                Text(
+                    text = "Server URL must be a valid http(s) URL (e.g. https://photos.example.com).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Button(
+                onClick = {
+                    val url = validUrl ?: return@Button
+                    isTesting = true
+                    testStatus = null
+                    scope.launch {
+                        val res =
+                            withContext(Dispatchers.IO) {
+                                DesktopImmichClient.verifyConnection(url, apiKey)
+                            }
+                        isTesting = false
+                        testStatus =
+                            res.fold(
+                                onSuccess = { user ->
+                                    val who = user.name.ifBlank { user.email }.ifBlank { "Connected" }
+                                    true to "Connected as $who"
+                                },
+                                onFailure = { err -> false to (err.message ?: "Connection failed") },
+                            )
+                    }
+                },
+                enabled = !isTesting && validUrl != null && apiKey.isNotBlank(),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                if (isTesting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Testing…")
+                } else {
+                    Text("Test Immich Connection")
+                }
+            }
+            testStatus?.let { (ok, msg) ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (ok) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    )
                 }
             }
         }

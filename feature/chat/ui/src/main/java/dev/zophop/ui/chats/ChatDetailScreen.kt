@@ -366,6 +366,7 @@ fun ChatDetailScreen(
     liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
     peerLocationPolicies: Map<String, PeerLocationSharePolicy> = emptyMap(),
     mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    immichConfig: ImmichConnectionConfig? = null,
     onStartTimedLiveLocation: ((durationMs: Long, isApproximate: Boolean) -> Unit)? = null,
     onStopTimedLiveLocation: (() -> Unit)? = null,
     onSetAlwaysLiveLocation: ((enabled: Boolean, isApproximate: Boolean, sendAnchorMessage: Boolean) -> Unit)? = null,
@@ -474,6 +475,7 @@ fun ChatDetailScreen(
     var viewerPdfMessage by remember { mutableStateOf<Pair<ChatMessageEntity, ChatRichPayload>?>(null) }
     var viewerUnsupportedMessage by remember { mutableStateOf<Pair<ChatMessageEntity, ChatRichPayload>?>(null) }
     var showAttachmentPicker by remember { mutableStateOf(false) }
+    var showImmichPicker by remember { mutableStateOf(false) }
     var pendingMediaPreview by remember { mutableStateOf<Pair<String, PreparedMediaAttachment>?>(null) }
     var pendingMultiPhotos by remember { mutableStateOf<List<PreparedMediaAttachment>>(emptyList()) }
     var pendingMultiPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
@@ -2275,6 +2277,7 @@ fun ChatDetailScreen(
             onPickFile = { launchFilePicker() },
             onPickContact = { permissionController.requestContacts() },
             onShareLocation = { permissionController.requestLocation() },
+            onPickFromImmich = if (immichConfig != null) { { showImmichPicker = true } } else null,
             onDismissAttachmentPicker = { showAttachmentPicker = false },
             onSendMedia = { msgType, caption, attachment ->
                 val replyMsg = replyTargetMessage
@@ -2410,8 +2413,274 @@ fun ChatDetailScreen(
                     null
                 },
             mapLibreStyleConfig = mapLibreStyleConfig,
+            immichConfig = immichConfig,
             onDismissLocationSheet = { pendingLocationSheet = null },
         )
+
+        if (showImmichPicker && immichConfig != null) {
+            val activeImmichConfig = immichConfig
+            val remainingPhotos = (30 - pendingMultiPhotos.size).coerceAtLeast(1)
+            ImmichAssetPickerSheet(
+                config = activeImmichConfig,
+                maxSelection = remainingPhotos,
+                onAssetsSelected = { selectedAssets ->
+                    showImmichPicker = false
+                    if (selectedAssets.isEmpty()) return@ImmichAssetPickerSheet
+                    val hasVideo = selectedAssets.any { it.isVideo }
+                    val initialLabel =
+                        if (selectedAssets.size == 1) {
+                            "Downloading from Immich…"
+                        } else {
+                            "Downloading 1/${selectedAssets.size} from Immich…"
+                        }
+                    startAttachmentPrep(initialLabel, hasVideo) { onMeta, onProg ->
+                        val dir = File(context.cacheDir, "immich_pick").apply { mkdirs() }
+                        val downloadedPairs = mutableListOf<Pair<ImmichAssetItem, File>>()
+                        try {
+                            selectedAssets.forEachIndexed { index, asset ->
+                                val prefix = if (selectedAssets.size > 1) "(${index + 1}/${selectedAssets.size}) " else ""
+                                val displayName = asset.originalFileName.ifBlank { if (asset.isVideo) "video" else "photo" }
+                                onMeta("Downloading $prefix$displayName", 0L)
+                                val fallbackExt =
+                                    when (asset.originalMimeType.lowercase(java.util.Locale.ROOT)) {
+                                        "image/png" -> "png"
+                                        "image/webp" -> "webp"
+                                        "image/gif" -> "gif"
+                                        "image/bmp" -> "bmp"
+                                        "image/jpeg", "image/jpg" -> "jpg"
+                                        "video/quicktime" -> "mov"
+                                        "video/webm" -> "webm"
+                                        "video/x-matroska" -> "mkv"
+                                        else -> if (asset.isVideo) "mp4" else "jpg"
+                                    }
+                                val sanitizedName =
+                                    asset.originalFileName
+                                        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                        .ifBlank { "${asset.id}.$fallbackExt" }
+                                val safeName =
+                                    if (sanitizedName.contains('.')) sanitizedName else "$sanitizedName.$fallbackExt"
+                                val destFile = File(dir, "${asset.id}_$safeName")
+                                val ok =
+                                    withContext(Dispatchers.IO) {
+                                        ImmichApiClient.downloadOriginal(
+                                            serverUrl = activeImmichConfig.serverUrl,
+                                            apiKey = activeImmichConfig.apiKey,
+                                            assetId = asset.id,
+                                            destFile = destFile,
+                                            onProgress = { done, total ->
+                                                if (total > 0L) {
+                                                    onProg(done, total)
+                                                }
+                                            },
+                                        )
+                                    }
+                                if (ok) {
+                                    downloadedPairs += asset to destFile
+                                } else {
+                                    destFile.delete()
+                                }
+                            }
+
+                            if (downloadedPairs.isEmpty()) {
+                                Toast.makeText(context, "Failed to download from Immich", Toast.LENGTH_SHORT).show()
+                                return@startAttachmentPrep
+                            }
+                            if (downloadedPairs.size < selectedAssets.size) {
+                                val skipped = selectedAssets.size - downloadedPairs.size
+                                Toast.makeText(
+                                    context,
+                                    "Could not download $skipped item(s) from Immich",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+
+                            if (downloadedPairs.size == 1) {
+                                val (asset, file) = downloadedPairs.first()
+                                val uri = Uri.fromFile(file)
+                                if (asset.isVideo) {
+                                    onMeta("Preparing video…", file.length())
+                                    when (
+                                        val res =
+                                            ChatAttachmentHelper.prepareVideoFromUri(
+                                                context = context,
+                                                uri = uri,
+                                                onMetadataReady = onMeta,
+                                                onProgress = onProg,
+                                            )
+                                    ) {
+                                        is AttachmentPrepResult.Success ->
+                                            pendingMediaPreview = ChatMessageType.VIDEO to res.value
+                                        is AttachmentPrepResult.Failure ->
+                                            Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    onMeta("Preparing photo…", file.length())
+                                    when (
+                                        val res =
+                                            ChatAttachmentHelper.preparePhotoFromUri(
+                                                context = context,
+                                                uri = uri,
+                                            )
+                                    ) {
+                                        is AttachmentPrepResult.Success ->
+                                            pendingMediaPreview = ChatMessageType.PHOTO to res.value
+                                        is AttachmentPrepResult.Failure ->
+                                            Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            } else {
+                                val photoPairs = downloadedPairs.filterNot { it.first.isVideo }
+                                val videoPairs = downloadedPairs.filter { it.first.isVideo }
+                                if (videoPairs.isEmpty()) {
+                                    // All photos: open the multi-photo album preview sheet.
+                                    onMeta("Preparing ${photoPairs.size} photos…", 0L)
+                                    val uris = photoPairs.map { Uri.fromFile(it.second) }
+                                    val prep =
+                                        ChatAttachmentHelper.prepareMultiplePhotosFromUris(
+                                            context = context,
+                                            uris = uris,
+                                            preserveOriginalQuality = false,
+                                        )
+                                    if (prep.attachments.isNotEmpty()) {
+                                        pendingMultiPhotos = (pendingMultiPhotos + prep.attachments).take(30)
+                                        pendingMultiPhotoUris = emptyList()
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            prep.firstErrorReason.ifBlank { "Failed to prepare photos" },
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                } else {
+                                    // Mixed photos + videos or multiple videos: prepare & send sequentially with sender progress.
+                                    val replyMsg = replyTargetMessage
+                                    var sentAny = false
+                                    if (photoPairs.isNotEmpty()) {
+                                        onMeta("Preparing ${photoPairs.size} photo(s)…", 0L)
+                                        val uris = photoPairs.map { Uri.fromFile(it.second) }
+                                        val prep =
+                                            ChatAttachmentHelper.prepareMultiplePhotosFromUris(
+                                                context = context,
+                                                uris = uris,
+                                                preserveOriginalQuality = false,
+                                            )
+                                        if (prep.attachments.isNotEmpty()) {
+                                            val albumId = if (prep.attachments.size > 1) UUID.randomUUID().toString() else ""
+                                            val opts =
+                                                prep.attachments.mapIndexed { idx, item ->
+                                                    val payloadWithAlbum =
+                                                        item.payload.copy(
+                                                            albumId = albumId,
+                                                            albumIndex = idx,
+                                                            albumTotal = prep.attachments.size,
+                                                        )
+                                                    ChatMessageEntity(
+                                                        id = payloadWithAlbum.mediaId.ifBlank { "opt_${UUID.randomUUID()}" },
+                                                        chatId = chatId,
+                                                        chatTitle = chatTitle,
+                                                        sender = "You",
+                                                        body = "",
+                                                        messageType = ChatMessageType.PHOTO,
+                                                        payloadJson = ChatRichContentCodec.encodePayload(payloadWithAlbum),
+                                                        direction = ChatDirection.OUTGOING,
+                                                        deliveryStatus = ChatDeliveryStatus.PENDING,
+                                                        timestamp = System.currentTimeMillis() + idx,
+                                                        isRead = true,
+                                                        replyToMessageId = if (idx == 0) replyMsg?.id.orEmpty() else "",
+                                                        replyToSender = if (idx == 0) replyMsg?.sender.orEmpty() else "",
+                                                        replyToPreview =
+                                                            if (idx == 0 && replyMsg != null) {
+                                                                ChatRichContentFormatter.formatReplyPreview(replyMsg)
+                                                            } else {
+                                                                ""
+                                                            },
+                                                    )
+                                                }
+                                            optimisticPendingMessages = optimisticPendingMessages + opts
+                                            if (onSendMultiPhotos != null) {
+                                                onSendMultiPhotos(prep.attachments, "", replyMsg)
+                                            } else {
+                                                prep.attachments.forEachIndexed { idx, item ->
+                                                    val payloadWithAlbum =
+                                                        item.payload.copy(
+                                                            albumId = albumId,
+                                                            albumIndex = idx,
+                                                            albumTotal = prep.attachments.size,
+                                                        )
+                                                    onSendRichMessage?.invoke(
+                                                        ChatMessageType.PHOTO,
+                                                        "",
+                                                        payloadWithAlbum,
+                                                        item.mediaBytes,
+                                                        if (idx == 0) replyMsg else null,
+                                                    )
+                                                }
+                                            }
+                                            sentAny = true
+                                        }
+                                    }
+                                    videoPairs.forEachIndexed { idx, (asset, file) ->
+                                        val prefix = "(${idx + 1}/${videoPairs.size}) "
+                                        onMeta("Preparing video $prefix${asset.originalFileName}", file.length())
+                                        when (
+                                            val res =
+                                                ChatAttachmentHelper.prepareVideoFromUri(
+                                                    context = context,
+                                                    uri = Uri.fromFile(file),
+                                                    onMetadataReady = { name, total -> onMeta("Preparing $prefix$name", total) },
+                                                    onProgress = onProg,
+                                                )
+                                        ) {
+                                            is AttachmentPrepResult.Success -> {
+                                                val itemReply = if (!sentAny && idx == 0) replyMsg else null
+                                                val optimisticMsg =
+                                                    ChatMessageEntity(
+                                                        id = res.value.payload.mediaId.ifBlank { "opt_${UUID.randomUUID()}" },
+                                                        chatId = chatId,
+                                                        chatTitle = chatTitle,
+                                                        sender = "You",
+                                                        body = "",
+                                                        messageType = ChatMessageType.VIDEO,
+                                                        payloadJson = ChatRichContentCodec.encodePayload(res.value.payload),
+                                                        direction = ChatDirection.OUTGOING,
+                                                        deliveryStatus = ChatDeliveryStatus.PENDING,
+                                                        timestamp = System.currentTimeMillis() + idx,
+                                                        isRead = true,
+                                                        replyToMessageId = itemReply?.id.orEmpty(),
+                                                        replyToSender = itemReply?.sender.orEmpty(),
+                                                        replyToPreview =
+                                                            itemReply?.let { ChatRichContentFormatter.formatReplyPreview(it) }.orEmpty(),
+                                                    )
+                                                optimisticPendingMessages = optimisticPendingMessages + optimisticMsg
+                                                onSendRichMessage?.invoke(
+                                                    ChatMessageType.VIDEO,
+                                                    "",
+                                                    res.value.payload,
+                                                    res.value.mediaBytes,
+                                                    itemReply,
+                                                )
+                                                sentAny = true
+                                            }
+                                            is AttachmentPrepResult.Failure -> {
+                                                Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                    if (sentAny) {
+                                        replyTargetMessage = null
+                                        coroutineScope.launch { listState.scrollToItem(0) }
+                                    }
+                                }
+                            }
+                        } finally {
+                            downloadedPairs.forEach { (_, file) -> file.delete() }
+                        }
+                    }
+                },
+                onError = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+                onDismiss = { showImmichPicker = false },
+            )
+        }
 
         ChatDetailDialogs(
             context = context,

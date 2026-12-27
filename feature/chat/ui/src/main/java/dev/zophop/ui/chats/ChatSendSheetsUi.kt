@@ -31,7 +31,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.LocationOn
@@ -98,6 +97,7 @@ internal fun ChatAttachmentPickerSheet(
     onPickFile: () -> Unit,
     onPickContact: () -> Unit,
     onShareLocation: () -> Unit,
+    onPickFromImmich: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -127,15 +127,6 @@ internal fun ChatAttachmentPickerSheet(
                     },
                 )
                 AttachmentOptionTile(
-                    icon = Icons.Default.CameraAlt,
-                    label = "Camera",
-                    tint = Color(0xFFDB2777),
-                    onClick = {
-                        onDismiss()
-                        onTakePhoto()
-                    },
-                )
-                AttachmentOptionTile(
                     icon = Icons.Default.Videocam,
                     label = "Video",
                     tint = Color(0xFFE11D48),
@@ -144,11 +135,6 @@ internal fun ChatAttachmentPickerSheet(
                         onRecordVideo()
                     },
                 )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
                 AttachmentOptionTile(
                     icon = Icons.AutoMirrored.Filled.InsertDriveFile,
                     label = "File",
@@ -158,6 +144,11 @@ internal fun ChatAttachmentPickerSheet(
                         onPickFile()
                     },
                 )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
                 AttachmentOptionTile(
                     icon = Icons.Default.Contacts,
                     label = "Contact",
@@ -176,9 +167,61 @@ internal fun ChatAttachmentPickerSheet(
                         onShareLocation()
                     },
                 )
+                if (onPickFromImmich != null) {
+                    ImmichAttachmentOptionTile(
+                        onClick = {
+                            onDismiss()
+                            onPickFromImmich()
+                        },
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(10.dp))
         }
+    }
+}
+
+@Composable
+private fun ImmichAttachmentOptionTile(onClick: () -> Unit) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by
+        animateFloatAsState(
+            targetValue = if (isPressed) 0.92f else 1f,
+            animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+            label = "ImmichAttachTileScale",
+        )
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier =
+            Modifier
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = androidx.compose.material3.ripple(),
+                    onClick = onClick,
+                )
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.size(54.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                ImmichBrandIcon(size = 28.dp)
+            }
+        }
+        Text(
+            text = "Immich",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 

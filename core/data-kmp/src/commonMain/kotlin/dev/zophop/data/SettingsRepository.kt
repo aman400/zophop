@@ -51,6 +51,10 @@ data class AppSettings(
     val p2pCallTurnCredentialId: String = "",
     val p2pCallVideoQuality: String = CALL_VIDEO_QUALITY_HD,
     val p2pCallAudioQuality: String = CALL_AUDIO_QUALITY_STANDARD,
+    val immichCredentialId: String = "",
+    val immichAutoSaveImages: Boolean = false,
+    val immichAutoSaveVideos: Boolean = false,
+    val immichAutoSaveWifiOnly: Boolean = true,
     val p2pRelayEnabled: Boolean = false,
     val p2pRelayUrl: String = "",
     val p2pRelayToken: String = "",
@@ -156,6 +160,10 @@ class EncryptedSettingsRepository(
                 getNonBlankString(KEY_P2P_CALL_VIDEO_QUALITY, AppSettings.CALL_VIDEO_QUALITY_HD),
             p2pCallAudioQuality =
                 getNonBlankString(KEY_P2P_CALL_AUDIO_QUALITY, AppSettings.CALL_AUDIO_QUALITY_STANDARD),
+            immichCredentialId = decryptPreferenceString(KEY_IMMICH_CREDENTIAL_ID, ""),
+            immichAutoSaveImages = storage.getBoolean(KEY_IMMICH_AUTO_SAVE_IMAGES, false),
+            immichAutoSaveVideos = storage.getBoolean(KEY_IMMICH_AUTO_SAVE_VIDEOS, false),
+            immichAutoSaveWifiOnly = storage.getBoolean(KEY_IMMICH_AUTO_SAVE_WIFI_ONLY, true),
             p2pRelayEnabled = storage.getBoolean(KEY_P2P_RELAY_ENABLED, false),
             p2pRelayUrl = decryptPreferenceString(KEY_P2P_RELAY_URL, ""),
             p2pRelayToken = decryptPreferenceString(KEY_P2P_RELAY_TOKEN, ""),
@@ -290,6 +298,10 @@ class EncryptedSettingsRepository(
                 KEY_P2P_CALL_AUDIO_QUALITY,
                 settings.p2pCallAudioQuality.ifBlank { AppSettings.CALL_AUDIO_QUALITY_STANDARD },
             )
+            putString(KEY_IMMICH_CREDENTIAL_ID, encryptPreferenceValue(settings.immichCredentialId.trim()))
+            putBoolean(KEY_IMMICH_AUTO_SAVE_IMAGES, settings.immichAutoSaveImages)
+            putBoolean(KEY_IMMICH_AUTO_SAVE_VIDEOS, settings.immichAutoSaveVideos)
+            putBoolean(KEY_IMMICH_AUTO_SAVE_WIFI_ONLY, settings.immichAutoSaveWifiOnly)
             putBoolean(KEY_P2P_RELAY_ENABLED, settings.p2pRelayEnabled)
             putString(KEY_P2P_RELAY_URL, encryptPreferenceValue(settings.p2pRelayUrl.trim()))
             putString(KEY_P2P_RELAY_TOKEN, encryptPreferenceValue(settings.p2pRelayToken.trim()))
@@ -386,6 +398,10 @@ class EncryptedSettingsRepository(
         private const val KEY_P2P_CALL_TURN_CREDENTIAL_ID = "p2p_call_turn_credential_id"
         private const val KEY_P2P_CALL_VIDEO_QUALITY = "p2p_call_video_quality"
         private const val KEY_P2P_CALL_AUDIO_QUALITY = "p2p_call_audio_quality"
+        private const val KEY_IMMICH_CREDENTIAL_ID = "immich_credential_id"
+        private const val KEY_IMMICH_AUTO_SAVE_IMAGES = "immich_auto_save_images"
+        private const val KEY_IMMICH_AUTO_SAVE_VIDEOS = "immich_auto_save_videos"
+        private const val KEY_IMMICH_AUTO_SAVE_WIFI_ONLY = "immich_auto_save_wifi_only"
         private const val KEY_P2P_RELAY_ENABLED = "p2p_relay_enabled"
         private const val KEY_P2P_RELAY_URL = "p2p_relay_url"
         private const val KEY_P2P_RELAY_TOKEN = "p2p_relay_token"

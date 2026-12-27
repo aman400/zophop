@@ -217,6 +217,7 @@ internal fun DesktopChatComposer(
     onSendDocumentFile: (File) -> Unit,
     onSendVoiceNote: (RecordedVoiceNote) -> Unit,
     onError: (String?) -> Unit,
+    onPickFromImmich: (() -> Unit)? = null,
     enterToSend: Boolean = true,
     isEditing: Boolean = false,
 ) {
@@ -343,6 +344,23 @@ internal fun DesktopChatComposer(
                                     if (chosen.isNotEmpty()) onSendMediaFiles(chosen)
                                 },
                             )
+                            if (onPickFromImmich != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Immich") },
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier.size(28.dp).clip(CircleShape).background(Color(0xFFEA580C).copy(alpha = 0.16f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = Color(0xFFEA580C), modifier = Modifier.size(16.dp))
+                                        }
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onPickFromImmich()
+                                    },
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Document") },
                                 leadingIcon = {

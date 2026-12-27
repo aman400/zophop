@@ -19,12 +19,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -51,6 +55,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,6 +68,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
@@ -73,7 +79,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -82,7 +90,9 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -121,7 +131,10 @@ import dev.zophop.worker.backup.CloudBackupFrequency
 import dev.zophop.worker.backup.CloudBackupPrefs
 import dev.zophop.worker.backup.CloudBackupScheduler
 import dev.zophop.worker.backup.CloudBackupWorker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -2818,6 +2831,19 @@ private suspend fun stageArchiveFromUri(
     return tmp to backupService.inspectArchive(tmp)
 }
 
+@Immutable
+private data class SnapshotRowUi(
+    val key: String,
+    val id: String,
+    val kindLabel: String,
+    val isLatest: Boolean,
+    val relTime: String,
+    val formattedDate: String,
+    val statsText: String,
+    val record: CloudSnapshotRecord,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RemoteSnapshotHistoryDialog(
     context: Context,
@@ -2825,36 +2851,129 @@ private fun RemoteSnapshotHistoryDialog(
     onSelectSnapshot: suspend (CloudSnapshotRecord) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val pageSize = 8
+    val pageSize = 20
     val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
+    val listState = rememberLazyListState()
     val dateFmt = remember { SimpleDateFormat("MMM d, yyyy • HH:mm", Locale.getDefault()) }
+    val latestLoadPage by rememberUpdatedState(loadPage)
 
-    var currentPage by remember { mutableIntStateOf(1) }
     var reloadKey by remember { mutableIntStateOf(0) }
-    var pageData by remember { mutableStateOf<CloudSnapshotPage?>(null) }
+    var rows by remember { mutableStateOf<List<SnapshotRowUi>>(emptyList()) }
+    var total by remember { mutableIntStateOf(0) }
+    var nextPageToLoad by remember { mutableIntStateOf(1) }
+    var hasMore by remember { mutableStateOf(false) }
+    var hasLoadedOnce by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(true) }
+    var isLoadingMore by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var loadMoreError by remember { mutableStateOf<String?>(null) }
     var selectingSnapshotId by remember { mutableStateOf<String?>(null) }
     var selectError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(currentPage, reloadKey) {
+    val isSelecting = selectingSnapshotId != null
+    val sheetState =
+        rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { !isSelecting },
+        )
+
+    fun mapSnapshotsToRows(
+        snaps: List<CloudSnapshotRecord>,
+        markFirstAsLatest: Boolean,
+    ): List<SnapshotRowUi> =
+        snaps.mapIndexed { idx, snap ->
+            val createdMs = snapshotCreatedAtMs(snap.createdAt)
+            SnapshotRowUi(
+                key = snap.id.ifBlank { "${snap.createdAt}-${snap.manifestObjectKey}" },
+                id = snap.id,
+                kindLabel = snap.kind.uppercase(Locale.US),
+                isLatest = markFirstAsLatest && idx == 0,
+                relTime = if (createdMs > 0L) DateUtils.getRelativeTimeSpanString(createdMs).toString() else "Unknown date",
+                formattedDate = if (createdMs > 0L) dateFmt.format(Date(createdMs)) else snap.id.take(12),
+                statsText = formatSnapshotStats(context, snap),
+                record = snap,
+            )
+        }
+
+    LaunchedEffect(reloadKey) {
         isLoading = true
+        isLoadingMore = false
         errorMsg = null
-        runCatching { loadPage(currentPage, pageSize) }
-            .onSuccess { resp ->
-                pageData = resp
-                if (resp.page != currentPage) currentPage = resp.page
-            }.onFailure { err ->
-                errorMsg = err.message ?: "Failed to load snapshots"
-            }
-        isLoading = false
+        loadMoreError = null
+        hasMore = false
+        nextPageToLoad = 1
+        try {
+            val resp = latestLoadPage(1, pageSize)
+            val mapped =
+                withContext(Dispatchers.Default) {
+                    mapSnapshotsToRows(resp.snapshots, markFirstAsLatest = true)
+                }
+            rows = mapped
+            total = resp.total.coerceAtLeast(mapped.size)
+            hasLoadedOnce = true
+            hasMore = resp.hasMore || (resp.page < resp.totalPages && resp.snapshots.isNotEmpty())
+            nextPageToLoad = (resp.page.coerceAtLeast(1)) + 1
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Exception) {
+            android.util.Log.w("CloudBackupDialog", "Failed to load backup history page 1", err)
+            errorMsg = err.message ?: "Failed to load snapshots"
+        } finally {
+            isLoading = false
+        }
     }
 
-    val total = pageData?.total ?: 0
-    val totalPages = (pageData?.totalPages ?: 1).coerceAtLeast(1)
-    val snapshots = pageData?.snapshots.orEmpty()
-    val isSelecting = selectingSnapshotId != null
+    fun loadNextPage() {
+        if (isLoading || isLoadingMore || !hasMore) return
+        val targetPage = nextPageToLoad
+        val reloadSnapshot = reloadKey
+        isLoadingMore = true
+        loadMoreError = null
+        scope.launch {
+            try {
+                val resp = latestLoadPage(targetPage, pageSize)
+                if (reloadSnapshot != reloadKey) return@launch
+                val existingKeys = rows.mapTo(HashSet()) { it.key }
+                val newMapped =
+                    withContext(Dispatchers.Default) {
+                        mapSnapshotsToRows(resp.snapshots, markFirstAsLatest = false)
+                            .filterNot { it.key in existingKeys }
+                    }
+                rows = rows + newMapped
+                total = resp.total.coerceAtLeast(rows.size)
+                nextPageToLoad = targetPage + 1
+                hasMore =
+                    newMapped.isNotEmpty() &&
+                        (resp.hasMore || resp.page < resp.totalPages)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                android.util.Log.w("CloudBackupDialog", "Failed to load backup history page $targetPage", err)
+                loadMoreError = err.message ?: "Failed to load more backups"
+            } finally {
+                if (reloadSnapshot == reloadKey) {
+                    isLoadingMore = false
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(listState, rows.size, hasMore, isLoading, isLoadingMore) {
+        snapshotFlow {
+            val layoutInfo = listState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            totalItems > 0 && lastVisible >= totalItems - 5
+        }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                if (hasMore && !isLoading && !isLoadingMore) {
+                    loadNextPage()
+                }
+            }
+    }
 
     val handleSelect: (CloudSnapshotRecord) -> Unit = { snap ->
         selectError = null
@@ -2868,79 +2987,67 @@ private fun RemoteSnapshotHistoryDialog(
         }
     }
 
-    Dialog(
+    ModalBottomSheet(
         onDismissRequest = { if (!isSelecting) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        sheetState = sheetState,
+        sheetGesturesEnabled = !isSelecting,
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+        containerColor = cs.surface,
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
     ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = cs.surface,
-            tonalElevation = 6.dp,
-            modifier =
-                Modifier
-                    .fillMaxWidth(0.94f)
-                    .widthIn(max = 520.dp)
-                    .heightIn(min = 280.dp, max = 600.dp),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                RemoteSnapshotHistoryHeader(
-                    hasPageData = pageData != null,
-                    total = total,
-                    canRefresh = !isLoading && !isSelecting,
-                    canDismiss = !isSelecting,
-                    onRefresh = { reloadKey++ },
-                    onDismiss = onDismiss,
-                )
+        Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+            RemoteSnapshotHistoryHeader(
+                hasPageData = hasLoadedOnce,
+                total = total,
+                canRefresh = !isLoading && !isSelecting,
+                canDismiss = !isSelecting,
+                onRefresh = { reloadKey++ },
+                onDismiss = onDismiss,
+            )
 
-                HorizontalDivider()
+            HorizontalDivider()
 
-                selectError?.let { err ->
-                    Surface(
-                        color = cs.errorContainer,
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onErrorContainer,
-                            modifier = Modifier.padding(10.dp),
-                        )
-                    }
-                }
-
-                RemoteSnapshotHistoryBody(
-                    context = context,
-                    snapshots = snapshots,
-                    currentPage = currentPage,
-                    isLoading = isLoading,
-                    errorMsg = errorMsg,
-                    selectingSnapshotId = selectingSnapshotId,
-                    dateFmt = dateFmt,
-                    onRetry = { reloadKey++ },
-                    onSelect = handleSelect,
+            selectError?.let { err ->
+                Surface(
+                    color = cs.errorContainer,
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .heightIn(min = 180.dp),
-                )
-
-                HorizontalDivider()
-
-                RemoteSnapshotHistoryFooter(
-                    currentPage = currentPage,
-                    totalPages = totalPages,
-                    isBusy = isLoading || isSelecting,
-                    canDismiss = !isSelecting,
-                    onPrev = { currentPage = (currentPage - 1).coerceAtLeast(1) },
-                    onNext = { currentPage = (currentPage + 1).coerceAtMost(totalPages) },
-                    onDismiss = onDismiss,
-                )
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onErrorContainer,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
             }
+
+            RemoteSnapshotHistoryBody(
+                rows = rows,
+                listState = listState,
+                isLoading = isLoading,
+                isLoadingMore = isLoadingMore,
+                loadMoreError = loadMoreError,
+                errorMsg = errorMsg,
+                selectingSnapshotId = selectingSnapshotId,
+                onRetry = { reloadKey++ },
+                onRetryLoadMore = { loadNextPage() },
+                onSelect = handleSelect,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
+
+            HorizontalDivider()
+
+            RemoteSnapshotHistoryFooter(
+                loadedCount = rows.size,
+                total = total,
+                hasMore = hasMore,
+                canDismiss = !isSelecting,
+                onDismiss = onDismiss,
+            )
         }
     }
 }
@@ -3000,19 +3107,20 @@ private fun RemoteSnapshotHistoryHeader(
 
 @Composable
 private fun RemoteSnapshotHistoryBody(
-    context: Context,
-    snapshots: List<CloudSnapshotRecord>,
-    currentPage: Int,
+    rows: List<SnapshotRowUi>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
     isLoading: Boolean,
+    isLoadingMore: Boolean,
+    loadMoreError: String?,
     errorMsg: String?,
     selectingSnapshotId: String?,
-    dateFmt: SimpleDateFormat,
     onRetry: () -> Unit,
+    onRetryLoadMore: () -> Unit,
     onSelect: (CloudSnapshotRecord) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
-    Box(modifier = modifier) {
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
         when {
             isLoading -> {
                 Column(
@@ -3045,7 +3153,7 @@ private fun RemoteSnapshotHistoryBody(
                     }
                 }
             }
-            snapshots.isEmpty() -> {
+            rows.isEmpty() -> {
                 Box(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 24.dp),
                     contentAlignment = Alignment.Center,
@@ -3059,20 +3167,41 @@ private fun RemoteSnapshotHistoryBody(
             }
             else -> {
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth(),
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    itemsIndexed(snapshots, key = { _, s -> s.id.ifBlank { "${s.createdAt}-${s.manifestObjectKey}" } }) { idx, snap ->
+                    items(
+                        items = rows,
+                        key = { it.key },
+                        contentType = { "snapshot_row" },
+                    ) { row ->
                         RemoteSnapshotHistoryRow(
-                            context = context,
-                            snap = snap,
-                            isLatest = currentPage == 1 && idx == 0,
-                            isRowBusy = selectingSnapshotId == snap.id,
+                            row = row,
+                            isRowBusy = selectingSnapshotId == row.id,
                             enabled = selectingSnapshotId == null,
-                            dateFmt = dateFmt,
-                            onSelect = { onSelect(snap) },
+                            onSelect = { onSelect(row.record) },
                         )
+                    }
+                    if (isLoadingMore || loadMoreError != null) {
+                        item(key = "footer_loader", contentType = "footer") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isLoadingMore) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(22.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    TextButton(onClick = onRetryLoadMore) {
+                                        Text(loadMoreError ?: "Retry loading more")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3080,22 +3209,14 @@ private fun RemoteSnapshotHistoryBody(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RemoteSnapshotHistoryRow(
-    context: Context,
-    snap: CloudSnapshotRecord,
-    isLatest: Boolean,
+    row: SnapshotRowUi,
     isRowBusy: Boolean,
     enabled: Boolean,
-    dateFmt: SimpleDateFormat,
     onSelect: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    val createdMs = snapshotCreatedAtMs(snap.createdAt)
-    val relTime = if (createdMs > 0L) DateUtils.getRelativeTimeSpanString(createdMs).toString() else "Unknown date"
-    val formattedDate = if (createdMs > 0L) dateFmt.format(Date(createdMs)) else snap.id.take(12)
-    val statsText = remember(context, snap) { formatSnapshotStats(context, snap) }
 
     OutlinedCard(
         modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onSelect),
@@ -3110,23 +3231,24 @@ private fun RemoteSnapshotHistoryRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                FlowRow(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
                         color = cs.secondaryContainer,
                     ) {
                         Text(
-                            text = snap.kind.uppercase(Locale.US),
+                            text = row.kindLabel,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = cs.onSecondaryContainer,
+                            maxLines = 1,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
-                    if (isLatest) {
+                    if (row.isLatest) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = cs.primaryContainer,
@@ -3136,27 +3258,29 @@ private fun RemoteSnapshotHistoryRow(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = cs.onPrimaryContainer,
+                                maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
                     }
                     Text(
-                        text = relTime,
+                        text = row.relTime,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
                 Text(
-                    text = formattedDate,
+                    text = row.formattedDate,
                     style = MaterialTheme.typography.labelSmall,
                     color = cs.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = statsText,
+                    text = row.statsText,
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                     maxLines = 2,
@@ -3195,12 +3319,10 @@ private fun formatSnapshotStats(
 
 @Composable
 private fun RemoteSnapshotHistoryFooter(
-    currentPage: Int,
-    totalPages: Int,
-    isBusy: Boolean,
+    loadedCount: Int,
+    total: Int,
+    hasMore: Boolean,
     canDismiss: Boolean,
-    onPrev: () -> Unit,
-    onNext: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -3208,30 +3330,24 @@ private fun RemoteSnapshotHistoryFooter(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        if (totalPages > 1 || currentPage > 1) {
-            TextButton(enabled = !isBusy && currentPage > 1, onClick = onPrev) {
-                Icon(Icons.Default.ChevronLeft, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("Prev")
-            }
-            Text(
-                text = "Page $currentPage of $totalPages",
-                style = MaterialTheme.typography.labelMedium,
-                color = cs.onSurfaceVariant,
-                maxLines = 1,
-            )
-            TextButton(enabled = !isBusy && currentPage < totalPages, onClick = onNext) {
-                Text("Next")
-                Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp))
-            }
-        } else {
-            Spacer(Modifier.weight(1f))
-            TextButton(enabled = canDismiss, onClick = onDismiss) {
-                Text("Close")
-            }
+        Text(
+            text =
+                when {
+                    loadedCount == 0 -> ""
+                    hasMore && total > 0 -> "Showing $loadedCount of $total"
+                    total > 0 -> "$loadedCount backup${if (loadedCount == 1) "" else "s"} loaded"
+                    else -> "Showing $loadedCount"
+                },
+            style = MaterialTheme.typography.labelMedium,
+            color = cs.onSurfaceVariant,
+            maxLines = 1,
+        )
+        TextButton(enabled = canDismiss, onClick = onDismiss) {
+            Text("Close")
         }
     }
 }

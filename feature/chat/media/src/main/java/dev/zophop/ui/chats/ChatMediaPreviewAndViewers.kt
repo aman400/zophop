@@ -107,6 +107,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -509,10 +510,12 @@ private fun AlbumPhotoTile(
 fun ChatPhotoViewerDialog(
     photos: List<Pair<ChatRichPayload, String>>,
     initialIndex: Int = 0,
+    immichConfig: ImmichConnectionConfig? = null,
     onDismiss: () -> Unit,
 ) {
     if (photos.isEmpty()) return
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val savePhotoAction =
         rememberChatSaveMediaAction(
             permissionKind = ChatPermissionKind.PHOTOS,
@@ -523,6 +526,8 @@ fun ChatPhotoViewerDialog(
     var activeScale by remember { mutableFloatStateOf(1f) }
     var activeOffset by remember { mutableStateOf(Offset.Zero) }
     var showChrome by remember { mutableStateOf(true) }
+    var isSavingToImmich by remember { mutableStateOf(false) }
+    val immichSyncVersion by ImmichMediaSyncStore.syncVersion.collectAsState()
 
     LaunchedEffect(pagerState.currentPage) {
         activeScale = 1f
@@ -530,6 +535,35 @@ fun ChatPhotoViewerDialog(
     }
 
     val (currentPayload, currentCaption) = photos[pagerState.currentPage]
+    val isCurrentSavedToImmich =
+        remember(currentPayload.mediaId, immichSyncVersion) {
+            ImmichMediaSyncStore.isMediaSaved(context, currentPayload.mediaId)
+        }
+
+    LaunchedEffect(currentPayload.mediaId, immichConfig) {
+        val cfg = immichConfig ?: return@LaunchedEffect
+        val mediaId = currentPayload.mediaId
+        if (mediaId.isBlank() || ImmichMediaSyncStore.isMediaSaved(context, mediaId)) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            val sha1 =
+                runCatching {
+                    ImmichApiClient.computeSha1HexFrom { out ->
+                        ChatMediaStore.decryptToStream(context, mediaId, out)
+                    }
+                }.getOrNull() ?: return@withContext
+            val check =
+                ImmichApiClient
+                    .checkBulkUpload(
+                        serverUrl = cfg.serverUrl,
+                        apiKey = cfg.apiKey,
+                        items = listOf(ImmichBulkCheckItem(id = mediaId, checksum = sha1)),
+                    ).getOrNull()
+                    ?.firstOrNull()
+            if (check != null && check.isDuplicate) {
+                ImmichMediaSyncStore.markMediaSaved(context, mediaId, check.assetId)
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -661,6 +695,95 @@ fun ChatPhotoViewerDialog(
                                 !ChatTransferState.isCancelledOrFailed(currentPayload)
                         if (canExportCurrent) {
                             Row {
+                                if (immichConfig != null && !isCurrentSavedToImmich && currentPayload.mediaId.isNotBlank()) {
+                                    IconButton(
+                                        enabled = !isSavingToImmich,
+                                        onClick = {
+                                            if (isSavingToImmich) return@IconButton
+                                            isSavingToImmich = true
+                                            val targetPayload = currentPayload
+                                            scope.launch {
+                                                val resultMsg =
+                                                    withContext(Dispatchers.IO) {
+                                                        val sha1 =
+                                                            runCatching {
+                                                                ImmichApiClient.computeSha1HexFrom { out ->
+                                                                    ChatMediaStore.decryptToStream(context, targetPayload.mediaId, out)
+                                                                }
+                                                            }.getOrNull() ?: return@withContext "Media file unavailable"
+                                                        val bulkCheck =
+                                                            ImmichApiClient
+                                                                .checkBulkUpload(
+                                                                    serverUrl = immichConfig.serverUrl,
+                                                                    apiKey = immichConfig.apiKey,
+                                                                    items = listOf(ImmichBulkCheckItem(targetPayload.mediaId, sha1)),
+                                                                ).getOrNull()
+                                                                ?.firstOrNull()
+                                                        if (bulkCheck != null && bulkCheck.isDuplicate) {
+                                                            ImmichMediaSyncStore.markMediaSaved(
+                                                                context,
+                                                                targetPayload.mediaId,
+                                                                bulkCheck.assetId,
+                                                            )
+                                                            return@withContext "Already saved in Immich"
+                                                        }
+                                                        val stageDir = java.io.File(context.cacheDir, "immich_stage").apply { mkdirs() }
+                                                        val rawName = targetPayload.fileName.ifBlank { "${targetPayload.mediaId}.jpg" }
+                                                        val ext = rawName.substringAfterLast('.', "").takeIf { it.isNotBlank() && it.length <= 10 }
+                                                        val tempFile =
+                                                            java.io.File.createTempFile(
+                                                                "immich_",
+                                                                if (ext != null) ".$ext" else ".bin",
+                                                                stageDir,
+                                                            )
+                                                        try {
+                                                            if (!ChatMediaStore.decryptToFile(context, targetPayload.mediaId, tempFile)) {
+                                                                return@withContext "Media file unavailable"
+                                                            }
+                                                            val uploadRes =
+                                                                ImmichApiClient.uploadAsset(
+                                                                    serverUrl = immichConfig.serverUrl,
+                                                                    apiKey = immichConfig.apiKey,
+                                                                    file = tempFile,
+                                                                    fileName = rawName,
+                                                                    mimeType = targetPayload.mimeType,
+                                                                    deviceAssetId = "zophop_${targetPayload.mediaId}",
+                                                                )
+                                                            uploadRes.fold(
+                                                                onSuccess = {
+                                                                    ImmichMediaSyncStore.markMediaSaved(
+                                                                        context,
+                                                                        targetPayload.mediaId,
+                                                                        it.assetId,
+                                                                    )
+                                                                    "Saved to Immich"
+                                                                },
+                                                                onFailure = { it.message ?: "Immich upload failed" },
+                                                            )
+                                                        } finally {
+                                                            tempFile.delete()
+                                                        }
+                                                    }
+                                                isSavingToImmich = false
+                                                Toast.makeText(context, resultMsg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                    ) {
+                                        if (isSavingToImmich) {
+                                            CircularProgressIndicator(
+                                                color = Color.White,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Default.CloudUpload,
+                                                contentDescription = "Save to Immich",
+                                                tint = Color.White,
+                                            )
+                                        }
+                                    }
+                                }
                                 IconButton(
                                     onClick = { savePhotoAction(currentPayload) },
                                 ) {

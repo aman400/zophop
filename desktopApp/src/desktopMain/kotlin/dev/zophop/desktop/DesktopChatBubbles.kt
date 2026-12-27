@@ -137,6 +137,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.jetbrains.skia.Image as SkiaImage
 import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
@@ -586,8 +587,17 @@ internal object DesktopMediaHelper {
         mediaId: String,
     ): ChatRichPayload {
         val img = runCatching { ImageIO.read(file) }.getOrNull()
-        val width = img?.width ?: 0
-        val height = img?.height ?: 0
+        val skiaDims =
+            if (img == null) {
+                runCatching {
+                    val bytes = file.readBytes()
+                    SkiaImage.makeFromEncoded(bytes).use { sk -> sk.width to sk.height }
+                }.getOrNull()
+            } else {
+                null
+            }
+        val width = img?.width ?: skiaDims?.first ?: 0
+        val height = img?.height ?: skiaDims?.second ?: 0
         val thumbBase64 = img?.let { encodeThumbnailBase64(it) }.orEmpty()
         return ChatRichPayload(
             mediaId = mediaId,
@@ -759,23 +769,29 @@ internal object DesktopMediaHelper {
         maxDimPx: Int,
     ): ImageBitmap? =
         runCatching {
-            val src = readSubsampledBufferedImage(file, maxDimPx) ?: return null
-            val maxSide = maxOf(src.width, src.height)
-            if (maxSide <= maxDimPx) {
-                src.toComposeImageBitmap()
-            } else {
-                val scale = maxDimPx.toFloat() / maxSide.toFloat()
-                val tw = (src.width * scale).toInt().coerceAtLeast(1)
-                val th = (src.height * scale).toInt().coerceAtLeast(1)
-                val scaled = BufferedImage(tw, th, if (src.colorModel.hasAlpha()) BufferedImage.TYPE_INT_ARGB else BufferedImage.TYPE_INT_RGB)
-                val g = scaled.createGraphics()
-                try {
-                    g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-                    g.drawImage(src, 0, 0, tw, th, null)
-                } finally {
-                    g.dispose()
+            val src = readSubsampledBufferedImage(file, maxDimPx)
+            if (src != null) {
+                val maxSide = maxOf(src.width, src.height)
+                if (maxSide <= maxDimPx) {
+                    src.toComposeImageBitmap()
+                } else {
+                    val scale = maxDimPx.toFloat() / maxSide.toFloat()
+                    val tw = (src.width * scale).toInt().coerceAtLeast(1)
+                    val th = (src.height * scale).toInt().coerceAtLeast(1)
+                    val scaled = BufferedImage(tw, th, if (src.colorModel.hasAlpha()) BufferedImage.TYPE_INT_ARGB else BufferedImage.TYPE_INT_RGB)
+                    val g = scaled.createGraphics()
+                    try {
+                        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                        g.drawImage(src, 0, 0, tw, th, null)
+                    } finally {
+                        g.dispose()
+                    }
+                    scaled.toComposeImageBitmap()
                 }
-                scaled.toComposeImageBitmap()
+            } else {
+                // Fallback to Skia for formats JDK ImageIO cannot decode (e.g., WebP, AVIF, CMYK/non-standard JPEGs).
+                val bytes = file.readBytes()
+                SkiaImage.makeFromEncoded(bytes).use { sk -> sk.toComposeImageBitmap() }
             }
         }.getOrNull()
 
@@ -793,6 +809,7 @@ internal object DesktopMediaHelper {
                 runCatching {
                     val bytes = Base64.getDecoder().decode(b64)
                     ImageIO.read(ByteArrayInputStream(bytes))?.toComposeImageBitmap()
+                        ?: SkiaImage.makeFromEncoded(bytes).use { sk -> sk.toComposeImageBitmap() }
                 }.getOrNull()
             }
         }

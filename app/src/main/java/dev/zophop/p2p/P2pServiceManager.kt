@@ -4404,7 +4404,19 @@ class P2pServiceManager
                 val mediaBytes = decoded.mediaBytes
                 if (mediaBytes != null && payload != null && payload.mediaId.isNotBlank()) {
                     val saved = ChatMediaStore.saveEncryptedMedia(appContext, payload.mediaId, mediaBytes)
-                    if (!saved) {
+                    if (saved) {
+                        runCatching {
+                            dev.zophop.worker.immich.ImmichUploadScheduler.enqueueAutoSaveIfEnabled(
+                                context = appContext,
+                                settingsRepository = settingsRepository,
+                                mediaId = payload.mediaId,
+                                fileName = payload.fileName,
+                                mimeType = payload.mimeType,
+                                messageType = decoded.messageType,
+                                createdAtMillis = inbound.timestamp.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                            )
+                        }
+                    } else {
                         Log.w(TAG, "Failed saving inbound encrypted media ${payload.mediaId}")
                     }
                 }

@@ -148,6 +148,10 @@ data class MainUiState(
     val p2pCallTurnCredentialId: String = "",
     val p2pCallVideoQuality: String = AppSettings.CALL_VIDEO_QUALITY_HD,
     val p2pCallAudioQuality: String = AppSettings.CALL_AUDIO_QUALITY_STANDARD,
+    val immichCredentialId: String = "",
+    val immichAutoSaveImages: Boolean = false,
+    val immichAutoSaveVideos: Boolean = false,
+    val immichAutoSaveWifiOnly: Boolean = true,
     val p2pRelayEnabled: Boolean = false,
     val p2pRelayUrl: String = "",
     val p2pRelayToken: String = "",
@@ -674,6 +678,10 @@ class MainViewModel @Inject constructor(
                 p2pCallTurnCredentialId = s.p2pCallTurnCredentialId,
                 p2pCallVideoQuality = s.p2pCallVideoQuality,
                 p2pCallAudioQuality = s.p2pCallAudioQuality,
+                immichCredentialId = s.immichCredentialId,
+                immichAutoSaveImages = s.immichAutoSaveImages,
+                immichAutoSaveVideos = s.immichAutoSaveVideos,
+                immichAutoSaveWifiOnly = s.immichAutoSaveWifiOnly,
                 p2pRelayEnabled = s.p2pRelayEnabled,
                 p2pRelayUrl = s.p2pRelayUrl,
                 p2pRelayToken = s.p2pRelayToken,
@@ -894,6 +902,23 @@ class MainViewModel @Inject constructor(
 
     fun updateP2pCallTurnCredentialId(credentialId: String) {
         _uiState.value = _uiState.value.copy(p2pCallTurnCredentialId = credentialId.trim())
+        saveCurrentSettings()
+    }
+
+    fun updateImmichSettings(
+        credentialId: String? = null,
+        autoSaveImages: Boolean? = null,
+        autoSaveVideos: Boolean? = null,
+        wifiOnly: Boolean? = null,
+    ) {
+        val current = _uiState.value
+        _uiState.value =
+            current.copy(
+                immichCredentialId = credentialId?.trim() ?: current.immichCredentialId,
+                immichAutoSaveImages = autoSaveImages ?: current.immichAutoSaveImages,
+                immichAutoSaveVideos = autoSaveVideos ?: current.immichAutoSaveVideos,
+                immichAutoSaveWifiOnly = wifiOnly ?: current.immichAutoSaveWifiOnly,
+            )
         saveCurrentSettings()
     }
 
@@ -2247,6 +2272,10 @@ class MainViewModel @Inject constructor(
                 p2pCallTurnCredentialId = current.p2pCallTurnCredentialId,
                 p2pCallVideoQuality = current.p2pCallVideoQuality,
                 p2pCallAudioQuality = current.p2pCallAudioQuality,
+                immichCredentialId = current.immichCredentialId,
+                immichAutoSaveImages = current.immichAutoSaveImages,
+                immichAutoSaveVideos = current.immichAutoSaveVideos,
+                immichAutoSaveWifiOnly = current.immichAutoSaveWifiOnly,
                 p2pRelayEnabled = current.p2pRelayEnabled,
                 p2pRelayUrl = current.p2pRelayUrl,
                 p2pRelayToken = current.p2pRelayToken,

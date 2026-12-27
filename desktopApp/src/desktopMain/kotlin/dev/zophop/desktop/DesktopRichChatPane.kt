@@ -557,6 +557,8 @@ fun DesktopChatsPane(
     var pendingMediaFiles by remember(activeChatId) { mutableStateOf<List<File>>(emptyList()) }
     var pendingMediaCaption by remember(activeChatId) { mutableStateOf("") }
     var pendingMediaHd by remember(activeChatId) { mutableStateOf(false) }
+    var showImmichPicker by remember(activeChatId) { mutableStateOf(false) }
+    val immichConfigs = remember(credentials) { DesktopImmichClient.resolveConfigs(credentials) }
     var isDragOverChatPane by remember(activeChatId) { mutableStateOf(false) }
     var processingDocument by remember(activeChatId) { mutableStateOf<DesktopPendingFileCopy?>(null) }
 
@@ -2655,6 +2657,111 @@ fun DesktopChatsPane(
                         )
                     }
 
+                    if (showImmichPicker && immichConfigs.isNotEmpty() && peer != null) {
+                        val remaining = (DESKTOP_MAX_MEDIA_SELECTION - pendingMediaFiles.size).coerceAtLeast(1)
+                        DesktopImmichAssetPickerDialog(
+                            configs = immichConfigs,
+                            maxSelection = remaining,
+                            onAssetsSelected = { selectedConfig, selectedAssets ->
+                                showImmichPicker = false
+                                if (selectedAssets.isEmpty()) return@DesktopImmichAssetPickerDialog
+                                processingDocument?.job?.cancel()
+                                lateinit var downloadJob: Job
+                                downloadJob =
+                                    scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                                        val cacheDir =
+                                            File(System.getProperty("java.io.tmpdir"), "zophop_immich_pick")
+                                                .apply { mkdirs() }
+                                        val downloaded = mutableListOf<File>()
+                                        val failedCount = intArrayOf(0)
+                                        try {
+                                            selectedAssets.forEachIndexed { index, asset ->
+                                                val displayName =
+                                                    asset.originalFileName.ifBlank { if (asset.isVideo) "video" else "photo" }
+                                                processingDocument =
+                                                    DesktopPendingFileCopy(
+                                                        fileName = "Immich: $displayName",
+                                                        copiedBytes = 0L,
+                                                        totalBytes = -1L,
+                                                        queueIndex = index + 1,
+                                                        queueCount = selectedAssets.size,
+                                                        job = downloadJob,
+                                                    )
+                                                val fallbackExt =
+                                                    when (asset.originalMimeType.lowercase(java.util.Locale.ROOT)) {
+                                                        "image/png" -> "png"
+                                                        "image/webp" -> "webp"
+                                                        "image/gif" -> "gif"
+                                                        "image/bmp" -> "bmp"
+                                                        "image/jpeg", "image/jpg" -> "jpg"
+                                                        "video/quicktime" -> "mov"
+                                                        "video/webm" -> "webm"
+                                                        "video/x-matroska" -> "mkv"
+                                                        else -> if (asset.isVideo) "mp4" else "jpg"
+                                                    }
+                                                val sanitizedName =
+                                                    asset.originalFileName
+                                                        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                                        .ifBlank { "${asset.id}.$fallbackExt" }
+                                                val safeName =
+                                                    if (sanitizedName.contains('.')) sanitizedName else "$sanitizedName.$fallbackExt"
+                                                val destFile = File(cacheDir, "${asset.id}_$safeName")
+                                                val ok =
+                                                    withContext(Dispatchers.IO) {
+                                                        if (destFile.exists() && destFile.length() > 0L) {
+                                                            true
+                                                        } else {
+                                                            DesktopImmichClient.downloadOriginal(
+                                                                serverUrl = selectedConfig.serverUrl,
+                                                                apiKey = selectedConfig.apiKey,
+                                                                assetId = asset.id,
+                                                                destFile = destFile,
+                                                                onProgress = { done, total ->
+                                                                    scope.launch {
+                                                                        if (processingDocument?.job === downloadJob) {
+                                                                            processingDocument =
+                                                                                DesktopPendingFileCopy(
+                                                                                    fileName = "Immich: $displayName",
+                                                                                    copiedBytes = done,
+                                                                                    totalBytes = total,
+                                                                                    queueIndex = index + 1,
+                                                                                    queueCount = selectedAssets.size,
+                                                                                    job = downloadJob,
+                                                                                )
+                                                                        }
+                                                                    }
+                                                                },
+                                                            )
+                                                        }
+                                                    }
+                                                if (ok) {
+                                                    downloaded += destFile
+                                                } else {
+                                                    destFile.delete()
+                                                    failedCount[0]++
+                                                }
+                                            }
+                                            if (failedCount[0] > 0) {
+                                                statusMessage =
+                                                    "Failed to download ${failedCount[0]} item${if (failedCount[0] == 1) "" else "s"} from Immich"
+                                            }
+                                            if (downloaded.isNotEmpty()) {
+                                                pendingMediaFiles =
+                                                    (pendingMediaFiles + downloaded).take(DESKTOP_MAX_MEDIA_SELECTION)
+                                            }
+                                        } finally {
+                                            if (processingDocument?.job === downloadJob) {
+                                                processingDocument = null
+                                            }
+                                        }
+                                    }
+                                downloadJob.start()
+                            },
+                            onError = { statusMessage = it },
+                            onDismiss = { showImmichPicker = false },
+                        )
+                    }
+
                     if (pendingMediaFiles.isNotEmpty() && peer != null) {
                         DesktopMediaSendDialog(
                             files = pendingMediaFiles,
@@ -2962,6 +3069,7 @@ fun DesktopChatsPane(
                                 }
                             },
                             onError = { statusMessage = it },
+                            onPickFromImmich = if (immichConfigs.isNotEmpty()) ({ showImmichPicker = true }) else null,
                         )
                     }
                 }

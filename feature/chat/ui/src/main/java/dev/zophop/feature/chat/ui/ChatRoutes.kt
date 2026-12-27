@@ -256,6 +256,19 @@ fun ChatDetailRoute(
     val liveLocationSessions by chatsViewModel.liveLocationSessions.collectAsState()
     val peerLocationPolicies by chatsViewModel.peerLocationPolicies.collectAsState()
     val localIdentity by chatsViewModel.localIdentity.collectAsState()
+    val credentials by chatsViewModel.credentials.collectAsState()
+    val contextForImmich = androidx.compose.ui.platform.LocalContext.current
+    val isDebugBuild =
+        remember(contextForImmich) {
+            (contextForImmich.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        }
+    val immichConfig =
+        remember(credentials, isDebugBuild) {
+            dev.zophop.ui.chats.ImmichApiClient.resolveConfig(
+                credentials = credentials,
+                allowDebugHttp = isDebugBuild,
+            )
+        }
     var showMyProfileSheet by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         chatsViewModel.refreshSettings()
@@ -402,6 +415,7 @@ fun ChatDetailRoute(
         liveLocationSessions = liveLocationSessions,
         peerLocationPolicies = peerLocationPolicies,
         mapLibreStyleConfig = mapLibreStyleConfig,
+        immichConfig = immichConfig,
         onStartTimedLiveLocation =
             if (connectedDevice != null) {
                 { durationMs, isApproximate ->

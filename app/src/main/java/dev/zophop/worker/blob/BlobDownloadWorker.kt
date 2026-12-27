@@ -13,7 +13,9 @@ import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatRepository
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.CredentialRepository
+import dev.zophop.data.SettingsRepository
 import dev.zophop.domain.model.CredentialType
+import dev.zophop.worker.immich.ImmichUploadScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -32,6 +34,7 @@ class BlobDownloadWorker
         @Assisted params: WorkerParameters,
         private val credentialRepository: CredentialRepository,
         private val chatRepository: ChatRepository,
+        private val settingsRepository: SettingsRepository,
     ) : CoroutineWorker(context, params) {
         private sealed interface DownloadOutcome {
             data object Success : DownloadOutcome
@@ -71,6 +74,19 @@ class BlobDownloadWorker
                 when (outcome) {
                     DownloadOutcome.Success -> {
                         updateTransferStatus(messageId, "COMPLETED", clearError = true)
+                        runCatching {
+                            val msg = if (messageId.isNotBlank()) chatRepository.getMessageById(messageId) else null
+                            val payload = msg?.let { ChatRichContentCodec.parsePayload(it.payloadJson) }
+                            ImmichUploadScheduler.enqueueAutoSaveIfEnabled(
+                                context = context,
+                                settingsRepository = settingsRepository,
+                                mediaId = mediaId,
+                                fileName = payload?.fileName.orEmpty(),
+                                mimeType = payload?.mimeType.orEmpty(),
+                                messageType = msg?.messageType.orEmpty(),
+                                createdAtMillis = msg?.timestamp ?: System.currentTimeMillis(),
+                            )
+                        }
                         Result.success()
                     }
                     is DownloadOutcome.TransientFailure -> {

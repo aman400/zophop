@@ -297,6 +297,19 @@ class AppFileTransferBridge
                             queueDeadlineMs = existingMsg.queueDeadlineMs,
                         )
                     }
+                    if (!update.isSender) {
+                        runCatching {
+                            dev.zophop.worker.immich.ImmichUploadScheduler.enqueueAutoSaveIfEnabled(
+                                context = appContext,
+                                settingsRepository = settingsRepository,
+                                mediaId = updatedPayload.mediaId,
+                                fileName = updatedPayload.fileName,
+                                mimeType = updatedPayload.mimeType,
+                                messageType = existingMsg.messageType,
+                                createdAtMillis = existingMsg.timestamp,
+                            )
+                        }
+                    }
                 }
                 "FAILED", "CANCELLED" -> {
                     val defaultReason =
@@ -358,6 +371,19 @@ class AppFileTransferBridge
                             nextRetryAtMs = 0L,
                             queueDeadlineMs = existingMsg.queueDeadlineMs,
                         )
+                    }
+                    if (!update.isSender) {
+                        runCatching {
+                            dev.zophop.worker.immich.ImmichUploadScheduler.enqueueAutoSaveIfEnabled(
+                                context = appContext,
+                                settingsRepository = settingsRepository,
+                                mediaId = updatedPayload.mediaId,
+                                fileName = updatedPayload.fileName,
+                                mimeType = updatedPayload.mimeType,
+                                messageType = existingMsg.messageType,
+                                createdAtMillis = existingMsg.timestamp,
+                            )
+                        }
                     }
                 }
             }
