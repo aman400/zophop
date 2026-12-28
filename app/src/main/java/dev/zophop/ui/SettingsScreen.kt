@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -153,6 +154,7 @@ fun SettingsScreen(
     var pendingEnableWorkflowNotifications by remember { mutableStateOf(false) }
     var showNotificationPermissionRationaleDialog by remember { mutableStateOf(false) }
     var showCloudBackupDialog by remember { mutableStateOf(false) }
+    var showStorageManagerDialog by remember { mutableStateOf(false) }
     var activeGroup by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<SettingsGroup?>(null) }
     val uiPrefs = remember(context) { context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE) }
 
@@ -268,6 +270,7 @@ fun SettingsScreen(
                     onSelectGroup = { activeGroup = it },
                     onOpenChatSettings = onOpenChatSettings,
                     onOpenBackup = { showCloudBackupDialog = true },
+                    onOpenStorage = { showStorageManagerDialog = true },
                 )
             } else {
                 settingsSearchResultItems(
@@ -280,6 +283,7 @@ fun SettingsScreen(
                     onClearSearch = onClearSearch,
                     onOpenChatSettings = onOpenChatSettings,
                     onOpenBackup = { showCloudBackupDialog = true },
+                    onOpenStorage = { showStorageManagerDialog = true },
                     onRequestWorkflowAlertsWithoutPermission = onRequestWorkflowAlertsWithoutPermission,
                     onDisablePendingAlerts = { pendingEnableWorkflowNotifications = false },
                     onToggleVaultLock = { authenticateSecurityToggle(it) },
@@ -323,6 +327,13 @@ fun SettingsScreen(
         )
     }
 
+    if (showStorageManagerDialog) {
+        StorageManagerDialog(
+            chatRepository = viewModel.chatRepository,
+            onDismiss = { showStorageManagerDialog = false },
+        )
+    }
+
     if (showNotificationPermissionRationaleDialog) {
         NotificationPermissionRationaleDialog(
             onDismiss = {
@@ -346,6 +357,7 @@ private data class SettingsSearchMatches(
     val showConcurrency: Boolean,
     val showPermissions: Boolean,
     val showBackup: Boolean,
+    val showStorage: Boolean,
     val showInstalledPlugins: Boolean,
     val showAbout: Boolean,
 ) {
@@ -359,6 +371,7 @@ private data class SettingsSearchMatches(
                 showConcurrency ||
                 showPermissions ||
                 showBackup ||
+                showStorage ||
                 showInstalledPlugins ||
                 showAbout
 }
@@ -416,6 +429,12 @@ private fun computeSettingsSearchMatches(
                 "Backup & Data Management",
                 "Export Import Restore JSON PIN password portable backup",
             ),
+        showStorage =
+            matchesSettingsQuery(
+                trimmedQuery,
+                "Storage & Files",
+                "file manager sent received media space cache cleanup orphan",
+            ),
         showInstalledPlugins =
             matchesSettingsQuery(
                 trimmedQuery,
@@ -434,6 +453,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsRootMenuItems
     onSelectGroup: (SettingsGroup) -> Unit,
     onOpenChatSettings: () -> Unit,
     onOpenBackup: () -> Unit,
+    onOpenStorage: () -> Unit,
 ) {
     item(key = "settings_group_automation") {
         SettingsNavigationCard(
@@ -471,6 +491,15 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsRootMenuItems
             testTag = "settings_group_backup",
         )
     }
+    item(key = "settings_group_storage") {
+        SettingsNavigationCard(
+            icon = Icons.Default.Storage,
+            title = "Storage & Files",
+            subtitle = "Sent & received media, space used, cache & automatic cleanup",
+            onClick = onOpenStorage,
+            testTag = "settings_group_storage",
+        )
+    }
     item(key = "settings_group_permissions") {
         SettingsNavigationCard(
             icon = Icons.Default.Security,
@@ -491,6 +520,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsRootMenuItems
     }
 }
 
+@Suppress("LongParameterList")
 private fun androidx.compose.foundation.lazy.LazyListScope.settingsSearchResultItems(
     query: String,
     matches: SettingsSearchMatches,
@@ -501,6 +531,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsSearchResultI
     onClearSearch: (() -> Unit)?,
     onOpenChatSettings: () -> Unit,
     onOpenBackup: () -> Unit,
+    onOpenStorage: () -> Unit,
     onRequestWorkflowAlertsWithoutPermission: () -> Unit,
     onDisablePendingAlerts: () -> Unit,
     onToggleVaultLock: (Boolean) -> Unit,
@@ -582,6 +613,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsSearchResultI
                 subtitle = "Cloud & Chat Backup (ZopHop Server + S3), local .zophopbackup export & import",
                 onClick = onOpenBackup,
                 testTag = "settings_group_backup",
+            )
+        }
+    }
+    if (matches.showStorage) {
+        item(key = "settings_storage") {
+            StorageSettingsCard(
+                chatRepository = viewModel.chatRepository,
+                onOpenFileManager = onOpenStorage,
             )
         }
     }

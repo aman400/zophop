@@ -140,7 +140,14 @@ class AppChatTransportBridge
         }
 
         override suspend fun deleteMessageForEveryone(messageId: String) {
-            p2pServiceManager.deleteMessageForEveryone(messageId)
+            p2pServiceManager.deleteMessageForEveryone(messageId, deleteMedia = true)
+        }
+
+        override suspend fun deleteMessageForEveryone(
+            messageId: String,
+            deleteMedia: Boolean,
+        ) {
+            p2pServiceManager.deleteMessageForEveryone(messageId, deleteMedia = deleteMedia)
         }
 
         override suspend fun editChatMessage(

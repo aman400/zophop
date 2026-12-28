@@ -364,4 +364,81 @@ class DesktopCompanionSyncAndFeaturesTest {
         assertFalse(restricted.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.MEDIA_SYNC))
         assertFalse(restricted.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.LOCATION_VIEW))
     }
+
+    @Test
+    fun applyConfigSync_savesAndPurgesSyncedImmichCredential() =
+        runBlocking {
+            val appDir = Files.createTempDirectory("zophop_immich_sync_test").toFile()
+            val container = DesktopAppContainer(appDir)
+            try {
+                val withImmich =
+                    dev.zophop.plugin.p2p.CompanionConfigSyncPayload(
+                        primaryPeerId = "phone-1",
+                        immichServerUrl = "https://immich.example.com",
+                        immichApiKey = "secret-api-key",
+                        immichName = "Home Immich",
+                        capabilities = listOf(dev.zophop.plugin.p2p.CompanionCapability.CREDENTIALS_VIEW),
+                    )
+                container.companionClient.applyEvent(
+                    CompanionEventPacket(
+                        seq = 0L,
+                        epochId = "ep1",
+                        eventType = CompanionEventType.CONFIG_SYNC,
+                        payloadJson = dev.zophop.domain.model.AppJson.encodeToString(withImmich),
+                    ),
+                    viaRelay = false,
+                )
+                val deadline = System.currentTimeMillis() + 2_000L
+                var saved =
+                    container.credentialRepository.getCredentialById(
+                        DesktopCompanionClient.COMPANION_SYNCED_IMMICH_CRED_ID,
+                    )
+                while (saved == null && System.currentTimeMillis() < deadline) {
+                    kotlinx.coroutines.delay(25)
+                    saved =
+                        container.credentialRepository.getCredentialById(
+                            DesktopCompanionClient.COMPANION_SYNCED_IMMICH_CRED_ID,
+                        )
+                }
+                assertNotNull(saved)
+                assertEquals(dev.zophop.domain.model.CredentialType.IMMICH_AUTH, saved!!.type)
+                assertEquals("Home Immich", saved.name)
+                assertEquals("https://immich.example.com", saved.dataMap["serverUrl"])
+                assertEquals("secret-api-key", saved.dataMap["apiKey"])
+
+                // Removing Immich on Android must purge the synced credential on Desktop
+                val cleared =
+                    withImmich.copy(
+                        immichServerUrl = "",
+                        immichApiKey = "",
+                        immichName = "",
+                    )
+                container.companionClient.applyEvent(
+                    CompanionEventPacket(
+                        seq = 0L,
+                        epochId = "ep1",
+                        eventType = CompanionEventType.CONFIG_SYNC,
+                        payloadJson = dev.zophop.domain.model.AppJson.encodeToString(cleared),
+                    ),
+                    viaRelay = false,
+                )
+                val clearDeadline = System.currentTimeMillis() + 2_000L
+                while (
+                    container.credentialRepository.getCredentialById(
+                        DesktopCompanionClient.COMPANION_SYNCED_IMMICH_CRED_ID,
+                    ) != null &&
+                    System.currentTimeMillis() < clearDeadline
+                ) {
+                    kotlinx.coroutines.delay(25)
+                }
+                assertNull(
+                    container.credentialRepository.getCredentialById(
+                        DesktopCompanionClient.COMPANION_SYNCED_IMMICH_CRED_ID,
+                    ),
+                )
+            } finally {
+                container.shutdownAndAwait()
+                appDir.deleteRecursively()
+            }
+        }
 }

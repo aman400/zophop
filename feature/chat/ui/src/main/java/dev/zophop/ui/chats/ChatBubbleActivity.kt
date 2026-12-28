@@ -292,6 +292,10 @@ class ChatBubbleActivity : FragmentActivity() {
                     onMarkAsRead = { viewModel.markChatAsRead(effectiveChatId) },
                     onDeleteMessage = { msgId -> viewModel.deleteChatMessage(msgId) },
                     onDeleteMessageForEveryone = { msgId -> viewModel.deleteChatMessageForEveryone(msgId) },
+                    onDeleteMessageWithMedia = { msgId, deleteMedia -> viewModel.deleteChatMessage(msgId, deleteMedia) },
+                    onDeleteMessageForEveryoneWithMedia = { msgId, deleteMedia ->
+                        viewModel.deleteChatMessageForEveryone(msgId, deleteMedia)
+                    },
                     onDeleteChat = {
                         viewModel.deleteChatThread(effectiveChatId)
                         finish()

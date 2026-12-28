@@ -803,10 +803,10 @@ fun ChatPhotoViewerDialog(
                                         tint = Color.White,
                                     )
                                 }
+                                val photoExternalLauncher = rememberMediaExternalActionLauncher()
                                 IconButton(
                                     onClick = {
-                                        ChatAttachmentHelper.shareMediaFile(
-                                            context = context,
+                                        photoExternalLauncher.shareExternally(
                                             mediaId = currentPayload.mediaId,
                                             fileName = currentPayload.fileName,
                                             mimeType = currentPayload.mimeType,
@@ -938,7 +938,6 @@ fun ChatYouTubeVideoPlayer(
     onOpenExternal: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     var isPlaying by remember(payload.mediaId) { mutableStateOf(true) }
     var isEnded by remember(payload.mediaId) { mutableStateOf(false) }
     var isMuted by remember(payload.mediaId) { mutableStateOf(false) }
@@ -1151,6 +1150,7 @@ fun ChatYouTubeVideoPlayer(
         val activeStream = streamDataSource
         val file = videoFile
         if (hasVideoError) {
+            val videoExternalLauncher = rememberMediaExternalActionLauncher()
             VideoPlaybackErrorCard(
                 payload = payload,
                 isOpeningExternal = isOpeningExternal,
@@ -1158,28 +1158,11 @@ fun ChatYouTubeVideoPlayer(
                     if (onOpenExternal != null) {
                         onOpenExternal()
                     } else {
-                        isOpeningExternal = true
-                        coroutineScope.launch {
-                            val exported =
-                                withContext(Dispatchers.IO) {
-                                    ChatMediaStore.exportDecryptedToShareCache(
-                                        context,
-                                        payload.mediaId,
-                                        payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
-                                    )
-                                }
-                            isOpeningExternal = false
-                            if (exported != null) {
-                                ChatAttachmentHelper.openExportedFileWithSystemViewer(
-                                    context = context,
-                                    exported = exported,
-                                    fileName = payload.fileName,
-                                    mimeType = payload.mimeType,
-                                )
-                            } else {
-                                Toast.makeText(context, "Attachment unavailable on device", Toast.LENGTH_SHORT).show()
-                            }
-                        }
+                        videoExternalLauncher.openExternally(
+                            mediaId = payload.mediaId,
+                            fileName = payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
+                            mimeType = payload.mimeType,
+                        )
                     }
                 },
             )
@@ -2462,6 +2445,7 @@ fun ChatPdfViewerDialog(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val pdfExternalLauncher = rememberMediaExternalActionLauncher()
                     val canExportPdf =
                         !ChatTransferState.isActiveTransfer(payload) &&
                             !ChatTransferState.isPaused(payload) &&
@@ -2469,8 +2453,7 @@ fun ChatPdfViewerDialog(
                     if (canExportPdf) {
                         IconButton(
                             onClick = {
-                                ChatAttachmentHelper.openFileWithSystemViewer(
-                                    context = context,
+                                pdfExternalLauncher.openExternally(
                                     mediaId = payload.mediaId,
                                     fileName = payload.fileName,
                                     mimeType = payload.mimeType,
@@ -2494,8 +2477,7 @@ fun ChatPdfViewerDialog(
                         }
                         IconButton(
                             onClick = {
-                                ChatAttachmentHelper.shareMediaFile(
-                                    context = context,
+                                pdfExternalLauncher.shareExternally(
                                     mediaId = payload.mediaId,
                                     fileName = payload.fileName,
                                     mimeType = payload.mimeType,
@@ -2564,11 +2546,11 @@ fun ChatPdfViewerDialog(
                         CircularProgressIndicator(color = Color.White)
                     }
                     else -> {
+                        val fallbackExternalLauncher = rememberMediaExternalActionLauncher()
                         PdfViewerFallbackCard(
                             payload = payload,
                             onOpenExternally = {
-                                ChatAttachmentHelper.openFileWithSystemViewer(
-                                    context = context,
+                                fallbackExternalLauncher.openExternally(
                                     mediaId = payload.mediaId,
                                     fileName = payload.fileName,
                                     mimeType = payload.mimeType,
@@ -3547,7 +3529,6 @@ fun ChatUnsupportedFileViewerDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val saveMediaAction =
         rememberChatSaveMediaAction(
             permissionKind = ChatPermissionKind.FILES_AND_MEDIA,
@@ -3604,26 +3585,13 @@ fun ChatUnsupportedFileViewerDialog(
             else ->
                 "No in-app preview available for $effectiveMime. You can open it using a compatible app on your device, save it to Downloads, or share it."
         }
+    val fileExternalLauncher = rememberMediaExternalActionLauncher()
     val launchShareFile: () -> Unit = {
-        coroutineScope.launch {
-            val exported = withContext(Dispatchers.IO) {
-                ChatMediaStore.exportDecryptedToShareCache(
-                    context,
-                    payload.mediaId,
-                    payload.fileName,
-                )
-            }
-            if (exported != null) {
-                ChatAttachmentHelper.shareExportedFile(
-                    context = context,
-                    exported = exported,
-                    fileName = payload.fileName,
-                    mimeType = payload.mimeType,
-                )
-            } else {
-                Toast.makeText(context, "Attachment unavailable on device", Toast.LENGTH_SHORT).show()
-            }
-        }
+        fileExternalLauncher.shareExternally(
+            mediaId = payload.mediaId,
+            fileName = payload.fileName,
+            mimeType = payload.mimeType,
+        )
     }
 
     Dialog(
@@ -3788,31 +3756,11 @@ fun ChatUnsupportedFileViewerDialog(
                             Button(
                                 enabled = !isOpeningExternal,
                                 onClick = {
-                                    isOpeningExternal = true
-                                    coroutineScope.launch {
-                                        val exported = withContext(Dispatchers.IO) {
-                                            ChatMediaStore.exportDecryptedToShareCache(
-                                                context,
-                                                payload.mediaId,
-                                                payload.fileName,
-                                            )
-                                        }
-                                        isOpeningExternal = false
-                                        if (exported != null) {
-                                            ChatAttachmentHelper.openExportedFileWithSystemViewer(
-                                                context = context,
-                                                exported = exported,
-                                                fileName = payload.fileName,
-                                                mimeType = payload.mimeType,
-                                            )
-                                        } else {
-                                            Toast.makeText(
-                                                context,
-                                                "Attachment unavailable on device",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                    }
+                                    fileExternalLauncher.openExternally(
+                                        mediaId = payload.mediaId,
+                                        fileName = payload.fileName,
+                                        mimeType = payload.mimeType,
+                                    )
                                 },
                                 modifier =
                                     Modifier

@@ -311,23 +311,31 @@ class ChatsViewModel @Inject constructor(
         }
     }
 
-    fun deleteChatMessage(messageId: String) {
+    fun deleteChatMessage(
+        messageId: String,
+        deleteMedia: Boolean = true,
+    ) {
         persistentMutationScope.launch {
             withContext(NonCancellable) {
-                val msg = chatRepository.getMessageById(messageId)
-                val mediaId = msg?.payloadJson?.let { ChatRichContentCodec.parsePayload(it)?.mediaId }.orEmpty()
-                if (mediaId.isNotBlank()) {
-                    ChatMediaStore.deleteMedia(getApplication(), mediaId)
+                if (deleteMedia) {
+                    val msg = chatRepository.getMessageById(messageId)
+                    val mediaId = msg?.payloadJson?.let { ChatRichContentCodec.parsePayload(it)?.mediaId }.orEmpty()
+                    if (mediaId.isNotBlank()) {
+                        ChatMediaStore.deleteMedia(getApplication(), mediaId)
+                    }
                 }
                 chatRepository.deleteMessage(messageId)
             }
         }
     }
 
-    fun deleteChatMessageForEveryone(messageId: String) {
+    fun deleteChatMessageForEveryone(
+        messageId: String,
+        deleteMedia: Boolean = true,
+    ) {
         persistentMutationScope.launch {
             withContext(NonCancellable) {
-                chatTransportBridge.deleteMessageForEveryone(messageId)
+                chatTransportBridge.deleteMessageForEveryone(messageId, deleteMedia = deleteMedia)
             }
         }
     }

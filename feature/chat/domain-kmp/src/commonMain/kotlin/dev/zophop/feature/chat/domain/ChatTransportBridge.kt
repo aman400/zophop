@@ -68,6 +68,11 @@ interface ChatTransportBridge {
 
     suspend fun deleteMessageForEveryone(messageId: String)
 
+    suspend fun deleteMessageForEveryone(
+        messageId: String,
+        deleteMedia: Boolean,
+    ) = deleteMessageForEveryone(messageId)
+
     suspend fun editChatMessage(
         messageId: String,
         newBody: String,

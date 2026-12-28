@@ -468,6 +468,38 @@ class CompanionHubManager
             sendToCompanion(desktopPeerId, P2pConstants.COMPANION_EVENT_TOPIC, AppJson.encodeToString(event))
         }
 
+        /**
+         * Pushes a fresh live [CompanionEventType.CONFIG_SYNC] event (not written to the change log
+         * so secrets never sit in plaintext DB rows) to every active linked companion device.
+         */
+        suspend fun broadcastConfigSyncToAllCompanions() = withContext(Dispatchers.IO) {
+            val activeDevices = companionRepository.getActiveDevices()
+            for (device in activeDevices) {
+                val caps = parseCapabilities(device.capabilitiesJson)
+                if (CompanionCapability.CREDENTIALS_VIEW !in caps && CompanionCapability.SETTINGS_VIEW !in caps) {
+                    continue
+                }
+                val configPayload = buildConfigSyncPayload(caps.toList())
+                val event =
+                    CompanionEventPacket(
+                        seq = 0L,
+                        epochId = epochId,
+                        eventType = CompanionEventType.CONFIG_SYNC,
+                        payloadJson = AppJson.encodeToString(configPayload),
+                    )
+                scope.launch {
+                    sendToCompanion(device.desktopPeerId, P2pConstants.COMPANION_EVENT_TOPIC, AppJson.encodeToString(event))
+                }
+            }
+        }
+
+        fun scheduleConfigSyncBroadcast() {
+            scope.launch {
+                runCatching { broadcastConfigSyncToAllCompanions() }
+                    .onFailure { err -> Log.w(TAG, "Failed broadcasting companion config sync: ${err.message}") }
+            }
+        }
+
         suspend fun handleInboundCompanionMessage(inbound: P2pInboundMessage): Boolean {
             val device = companionRepository.getDeviceByPeerId(inbound.peerId)
             val handled =
@@ -1575,17 +1607,26 @@ class CompanionHubManager
                 loadAllowedCredential(allowCredentials, settings.p2pRelayCredentialId)
             val turnCred =
                 loadAllowedCredential(allowCredentials, settings.p2pCallTurnCredentialId)
+            val allCreds = if (allowCredentials) credentialRepository.getAllCredentials() else emptyList()
             val blobCred =
-                if (allowCredentials) {
-                    credentialRepository
-                        .getAllCredentials()
-                        .firstOrNull { cred ->
+                selectPreferredCredential(
+                    candidates =
+                        allCreds.filter { cred ->
                             cred.type == CredentialType.BLOB_AUTH &&
                                 !cred.dataMap["serverUrl"].isNullOrBlank()
-                        }
-                } else {
-                    null
-                }
+                        },
+                    preferredId = settings.p2pBlobCredentialId,
+                )
+            val immichCred =
+                selectPreferredCredential(
+                    candidates =
+                        allCreds.filter { cred ->
+                            cred.type.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) &&
+                                !cred.dataMap["serverUrl"].isNullOrBlank() &&
+                                (!cred.dataMap["apiKey"].isNullOrBlank() || !cred.dataMap["token"].isNullOrBlank())
+                        },
+                    preferredId = settings.immichCredentialId,
+                )
 
             val urlKeys = listOf("relayUrl", "serverUrl", "url")
             val secretKeys = listOf("token", "password")
@@ -1616,9 +1657,24 @@ class CompanionHubManager
                 mapLibreStyleUrl = if (allowSettings) settings.mapLibreStyleUrl else "",
                 blobServerUrl = blobCred?.dataMap?.get("serverUrl").orEmpty().trim(),
                 blobServerToken = blobCred?.dataMap?.get("token").orEmpty().trim(),
+                immichServerUrl = immichCred?.dataMap?.get("serverUrl").orEmpty().trim(),
+                immichApiKey = firstNonBlank(immichCred?.dataMap, listOf("apiKey", "token")).orEmpty(),
+                immichName = immichCred?.name.orEmpty().trim(),
                 capabilities = capabilities,
                 epochId = epochId,
             )
+        }
+
+        private fun selectPreferredCredential(
+            candidates: List<dev.zophop.domain.model.Credential>,
+            preferredId: String,
+        ): dev.zophop.domain.model.Credential? {
+            val trimmedId = preferredId.trim()
+            return if (trimmedId.isNotBlank()) {
+                candidates.firstOrNull { it.id == trimmedId } ?: candidates.firstOrNull()
+            } else {
+                candidates.firstOrNull()
+            }
         }
 
         private suspend fun loadAllowedCredential(

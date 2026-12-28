@@ -499,7 +499,10 @@ internal fun WhatsAppPhotoAlbumBubble(
                             timeLabel = timeLabel,
                             metaColor = metaColor,
                             isOutgoing = isOutgoing,
-                            modifier = Modifier.align(Alignment.End),
+                            modifier =
+                                Modifier
+                                    .align(Alignment.End)
+                                    .padding(bottom = if (reactionsForAlbum.isNotEmpty()) 6.dp else 0.dp),
                         )
                     }
                 }
@@ -509,8 +512,8 @@ internal fun WhatsAppPhotoAlbumBubble(
                             Modifier
                                 .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
                                 .offset(
-                                    x = if (isOutgoing) (-8).dp else 8.dp,
-                                    y = 14.dp,
+                                    x = if (isOutgoing) (-10).dp else 10.dp,
+                                    y = 20.dp,
                                 ),
                     ) {
                         ChatReactionChipsRow(
@@ -524,7 +527,7 @@ internal fun WhatsAppPhotoAlbumBubble(
             }
         }
         if (reactionsForAlbum.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(22.dp))
         }
         when {
             failedMsgs.isNotEmpty() -> {
@@ -988,8 +991,13 @@ internal fun WhatsAppMessageBubble(
                                 timeLabel = timeLabel,
                                 metaColor = metaColor,
                                 isOutgoing = isOutgoing,
-                                modifier = Modifier.align(Alignment.End),
+                                modifier =
+                                    Modifier
+                                        .align(Alignment.End)
+                                        .padding(bottom = if (reactionsForMessage.isNotEmpty()) 6.dp else 0.dp),
                             )
+                        } else if (!isDeleted && reactionsForMessage.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
                         }
                     }
                 }
@@ -1000,8 +1008,8 @@ internal fun WhatsAppMessageBubble(
                             Modifier
                                 .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
                                 .offset(
-                                    x = if (isOutgoing) (-8).dp else 8.dp,
-                                    y = 14.dp,
+                                    x = if (isOutgoing) (-10).dp else 10.dp,
+                                    y = 20.dp,
                                 ),
                     ) {
                         ChatReactionChipsRow(
@@ -1016,7 +1024,7 @@ internal fun WhatsAppMessageBubble(
         }
 
         if (!isDeleted && reactionsForMessage.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(22.dp))
         }
 
         val isTransferActive = richPayload != null && ChatTransferState.isActiveTransfer(richPayload)

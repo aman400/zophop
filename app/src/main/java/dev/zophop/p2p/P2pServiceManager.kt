@@ -3949,13 +3949,18 @@ class P2pServiceManager
             }
         }
 
-        suspend fun deleteMessageForEveryone(messageId: String): Boolean {
+        suspend fun deleteMessageForEveryone(
+            messageId: String,
+            deleteMedia: Boolean = true,
+        ): Boolean {
             val repo = chatRepository ?: return false
             val msg = repo.getMessageById(messageId) ?: return false
             if (msg.direction != ChatDirection.OUTGOING) return false
-            val mediaId = ChatRichContentCodec.parsePayload(msg.payloadJson)?.mediaId.orEmpty()
-            if (mediaId.isNotBlank()) {
-                ChatMediaStore.deleteMedia(appContext, mediaId)
+            if (deleteMedia) {
+                val mediaId = ChatRichContentCodec.parsePayload(msg.payloadJson)?.mediaId.orEmpty()
+                if (mediaId.isNotBlank()) {
+                    ChatMediaStore.deleteMedia(appContext, mediaId)
+                }
             }
             if (msg.isDeleted) return true
             val wasUnsentLocally =
