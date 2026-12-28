@@ -136,6 +136,7 @@ fun formatCompactCredentialTypeLabel(type: String): String =
         CredentialType.GOTIFY_AUTH -> "Gotify"
         CredentialType.P2P_PEER -> "P2P Peers"
         CredentialType.MAPLIBRE_STYLE -> "MapLibre"
+        CredentialType.IMMICH_AUTH -> "Immich"
         else ->
             type
                 .replace('_', ' ')

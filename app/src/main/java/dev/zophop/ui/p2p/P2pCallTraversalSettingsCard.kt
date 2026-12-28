@@ -42,6 +42,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.zophop.domain.model.CredentialType
+import dev.zophop.feature.calls.domain.CallAudioQualityPreset
+import dev.zophop.feature.calls.domain.CallVideoQualityPreset
 import dev.zophop.feature.calls.domain.IceServerConfigParser
 
 @Suppress("LongParameterList", "LongMethod", "UNUSED_PARAMETER")
@@ -62,6 +64,10 @@ fun P2pCallTraversalSettingsCard(
     isLockEnabled: Boolean = false,
     selectedTurnCredentialId: String = "",
     onSelectTurnCredentialId: (String) -> Unit = {},
+    videoQuality: String = CallVideoQualityPreset.HD.key,
+    audioQuality: String = CallAudioQualityPreset.STANDARD.key,
+    onSelectVideoQuality: (String) -> Unit = {},
+    onSelectAudioQuality: (String) -> Unit = {},
     onOpenCredentials: (() -> Unit)? = null,
 ) {
     var showTurnCredMenu by remember { mutableStateOf(false) }
@@ -286,6 +292,57 @@ fun P2pCallTraversalSettingsCard(
                             selected = wakeNodeId == cred.id,
                             onClick = { onSelectWakeNodeId(cred.id) },
                             label = { Text(cred.name.ifBlank { "ntfy Relay" }) },
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            val selectedVideoPreset = CallVideoQualityPreset.fromKey(videoQuality)
+            val selectedAudioPreset = CallAudioQualityPreset.fromKey(audioQuality)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Call Quality & Data Usage",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Video: ${selectedVideoPreset.dataUsageSummary} • Audio: ${selectedAudioPreset.dataUsageSummary} (per direction)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Video Quality",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    CallVideoQualityPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = selectedVideoPreset == preset,
+                            onClick = { onSelectVideoQuality(preset.key) },
+                            label = { Text(preset.label) },
+                        )
+                    }
+                }
+                Text(
+                    text = "Audio Bitrate",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    CallAudioQualityPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = selectedAudioPreset == preset,
+                            onClick = { onSelectAudioQuality(preset.key) },
+                            label = { Text(preset.label) },
                         )
                     }
                 }

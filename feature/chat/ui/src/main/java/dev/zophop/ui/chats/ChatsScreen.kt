@@ -324,7 +324,7 @@ fun ChatsScreen(
         return
     }
     val activity = LocalActivity.current
-    val uiPrefs = remember(context) { context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE) }
+    val use24Hour = rememberUse24HourTime()
     var dismissedNotificationBanner by rememberSaveable { mutableStateOf(false) }
     var dismissedFullScreenBanner by rememberSaveable { mutableStateOf(false) }
     var showNotificationPermissionRationaleDialog by remember { mutableStateOf(false) }
@@ -351,7 +351,11 @@ fun ChatsScreen(
 
     LaunchedEffect(hasNotificationPermission) {
         if (hasNotificationPermission) {
-            uiPrefs.edit { putBoolean(KEY_NOTIF_PERMISSION_REQUESTED, false) }
+            withContext(Dispatchers.IO) {
+                context
+                    .getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit { putBoolean(KEY_NOTIF_PERMISSION_REQUESTED, false) }
+            }
             dismissedNotificationBanner = false
             showNotificationPermissionRationaleDialog = false
         }
@@ -364,6 +368,7 @@ fun ChatsScreen(
     }
 
     val requestEnableNotifications = {
+        val uiPrefs = context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
         if (shouldShowNotificationPermissionRationale(context, activity, uiPrefs)) {
             showNotificationPermissionRationaleDialog = true
         } else {
@@ -449,7 +454,10 @@ fun ChatsScreen(
                 matchingThreads = matchingThreads,
                 matchingMessages = matchingMessages,
                 connectedDevices = connectedDevices,
+                linkedDeviceByChatId = linkedDeviceByChatId,
                 allThreadIds = allThreadIds,
+                context = context,
+                use24Hour = use24Hour,
                 onOpenChat = onOpenChat,
                 onLongClickThread = { pendingDeleteThread = it },
                 onOpenSearchedMessage = onOpenSearchedMessage,
@@ -511,10 +519,13 @@ fun ChatsScreen(
                     ChatsThreadListContent(
                         threads = filteredThreads,
                         connectedDevices = connectedDevices,
+                        linkedDeviceByChatId = linkedDeviceByChatId,
                         remoteTypingState = remoteTypingState,
                         liveLocationSessions = liveLocationSessions,
                         peerLocationPolicies = peerLocationPolicies,
                         allThreadIds = allThreadIds,
+                        context = context,
+                        use24Hour = use24Hour,
                         showNotificationBanner = showNotificationBanner,
                         onEnableNotifications = requestEnableNotifications,
                         onDismissNotificationBanner = { dismissedNotificationBanner = true },
@@ -674,7 +685,10 @@ private fun ChatsSearchResultsContent(
     matchingThreads: List<ChatThreadSummary>,
     matchingMessages: List<ChatMessageEntity>,
     connectedDevices: List<ConnectedChatDevice>,
+    linkedDeviceByChatId: Map<String, ConnectedChatDevice?>,
     allThreadIds: Set<String>,
+    context: Context,
+    use24Hour: Boolean,
     onOpenChat: (ChatThreadSummary) -> Unit,
     onLongClickThread: (ChatThreadSummary) -> Unit,
     onOpenSearchedMessage: (ChatMessageEntity) -> Unit,
@@ -697,19 +711,13 @@ private fun ChatsSearchResultsContent(
                 key = { "thread_${it.chatId}" },
                 contentType = { "search_thread" },
             ) { thread ->
-                val linkedDevice =
-                    remember(thread.chatId, connectedDevices, allThreadIds) {
-                        findConnectedDeviceForChat(
-                            thread.chatId,
-                            thread.chatTitle,
-                            connectedDevices,
-                            allThreadIds,
-                        )
-                    }
+                val linkedDevice = linkedDeviceByChatId[thread.chatId]
                 WhatsAppThreadListItem(
                     thread = thread,
                     linkedDevice = linkedDevice,
                     highlightQuery = query,
+                    context = context,
+                    use24Hour = use24Hour,
                     onClick = { onOpenChat(thread) },
                     onLongClick = { onLongClickThread(thread) },
                     modifier = Modifier.animateItem(),
@@ -727,19 +735,21 @@ private fun ChatsSearchResultsContent(
                 contentType = { "search_message" },
             ) { msg ->
                 val linkedDevice =
-                    remember(msg.chatId, msg.chatTitle, connectedDevices, allThreadIds) {
-                        findConnectedDeviceForChat(
-                            msg.chatId,
-                            msg.chatTitle,
-                            connectedDevices,
-                            allThreadIds,
-                        )
-                    }
+                    linkedDeviceByChatId[msg.chatId]
+                        ?: remember(msg.chatId, connectedDevices, allThreadIds) {
+                            findConnectedDeviceForChat(
+                                msg.chatId,
+                                msg.chatTitle,
+                                connectedDevices,
+                                allThreadIds,
+                            )
+                        }
                 Column(modifier = Modifier.animateItem()) {
                     WhatsAppSearchedMessageRow(
                         message = msg,
                         linkedDevice = linkedDevice,
                         searchQuery = query,
+                        use24Hour = use24Hour,
                         onClick = { onOpenSearchedMessage(msg) },
                     )
                     HorizontalDivider(
@@ -757,7 +767,10 @@ private fun ChatsSearchResultsContent(
 private fun ChatsThreadListContent(
     threads: List<ChatThreadSummary>,
     connectedDevices: List<ConnectedChatDevice>,
+    linkedDeviceByChatId: Map<String, ConnectedChatDevice?>,
     allThreadIds: Set<String>,
+    context: Context,
+    use24Hour: Boolean,
     showNotificationBanner: Boolean,
     onEnableNotifications: () -> Unit,
     onDismissNotificationBanner: () -> Unit,
@@ -811,7 +824,9 @@ private fun ChatsThreadListContent(
             contentType = { "whatsapp_thread" },
         ) { thread ->
             val linkedDevice =
-                remember(thread.chatId, connectedDevices, allThreadIds) {
+                if (linkedDeviceByChatId.containsKey(thread.chatId)) {
+                    linkedDeviceByChatId[thread.chatId]
+                } else {
                     findConnectedDeviceForChat(
                         thread.chatId,
                         thread.chatTitle,
@@ -836,6 +851,8 @@ private fun ChatsThreadListContent(
                 isLiveLocationActive = isLiveLocationActive,
                 isLiveLocationWarning = isLiveLocationWarning,
                 highlightQuery = "",
+                context = context,
+                use24Hour = use24Hour,
                 onClick = { onOpenChat(thread) },
                 onLongClick = { onLongClickThread(thread) },
                 onAvatarClick = linkedDevice?.let { device -> onOpenPeerProfile?.let { cb -> { cb(device) } } },
@@ -895,6 +912,8 @@ private fun WhatsAppThreadListItem(
     isLiveLocationActive: Boolean = false,
     isLiveLocationWarning: Boolean = false,
     highlightQuery: String,
+    context: Context,
+    use24Hour: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onAvatarClick: (() -> Unit)? = null,
@@ -907,6 +926,7 @@ private fun WhatsAppThreadListItem(
             WorkflowThreadCard(
                 thread = thread,
                 highlightQuery = highlightQuery,
+                use24Hour = use24Hour,
                 onClick = onClick,
                 onLongClick = onLongClick,
             )
@@ -918,6 +938,8 @@ private fun WhatsAppThreadListItem(
                 isLiveLocationActive = isLiveLocationActive,
                 isLiveLocationWarning = isLiveLocationWarning,
                 highlightQuery = highlightQuery,
+                context = context,
+                use24Hour = use24Hour,
                 onClick = onClick,
                 onLongClick = onLongClick,
                 onAvatarClick = onAvatarClick,
@@ -937,10 +959,10 @@ private fun WhatsAppThreadListItem(
 private fun WorkflowThreadCard(
     thread: ChatThreadSummary,
     highlightQuery: String,
+    use24Hour: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
-    val use24Hour = rememberUse24HourTime()
     val sourceVisual = remember(thread.lastSourceType) { resolveWorkflowSourceVisual(thread.lastSourceType) }
     val timeLabel = remember(thread.lastTimestamp, use24Hour) { formatChatThreadTime(thread.lastTimestamp, use24Hour) }
     val isOutgoing = thread.lastDirection == ChatDirection.OUTGOING
@@ -1234,9 +1256,9 @@ private fun WhatsAppSearchedMessageRow(
     message: ChatMessageEntity,
     linkedDevice: ConnectedChatDevice?,
     searchQuery: String,
+    use24Hour: Boolean,
     onClick: () -> Unit,
 ) {
-    val use24Hour = rememberUse24HourTime()
     val displayTitle = linkedDevice?.displayName?.ifBlank { message.chatTitle } ?: message.chatTitle
     val timeLabel = remember(message.timestamp, use24Hour) { formatChatThreadTime(message.timestamp, use24Hour) }
     val isOutgoing = message.direction == ChatDirection.OUTGOING
@@ -1372,14 +1394,14 @@ private fun WhatsAppThreadRow(
     isLiveLocationActive: Boolean = false,
     isLiveLocationWarning: Boolean = false,
     highlightQuery: String,
+    context: Context,
+    use24Hour: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onAvatarClick: (() -> Unit)? = null,
     onViewIncomingLocation: (() -> Unit)? = null,
     incomingLiveLocationUpdatedAtMs: Long = 0L,
 ) {
-    val context = LocalContext.current
-    val use24Hour = rememberUse24HourTime()
     val displayTitle = linkedDevice?.displayName?.ifBlank { thread.chatTitle } ?: thread.chatTitle
     val initials = remember(displayTitle) { computeChatInitials(displayTitle) }
     val peerAvatarUri = linkedDevice?.peer?.avatarUri.orEmpty()

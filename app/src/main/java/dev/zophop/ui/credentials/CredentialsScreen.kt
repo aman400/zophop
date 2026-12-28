@@ -513,12 +513,17 @@ fun CredentialsScreen(
                 showAddDialog = false
             },
             extraContent = { selectedTypeId, dataMap, onDataChanged ->
-                if (selectedTypeId.equals(CredentialType.BLOB_AUTH, ignoreCase = true)) {
-                    ZopHopServerCredentialSection(
-                        credentialId = null,
-                        credentialDataMap = dataMap,
-                        onDataChanged = onDataChanged,
-                    )
+                when {
+                    selectedTypeId.equals(CredentialType.BLOB_AUTH, ignoreCase = true) -> {
+                        ZopHopServerCredentialSection(
+                            credentialId = null,
+                            credentialDataMap = dataMap,
+                            onDataChanged = onDataChanged,
+                        )
+                    }
+                    selectedTypeId.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) -> {
+                        ImmichCredentialSection(credentialDataMap = dataMap)
+                    }
                 }
             },
         )
@@ -606,12 +611,17 @@ fun CredentialsScreen(
                 editingCredential = null
             },
             extraContent = { selectedTypeId, dataMap, onDataChanged ->
-                if (selectedTypeId.equals(CredentialType.BLOB_AUTH, ignoreCase = true)) {
-                    ZopHopServerCredentialSection(
-                        credentialId = cred.id,
-                        credentialDataMap = dataMap,
-                        onDataChanged = onDataChanged,
-                    )
+                when {
+                    selectedTypeId.equals(CredentialType.BLOB_AUTH, ignoreCase = true) -> {
+                        ZopHopServerCredentialSection(
+                            credentialId = cred.id,
+                            credentialDataMap = dataMap,
+                            onDataChanged = onDataChanged,
+                        )
+                    }
+                    selectedTypeId.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) -> {
+                        ImmichCredentialSection(credentialDataMap = dataMap)
+                    }
                 }
             },
         )

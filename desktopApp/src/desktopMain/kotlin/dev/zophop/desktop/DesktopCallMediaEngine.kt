@@ -1,7 +1,7 @@
 package dev.zophop.desktop
 
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import dev.onvoid.webrtc.CreateSessionDescriptionObserver
 import dev.onvoid.webrtc.PeerConnectionFactory
 import dev.onvoid.webrtc.PeerConnectionObserver
@@ -21,22 +21,29 @@ import dev.onvoid.webrtc.media.audio.AudioDeviceModule
 import dev.onvoid.webrtc.media.audio.AudioLayer
 import dev.onvoid.webrtc.media.audio.AudioOptions
 import dev.onvoid.webrtc.media.audio.AudioTrackSource
+import dev.onvoid.webrtc.media.video.VideoCaptureCapability
 import dev.onvoid.webrtc.media.video.VideoDeviceSource
 import dev.onvoid.webrtc.media.video.VideoFrame
 import dev.onvoid.webrtc.media.video.VideoTrack
 import dev.onvoid.webrtc.media.video.VideoTrackSink
 import dev.zophop.feature.calls.domain.CallAudioDevice
+import dev.zophop.feature.calls.domain.CallAudioQualityPreset
 import dev.zophop.feature.calls.domain.CallAudioRoute
 import dev.zophop.feature.calls.domain.CallIceConfig
 import dev.zophop.feature.calls.domain.CallMediaEngine
 import dev.zophop.feature.calls.domain.CallTransportMode
+import dev.zophop.feature.calls.domain.CallVideoQualityPreset
 import dev.zophop.feature.calls.domain.P2pCallMediaType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.awt.image.BufferedImage
-import java.awt.image.DataBufferInt
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.ImageInfo
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -66,9 +73,13 @@ class DesktopCallMediaEngine(
     private val _localVideoFrame = MutableStateFlow<ImageBitmap?>(null)
     val localVideoFrame: StateFlow<ImageBitmap?> = _localVideoFrame.asStateFlow()
 
-    private val frameConverterExecutor =
+    private val remoteConverterExecutor =
         Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "DesktopVideoConvert").apply { isDaemon = true }
+            Thread(runnable, "DesktopRemoteVideoConvert").apply { isDaemon = true }
+        }
+    private val localConverterExecutor =
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "DesktopLocalVideoConvert").apply { isDaemon = true }
         }
     private val remoteConverting = AtomicBoolean(false)
     private val localConverting = AtomicBoolean(false)
@@ -79,13 +90,20 @@ class DesktopCallMediaEngine(
     @Volatile
     private var lastLocalFrameNs = 0L
 
+    @Volatile
+    private var activeVideoQuality = CallVideoQualityPreset.HD
+
+    @Volatile
+    private var activeAudioQuality = CallAudioQualityPreset.STANDARD
+
     private val remoteSink =
         VideoTrackSink { frame ->
             scheduleFrameConversion(
                 frame = frame,
-                maxDimPx = REMOTE_MAX_FRAME_DIM_PX,
+                maxDimPx = activeVideoQuality.maxWidth.coerceAtLeast(640),
                 minIntervalNs = REMOTE_MIN_FRAME_INTERVAL_NS,
                 inFlight = remoteConverting,
+                executor = remoteConverterExecutor,
                 isRemote = true,
                 onFrameReady = { _remoteVideoFrame.value = it },
             )
@@ -97,6 +115,7 @@ class DesktopCallMediaEngine(
                 maxDimPx = LOCAL_MAX_FRAME_DIM_PX,
                 minIntervalNs = LOCAL_MIN_FRAME_INTERVAL_NS,
                 inFlight = localConverting,
+                executor = localConverterExecutor,
                 isRemote = false,
                 onFrameReady = { _localVideoFrame.value = it },
             )
@@ -107,13 +126,17 @@ class DesktopCallMediaEngine(
         maxDimPx: Int,
         minIntervalNs: Long,
         inFlight: AtomicBoolean,
+        executor: java.util.concurrent.ExecutorService,
         isRemote: Boolean,
         onFrameReady: (ImageBitmap) -> Unit,
     ) {
+        if (!inFlight.compareAndSet(false, true)) return
         val nowNs = System.nanoTime()
         val lastNs = if (isRemote) lastRemoteFrameNs else lastLocalFrameNs
-        if (nowNs - lastNs < minIntervalNs) return
-        if (!inFlight.compareAndSet(false, true)) return
+        if (nowNs - lastNs < minIntervalNs) {
+            inFlight.set(false)
+            return
+        }
         if (isRemote) lastRemoteFrameNs = nowNs else lastLocalFrameNs = nowNs
 
         // Copy I420 frame data immediately so WebRTC's native buffer can be released without blocking
@@ -123,7 +146,7 @@ class DesktopCallMediaEngine(
             return
         }
         runCatching {
-            frameConverterExecutor.execute {
+            executor.execute {
                 try {
                     copied.toImageBitmap()?.let(onFrameReady)
                 } finally {
@@ -214,7 +237,16 @@ class DesktopCallMediaEngine(
             try {
                 val track = pcf.createAudioTrack("zophop_audio", src)
                 track.setEnabled(!muted)
-                pc.addTrack(track, listOf("zophop_stream"))
+                val audioSender = pc.addTrack(track, listOf("zophop_stream"))
+                runCatching {
+                    val params = audioSender.parameters
+                    params?.encodings?.forEach { enc ->
+                        enc.maxBitrate = activeAudioQuality.maxBitrateBps
+                    }
+                    if (params != null) {
+                        audioSender.parameters = params
+                    }
+                }
                 audioSource = src
                 audioTrack = track
             } catch (t: Throwable) {
@@ -266,11 +298,26 @@ class DesktopCallMediaEngine(
             var track: VideoTrack? = null
             try {
                 src.setVideoCaptureDevice(cam)
+                chooseBestVideoCapability(cam, activeVideoQuality)?.let { cap ->
+                    runCatching { src.setVideoCaptureCapability(cap) }
+                }
                 src.start()
                 track = pcf.createVideoTrack("zophop_video", src)
                 track.setEnabled(localVideoEnabled)
                 track.addSink(localSink)
-                pc.addTrack(track, listOf("zophop_stream"))
+                val sender = pc.addTrack(track, listOf("zophop_stream"))
+                val vq = activeVideoQuality
+                runCatching {
+                    val params = sender.parameters
+                    params?.encodings?.forEach { enc ->
+                        enc.maxBitrate = vq.maxBitrateBps
+                        enc.minBitrate = vq.minBitrateBps
+                        enc.maxFramerate = vq.maxFps.toDouble()
+                    }
+                    if (params != null) {
+                        sender.parameters = params
+                    }
+                }
                 videoSource = src
                 localVideoTrack = track
             } catch (t: Throwable) {
@@ -291,6 +338,8 @@ class DesktopCallMediaEngine(
         mediaType: P2pCallMediaType,
     ): Result<String> =
         runCatching {
+            activeVideoQuality = iceConfig.videoQuality
+            activeAudioQuality = iceConfig.audioQuality
             val pc = createPeerConnection(iceConfig)
             localVideoEnabled = mediaType == P2pCallMediaType.VIDEO
             attachLocalVideoIfSupported(pc, mediaType)
@@ -317,6 +366,8 @@ class DesktopCallMediaEngine(
         mediaType: P2pCallMediaType,
     ): Result<String> =
         runCatching {
+            activeVideoQuality = iceConfig.videoQuality
+            activeAudioQuality = iceConfig.audioQuality
             val pc = createPeerConnection(iceConfig)
             localVideoEnabled = mediaType == P2pCallMediaType.VIDEO
             attachLocalVideoIfSupported(pc, mediaType)
@@ -377,12 +428,32 @@ class DesktopCallMediaEngine(
 
     fun release() {
         close()
-        frameConverterExecutor.shutdownNow()
+        remoteConverterExecutor.shutdownNow()
+        localConverterExecutor.shutdownNow()
         runCatching { factory?.dispose() }
         factory = null
         runCatching { audioDeviceModule?.dispose() }
         audioDeviceModule = null
     }
+
+    private fun chooseBestVideoCapability(
+        cam: dev.onvoid.webrtc.media.video.VideoDevice,
+        quality: CallVideoQualityPreset,
+    ): VideoCaptureCapability? =
+        runCatching {
+            val caps = MediaDevices.getVideoCaptureCapabilities(cam).orEmpty()
+            if (caps.isEmpty()) return null
+            val bounded =
+                caps.filter {
+                    it.width in 320..quality.maxWidth && it.height in 240..quality.maxHeight
+                }
+            val pool = bounded.ifEmpty { caps }
+            pool.maxByOrNull { cap ->
+                val area = cap.width.toLong() * cap.height.toLong()
+                val fpsScore = cap.frameRate.coerceIn(1, quality.maxFps).toLong() * 100_000L
+                fpsScore + area
+            }
+        }.getOrNull()
 
     private suspend fun awaitCreateOffer(pc: RTCPeerConnection): RTCSessionDescription {
         val deferred = CompletableDeferred<RTCSessionDescription>()
@@ -459,10 +530,13 @@ class DesktopCallMediaEngine(
     }
 }
 
-private const val REMOTE_MAX_FRAME_DIM_PX = 720
-private const val LOCAL_MAX_FRAME_DIM_PX = 480
-private const val REMOTE_MIN_FRAME_INTERVAL_NS = 33_000_000L // ~30 fps max
-private const val LOCAL_MIN_FRAME_INTERVAL_NS = 45_000_000L // ~22 fps max
+private const val REMOTE_MAX_FRAME_DIM_PX = 1280
+private const val LOCAL_MAX_FRAME_DIM_PX = 640
+private const val REMOTE_MIN_FRAME_INTERVAL_NS = 30_000_000L // ~33 fps max
+private const val LOCAL_MIN_FRAME_INTERVAL_NS = 40_000_000L // ~25 fps max
+private const val VIDEO_MAX_BITRATE_BPS = 2_500_000
+private const val VIDEO_MIN_BITRATE_BPS = 300_000
+private const val VIDEO_MAX_FPS = 30.0
 
 private class CopiedI420Frame(
     val width: Int,
@@ -483,8 +557,9 @@ private class CopiedI420Frame(
             val rot = ((rotation % 360) + 360) % 360
             val outW = if (rot == 90 || rot == 270) sh else sw
             val outH = if (rot == 90 || rot == 270) sw else sh
-            val img = BufferedImage(outW, outH, BufferedImage.TYPE_INT_RGB)
-            val argb = (img.raster.dataBuffer as DataBufferInt).data
+            val bgraBytes = ByteArray(outW * outH * 4)
+            val argb = ByteBuffer.wrap(bgraBytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
+            val pixels = IntArray(outW * outH)
             var dstRow = 0
             var srcRow = 0
             while (srcRow < height && dstRow < sh) {
@@ -502,7 +577,7 @@ private class CopiedI420Frame(
                     val r = ((298 * y + 409 * v + 128) shr 8).coerceIn(0, 255)
                     val g = ((298 * y - 100 * u - 208 * v + 128) shr 8).coerceIn(0, 255)
                     val b = ((298 * y + 516 * u + 128) shr 8).coerceIn(0, 255)
-                    val pixel = (r shl 16) or (g shl 8) or b
+                    val pixel = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                     val dstIndex =
                         when (rot) {
                             90 -> dstCol * sh + (sh - 1 - dstRow)
@@ -510,14 +585,19 @@ private class CopiedI420Frame(
                             270 -> (sw - 1 - dstCol) * sh + dstRow
                             else -> dstRow * sw + dstCol
                         }
-                    argb[dstIndex] = pixel
+                    pixels[dstIndex] = pixel
                     srcCol += step
                     dstCol++
                 }
                 srcRow += step
                 dstRow++
             }
-            img.toComposeImageBitmap()
+            argb.put(pixels)
+            val skiaBitmap = Bitmap()
+            val info = ImageInfo(outW, outH, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+            skiaBitmap.allocPixels(info)
+            skiaBitmap.installPixels(info, bgraBytes, outW * 4)
+            skiaBitmap.asComposeImageBitmap()
         }.getOrNull()
 }
 

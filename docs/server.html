@@ -235,7 +235,8 @@ S3_SECRET_ACCESS_KEY=change-me-to-a-strong-minio-password</pre>
                 </tr>
               </thead>
               <tbody>
-                <tr><td><code>BLOB_ENABLED</code></td><td>Optional</td><td><code>true</code></td><td>Enables ephemeral encrypted &gt;1.5 MiB P2P file relay endpoints (<code>/upload*</code>, <code>/download/*</code>).</td></tr>
+                <tr><td><code>BLOB_ENABLED</code></td><td>Optional</td><td><code>true</code></td><td>Enables ephemeral encrypted &gt;1.5 MiB P2P file relay endpoints (<code>/upload*</code>, <code>/download/*</code>, <code>/blob/v1/*</code>).</td></tr>
+                <tr><td><code>BLOB_STORAGE_BACKEND</code></td><td>Optional</td><td><code>auto</code></td><td><code>auto</code> (uses <code>s3</code> presigned URLs when an external/separate MinIO or S3 <code>S3_ENDPOINT</code> is configured, else <code>local</code>), <code>s3</code>, or <code>local</code>.</td></tr>
                 <tr><td><code>BACKUP_ENABLED</code></td><td>Optional</td><td><code>true</code></td><td>Enables token-authenticated S3 encrypted chat &amp; media backup endpoints (<code>/backup/v1/*</code>).</td></tr>
                 <tr><td><code>BLOB_ALLOW_UNAUTHENTICATED</code></td><td>Optional</td><td><code>false</code></td><td>Set <code>true</code> only if you intentionally run without per-user authentication.</td></tr>
                 <tr><td><code>BLOB_TTL_DAYS</code></td><td>Optional</td><td><code>7</code> (in server)</td><td>Retention days before ephemeral P2P blobs expire (backups under <code>backups/</code> are never deleted by TTL cleanup).</td></tr>
@@ -298,7 +299,8 @@ docker compose logs -f --tail=50</pre>
           <h2>ZopHop Server: Feature Toggles</h2>
           <p><code>zophop-server</code> exposes modular capabilities that you can toggle independently in <code>.env</code>:</p>
           <ul>
-            <li><strong><code>BLOB_ENABLED=true|false</code>:</strong> Resumable encrypted blob relay (<code>/upload*</code>, <code>/download/*</code>) for &gt;1.5 MiB offline peer file transfers with 7-day TTL cleanup.</li>
+            <li><strong><code>BLOB_ENABLED=true|false</code>:</strong> Resumable encrypted blob relay (<code>/upload*</code>, <code>/download/*</code>, <code>/blob/v1/*</code>) for &gt;1.5 MiB file transfers with 7-day TTL cleanup.</li>
+            <li><strong><code>BLOB_STORAGE_BACKEND=auto|local|s3</code>:</strong> Controls where ephemeral file transfers are stored. In <code>auto</code> mode, bundled <code>http://minio:9000</code> keeps ephemeral blobs on local disk (<code>./blob_data</code>), while a separate/external MinIO or S3 server automatically enables direct client-to-S3 presigned single &amp; multipart uploads under <code>ephemeral/</code>.</li>
             <li><strong><code>BACKUP_ENABLED=true|false</code>:</strong> Encrypted incremental chat &amp; media backup API (<code>/backup/v1/*</code>) with per-user tokens, Easy Restore or Zero-Knowledge envelopes, S3/MinIO presigning, and per-user quotas.</li>
             <li><strong>Per-User Scoped Tokens (<code>zph_u_...</code>):</strong> Every user/device receives its own SHA-256-hashed token from the Admin Dashboard or Account Portal—there is no shared global server key, and compromised tokens can be revoked individually.</li>
           </ul>
@@ -318,10 +320,11 @@ docker compose logs -f --tail=50</pre>
         <section class="doc-section" id="s3-storage">
           <h2>Storage: Bundled MinIO vs. External S3</h2>
           <p>By default, <code>docker-compose.yml</code> runs <code>minio</code> (<code>cgr.dev/chainguard/minio:latest</code>), <code>zophop-server</code> auto-creates <code>S3_BUCKET</code> on startup, and Caddy routes <code>https://$ZOPHOP_DOMAIN/$S3_BUCKET/*</code> directly to MinIO so presigned S3 uploads and downloads bypass <code>zophop-server</code>.</p>
-          <p>To use AWS S3, Cloudflare R2, Backblaze B2, or Wasabi instead, set these keys in <code>.env</code> (or set <code>BACKUP_STORAGE_BACKEND=local</code> to store backups on disk in <code>./blob_data</code> without S3):</p>
+          <p>To use a separate MinIO server, AWS S3, Cloudflare R2, Backblaze B2, or Wasabi instead, set these keys in <code>.env</code> (when <code>S3_ENDPOINT</code> is external, <code>BLOB_STORAGE_BACKEND=auto</code> automatically routes &gt;1.5 MiB file transfers to S3 presigned URLs too; or set <code>BACKUP_STORAGE_BACKEND=local</code> / <code>BLOB_STORAGE_BACKEND=local</code> to store on disk in <code>./blob_data</code>):</p>
           <div class="code-wrap">
-            <div class="code-head"><span>External S3-Compatible Provider (.env)</span><button type="button" class="copy-btn">Copy</button></div>
-            <pre>BACKUP_STORAGE_BACKEND=s3
+            <div class="code-head"><span>Separate MinIO / External S3-Compatible Provider (.env)</span><button type="button" class="copy-btn">Copy</button></div>
+            <pre>BLOB_STORAGE_BACKEND=auto   # or s3 explicitly
+BACKUP_STORAGE_BACKEND=s3
 S3_ENDPOINT=https://&lt;provider-endpoint&gt;
 S3_PUBLIC_ENDPOINT=https://&lt;provider-endpoint&gt;
 S3_REGION=us-east-1
@@ -360,7 +363,7 @@ docker exec zophop-server /zophop-server -set-quota alice:21474836480</pre>
           <ol>
             <li><strong>Provision User &amp; Token:</strong> In <code>https://$ZOPHOP_DOMAIN/admin</code>, click <strong>+ Register User</strong>, enter the user's email, and copy the generated per-user token (<code>zph_u_...</code>) or <code>zophop://server-setup?...</code> link.</li>
             <li><strong>Save Server Credential in Vault:</strong> On each Android or Desktop device, open <strong>Vault &rarr; Add Credential &rarr; ZopHop Server (<code>BLOB_AUTH</code>)</strong>, enter <code>https://server.yourdomain.com</code> and your user token, and save.</li>
-            <li><strong>Large File Transfers (&gt;1.5 MiB):</strong> ZopHop automatically uses your saved <strong>ZopHop Server</strong> credential when a peer is offline, and streams directly over WebRTC DataChannel when online.</li>
+            <li><strong>Large File Transfers (&gt;1.5 MiB):</strong> In <strong>Settings &rarr; Chat Settings &rarr; Large File Transfers (&gt;1.5 MiB)</strong>, choose <strong>P2P Direct (ZopHop Server fallback)</strong> (default), <strong>ZopHop Server (if configured)</strong> (always upload to ZopHop Server / S3 when configured, falling back to P2P if not), or <strong>P2P Direct Only</strong>.</li>
             <li><strong>Cloud &amp; Chat Backup (Android &amp; Desktop):</strong> Open <strong>Settings &rarr; Backup &amp; Data Management &rarr; Cloud &amp; Chat Backup</strong>, select your saved <strong>ZopHop Server</strong> credential, connect &amp; unlock using <strong>Easy Restore (Server-Managed)</strong> or <strong>Zero-Knowledge (Passphrase + Recovery Key)</strong>, optionally verify a Recovery Email via SMTP OTP, and choose <strong>Off / Daily / Weekly</strong> incremental backups.</li>
           </ol>
         </section>

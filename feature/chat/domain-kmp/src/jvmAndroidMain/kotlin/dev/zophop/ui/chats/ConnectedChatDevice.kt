@@ -10,6 +10,7 @@ import dev.zophop.plugin.p2p.P2pPeerConfig
 
 private const val RECENT_ONLINE_WINDOW_MS = 300_000L
 private val CHAT_WHITESPACE_REGEX = Regex("\\s+")
+private val sharedP2pClient = P2pClient()
 
 data class ConnectedChatDevice(
     val peer: P2pPeerConfig,
@@ -34,7 +35,13 @@ fun buildConnectedChatDevices(
     chatThreads: List<ChatThreadSummary>,
     nowMs: Long = System.currentTimeMillis(),
 ): List<ConnectedChatDevice> {
-    val p2pClient = P2pClient()
+    val threadByLowerId = HashMap<String, ChatThreadSummary>(chatThreads.size * 2)
+    val threadByNormalizedId = HashMap<String, ChatThreadSummary>(chatThreads.size * 2)
+    for (thread in chatThreads) {
+        threadByLowerId.putIfAbsent(thread.chatId.lowercase(), thread)
+        threadByNormalizedId.putIfAbsent(normalizeChatThreadKey(thread.chatId), thread)
+    }
+    val mdnsPeerIds = discoveredMdnsPeers.mapTo(HashSet(discoveredMdnsPeers.size * 2)) { it.peerId.lowercase() }
     return credentials
         .asSequence()
         .filter { it.type.equals(CredentialType.P2P_PEER, ignoreCase = true) }
@@ -46,20 +53,19 @@ fun buildConnectedChatDevices(
                     .ifBlank { peer.name }
                     .ifBlank { "Peer ${peer.peerId.take(6)}" }
             val canonicalChatId = peerChatId(peer.peerId)
-            val candidateKeys =
-                listOf(canonicalChatId, peer.peerId, displayName, peer.deviceName, peer.name)
-                    .filter { it.isNotBlank() }
-                    .map(::normalizeChatThreadKey)
-                    .distinct()
             val matchingThread =
-                chatThreads.firstOrNull { it.chatId.equals(canonicalChatId, ignoreCase = true) }
-                    ?: chatThreads.firstOrNull { normalizeChatThreadKey(it.chatId) in candidateKeys }
-            val isMdnsNearby =
-                discoveredMdnsPeers.any { it.peerId.equals(peer.peerId, ignoreCase = true) }
+                threadByLowerId[canonicalChatId.lowercase()]
+                    ?: listOf(canonicalChatId, peer.peerId, displayName, peer.deviceName, peer.name)
+                        .asSequence()
+                        .filter { it.isNotBlank() }
+                        .mapNotNull { threadByNormalizedId[normalizeChatThreadKey(it)] }
+                        .firstOrNull()
+            val isMdnsNearby = peer.peerId.lowercase() in mdnsPeerIds
             val explicitStatus = peerReachability[peer.peerId]
             val recentlySeen =
                 peer.lastSeenAt > 0L && (nowMs - peer.lastSeenAt) in 0L..RECENT_ONLINE_WINDOW_MS
             val isOnline = isMdnsNearby || explicitStatus == true || (explicitStatus == null && recentlySeen)
+            val p2pClient = sharedP2pClient
             val endpointLabel =
                 when {
                     isMdnsNearby -> "Nearby"

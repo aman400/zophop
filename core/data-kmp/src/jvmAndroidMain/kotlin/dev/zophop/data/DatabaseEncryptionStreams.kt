@@ -153,13 +153,21 @@ private fun readExactStreamBytes(
     count: Int,
 ): ByteArray? {
     val buffer = ByteArray(count)
+    return if (readExactStreamBytesInto(inputStream, buffer, count)) buffer else null
+}
+
+private fun readExactStreamBytesInto(
+    inputStream: InputStream,
+    buffer: ByteArray,
+    count: Int,
+): Boolean {
     var totalRead = 0
     while (totalRead < count) {
         val read = inputStream.read(buffer, totalRead, count - totalRead)
         if (read == -1) break
         totalRead += read
     }
-    return if (totalRead == count) buffer else null
+    return totalRead == count
 }
 
 fun DatabaseEncryption.encryptStreamWithKey(
@@ -168,6 +176,7 @@ fun DatabaseEncryption.encryptStreamWithKey(
     rawKey: ByteArray,
 ): Boolean =
     try {
+        require(rawKey.size == 32) { "Expected 32-byte AES-256 key, got ${rawKey.size}" }
         val iv = ByteArray(STREAM_GCM_IV_LENGTH).apply { SecureRandom().nextBytes(this) }
         val cipher = Cipher.getInstance(STREAM_ALGORITHM)
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(rawKey, "AES"), GCMParameterSpec(STREAM_GCM_TAG_LENGTH, iv))
@@ -175,12 +184,76 @@ fun DatabaseEncryption.encryptStreamWithKey(
         outputStream.write(iv)
         pipeSingleCipherStream(inputStream, outputStream, cipher)
         true
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        System.err.println("DatabaseEncryption.encryptStreamWithKey failed: ${e.javaClass.simpleName}: ${e.message}")
         false
     }
 
 /**
- * Decrypts a ZMEDIA1 transfer stream encrypted with [rawKey] (32-byte AES-256 key)
+ * Encrypts a stream into the chunked ZMEDIA2 AES-256-GCM format using [rawKey] (32-byte AES-256 key).
+ *
+ * Unlike single-stream ZMEDIA1 (which causes Android Conscrypt to buffer the entire payload in memory
+ * until `doFinal()`), each block is independently encrypted and finalized using a constant-size buffer
+ * (~512 KB for the default 256 KiB block size).
+ */
+fun DatabaseEncryption.encryptZMedia2StreamWithKey(
+    inputStream: InputStream,
+    outputStream: OutputStream,
+    rawKey: ByteArray,
+    totalPlainBytes: Long,
+    blockPlainSize: Int = DatabaseEncryption.ZMEDIA2_DEFAULT_BLOCK_SIZE,
+    onProgress: ((processedPlainBytes: Long, totalPlainBytes: Long) -> Unit)? = null,
+): Boolean {
+    val plainBuf = ByteArray(blockPlainSize)
+    val slotBuf = ByteArray(blockPlainSize + DatabaseEncryption.ZMEDIA2_BLOCK_OVERHEAD_BYTES)
+    return try {
+        require(rawKey.size == 32) { "Expected 32-byte AES-256 key, got ${rawKey.size}" }
+        val fileNonce = generateZMedia2FileNonce()
+        val header = buildZMedia2Header(blockPlainSize, totalPlainBytes, fileNonce)
+        val keySpec = SecretKeySpec(rawKey, "AES")
+        val random = SecureRandom()
+        val cipher = Cipher.getInstance(STREAM_ALGORITHM)
+        val totalBlocks = zmedia2BlockCount(totalPlainBytes, blockPlainSize)
+
+        outputStream.write(header)
+        var processed = 0L
+        for (blockIdx in 0 until totalBlocks) {
+            val expectedPlain = zmedia2BlockPlainLen(blockIdx, totalPlainBytes, blockPlainSize)
+            if (!readExactStreamBytesInto(inputStream, plainBuf, expectedPlain)) {
+                System.err.println(
+                    "DatabaseEncryption.encryptZMedia2StreamWithKey: unexpected EOF at block $blockIdx/$totalBlocks",
+                )
+                return false
+            }
+            val iv = ByteArray(STREAM_GCM_IV_LENGTH)
+            random.nextBytes(iv)
+            System.arraycopy(iv, 0, slotBuf, 0, STREAM_GCM_IV_LENGTH)
+            cipher.init(Cipher.ENCRYPT_MODE, keySpec, GCMParameterSpec(STREAM_GCM_TAG_LENGTH, iv))
+            cipher.updateAAD(buildZMedia2Aad(fileNonce, blockIdx, expectedPlain))
+            val cipherLen = cipher.doFinal(plainBuf, 0, expectedPlain, slotBuf, STREAM_GCM_IV_LENGTH)
+            outputStream.write(slotBuf, 0, STREAM_GCM_IV_LENGTH + cipherLen)
+            processed += expectedPlain.toLong()
+            onProgress?.invoke(processed, totalPlainBytes)
+        }
+        if (inputStream.read() != -1) {
+            System.err.println(
+                "DatabaseEncryption.encryptZMedia2StreamWithKey: input stream exceeded declared $totalPlainBytes bytes",
+            )
+            return false
+        }
+        outputStream.flush()
+        true
+    } catch (e: Exception) {
+        System.err.println("DatabaseEncryption.encryptZMedia2StreamWithKey failed: ${e.javaClass.simpleName}: ${e.message}")
+        false
+    } finally {
+        plainBuf.fill(0)
+        slotBuf.fill(0)
+    }
+}
+
+/**
+ * Decrypts a ZMEDIA1 or ZMEDIA2 transfer stream encrypted with [rawKey] (32-byte AES-256 key)
  * and writes plaintext to [outputStream]. Returns the lowercase SHA-256 hex digest
  * of the decrypted plaintext on success, or null if the magic/key/tag is invalid.
  */
@@ -190,37 +263,105 @@ fun DatabaseEncryption.decryptStreamWithKey(
     rawKey: ByteArray,
 ): String? =
     try {
-        val transferIv = readMediaHeaderIv(inputStream)
-        if (transferIv != null && rawKey.size == 32) {
-            val cipher = Cipher.getInstance(STREAM_ALGORITHM)
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                SecretKeySpec(rawKey, "AES"),
-                GCMParameterSpec(STREAM_GCM_TAG_LENGTH, transferIv),
-            )
-            val digest = MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(64 * 1024)
-            var bytesRead: Int
-            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                val plain = cipher.update(buffer, 0, bytesRead)
-                if (plain != null && plain.isNotEmpty()) {
-                    digest.update(plain)
-                    outputStream.write(plain)
-                }
-            }
-            val finalPlain = cipher.doFinal()
-            if (finalPlain != null && finalPlain.isNotEmpty()) {
-                digest.update(finalPlain)
-                outputStream.write(finalPlain)
-            }
-            outputStream.flush()
-            digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
-        } else {
+        if (rawKey.size != 32) {
             null
+        } else {
+            val magic = readExactStreamBytes(inputStream, MEDIA_MAGIC_LENGTH)
+            when {
+                magic != null && isZMedia1Magic(magic) -> {
+                    decryptZMedia1StreamWithKey(inputStream, outputStream, rawKey)
+                }
+                magic != null && isZMedia2Magic(magic) -> {
+                    decryptZMedia2StreamWithKey(inputStream, outputStream, rawKey)
+                }
+                else -> null
+            }
         }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        System.err.println("DatabaseEncryption.decryptStreamWithKey failed: ${e.javaClass.simpleName}: ${e.message}")
         null
     }
+
+private fun decryptZMedia1StreamWithKey(
+    inputStream: InputStream,
+    outputStream: OutputStream,
+    rawKey: ByteArray,
+): String? {
+    val transferIv = readExactStreamBytes(inputStream, STREAM_GCM_IV_LENGTH) ?: return null
+    val cipher = Cipher.getInstance(STREAM_ALGORITHM)
+    cipher.init(
+        Cipher.DECRYPT_MODE,
+        SecretKeySpec(rawKey, "AES"),
+        GCMParameterSpec(STREAM_GCM_TAG_LENGTH, transferIv),
+    )
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(64 * 1024)
+    var bytesRead: Int
+    while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+        val plain = cipher.update(buffer, 0, bytesRead)
+        if (plain != null && plain.isNotEmpty()) {
+            digest.update(plain)
+            outputStream.write(plain)
+        }
+    }
+    val finalPlain = cipher.doFinal()
+    if (finalPlain != null && finalPlain.isNotEmpty()) {
+        digest.update(finalPlain)
+        outputStream.write(finalPlain)
+    }
+    outputStream.flush()
+    return digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
+}
+
+private fun DatabaseEncryption.decryptZMedia2StreamWithKey(
+    inputStream: InputStream,
+    outputStream: OutputStream,
+    rawKey: ByteArray,
+): String? {
+    val header = readZMedia2HeaderFromStream(inputStream) ?: return null
+    val totalBlocks = zmedia2BlockCount(header.totalPlainBytes, header.blockPlainSize)
+    val slotBuf = ByteArray(header.blockPlainSize + DatabaseEncryption.ZMEDIA2_BLOCK_OVERHEAD_BYTES)
+    val plainBuf = ByteArray(header.blockPlainSize)
+    val keySpec = SecretKeySpec(rawKey, "AES")
+    val cipher = Cipher.getInstance(STREAM_ALGORITHM)
+    val digest = MessageDigest.getInstance("SHA-256")
+    return try {
+        for (blockIdx in 0 until totalBlocks) {
+            val expectedPlain = zmedia2BlockPlainLen(blockIdx, header.totalPlainBytes, header.blockPlainSize)
+            val slotLen = expectedPlain + DatabaseEncryption.ZMEDIA2_BLOCK_OVERHEAD_BYTES
+            if (!readExactStreamBytesInto(inputStream, slotBuf, slotLen)) {
+                return null
+            }
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                keySpec,
+                GCMParameterSpec(STREAM_GCM_TAG_LENGTH, slotBuf, 0, STREAM_GCM_IV_LENGTH),
+            )
+            cipher.updateAAD(buildZMedia2Aad(header.fileNonce, blockIdx, expectedPlain))
+            val written =
+                cipher.doFinal(
+                    slotBuf,
+                    STREAM_GCM_IV_LENGTH,
+                    slotLen - STREAM_GCM_IV_LENGTH,
+                    plainBuf,
+                    0,
+                )
+            if (written != expectedPlain) {
+                return null
+            }
+            digest.update(plainBuf, 0, written)
+            outputStream.write(plainBuf, 0, written)
+        }
+        if (inputStream.read() != -1) {
+            return null
+        }
+        outputStream.flush()
+        digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
+    } finally {
+        plainBuf.fill(0)
+        slotBuf.fill(0)
+    }
+}
 
 fun DatabaseEncryption.reencryptLocalToTransferStream(
     inputStream: InputStream,

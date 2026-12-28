@@ -354,6 +354,13 @@ class DesktopAppContainer(
                                 turnUsername = turnUsername,
                                 turnPassword = turnPassword,
                                 forceRelay = s.p2pCallForceRelay,
+                            ).copy(
+                                videoQuality =
+                                    dev.zophop.feature.calls.domain.CallVideoQualityPreset
+                                        .fromKey(s.p2pCallVideoQuality),
+                                audioQuality =
+                                    dev.zophop.feature.calls.domain.CallAudioQualityPreset
+                                        .fromKey(s.p2pCallAudioQuality),
                             )
                         }
                     },

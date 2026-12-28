@@ -165,6 +165,7 @@ import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.tan
 import kotlin.time.Duration.Companion.milliseconds
+import org.jetbrains.skia.Image as SkiaImage
 
 internal val BUBBLE_TAIL_WIDTH = 7.dp
 private val BUBBLE_TAIL_HEIGHT = 11.dp
@@ -173,6 +174,11 @@ private const val PHOTO_CLUB_WINDOW_MS = 120_000L
 private const val MAX_BITMAP_CACHE = 96
 private const val MAX_FULL_BITMAP_CACHE = 12
 private const val MAX_THUMBNAIL_DIM_PX = 320
+private const val MAX_LINKIFY_TEXT_LENGTH = 32_768
+private const val MAX_LINKIFY_MATCHES_PER_TYPE = 100
+private const val COLLAPSED_MESSAGE_MAX_CHARS = 600
+private const val COLLAPSED_MESSAGE_PREVIEW_CHARS = 480
+private const val COLLAPSED_MESSAGE_MAX_LINES = 6
 private val URL_REGEX = Regex("""https?://[^\s<>()"]+""")
 private const val CODEPOINT_COMBINING_KEYCAP = 0x20E3
 private const val CODEPOINT_ZWJ = 0x200D
@@ -586,8 +592,17 @@ internal object DesktopMediaHelper {
         mediaId: String,
     ): ChatRichPayload {
         val img = runCatching { ImageIO.read(file) }.getOrNull()
-        val width = img?.width ?: 0
-        val height = img?.height ?: 0
+        val skiaDims =
+            if (img == null) {
+                runCatching {
+                    val bytes = file.readBytes()
+                    SkiaImage.makeFromEncoded(bytes).use { sk -> sk.width to sk.height }
+                }.getOrNull()
+            } else {
+                null
+            }
+        val width = img?.width ?: skiaDims?.first ?: 0
+        val height = img?.height ?: skiaDims?.second ?: 0
         val thumbBase64 = img?.let { encodeThumbnailBase64(it) }.orEmpty()
         return ChatRichPayload(
             mediaId = mediaId,
@@ -759,23 +774,29 @@ internal object DesktopMediaHelper {
         maxDimPx: Int,
     ): ImageBitmap? =
         runCatching {
-            val src = readSubsampledBufferedImage(file, maxDimPx) ?: return null
-            val maxSide = maxOf(src.width, src.height)
-            if (maxSide <= maxDimPx) {
-                src.toComposeImageBitmap()
-            } else {
-                val scale = maxDimPx.toFloat() / maxSide.toFloat()
-                val tw = (src.width * scale).toInt().coerceAtLeast(1)
-                val th = (src.height * scale).toInt().coerceAtLeast(1)
-                val scaled = BufferedImage(tw, th, if (src.colorModel.hasAlpha()) BufferedImage.TYPE_INT_ARGB else BufferedImage.TYPE_INT_RGB)
-                val g = scaled.createGraphics()
-                try {
-                    g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-                    g.drawImage(src, 0, 0, tw, th, null)
-                } finally {
-                    g.dispose()
+            val src = readSubsampledBufferedImage(file, maxDimPx)
+            if (src != null) {
+                val maxSide = maxOf(src.width, src.height)
+                if (maxSide <= maxDimPx) {
+                    src.toComposeImageBitmap()
+                } else {
+                    val scale = maxDimPx.toFloat() / maxSide.toFloat()
+                    val tw = (src.width * scale).toInt().coerceAtLeast(1)
+                    val th = (src.height * scale).toInt().coerceAtLeast(1)
+                    val scaled = BufferedImage(tw, th, if (src.colorModel.hasAlpha()) BufferedImage.TYPE_INT_ARGB else BufferedImage.TYPE_INT_RGB)
+                    val g = scaled.createGraphics()
+                    try {
+                        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                        g.drawImage(src, 0, 0, tw, th, null)
+                    } finally {
+                        g.dispose()
+                    }
+                    scaled.toComposeImageBitmap()
                 }
-                scaled.toComposeImageBitmap()
+            } else {
+                // Fallback to Skia for formats JDK ImageIO cannot decode (e.g., WebP, AVIF, CMYK/non-standard JPEGs).
+                val bytes = file.readBytes()
+                SkiaImage.makeFromEncoded(bytes).use { sk -> sk.toComposeImageBitmap() }
             }
         }.getOrNull()
 
@@ -793,6 +814,7 @@ internal object DesktopMediaHelper {
                 runCatching {
                     val bytes = Base64.getDecoder().decode(b64)
                     ImageIO.read(ByteArrayInputStream(bytes))?.toComposeImageBitmap()
+                        ?: SkiaImage.makeFromEncoded(bytes).use { sk -> sk.toComposeImageBitmap() }
                 }.getOrNull()
             }
         }
@@ -1501,12 +1523,25 @@ internal fun DesktopLinkifiedText(
     val hasChecklistCallback = onChecklistToggle != null
     val latestOnCopyText by rememberUpdatedState(onCopyText)
     val latestOnChecklistToggle by rememberUpdatedState(onChecklistToggle)
-    val annotated =
-        remember(text, linkColor, codeBg, emojiStyle, highlightQuery, hasCopyCallback, hasChecklistCallback) {
-            if (emojiStyle != null) {
-                buildAnnotatedString { append(text.trim()) }
+    val isCollapsible =
+        remember(text, highlightQuery) {
+            highlightQuery.isBlank() && isCollapsibleDesktopMessage(text)
+        }
+    var isExpanded by remember(messageKey, text) { mutableStateOf(false) }
+    val displayText =
+        remember(text, isCollapsible, isExpanded) {
+            if (!isCollapsible || isExpanded) {
+                text
             } else {
-                val parsedMd = ChatMarkdownParser.parse(text)
+                buildCollapsedDesktopPreview(text)
+            }
+        }
+    val annotated =
+        remember(displayText, linkColor, codeBg, emojiStyle, highlightQuery, hasCopyCallback, hasChecklistCallback) {
+            if (emojiStyle != null || displayText.length > MAX_LINKIFY_TEXT_LENGTH) {
+                buildAnnotatedString { append(if (emojiStyle != null) displayText.trim() else displayText) }
+            } else {
+                val parsedMd = ChatMarkdownParser.parse(displayText)
                 val mdText = parsedMd.displayText
                 val codeRanges = mutableListOf<IntRange>()
                 buildAnnotatedString {
@@ -1582,13 +1617,13 @@ internal fun DesktopLinkifiedText(
                     }
 
                     fun mapRange(rawStart: Int, rawEnd: Int): IntRange {
-                        val s = parsedMd.origToDisplay[rawStart.coerceIn(0, text.length)]
-                        val e = parsedMd.origToDisplay[rawEnd.coerceIn(0, text.length)]
+                        val s = parsedMd.origToDisplay[rawStart.coerceIn(0, displayText.length)]
+                        val e = parsedMd.origToDisplay[rawEnd.coerceIn(0, displayText.length)]
                         return s until e
                     }
 
                     // 2. HTTP/HTTPS URLs (trailing punctuation cleaned cleanly)
-                    DesktopContextualActionEngine.extractUrls(text).forEach { span ->
+                    DesktopContextualActionEngine.extractUrls(displayText).forEach { span ->
                         val r = mapRange(span.start, span.end)
                         if (r.first <= r.last && occupiedRanges.none { r.first <= it.last && r.last >= it.first }) {
                             addLink(
@@ -1611,61 +1646,65 @@ internal fun DesktopLinkifiedText(
                     }
 
                     // 3. Email addresses (mailto: with clipboard fallback)
-                    DesktopContextualActionEngine.EMAIL_REGEX.findAll(text).forEach { match ->
-                        val r = mapRange(match.range.first, match.range.last + 1)
-                        if (r.first <= r.last && occupiedRanges.none { r.first <= it.last && r.last >= it.first }) {
-                            val email = match.value
-                            addLink(
-                                LinkAnnotation.Clickable(
-                                    tag = "email",
-                                    styles =
-                                        TextLinkStyles(
-                                            style =
-                                                SpanStyle(
-                                                    color = linkColor,
-                                                    textDecoration = TextDecoration.Underline,
-                                                ),
-                                        ),
-                                    linkInteractionListener = {
-                                        if (!openDesktopMailTo(email)) {
-                                            latestOnCopyText?.invoke(email, "Email copied: $email")
-                                        }
-                                    },
-                                ),
-                                start = r.first,
-                                end = r.last + 1,
-                            )
-                            occupiedRanges.add(r)
+                    if (displayText.contains('@')) {
+                        DesktopContextualActionEngine.EMAIL_REGEX.findAll(displayText).take(MAX_LINKIFY_MATCHES_PER_TYPE).forEach { match ->
+                            val r = mapRange(match.range.first, match.range.last + 1)
+                            if (r.first <= r.last && occupiedRanges.none { r.first <= it.last && r.last >= it.first }) {
+                                val email = match.value
+                                addLink(
+                                    LinkAnnotation.Clickable(
+                                        tag = "email",
+                                        styles =
+                                            TextLinkStyles(
+                                                style =
+                                                    SpanStyle(
+                                                        color = linkColor,
+                                                        textDecoration = TextDecoration.Underline,
+                                                    ),
+                                            ),
+                                        linkInteractionListener = {
+                                            if (!openDesktopMailTo(email)) {
+                                                latestOnCopyText?.invoke(email, "Email copied: $email")
+                                            }
+                                        },
+                                    ),
+                                    start = r.first,
+                                    end = r.last + 1,
+                                )
+                                occupiedRanges.add(r)
+                            }
                         }
                     }
 
                     // 4. Phone numbers (click copies to clipboard)
-                    DesktopContextualActionEngine.PHONE_REGEX.findAll(text).forEach { match ->
-                        val r = mapRange(match.range.first, match.range.last + 1)
-                        val phone = match.value.trim()
-                        if (r.first <= r.last &&
-                            DesktopContextualActionEngine.isValidPhoneCandidate(phone) &&
-                            occupiedRanges.none { r.first <= it.last && r.last >= it.first }
-                        ) {
-                            addLink(
-                                LinkAnnotation.Clickable(
-                                    tag = "phone",
-                                    styles =
-                                        TextLinkStyles(
-                                            style =
-                                                SpanStyle(
-                                                    color = linkColor,
-                                                    textDecoration = TextDecoration.Underline,
-                                                ),
-                                        ),
-                                    linkInteractionListener = {
-                                        latestOnCopyText?.invoke(phone, "Phone copied: $phone")
-                                    },
-                                ),
-                                start = r.first,
-                                end = r.last + 1,
-                            )
-                            occupiedRanges.add(r)
+                    if (DesktopContextualActionEngine.hasPhoneCandidateDigits(displayText)) {
+                        DesktopContextualActionEngine.PHONE_REGEX.findAll(displayText).take(MAX_LINKIFY_MATCHES_PER_TYPE).forEach { match ->
+                            val r = mapRange(match.range.first, match.range.last + 1)
+                            val phone = match.value.trim()
+                            if (r.first <= r.last &&
+                                DesktopContextualActionEngine.isValidPhoneCandidate(phone) &&
+                                occupiedRanges.none { r.first <= it.last && r.last >= it.first }
+                            ) {
+                                addLink(
+                                    LinkAnnotation.Clickable(
+                                        tag = "phone",
+                                        styles =
+                                            TextLinkStyles(
+                                                style =
+                                                    SpanStyle(
+                                                        color = linkColor,
+                                                        textDecoration = TextDecoration.Underline,
+                                                    ),
+                                            ),
+                                        linkInteractionListener = {
+                                            latestOnCopyText?.invoke(phone, "Phone copied: $phone")
+                                        },
+                                    ),
+                                    start = r.first,
+                                    end = r.last + 1,
+                                )
+                                occupiedRanges.add(r)
+                            }
                         }
                     }
 
@@ -1693,21 +1732,62 @@ internal fun DesktopLinkifiedText(
             }
         }
     val renderedStyle = if (strikethrough) strikethroughStyle else effectiveStyle
-    if (selectable) {
-        SelectionContainer {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (selectable) {
+            SelectionContainer {
+                Text(
+                    text = annotated,
+                    style = renderedStyle,
+                    color = textColor,
+                )
+            }
+        } else {
             Text(
                 text = annotated,
                 style = renderedStyle,
                 color = textColor,
             )
         }
-    } else {
-        Text(
-            text = annotated,
-            style = renderedStyle,
-            color = textColor,
-        )
+        if (isCollapsible) {
+            Text(
+                text = if (isExpanded) "Show less" else "Read more",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = linkColor,
+                modifier =
+                    Modifier
+                        .clickable { isExpanded = !isExpanded }
+                        .padding(top = 2.dp),
+            )
+        }
     }
+}
+
+private fun isCollapsibleDesktopMessage(text: String): Boolean {
+    if (text.length > COLLAPSED_MESSAGE_MAX_CHARS) return true
+    var lineBreaks = 0
+    for (i in text.indices) {
+        if (text[i] == '\n') {
+            lineBreaks++
+            if (lineBreaks >= COLLAPSED_MESSAGE_MAX_LINES) return true
+        }
+    }
+    return false
+}
+
+private fun buildCollapsedDesktopPreview(text: String): String {
+    var lineBreaks = 0
+    var cutIdx = minOf(text.length, COLLAPSED_MESSAGE_PREVIEW_CHARS)
+    for (i in 0 until cutIdx) {
+        if (text[i] == '\n') {
+            lineBreaks++
+            if (lineBreaks >= COLLAPSED_MESSAGE_MAX_LINES) {
+                cutIdx = i
+                break
+            }
+        }
+    }
+    return text.substring(0, cutIdx).trimEnd() + "…"
 }
 
 @Composable

@@ -216,9 +216,8 @@ class ChatPermissionRationaleUiTest {
             }
         }
 
-        // First tap via attachment sheet Camera -> denied permanently -> shows Open Settings without Try Again
-        composeTestRule.onNodeWithContentDescription("Attach media or share").performClick()
-        composeTestRule.onNodeWithText("Camera").performClick()
+        // First tap via quick camera -> denied permanently -> shows Open Settings without Try Again
+        composeTestRule.onNodeWithContentDescription("Quick camera").performClick()
         composeTestRule.waitForIdle()
 
         assertEquals(1, requestedPerms.size)

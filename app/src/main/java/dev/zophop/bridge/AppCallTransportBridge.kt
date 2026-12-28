@@ -181,6 +181,13 @@ class AppCallTransportBridge
                 turnUsername = turnUser,
                 turnPassword = turnPass,
                 forceRelay = settings.p2pCallForceRelay,
+            ).copy(
+                videoQuality =
+                    dev.zophop.feature.calls.domain.CallVideoQualityPreset
+                        .fromKey(settings.p2pCallVideoQuality),
+                audioQuality =
+                    dev.zophop.feature.calls.domain.CallAudioQualityPreset
+                        .fromKey(settings.p2pCallAudioQuality),
             )
         }
 

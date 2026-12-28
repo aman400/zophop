@@ -218,7 +218,8 @@ To ensure calls ring reliably even when devices are in aggressive Android Doze m
 ## ZopHop Server: Detailed Setup (Backups, S3 & Feature Toggles)
 
 `zophop-server` (`deploy/zophop-server/`) is a modular Go service whose features can be enabled or disabled independently via `.env`:
-- **`BLOB_ENABLED=true|false`**: Resumable encrypted blob relay for >1.5 MiB P2P offline file transfers (`/upload*`, `/download/*`) with 7-day TTL cleanup.
+- **`BLOB_ENABLED=true|false`**: Resumable encrypted blob relay for >1.5 MiB P2P offline file transfers (`/upload*`, `/download/*`, `/blob/v1/*`) with 7-day TTL cleanup.
+- **`BLOB_STORAGE_BACKEND=auto|local|s3`**: Storage backend for ephemeral blobs (`auto` uses `local` `./blob_data` for bundled `http://minio:9000` on a 1 GB VPS, and automatically switches to presigned `s3` direct uploads/downloads when an external or separate MinIO/S3 `S3_ENDPOINT` is configured; set `s3` or `local` to override).
 - **`BACKUP_ENABLED=true|false`**: Zero-knowledge encrypted chat & media backup API (`/backup/v1/*`) with per-user tokens, S3/MinIO presigning, and per-user quotas.
 
 ### 1. DNS, TLS & Admin Bootstrap

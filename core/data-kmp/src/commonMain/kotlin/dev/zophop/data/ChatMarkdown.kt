@@ -117,8 +117,12 @@ object ChatMarkdownParser {
         var changed = false
         var i = 0
         var atLineStart = true
+        var nextFence = raw.indexOf("```", 0).let { if (it == -1) raw.length else it }
         while (i < raw.length) {
-            val fenceClose = if (raw.startsWith("```", i)) raw.indexOf("```", i + 3) else -1
+            if (nextFence < i) {
+                nextFence = raw.indexOf("```", i).let { if (it == -1) raw.length else it }
+            }
+            val fenceClose = if (nextFence == i) raw.indexOf("```", i + 3) else -1
             if (fenceClose != -1) {
                 changed = true
                 i = appendCodeBlock(raw, i, fenceClose, out, spans, origToDisplay)
@@ -136,7 +140,6 @@ object ChatMarkdownParser {
                 }
                 atLineStart = false
             }
-            val nextFence = raw.indexOf("```", i).let { if (it == -1) raw.length else it }
             val nextNl = raw.indexOf('\n', i).let { if (it == -1) raw.length else it }
             val segEnd = minOf(nextFence, nextNl)
             if (parseInlineRange(raw, i, segEnd, out, spans, origToDisplay, 0)) changed = true
@@ -168,8 +171,12 @@ object ChatMarkdownParser {
         val spans = mutableListOf<ChatMarkdownEditorSpan>()
         var i = 0
         var atLineStart = true
+        var nextFence = if (hasFence) raw.indexOf("```", 0).let { if (it == -1) raw.length else it } else raw.length
         while (i < raw.length) {
-            val fenceClose = if (hasFence && raw.startsWith("```", i)) raw.indexOf("```", i + 3) else -1
+            if (nextFence < i) {
+                nextFence = raw.indexOf("```", i).let { if (it == -1) raw.length else it }
+            }
+            val fenceClose = if (nextFence == i) raw.indexOf("```", i + 3) else -1
             if (fenceClose != -1) {
                 spans.add(ChatMarkdownEditorSpan(i, i + 3, ChatMarkdownEditorRole.MARKER))
                 val contentStart = if (i + 3 < fenceClose && raw[i + 3] == '\n') i + 4 else i + 3
@@ -192,7 +199,6 @@ object ChatMarkdownParser {
                 }
                 atLineStart = false
             }
-            val nextFence = if (hasFence) raw.indexOf("```", i).let { if (it == -1) raw.length else it } else raw.length
             val nextNl = raw.indexOf('\n', i).let { if (it == -1) raw.length else it }
             val segEnd = minOf(nextFence, nextNl)
             parseEditorInlineRange(raw, i, segEnd, spans, 0)

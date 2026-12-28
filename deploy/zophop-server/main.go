@@ -41,6 +41,7 @@ type blobConfig struct {
 	MinFreeBytes           int64
 	TTLDays                int
 	BlobEnabled            bool
+	BlobStorageBackend     string
 	BackupEnabled          bool
 	BackupStorageBackend   string
 	BackupRPID            string
@@ -86,6 +87,7 @@ func loadConfig() blobConfig {
 		port = "8081"
 	}
 	s3Bucket := strings.TrimSpace(os.Getenv("S3_BUCKET"))
+	s3Endpoint := strings.TrimSpace(os.Getenv("S3_ENDPOINT"))
 	backend := strings.TrimSpace(strings.ToLower(os.Getenv("BACKUP_STORAGE_BACKEND")))
 	if backend == "" {
 		if s3Bucket != "" {
@@ -94,6 +96,7 @@ func loadConfig() blobConfig {
 			backend = "local"
 		}
 	}
+	blobBackend := resolveBlobStorageBackend(os.Getenv("BLOB_STORAGE_BACKEND"), s3Bucket, s3Endpoint)
 	rpID := strings.TrimSpace(os.Getenv("BACKUP_RP_ID"))
 	if rpID == "" {
 		rpID = strings.TrimSpace(os.Getenv("ZOPHOP_DOMAIN"))
@@ -115,6 +118,7 @@ func loadConfig() blobConfig {
 		MinFreeBytes:          envInt64("BLOB_MIN_FREE_BYTES", defaultMinFreeBytes),
 		TTLDays:               int(envInt64("BLOB_TTL_DAYS", defaultTTLDays)),
 		BlobEnabled:           envBool("BLOB_ENABLED", true),
+		BlobStorageBackend:    blobBackend,
 		BackupEnabled:         envBool("BACKUP_ENABLED", true),
 		BackupStorageBackend:  backend,
 		BackupRPID:            rpID,
@@ -124,7 +128,7 @@ func loadConfig() blobConfig {
 		AdminEmail:            strings.TrimSpace(os.Getenv("ADMIN_EMAIL")),
 		AdminPassword:         strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")),
 		AdminPasswordHash:     strings.TrimSpace(os.Getenv("ADMIN_PASSWORD_HASH")),
-		S3Endpoint:            strings.TrimSpace(os.Getenv("S3_ENDPOINT")),
+		S3Endpoint:            s3Endpoint,
 		S3PublicEndpoint:      strings.TrimSpace(os.Getenv("S3_PUBLIC_ENDPOINT")),
 		S3Region:              strings.TrimSpace(os.Getenv("S3_REGION")),
 		S3Bucket:              s3Bucket,
@@ -244,7 +248,7 @@ func main() {
 	}
 
 	var store ObjectStore
-	if cfg.BackupStorageBackend == "s3" {
+	if cfg.BackupStorageBackend == "s3" || cfg.BlobStorageBackend == "s3" {
 		secret := strings.TrimSpace(cfg.S3SecretKey)
 		if secret == "" || secret == "change-me-minio-secret" {
 			log.Fatalf("Refusing to start with empty or default S3_SECRET_ACCESS_KEY; set a strong secret in environment/.env")
@@ -269,7 +273,7 @@ func main() {
 
 	stopCleaner := make(chan struct{})
 	if cfg.BlobEnabled {
-		go cleanupLoop(cfg, stopCleaner)
+		go cleanupLoop(cfg, store, stopCleaner)
 	}
 
 	server := &http.Server{
@@ -291,8 +295,8 @@ func main() {
 		}
 	}()
 
-	log.Printf("Starting ZopHop Server on port %s, data dir: %s (blob=%v, backup=%v, backend=%s, s3_public=%s)",
-		cfg.Port, cfg.DataDir, cfg.BlobEnabled, cfg.BackupEnabled, cfg.BackupStorageBackend, cfg.S3PublicEndpoint)
+	log.Printf("Starting ZopHop Server on port %s, data dir: %s (blob=%v/%s, backup=%v/%s, s3_public=%s)",
+		cfg.Port, cfg.DataDir, cfg.BlobEnabled, cfg.BlobStorageBackend, cfg.BackupEnabled, cfg.BackupStorageBackend, cfg.S3PublicEndpoint)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("Server failed: %v", err)
 	}
@@ -332,9 +336,13 @@ func newBlobMuxWithBackup(cfg blobConfig, meta *MetaStore, store ObjectStore, ba
 			handleUploadStatus(cfg, meta, w, r)
 		})
 		mux.HandleFunc("/download/", func(w http.ResponseWriter, r *http.Request) {
-			handleDownload(cfg, meta, w, r)
+			handleDownloadWithStore(cfg, meta, store, w, r)
 		})
+		registerBlobV1Routes(mux, cfg, meta, store)
 	}
+	mux.HandleFunc("/blob/v1/capabilities", func(w http.ResponseWriter, r *http.Request) {
+		handleBlobCapabilities(cfg, meta, store, w, r)
+	})
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -769,6 +777,10 @@ func handleUploadStatus(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, 
 }
 
 func handleDownload(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, r *http.Request) {
+	handleDownloadWithStore(cfg, meta, nil, w, r)
+}
+
+func handleDownloadWithStore(cfg blobConfig, meta *MetaStore, store ObjectStore, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -789,6 +801,16 @@ func handleDownload(cfg blobConfig, meta *MetaStore, w http.ResponseWriter, r *h
 	if !verifyOrClaimBlobOwner(meta, blobID, userID, false) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
+	}
+
+	if isBlobS3Active(cfg, store) {
+		key := ephemeralBlobKey(blobID)
+		if exists, _, err := store.HeadObject(r.Context(), key); err == nil && exists {
+			if url, supported, err := store.PresignGet(r.Context(), key, s3PresignTTL); err == nil && supported {
+				http.Redirect(w, r, url, http.StatusTemporaryRedirect)
+				return
+			}
+		}
 	}
 
 	destPath := filepath.Join(cfg.DataDir, blobID)
@@ -840,7 +862,7 @@ func cleanupExpiredEphemeralFiles(cfg blobConfig, now time.Time) {
 	}
 }
 
-func cleanupLoop(cfg blobConfig, stopCh <-chan struct{}) {
+func cleanupLoop(cfg blobConfig, store ObjectStore, stopCh <-chan struct{}) {
 	ticker := time.NewTicker(1 * time.Hour)
 	defer ticker.Stop()
 
@@ -850,6 +872,31 @@ func cleanupLoop(cfg blobConfig, stopCh <-chan struct{}) {
 			return
 		case <-ticker.C:
 			cleanupExpiredEphemeralFiles(cfg, time.Now())
+			if isBlobS3Active(cfg, store) {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				cleanupExpiredS3Blobs(ctx, store, cfg.TTLDays)
+				cancel()
+			}
 		}
+	}
+}
+
+func resolveBlobStorageBackend(rawBackend, s3Bucket, s3Endpoint string) string {
+	switch strings.TrimSpace(strings.ToLower(rawBackend)) {
+	case "s3":
+		if s3Bucket != "" {
+			return "s3"
+		}
+		return "local"
+	case "local":
+		return "local"
+	default:
+		// "auto" (default): use S3 for ephemeral blobs when S3_BUCKET is configured
+		// with an external/separate S3/MinIO server (not the bundled http://minio:9000 container).
+		ep := strings.TrimSpace(strings.ToLower(s3Endpoint))
+		if s3Bucket != "" && ep != "" && ep != "http://minio:9000" {
+			return "s3"
+		}
+		return "local"
 	}
 }
