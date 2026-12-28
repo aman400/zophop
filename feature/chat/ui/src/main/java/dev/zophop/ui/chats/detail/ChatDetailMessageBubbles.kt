@@ -506,28 +506,23 @@ internal fun WhatsAppPhotoAlbumBubble(
                         )
                     }
                 }
-                if (reactionsForAlbum.isNotEmpty()) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
-                                .offset(
-                                    x = if (isOutgoing) (-10).dp else 10.dp,
-                                    y = 20.dp,
-                                ),
-                    ) {
-                        ChatReactionChipsRow(
-                            reactions = reactionsForAlbum,
-                            isOutgoing = isOutgoing,
-                            onToggleReaction = { emoji -> onToggleReaction?.invoke(emoji) },
-                            onShowDetails = onShowReactionDetails,
-                        )
-                    }
-                }
             }
         }
         if (reactionsForAlbum.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(22.dp))
+            Box(
+                modifier =
+                    Modifier.offset(
+                        x = if (isOutgoing) (-10).dp else 10.dp,
+                        y = (-6).dp,
+                    ),
+            ) {
+                ChatReactionChipsRow(
+                    reactions = reactionsForAlbum,
+                    isOutgoing = isOutgoing,
+                    onToggleReaction = { emoji -> onToggleReaction?.invoke(emoji) },
+                    onShowDetails = onShowReactionDetails,
+                )
+            }
         }
         when {
             failedMsgs.isNotEmpty() -> {
@@ -1001,30 +996,24 @@ internal fun WhatsAppMessageBubble(
                         }
                     }
                 }
-
-                if (!isDeleted && reactionsForMessage.isNotEmpty()) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
-                                .offset(
-                                    x = if (isOutgoing) (-10).dp else 10.dp,
-                                    y = 20.dp,
-                                ),
-                    ) {
-                        ChatReactionChipsRow(
-                            reactions = reactionsForMessage,
-                            isOutgoing = isOutgoing,
-                            onToggleReaction = { emoji -> onToggleReaction?.invoke(emoji) },
-                            onShowDetails = onShowReactionDetails,
-                        )
-                    }
-                }
             }
         }
 
         if (!isDeleted && reactionsForMessage.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(22.dp))
+            Box(
+                modifier =
+                    Modifier.offset(
+                        x = if (isOutgoing) (-10).dp else 10.dp,
+                        y = (-6).dp,
+                    ),
+            ) {
+                ChatReactionChipsRow(
+                    reactions = reactionsForMessage,
+                    isOutgoing = isOutgoing,
+                    onToggleReaction = { emoji -> onToggleReaction?.invoke(emoji) },
+                    onShowDetails = onShowReactionDetails,
+                )
+            }
         }
 
         val isTransferActive = richPayload != null && ChatTransferState.isActiveTransfer(richPayload)

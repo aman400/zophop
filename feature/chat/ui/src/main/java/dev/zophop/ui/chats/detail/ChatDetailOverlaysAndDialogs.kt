@@ -35,6 +35,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatReactionEntity
@@ -349,7 +350,8 @@ internal fun ChatDetailDialogs(
     }
 
     if (pendingDeleteMessages.isNotEmpty()) {
-        val mediaCount = pendingDeleteMessages.count(::hasAssociatedMediaFile)
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val mediaCount = pendingDeleteMessages.count { hasAssociatedMediaFile(context, it) }
         ChatDeleteMessagesDialog(
             count = pendingDeleteMessages.size,
             mediaCount = mediaCount,
@@ -361,14 +363,13 @@ internal fun ChatDetailDialogs(
     }
 }
 
-private fun hasAssociatedMediaFile(msg: ChatMessageEntity): Boolean {
-    val hasMediaType =
-        msg.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
-            msg.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true) ||
-            msg.messageType.equals(ChatMessageType.FILE, ignoreCase = true) ||
-            msg.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)
-    val mediaId = ChatRichContentCodec.parsePayload(msg.payloadJson)?.mediaId.orEmpty()
-    return hasMediaType || mediaId.isNotBlank()
+private fun hasAssociatedMediaFile(
+    context: Context,
+    msg: ChatMessageEntity,
+): Boolean {
+    val payload = ChatRichContentCodec.parsePayload(msg.payloadJson) ?: return false
+    val mediaId = payload.mediaId.trim()
+    return mediaId.isNotEmpty() && ChatMediaStore.hasMedia(context, mediaId)
 }
 
 @Composable

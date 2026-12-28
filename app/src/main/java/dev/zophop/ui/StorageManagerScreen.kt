@@ -191,6 +191,7 @@ internal suspend fun loadAndroidStorageSnapshot(
         val dateFormat = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
         val stats = ChatMediaStore.getStorageStats(context)
         val storedFiles = ChatMediaStore.listStoredMediaFiles(context)
+        val keptIds = ChatMediaStore.getKeptMediaIds(context)
         val refsByMediaId =
             if (chatRepository != null) {
                 collectChatMediaReferences(chatRepository, storedFiles, dateFormat)
@@ -200,7 +201,7 @@ internal suspend fun loadAndroidStorageSnapshot(
         val entries = mutableListOf<StorageFileEntry>()
         for ((mediaId, size) in storedFiles) {
             entries.add(
-                refsByMediaId[mediaId] ?: buildOrphanStorageEntry(context, mediaId, size, dateFormat),
+                refsByMediaId[mediaId] ?: buildOrphanStorageEntry(context, mediaId, size, keptIds, dateFormat),
             )
         }
         for (apk in ChatMediaStore.listDownloadedUpdateApks(context)) {
@@ -241,7 +242,7 @@ private fun indexChatMediaMessage(
     dateFormat: SimpleDateFormat,
     refsByMediaId: MutableMap<String, StorageFileEntry>,
 ) {
-    if (msg.isDeleted || msg.payloadJson.isBlank()) return
+    if (msg.payloadJson.isBlank()) return
     val payload = ChatRichContentCodec.parsePayload(msg.payloadJson) ?: return
     val mediaId = payload.mediaId.trim()
     val size = storedFiles[mediaId] ?: return
@@ -255,7 +256,12 @@ private fun indexChatMediaMessage(
             messageType = msg.messageType.uppercase(Locale.ROOT),
             isOutgoing = msg.direction == ChatDirection.OUTGOING,
             isOrphaned = false,
-            chatTitle = msg.chatTitle.ifBlank { msg.sender.ifBlank { "Chat" } },
+            chatTitle =
+                if (msg.isDeleted) {
+                    "Kept from deleted message"
+                } else {
+                    msg.chatTitle.ifBlank { msg.sender.ifBlank { "Chat" } }
+                },
             sender = msg.sender,
             timestamp = msg.timestamp,
             sizeBytes = size,
@@ -269,18 +275,20 @@ private fun buildOrphanStorageEntry(
     context: Context,
     mediaId: String,
     size: Long,
+    keptIds: Set<String>,
     dateFormat: SimpleDateFormat,
 ): StorageFileEntry {
     val file = ChatMediaStore.getMediaFile(context, mediaId)
     val ts = file?.lastModified() ?: 0L
+    val isKept = mediaId in keptIds
     return StorageFileEntry(
         mediaId = mediaId,
         fileName = mediaId,
         mimeType = "",
         messageType = ChatMessageType.FILE,
         isOutgoing = false,
-        isOrphaned = true,
-        chatTitle = "Deleted / unreferenced",
+        isOrphaned = !isKept,
+        chatTitle = if (isKept) "Kept from deleted message" else "Deleted / unreferenced",
         sender = "",
         timestamp = ts,
         sizeBytes = size,
@@ -402,7 +410,11 @@ internal fun StorageSettingsCard(
                             val freed =
                                 withContext(Dispatchers.IO) {
                                     val cacheFreed = ChatMediaStore.cleanupAllCaches(context)
-                                    val (_, partFreed) = ChatMediaStore.cleanupPartialTransfers(context)
+                                    val (_, partFreed) =
+                                        ChatMediaStore.cleanupPartialTransfers(
+                                            context = context,
+                                            minAgeMs = MANUAL_PARTIAL_MIN_AGE_MS,
+                                        )
                                     cacheFreed + partFreed
                                 }
                             snapshot = loadAndroidStorageSnapshot(context, chatRepository)
@@ -566,7 +578,12 @@ internal fun StorageManagerDialog(
                                 onCleanPartial = {
                                     scope.launch {
                                         val (count, freed) =
-                                            withContext(Dispatchers.IO) { ChatMediaStore.cleanupPartialTransfers(context) }
+                                            withContext(Dispatchers.IO) {
+                                                ChatMediaStore.cleanupPartialTransfers(
+                                                    context = context,
+                                                    minAgeMs = MANUAL_PARTIAL_MIN_AGE_MS,
+                                                )
+                                            }
                                         Toast.makeText(
                                             context,
                                             "Removed $count partial file(s) (${formatByteSize(freed)})",
@@ -577,9 +594,20 @@ internal fun StorageManagerDialog(
                                 },
                                 onCleanOrphans = {
                                     scope.launch {
-                                        val refs = cur.files.filter { !it.isOrphaned }.map { it.mediaId }.toSet()
                                         val (count, freed) =
-                                            withContext(Dispatchers.IO) { ChatMediaStore.cleanupOrphanMedia(context, refs) }
+                                            withContext(Dispatchers.IO) {
+                                                val freshSnapshot = loadAndroidStorageSnapshot(context, chatRepository)
+                                                val refs =
+                                                    freshSnapshot.files
+                                                        .filter { !it.isOrphaned }
+                                                        .map { it.mediaId }
+                                                        .toSet()
+                                                ChatMediaStore.cleanupOrphanMedia(
+                                                    context = context,
+                                                    referencedMediaIds = refs,
+                                                    minAgeMs = MANUAL_ORPHAN_GRACE_MS,
+                                                )
+                                            }
                                         Toast.makeText(
                                             context,
                                             "Removed $count orphan file(s) (${formatByteSize(freed)})",
@@ -635,6 +663,7 @@ internal fun StorageManagerDialog(
                             if (localPath != null) {
                                 runCatching { java.io.File(localPath).delete() }
                             } else {
+                                ChatMediaStore.unmarkMediaKept(context, id)
                                 ChatMediaStore.deleteMedia(context, id)
                             }
                         }
@@ -1075,7 +1104,7 @@ private fun StorageFileRow(
     LaunchedEffect(entry.mediaId) {
         if (thumbnail != null) return@LaunchedEffect
         val hasThumb = entry.thumbnailBase64.isNotBlank()
-        if (!hasThumb && (!isImage || entry.sizeBytes > 20L * 1024L * 1024L)) return@LaunchedEffect
+        if (!hasThumb && (!isImage || entry.sizeBytes > 8L * 1024L * 1024L)) return@LaunchedEffect
         val decoded =
             withContext(Dispatchers.IO) {
                 if (hasThumb) {
@@ -1085,7 +1114,7 @@ private fun StorageFileRow(
                     }.getOrNull()
                 } else {
                     null
-                } ?: if (isImage && entry.sizeBytes <= 20L * 1024L * 1024L) {
+                } ?: if (isImage && entry.sizeBytes <= 8L * 1024L * 1024L) {
                     ChatMediaStore.readDecryptedMedia(context, entry.mediaId)?.let {
                         decodeSampledImageBitmap(it, maxDim = 160)
                     }
@@ -1284,7 +1313,7 @@ private fun StorageFileGridItem(
     LaunchedEffect(entry.mediaId) {
         if (thumbnail != null) return@LaunchedEffect
         val hasThumb = entry.thumbnailBase64.isNotBlank()
-        if (!hasThumb && (!isImage || entry.sizeBytes > 20L * 1024L * 1024L)) return@LaunchedEffect
+        if (!hasThumb && (!isImage || entry.sizeBytes > 8L * 1024L * 1024L)) return@LaunchedEffect
         val decoded =
             withContext(Dispatchers.IO) {
                 if (hasThumb) {
@@ -1294,7 +1323,7 @@ private fun StorageFileGridItem(
                     }.getOrNull()
                 } else {
                     null
-                } ?: if (isImage && entry.sizeBytes <= 20L * 1024L * 1024L) {
+                } ?: if (isImage && entry.sizeBytes <= 8L * 1024L * 1024L) {
                     ChatMediaStore.readDecryptedMedia(context, entry.mediaId)?.let {
                         decodeSampledImageBitmap(it, maxDim = 240)
                     }
@@ -1455,7 +1484,7 @@ private fun StoragePreviewHost(
                     entry.mimeType.startsWith("image/", ignoreCase = true) ||
                     entry.mimeType.startsWith("video/", ignoreCase = true) ||
                     ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "mp4", "mkv", "mov", "webm", "avi")
-                )
+            )
     val isPdf =
         entry.localFilePath == null &&
             (entry.mimeType.equals("application/pdf", ignoreCase = true) || ext == "pdf")
@@ -1468,7 +1497,7 @@ private fun StoragePreviewHost(
             (
                 entry.mimeType.startsWith("text/", ignoreCase = true) ||
                     ext in setOf("txt", "json", "md", "log", "csv", "xml", "yaml", "yml")
-                )
+            )
 
     when {
         isPhotoOrVideo -> {
@@ -1481,7 +1510,7 @@ private fun StoragePreviewHost(
                                     candidate.messageType == ChatMessageType.VIDEO ||
                                     candidate.mimeType.startsWith("image/", ignoreCase = true) ||
                                     candidate.mimeType.startsWith("video/", ignoreCase = true)
-                                )
+                            )
                     }
                 }
             val startIdx = gallery.indexOfFirst { it.mediaId == entry.mediaId }.coerceAtLeast(0)
@@ -1535,6 +1564,35 @@ private fun StorageFileEntry.toChatRichPayload(): ChatRichPayload =
         thumbnailBase64 = thumbnailBase64,
     )
 
+private suspend fun loadStoragePreviewContent(
+    context: android.content.Context,
+    entry: StorageFileEntry,
+    isImage: Boolean,
+    isTextLike: Boolean,
+): Pair<ImageBitmap?, String?> =
+    withContext(Dispatchers.IO) {
+        val rawBytes =
+            if ((isImage && entry.sizeBytes <= 24L * 1024L * 1024L) || isTextLike) {
+                entry.localFilePath?.let { path -> runCatching { java.io.File(path).readBytes() }.getOrNull() }
+                    ?: ChatMediaStore.readDecryptedMedia(context, entry.mediaId)
+            } else {
+                null
+            }
+        when {
+            isImage && rawBytes != null -> decodeSampledImageBitmap(rawBytes, maxDim = 1600) to null
+            isTextLike && rawBytes != null -> null to rawBytes.toString(Charsets.UTF_8).take(16_000)
+            entry.thumbnailBase64.isNotBlank() -> {
+                val thumb =
+                    runCatching {
+                        val bytes = Base64.decode(entry.thumbnailBase64, Base64.DEFAULT)
+                        decodeSampledImageBitmap(bytes, maxDim = 1600)
+                    }.getOrNull()
+                thumb to null
+            }
+            else -> null to null
+        }
+    }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StorageFilePreviewDialog(
@@ -1569,25 +1627,9 @@ private fun StorageFilePreviewDialog(
         val hasThumb = entry.thumbnailBase64.isNotBlank()
         if (!isImage && !isTextLike && !hasThumb) return@LaunchedEffect
         isLoadingPreview = true
-        withContext(Dispatchers.IO) {
-            if (isImage && entry.sizeBytes <= 24L * 1024L * 1024L) {
-                val bytes = ChatMediaStore.readDecryptedMedia(context, entry.mediaId)
-                if (bytes != null) {
-                    previewBitmap = decodeSampledImageBitmap(bytes, maxDim = 1600)
-                }
-            } else if (isTextLike) {
-                val bytes = ChatMediaStore.readDecryptedMedia(context, entry.mediaId)
-                if (bytes != null) {
-                    previewText = bytes.toString(Charsets.UTF_8).take(16_000)
-                }
-            } else if (hasThumb) {
-                previewBitmap =
-                    runCatching {
-                        val bytes = Base64.decode(entry.thumbnailBase64, Base64.DEFAULT)
-                        decodeSampledImageBitmap(bytes, maxDim = 1600)
-                    }.getOrNull()
-            }
-        }
+        val (bitmap, text) = loadStoragePreviewContent(context, entry, isImage, isTextLike)
+        previewBitmap = bitmap
+        previewText = text
         isLoadingPreview = false
     }
 
@@ -1735,6 +1777,8 @@ private fun StorageAudioPlayerBox(entry: StorageFileEntry) {
     var positionMs by remember(entry.mediaId) { mutableIntStateOf(0) }
     var durationMs by remember(entry.mediaId) { mutableIntStateOf(0) }
     val player = remember(entry.mediaId) { MediaPlayer() }
+    val disposed = remember(entry.mediaId) { java.util.concurrent.atomic.AtomicBoolean(false) }
+    var exportedTempFile by remember(entry.mediaId) { mutableStateOf<java.io.File?>(null) }
 
     LaunchedEffect(entry.mediaId) {
         isDecrypting = true
@@ -1743,8 +1787,9 @@ private fun StorageAudioPlayerBox(entry: StorageFileEntry) {
             withContext(Dispatchers.IO) {
                 entry.localFilePath?.let { java.io.File(it) }
                     ?: ChatMediaStore.exportDecryptedToShareCache(context, entry.mediaId, entry.fileName)
+                        ?.also { exportedTempFile = it }
             }
-        if (file == null || !file.exists()) {
+        if (disposed.get() || file == null || !file.exists()) {
             loadError = true
             isDecrypting = false
             return@LaunchedEffect
@@ -1752,11 +1797,15 @@ private fun StorageAudioPlayerBox(entry: StorageFileEntry) {
         val prepared =
             withContext(Dispatchers.IO) {
                 runCatching {
-                    player.setDataSource(file.absolutePath)
-                    player.prepare()
-                    player.duration
+                    synchronized(player) {
+                        if (disposed.get()) return@runCatching null
+                        player.setDataSource(file.absolutePath)
+                        player.prepare()
+                        player.duration
+                    }
                 }.getOrNull()
             }
+        if (disposed.get()) return@LaunchedEffect
         if (prepared == null) {
             loadError = true
         } else {
@@ -1772,7 +1821,7 @@ private fun StorageAudioPlayerBox(entry: StorageFileEntry) {
     }
 
     LaunchedEffect(isPlaying, audioFile) {
-        while (isPlaying && audioFile != null) {
+        while (isPlaying && audioFile != null && !disposed.get()) {
             positionMs = runCatching { player.currentPosition }.getOrDefault(positionMs)
             delay(200)
         }
@@ -1780,9 +1829,16 @@ private fun StorageAudioPlayerBox(entry: StorageFileEntry) {
 
     DisposableEffect(entry.mediaId) {
         onDispose {
+            disposed.set(true)
             runCatching {
-                if (player.isPlaying) player.stop()
-                player.release()
+                synchronized(player) {
+                    if (player.isPlaying) player.stop()
+                    player.release()
+                }
+            }
+            val temp = exportedTempFile
+            if (temp != null && entry.localFilePath == null) {
+                runCatching { temp.delete() }
             }
         }
     }
@@ -1856,6 +1912,9 @@ private fun StorageAudioPlayerBox(entry: StorageFileEntry) {
         }
     }
 }
+
+private const val MANUAL_PARTIAL_MIN_AGE_MS = 15L * 60L * 1000L
+private const val MANUAL_ORPHAN_GRACE_MS = 60L * 1000L
 
 private fun formatDurationMs(ms: Int): String {
     val totalSec = (ms / 1000).coerceAtLeast(0)

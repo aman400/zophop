@@ -3091,11 +3091,10 @@ fun DesktopChatsPane(
         val count = messagesToDelete.size
         val mediaMessages =
             messagesToDelete.filter { m ->
-                m.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
-                    m.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true) ||
-                    m.messageType.equals(ChatMessageType.FILE, ignoreCase = true) ||
-                    m.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true) ||
-                    ChatRichContentCodec.parsePayload(m.payloadJson)?.mediaId.orEmpty().isNotBlank()
+                val payload = ChatRichContentCodec.parsePayload(m.payloadJson) ?: return@filter false
+                val mediaId = payload.mediaId.trim()
+                mediaId.isNotEmpty() &&
+                    container.resolveMediaFile(mediaId, payload.fileName)?.exists() == true
             }
         val mediaCount = mediaMessages.size
         var deleteLocalMedia by remember(messagesToDelete) { mutableStateOf(mediaCount > 0) }

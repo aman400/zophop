@@ -249,7 +249,7 @@ class DefaultBackupService(
             importedPreconditionsCount = resolved.preconditions.size,
             message = "Import completed successfully",
             warnings = data.warnings,
-            skippedPreconditionsCount = data.unknownPreconditionTypes.size,
+            skippedPreconditionsCount = data.skippedPreconditionsCount,
         )
     }
 

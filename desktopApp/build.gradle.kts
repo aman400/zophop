@@ -118,8 +118,10 @@ compose.desktop {
                 "java.sql",
                 "java.naming",
                 "java.management",
+                "java.xml",
                 "jdk.crypto.ec",
                 "jdk.unsupported",
+                "jdk.unsupported.desktop",
             )
 
             macOS {

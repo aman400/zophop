@@ -101,9 +101,14 @@ class ChatMediaStoreCleanupTest {
         }
         val apkFile = File(File(cacheRoot, "app_updates").apply { mkdirs() }, "zophop-v4.5.0.apk").apply {
             writeBytes(ByteArray(30))
+            setLastModified(System.currentTimeMillis() - 48L * 60L * 60L * 1000L)
+        }
+        val freshApkFile = File(File(cacheRoot, "app_updates"), "zophop-v4.5.1.apk").apply {
+            writeBytes(ByteArray(25))
+            setLastModified(System.currentTimeMillis())
         }
 
-        assertEquals(1, ChatMediaStore.listDownloadedUpdateApks(ctx).size)
+        assertEquals(2, ChatMediaStore.listDownloadedUpdateApks(ctx).size)
         val freed = ChatMediaStore.cleanupAllCaches(ctx)
 
         assertEquals(70L, freed)
@@ -111,5 +116,6 @@ class ChatMediaStoreCleanupTest {
         assertFalse(backupFile.exists())
         assertFalse(stageFile.exists())
         assertFalse(apkFile.exists())
+        assertTrue(freshApkFile.exists())
     }
 }

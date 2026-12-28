@@ -271,16 +271,21 @@ class DesktopNotificationManager(
         callerName: String,
         mediaType: String,
     ) {
+        val effectiveCallId = callId.trim()
         val shouldStartAlert =
-            synchronized(callAlertLock) {
-                if (activeIncomingCallId.value == callId && ringtoneJob?.isActive == true) {
-                    return
-                }
-                if (callId.isNotBlank() && activeIncomingCallId.value == callId) {
-                    false
-                } else {
-                    activeIncomingCallId.value = callId
-                    true
+            if (effectiveCallId.isEmpty()) {
+                true
+            } else {
+                synchronized(callAlertLock) {
+                    if (activeIncomingCallId.value == effectiveCallId && ringtoneJob?.isActive == true) {
+                        return
+                    }
+                    if (activeIncomingCallId.value == effectiveCallId) {
+                        false
+                    } else {
+                        activeIncomingCallId.value = effectiveCallId
+                        true
+                    }
                 }
             }
         if (!shouldStartAlert) return
@@ -447,7 +452,7 @@ class DesktopNotificationManager(
     }
 
     private fun startRingtone(callId: String) {
-        if (!soundEnabledProvider()) return
+        if (!soundEnabledProvider() || callId.isBlank()) return
         synchronized(callAlertLock) {
             if (activeIncomingCallId.value == callId && ringtoneJob?.isActive == true) return
             activeIncomingCallId.value = callId

@@ -121,7 +121,8 @@ class DesktopCompanionClient(
 
     @Volatile
     private var consecutiveAuthRejections = 0
-    private val endedMirrorCallIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val endedMirrorCallIds = LinkedHashSet<String>()
+    private val syncDebounceLock = Any()
 
     private val _hasMoreOlderByChat = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val hasMoreOlderByChat: StateFlow<Map<String, Boolean>> = _hasMoreOlderByChat.asStateFlow()
@@ -358,8 +359,15 @@ class DesktopCompanionClient(
         val st = _state.value
         if (st.operatingMode != AppSettings.DESKTOP_MODE_COMPANION || st.primaryPeerId.isBlank()) return
         val now = System.currentTimeMillis()
-        if (!force && (now - lastSyncRequestAtMs) < SYNC_REQUEST_DEBOUNCE_MS) return
-        lastSyncRequestAtMs = now
+        val allowed =
+            synchronized(syncDebounceLock) {
+                if (!force && (now - lastSyncRequestAtMs) < SYNC_REQUEST_DEBOUNCE_MS) {
+                    false
+                } else {
+                    true
+                }
+            }
+        if (!allowed) return
         val scopeMode =
             if (!st.snapshotDone || st.lastSyncedSeq <= 0L || _syncedPeers.value.isEmpty()) {
                 CompanionSyncScope.FULL_SNAPSHOT
@@ -375,9 +383,14 @@ class DesktopCompanionClient(
                 limitPerChat = P2pConstants.COMPANION_INITIAL_MESSAGES_PER_CHAT,
                 includeWorkflowSinks = hasCapability(CompanionCapability.WORKFLOW_SINK_READ),
             )
-        sendToPrimary(P2pConstants.COMPANION_SYNC_REQ_TOPIC, AppJson.encodeToString(req))
-        if (scopeMode == CompanionSyncScope.INCREMENTAL && !profileSyncRequestedThisSession) {
-            requestPeerProfiles()
+        val sendResult = sendToPrimary(P2pConstants.COMPANION_SYNC_REQ_TOPIC, AppJson.encodeToString(req))
+        if (sendResult.isSuccess) {
+            synchronized(syncDebounceLock) {
+                lastSyncRequestAtMs = System.currentTimeMillis()
+            }
+            if (scopeMode == CompanionSyncScope.INCREMENTAL && !profileSyncRequestedThisSession) {
+                requestPeerProfiles()
+            }
         }
     }
 
@@ -758,10 +771,14 @@ class DesktopCompanionClient(
 
     private fun markMirrorCallEnded(callId: String) {
         if (callId.isNotBlank()) {
-            if (endedMirrorCallIds.size >= MAX_ENDED_MIRROR_CALL_IDS) {
-                endedMirrorCallIds.clear()
+            synchronized(endedMirrorCallIds) {
+                endedMirrorCallIds.remove(callId)
+                while (endedMirrorCallIds.size >= MAX_ENDED_MIRROR_CALL_IDS) {
+                    val oldest = endedMirrorCallIds.firstOrNull() ?: break
+                    endedMirrorCallIds.remove(oldest)
+                }
+                endedMirrorCallIds.add(callId)
             }
-            endedMirrorCallIds.add(callId)
         }
         if (callId.isBlank() || _activeMirrorCall.value?.callId == callId) {
             mirrorCallAutoClearJob?.cancel()
@@ -775,7 +792,9 @@ class DesktopCompanionClient(
         _syncedPeers.value = emptyList()
         mirrorCallAutoClearJob?.cancel()
         mirrorCallAutoClearJob = null
-        endedMirrorCallIds.clear()
+        synchronized(endedMirrorCallIds) {
+            endedMirrorCallIds.clear()
+        }
         _activeMirrorCall.value = null
         _hasMoreOlderByChat.value = emptyMap()
         _loadingOlderChatIds.value = emptySet()
@@ -1038,137 +1057,135 @@ class DesktopCompanionClient(
             )
     }
 
-    private fun applyConfigSync(config: CompanionConfigSyncPayload) {
-        val current = container.settingsRepository.getSettings()
-        val syncedCaps = config.capabilities.toSet()
-        val allowCreds = CompanionCapability.CREDENTIALS_VIEW in syncedCaps
-        val allowSettings = CompanionCapability.SETTINGS_VIEW in syncedCaps
-        val syncedRelayUrl = if (allowCreds) config.relayUrl.trim() else ""
-        val syncedRelayToken = if (allowCreds) config.relayToken.trim() else ""
-        val syncedStunUrls = if (allowCreds || allowSettings) config.callStunUrls.trim() else ""
-        val syncedTurnUrl = if (allowCreds) config.callTurnUrl.trim() else ""
-        val syncedTurnUser = if (allowCreds) config.callTurnUsername.trim() else ""
-        val syncedTurnPass = if (allowCreds) config.callTurnPassword else ""
-        val nextRelayCredId =
-            if (syncedRelayUrl.isNotBlank()) {
-                COMPANION_SYNCED_RELAY_CRED_ID
-            } else {
-                current.p2pRelayCredentialId.takeUnless { it == COMPANION_SYNCED_RELAY_CRED_ID }.orEmpty()
-            }
-        val nextTurnCredId =
-            if (syncedTurnUrl.isNotBlank() || syncedStunUrls.isNotBlank()) {
-                COMPANION_SYNCED_TURN_CRED_ID
-            } else {
-                current.p2pCallTurnCredentialId.takeUnless { it == COMPANION_SYNCED_TURN_CRED_ID }.orEmpty()
-            }
-        // Do not persist synced secrets or revoked settings into plaintext settings.properties.
-        container.settingsRepository.saveSettings(
-            current.copy(
-                p2pRelayEnabled = allowSettings && config.relayEnabled,
-                p2pRelayUrl = "",
-                p2pRelayToken = "",
-                p2pRelayCredentialId = if (allowCreds) nextRelayCredId else "",
-                p2pCallIceEnabled = allowSettings && config.callIceEnabled,
-                p2pCallStunUrls = syncedStunUrls,
-                p2pCallTurnUrl = "",
-                p2pCallTurnUsername = "",
-                p2pCallTurnPassword = "",
-                p2pCallTurnCredentialId = if (allowCreds) nextTurnCredId else "",
-                p2pCallForceRelay = allowSettings && config.callForceRelay,
-                mapLibreStyleUrl = if (allowSettings) config.mapLibreStyleUrl else "",
-            ),
-        )
-        persistCapabilities(syncedCaps)
-        _state.value =
-            _state.value.copy(
-                primaryDeviceName = config.primaryDeviceName.ifBlank { _state.value.primaryDeviceName },
-                capabilities = syncedCaps,
-            )
-        val safeBlobUrl =
-            if (allowCreds) {
-                DesktopBlobTransferClient.normalizeAndValidateBlobUrl(config.blobServerUrl)
-            } else {
-                null
-            }
-        val blobToken = if (allowCreds) config.blobServerToken.trim() else ""
-        val safeImmichUrl =
-            if (allowCreds) {
-                DesktopImmichClient.normalizeServerUrl(config.immichServerUrl)
-            } else {
-                null
-            }
-        val immichApiKey = if (allowCreds) config.immichApiKey.trim() else ""
-        val immichName =
-            config.immichName.trim().ifBlank { COMPANION_SYNCED_IMMICH_CRED_NAME }
-        scope.launch {
-            configSyncMutex.withLock {
+    private suspend fun applyConfigSync(config: CompanionConfigSyncPayload) {
+        configSyncMutex.withLock {
+            val current = container.settingsRepository.getSettings()
+            val syncedCaps = config.capabilities.toSet()
+            val allowCreds = CompanionCapability.CREDENTIALS_VIEW in syncedCaps
+            val allowSettings = CompanionCapability.SETTINGS_VIEW in syncedCaps
+            val syncedRelayUrl = if (allowCreds) config.relayUrl.trim() else ""
+            val syncedRelayToken = if (allowCreds) config.relayToken.trim() else ""
+            val syncedStunUrls = if (allowCreds || allowSettings) config.callStunUrls.trim() else ""
+            val syncedTurnUrl = if (allowCreds) config.callTurnUrl.trim() else ""
+            val syncedTurnUser = if (allowCreds) config.callTurnUsername.trim() else ""
+            val syncedTurnPass = if (allowCreds) config.callTurnPassword else ""
+            val nextRelayCredId =
                 if (syncedRelayUrl.isNotBlank()) {
-                    container.credentialRepository.saveCredential(
-                        Credential(
-                            id = COMPANION_SYNCED_RELAY_CRED_ID,
-                            name = COMPANION_SYNCED_RELAY_CRED_NAME,
-                            type = CredentialType.RELAY_AUTH,
-                            dataMap =
-                                buildMap {
-                                    put("relayUrl", syncedRelayUrl)
-                                    if (syncedRelayToken.isNotBlank()) put("token", syncedRelayToken)
-                                },
-                        ),
-                    )
+                    COMPANION_SYNCED_RELAY_CRED_ID
                 } else {
-                    container.credentialRepository.deleteCredential(COMPANION_SYNCED_RELAY_CRED_ID)
+                    current.p2pRelayCredentialId.takeUnless { it == COMPANION_SYNCED_RELAY_CRED_ID }.orEmpty()
                 }
+            val nextTurnCredId =
                 if (syncedTurnUrl.isNotBlank() || syncedStunUrls.isNotBlank()) {
-                    container.credentialRepository.saveCredential(
-                        Credential(
-                            id = COMPANION_SYNCED_TURN_CRED_ID,
-                            name = COMPANION_SYNCED_TURN_CRED_NAME,
-                            type = CredentialType.RELAY_AUTH,
-                            dataMap =
-                                buildMap {
-                                    if (syncedTurnUrl.isNotBlank()) put("relayUrl", syncedTurnUrl)
-                                    if (syncedStunUrls.isNotBlank()) put("stunUrls", syncedStunUrls)
-                                    if (syncedTurnUser.isNotBlank()) put("username", syncedTurnUser)
-                                    if (syncedTurnPass.isNotBlank()) put("token", syncedTurnPass)
-                                },
-                        ),
-                    )
+                    COMPANION_SYNCED_TURN_CRED_ID
                 } else {
-                    container.credentialRepository.deleteCredential(COMPANION_SYNCED_TURN_CRED_ID)
+                    current.p2pCallTurnCredentialId.takeUnless { it == COMPANION_SYNCED_TURN_CRED_ID }.orEmpty()
                 }
-                if (safeBlobUrl != null) {
-                    container.credentialRepository.saveCredential(
-                        Credential(
-                            id = DesktopBlobTransferClient.COMPANION_SYNCED_BLOB_CRED_ID,
-                            name = DesktopBlobTransferClient.COMPANION_SYNCED_BLOB_CRED_NAME,
-                            type = CredentialType.BLOB_AUTH,
-                            dataMap =
-                                mapOf(
-                                    "serverUrl" to safeBlobUrl,
-                                    "token" to blobToken,
-                                ),
-                        ),
-                    )
+            // Do not persist synced secrets or revoked settings into plaintext settings.properties.
+            container.settingsRepository.saveSettings(
+                current.copy(
+                    p2pRelayEnabled = allowSettings && config.relayEnabled,
+                    p2pRelayUrl = "",
+                    p2pRelayToken = "",
+                    p2pRelayCredentialId = if (allowCreds) nextRelayCredId else "",
+                    p2pCallIceEnabled = allowSettings && config.callIceEnabled,
+                    p2pCallStunUrls = syncedStunUrls,
+                    p2pCallTurnUrl = "",
+                    p2pCallTurnUsername = "",
+                    p2pCallTurnPassword = "",
+                    p2pCallTurnCredentialId = if (allowCreds) nextTurnCredId else "",
+                    p2pCallForceRelay = allowSettings && config.callForceRelay,
+                    mapLibreStyleUrl = if (allowSettings) config.mapLibreStyleUrl else "",
+                ),
+            )
+            persistCapabilities(syncedCaps)
+            _state.value =
+                _state.value.copy(
+                    primaryDeviceName = config.primaryDeviceName.ifBlank { _state.value.primaryDeviceName },
+                    capabilities = syncedCaps,
+                )
+            val safeBlobUrl =
+                if (allowCreds) {
+                    DesktopBlobTransferClient.normalizeAndValidateBlobUrl(config.blobServerUrl)
                 } else {
-                    // Always purge synced blob credential when blank, revoked, or rejected as non-HTTPS.
-                    container.credentialRepository.deleteCredential(DesktopBlobTransferClient.COMPANION_SYNCED_BLOB_CRED_ID)
+                    null
                 }
-                if (safeImmichUrl != null && immichApiKey.isNotBlank()) {
-                    container.credentialRepository.saveCredential(
-                        Credential(
-                            id = COMPANION_SYNCED_IMMICH_CRED_ID,
-                            name = immichName,
-                            type = CredentialType.IMMICH_AUTH,
-                            dataMap =
-                                mapOf(
-                                    "serverUrl" to safeImmichUrl,
-                                    "apiKey" to immichApiKey,
-                                ),
-                        ),
-                    )
+            val blobToken = if (allowCreds) config.blobServerToken.trim() else ""
+            val safeImmichUrl =
+                if (allowCreds) {
+                    DesktopImmichClient.normalizeServerUrl(config.immichServerUrl)
                 } else {
-                    container.credentialRepository.deleteCredential(COMPANION_SYNCED_IMMICH_CRED_ID)
+                    null
                 }
+            val immichApiKey = if (allowCreds) config.immichApiKey.trim() else ""
+            val immichName =
+                config.immichName.trim().ifBlank { COMPANION_SYNCED_IMMICH_CRED_NAME }
+            if (syncedRelayUrl.isNotBlank()) {
+                container.credentialRepository.saveCredential(
+                    Credential(
+                        id = COMPANION_SYNCED_RELAY_CRED_ID,
+                        name = COMPANION_SYNCED_RELAY_CRED_NAME,
+                        type = CredentialType.RELAY_AUTH,
+                        dataMap =
+                            buildMap {
+                                put("relayUrl", syncedRelayUrl)
+                                if (syncedRelayToken.isNotBlank()) put("token", syncedRelayToken)
+                            },
+                    ),
+                )
+            } else {
+                container.credentialRepository.deleteCredential(COMPANION_SYNCED_RELAY_CRED_ID)
+            }
+            if (syncedTurnUrl.isNotBlank() || syncedStunUrls.isNotBlank()) {
+                container.credentialRepository.saveCredential(
+                    Credential(
+                        id = COMPANION_SYNCED_TURN_CRED_ID,
+                        name = COMPANION_SYNCED_TURN_CRED_NAME,
+                        type = CredentialType.RELAY_AUTH,
+                        dataMap =
+                            buildMap {
+                                if (syncedTurnUrl.isNotBlank()) put("relayUrl", syncedTurnUrl)
+                                if (syncedStunUrls.isNotBlank()) put("stunUrls", syncedStunUrls)
+                                if (syncedTurnUser.isNotBlank()) put("username", syncedTurnUser)
+                                if (syncedTurnPass.isNotBlank()) put("token", syncedTurnPass)
+                            },
+                    ),
+                )
+            } else {
+                container.credentialRepository.deleteCredential(COMPANION_SYNCED_TURN_CRED_ID)
+            }
+            if (safeBlobUrl != null) {
+                container.credentialRepository.saveCredential(
+                    Credential(
+                        id = DesktopBlobTransferClient.COMPANION_SYNCED_BLOB_CRED_ID,
+                        name = DesktopBlobTransferClient.COMPANION_SYNCED_BLOB_CRED_NAME,
+                        type = CredentialType.BLOB_AUTH,
+                        dataMap =
+                            mapOf(
+                                "serverUrl" to safeBlobUrl,
+                                "token" to blobToken,
+                            ),
+                    ),
+                )
+            } else {
+                // Always purge synced blob credential when blank, revoked, or rejected as non-HTTPS.
+                container.credentialRepository.deleteCredential(DesktopBlobTransferClient.COMPANION_SYNCED_BLOB_CRED_ID)
+            }
+            if (safeImmichUrl != null && immichApiKey.isNotBlank()) {
+                container.credentialRepository.saveCredential(
+                    Credential(
+                        id = COMPANION_SYNCED_IMMICH_CRED_ID,
+                        name = immichName,
+                        type = CredentialType.IMMICH_AUTH,
+                        dataMap =
+                            mapOf(
+                                "serverUrl" to safeImmichUrl,
+                                "apiKey" to immichApiKey,
+                            ),
+                    ),
+                )
+            } else {
+                container.credentialRepository.deleteCredential(COMPANION_SYNCED_IMMICH_CRED_ID)
             }
             container.configureRelayFromSettings()
         }

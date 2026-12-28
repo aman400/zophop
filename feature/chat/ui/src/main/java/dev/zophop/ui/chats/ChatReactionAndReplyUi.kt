@@ -458,7 +458,7 @@ internal fun ChatReactionChipsRow(
                 .animateContentSize(
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.8f),
                 ),
-        horizontalArrangement = if (isOutgoing) Arrangement.End else Arrangement.Start,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, if (isOutgoing) Alignment.End else Alignment.Start),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         grouped.forEach { (emoji, list) ->

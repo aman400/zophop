@@ -109,7 +109,9 @@ class MediaExternalActionLauncher(
         fileName: String,
         onReady: (File) -> Unit,
     ) {
-        if (activeJob?.isActive == true) return
+        if (activeJob?.isActive == true) {
+            cancel()
+        }
         val cancelFlag = AtomicBoolean(false)
         activeCancelFlag = cancelFlag
         val displayName = fileName.ifBlank { mediaId.ifBlank { "Attachment" } }
@@ -126,13 +128,17 @@ class MediaExternalActionLauncher(
                                 isCancelled = { cancelFlag.get() },
                                 onProgress = { read, total ->
                                     if (!cancelFlag.get()) {
-                                        activeState =
-                                            MediaExternalExportState(
-                                                title = title,
-                                                fileName = displayName,
-                                                bytesRead = read,
-                                                totalBytes = total,
-                                            )
+                                        scope.launch(Dispatchers.Main) {
+                                            if (!cancelFlag.get() && activeCancelFlag === cancelFlag) {
+                                                activeState =
+                                                    MediaExternalExportState(
+                                                        title = title,
+                                                        fileName = displayName,
+                                                        bytesRead = read,
+                                                        totalBytes = total,
+                                                    )
+                                            }
+                                        }
                                     }
                                 },
                             )

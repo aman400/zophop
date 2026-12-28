@@ -146,16 +146,18 @@ object BackupSerializer {
         currentAppVersion: String = "",
     ): ParsedBackupData {
         val unknownPrecTypes = mutableSetOf<String>()
+        val skippedCounter = IntArray(1)
         val warnings = mutableListOf<String>()
         return when {
             isBundleObject(obj) -> parseBundle(obj, currentAppVersion)
             isWorkflowObject(obj) -> {
-                val wf = parseWorkflow(obj, unknownPrecTypes, warnings)
+                val wf = parseWorkflow(obj, unknownPrecTypes, warnings, skippedCounter)
                 ParsedBackupData(
                     workflows = listOf(wf),
                     isEncrypted = workflowHasEncryptedSecrets(wf),
                     warnings = warnings,
                     unknownPreconditionTypes = unknownPrecTypes,
+                    skippedPreconditionsCount = skippedCounter[0],
                 )
             }
             isCredentialObject(obj) -> {
@@ -209,15 +211,17 @@ object BackupSerializer {
         val obj = BackupCompatibility.migrateBundleJson(rawObj, bundleVersion)
         val warnings = compatCheck.warnings.toMutableList()
         val unknownPrecTypes = mutableSetOf<String>()
+        val skippedCounter = IntArray(1)
 
-        return runCatching { decodeBundleStrict(obj, warnings, unknownPrecTypes) }
-            .getOrElse { parseBundleFallback(obj, bundleVersion, warnings, unknownPrecTypes) }
+        return runCatching { decodeBundleStrict(obj, warnings, unknownPrecTypes, skippedCounter) }
+            .getOrElse { parseBundleFallback(obj, bundleVersion, warnings, unknownPrecTypes, skippedCounter) }
     }
 
     private fun decodeBundleStrict(
         obj: JsonObject,
         warnings: MutableList<String>,
         unknownPrecTypes: MutableSet<String>,
+        skippedCounter: IntArray,
     ): ParsedBackupData {
         val bundle = AppJson.decodeFromString<BackupBundle>(obj.toString())
         val rawWfArr = obj.optJsonArray("workflows")
@@ -225,7 +229,7 @@ object BackupSerializer {
             bundle.workflows.mapIndexed { idx, wf ->
                 val rawWfObj = rawWfArr?.getOrNull(idx) as? JsonObject
                 if (rawWfObj != null && needsLegacyGraphFallback(wf, rawWfObj)) {
-                    parseWorkflow(rawWfObj, unknownPrecTypes, warnings)
+                    parseWorkflow(rawWfObj, unknownPrecTypes, warnings, skippedCounter)
                 } else {
                     wf.copy(nodes = wf.nodes.map(::decryptLocalDbNodeSecrets))
                 }
@@ -255,6 +259,7 @@ object BackupSerializer {
             schemaVersion = bundle.version,
             warnings = warnings.distinct(),
             unknownPreconditionTypes = unknownPrecTypes,
+            skippedPreconditionsCount = skippedCounter[0],
         )
     }
 
@@ -263,13 +268,14 @@ object BackupSerializer {
         bundleVersion: Int,
         warnings: MutableList<String>,
         unknownPrecTypes: MutableSet<String>,
+        skippedCounter: IntArray,
     ): ParsedBackupData {
         val verificationToken = obj.optString("verificationToken").takeIf { it.isNotBlank() }
         val isEncryptedFlag = obj.optBoolean("isEncrypted", false)
 
         val workflows =
             (obj.optJsonArray("workflows") ?: JsonArray(emptyList()))
-                .mapNotNull { (it as? JsonObject)?.let { o -> parseWorkflow(o, unknownPrecTypes, warnings) } }
+                .mapNotNull { (it as? JsonObject)?.let { o -> parseWorkflow(o, unknownPrecTypes, warnings, skippedCounter) } }
         val credentials =
             (obj.optJsonArray("credentials") ?: JsonArray(emptyList()))
                 .mapNotNull { (it as? JsonObject)?.let(::parseCredential) }
@@ -294,6 +300,7 @@ object BackupSerializer {
             schemaVersion = bundleVersion,
             warnings = warnings.distinct(),
             unknownPreconditionTypes = unknownPrecTypes,
+            skippedPreconditionsCount = skippedCounter[0],
         )
     }
 
@@ -332,6 +339,7 @@ object BackupSerializer {
         val preconditions = mutableListOf<PreconditionEntity>()
         val warnings = mutableListOf<String>()
         val unknownPrecTypes = mutableSetOf<String>()
+        var skippedCounter = 0
 
         for (elem in arr) {
             val item = elem as? JsonObject ?: continue
@@ -348,6 +356,7 @@ object BackupSerializer {
             preconditions.addAll(parsedItem.preconditions)
             warnings.addAll(parsedItem.warnings)
             unknownPrecTypes.addAll(parsedItem.unknownPreconditionTypes)
+            skippedCounter += parsedItem.skippedPreconditionsCount
         }
 
         val hasEncrypted = credentials.any { it.dataMap.values.any { v -> PasswordBasedEncryption.isEncryptedWithPassword(v) } } ||
@@ -364,6 +373,7 @@ object BackupSerializer {
             isEncrypted = hasEncrypted,
             warnings = warnings.distinct(),
             unknownPreconditionTypes = unknownPrecTypes,
+            skippedPreconditionsCount = skippedCounter,
         )
     }
 
@@ -600,6 +610,7 @@ object BackupSerializer {
         obj: JsonObject,
         unknownPrecTypes: MutableSet<String> = mutableSetOf(),
         warnings: MutableList<String> = mutableListOf(),
+        skippedCounter: IntArray = IntArray(1),
     ): Workflow {
         val id = obj.optString("id").ifBlank { generateShortWorkflowId() }
         val name = obj.optString("name", "Imported Workflow")
@@ -613,7 +624,7 @@ object BackupSerializer {
         val nodesArr = extractNodesArray(obj)
         for (elem in nodesArr) {
             val nObj = elem as? JsonObject ?: continue
-            nodesList.add(parseWorkflowNode(nObj, unknownPrecTypes, warnings))
+            nodesList.add(parseWorkflowNode(nObj, unknownPrecTypes, warnings, skippedCounter))
         }
 
         val connectionsList = mutableListOf<WorkflowConnection>()
@@ -679,6 +690,7 @@ object BackupSerializer {
         nodeObj: JsonObject,
         unknownPrecTypes: MutableSet<String> = mutableSetOf(),
         warnings: MutableList<String> = mutableListOf(),
+        skippedCounter: IntArray = IntArray(1),
     ): WorkflowNode {
         val id = nodeObj.optString("id", UUID.randomUUID().toString())
         val name = nodeObj.optString("name", "Node")
@@ -691,7 +703,7 @@ object BackupSerializer {
         val preArr = nodeObj.optJsonArray("preconditions") ?: JsonArray(emptyList())
         for (elem in preArr) {
             val pObj = elem as? JsonObject ?: continue
-            parsePrecondition(pObj, unknownPrecTypes, warnings)?.let(preconditions::add)
+            parsePrecondition(pObj, unknownPrecTypes, warnings, skippedCounter)?.let(preconditions::add)
         }
 
         return WorkflowNode(
@@ -708,6 +720,7 @@ object BackupSerializer {
         pObj: JsonObject,
         unknownPrecTypes: MutableSet<String> = mutableSetOf(),
         warnings: MutableList<String> = mutableListOf(),
+        skippedCounter: IntArray = IntArray(1),
     ): Precondition? {
         val pId = pObj.optString("id", UUID.randomUUID().toString())
         val pTypeStr = pObj.optString("type", "")
@@ -724,6 +737,7 @@ object BackupSerializer {
             PreconditionType.valueOf(normalizedType)
         } catch (_: IllegalArgumentException) {
             val label = pTypeStr.ifBlank { "<missing>" }
+            skippedCounter[0]++
             if (unknownPrecTypes.add(label)) {
                 warnings.add("Skipped unsupported precondition type '$label' (requires a newer version of ZopHop).")
             }
@@ -766,7 +780,7 @@ object BackupSerializer {
                 queueTimeoutMinutes = pQueueTimeout,
             )
             PreconditionType.CHAINED_CHECK -> {
-                val (chainNodes, chainConnections) = parseChainedCheckGraph(pObj, unknownPrecTypes, warnings)
+                val (chainNodes, chainConnections) = parseChainedCheckGraph(pObj, unknownPrecTypes, warnings, skippedCounter)
                 Precondition.ChainCheck(
                     id = pId, name = pObj.optString("name", "Chain"), icon = pIcon, isEnabled = isPEnabled,
                     nodes = chainNodes, connections = chainConnections, onFailureAction = pFailureAction,
@@ -781,6 +795,7 @@ object BackupSerializer {
         pObj: JsonObject,
         unknownPrecTypes: MutableSet<String> = mutableSetOf(),
         warnings: MutableList<String> = mutableListOf(),
+        skippedCounter: IntArray = IntArray(1),
     ): Pair<List<WorkflowNode>, List<WorkflowConnection>> {
         val directNodesArr = pObj.optJsonArray("nodes")
         val directConnArr = pObj.optJsonArray("connections")
@@ -790,7 +805,9 @@ object BackupSerializer {
             directNodesArr != null || directConnArr != null -> {
                 val nodes =
                     directNodesArr
-                        ?.mapNotNull { elem -> (elem as? JsonObject)?.let { parseWorkflowNode(it, unknownPrecTypes, warnings) } }
+                        ?.mapNotNull { elem ->
+                            (elem as? JsonObject)?.let { parseWorkflowNode(it, unknownPrecTypes, warnings, skippedCounter) }
+                        }
                         ?: emptyList()
                 val connections =
                     directConnArr
@@ -813,7 +830,7 @@ object BackupSerializer {
                         n.copy(configJson = DatabaseEncryption.decryptNodeConfig(n.configJson))
                     } to graph.connections
                 } catch (_: Exception) {
-                    parseChainedCheckGraph(parseJsonObjectSafe(pJsonStr), unknownPrecTypes, warnings)
+                    parseChainedCheckGraph(parseJsonObjectSafe(pJsonStr), unknownPrecTypes, warnings, skippedCounter)
                 }
             }
             else -> emptyList<WorkflowNode>() to emptyList()

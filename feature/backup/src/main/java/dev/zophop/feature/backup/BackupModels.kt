@@ -135,6 +135,7 @@ data class ParsedBackupData(
     val schemaVersion: Int = BackupCompatibility.CURRENT_BUNDLE_VERSION,
     val warnings: List<String> = emptyList(),
     val unknownPreconditionTypes: Set<String> = emptySet(),
+    val skippedPreconditionsCount: Int = 0,
 ) {
     val totalCount: Int get() = workflows.size + credentials.size + preconditions.size
     val isEmpty: Boolean get() = totalCount == 0

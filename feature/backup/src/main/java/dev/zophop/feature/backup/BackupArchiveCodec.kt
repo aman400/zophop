@@ -592,7 +592,7 @@ object BackupArchiveCodec {
             credentials = resolved.credentials.size,
             preconditions = resolved.preconditions.size,
             warnings = parsed.warnings,
-            skippedPreconditionsCount = parsed.unknownPreconditionTypes.size,
+            skippedPreconditionsCount = parsed.skippedPreconditionsCount,
         )
     }
 

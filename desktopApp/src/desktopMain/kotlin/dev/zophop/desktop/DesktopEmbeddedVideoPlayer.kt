@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,42 +62,54 @@ import javafx.scene.media.Media
 import javafx.scene.media.MediaPlayer
 import javafx.scene.media.MediaView
 import javafx.util.Duration
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.swing.SwingUtilities
 
 internal object DesktopJavaFxSupport {
-    private val initialized = AtomicBoolean(false)
+    @Volatile
+    private var initialized = false
+
     @Volatile
     private var available = false
 
     fun isAvailable(): Boolean {
-        if (initialized.compareAndSet(false, true)) {
-            available =
-                runCatching {
-                    val latch = CountDownLatch(1)
-                    if (SwingUtilities.isEventDispatchThread()) {
-                        JFXPanel()
-                        Platform.setImplicitExit(false)
-                        latch.countDown()
-                    } else {
-                        SwingUtilities.invokeLater {
-                            runCatching {
-                                JFXPanel()
-                                Platform.setImplicitExit(false)
-                            }
-                            latch.countDown()
-                        }
-                        latch.await(5, TimeUnit.SECONDS)
-                    }
-                    true
-                }.getOrDefault(false)
+        if (initialized) return available
+        synchronized(this) {
+            if (initialized) return available
+            available = initToolkit()
+            initialized = true
+            return available
         }
-        return available
     }
+
+    private fun initToolkit(): Boolean =
+        runCatching {
+            if (SwingUtilities.isEventDispatchThread()) {
+                JFXPanel()
+                Platform.setImplicitExit(false)
+                true
+            } else {
+                val latch = CountDownLatch(1)
+                var ok = false
+                SwingUtilities.invokeLater {
+                    ok =
+                        runCatching {
+                            JFXPanel()
+                            Platform.setImplicitExit(false)
+                            true
+                        }.getOrDefault(false)
+                    latch.countDown()
+                }
+                latch.await(5, TimeUnit.SECONDS) && ok
+            }
+        }.getOrDefault(false)
 }
 
 @Composable
@@ -119,6 +132,7 @@ internal fun DesktopEmbeddedVideoPlayer(
         return
     }
 
+    val uiScope = rememberCoroutineScope()
     var isPlaying by remember(file.absolutePath) { mutableStateOf(false) }
     var isMuted by remember(file.absolutePath) { mutableStateOf(false) }
     var playbackRate by remember(file.absolutePath) { mutableFloatStateOf(1f) }
@@ -127,64 +141,84 @@ internal fun DesktopEmbeddedVideoPlayer(
     var isPreparing by remember(file.absolutePath) { mutableStateOf(true) }
     var hasError by remember(file.absolutePath) { mutableStateOf(false) }
     var mediaPlayerRef by remember(file.absolutePath) { mutableStateOf<MediaPlayer?>(null) }
-
-    val jfxPanel =
-        remember(file.absolutePath) {
-            JFXPanel()
-        }
+    val isDisposed = remember(file.absolutePath) { AtomicBoolean(false) }
+    val jfxPanel = remember(file.absolutePath) { JFXPanel() }
 
     LaunchedEffect(file.absolutePath) {
         isPreparing = true
         hasError = false
         Platform.runLater {
+            if (isDisposed.get()) return@runLater
             runCatching {
                 val media = Media(file.toURI().toString())
                 val player = MediaPlayer(media)
+                if (isDisposed.get()) {
+                    player.dispose()
+                    return@runLater
+                }
                 val mediaView = MediaView(player).apply { isPreserveRatio = true }
-                val root =
-                    StackPane(mediaView).apply {
-                        style = "-fx-background-color: #0F0F0F;"
-                    }
+                val root = StackPane(mediaView).apply { style = "-fx-background-color: #0F0F0F;" }
                 val scene = Scene(root, javafx.scene.paint.Color.rgb(15, 15, 15))
                 mediaView.fitWidthProperty().bind(scene.widthProperty())
                 mediaView.fitHeightProperty().bind(scene.heightProperty())
                 jfxPanel.scene = scene
 
                 player.setOnReady {
-                    totalTimeMs = player.totalDuration.toMillis().toLong().coerceAtLeast(0L)
-                    isPreparing = false
+                    val dur = player.totalDuration.toMillis().toLong().coerceAtLeast(0L)
                     player.play()
-                    isPlaying = true
+                    uiScope.launch(Dispatchers.Main) {
+                        totalTimeMs = dur
+                        isPreparing = false
+                        isPlaying = true
+                    }
                 }
-                player.setOnPlaying { isPlaying = true }
-                player.setOnPaused { isPlaying = false }
+                player.setOnPlaying { uiScope.launch(Dispatchers.Main) { isPlaying = true } }
+                player.setOnPaused { uiScope.launch(Dispatchers.Main) { isPlaying = false } }
                 player.setOnEndOfMedia {
                     player.seek(Duration.ZERO)
                     player.pause()
-                    isPlaying = false
-                    currentTimeMs = 0L
+                    uiScope.launch(Dispatchers.Main) {
+                        isPlaying = false
+                        currentTimeMs = 0L
+                    }
                 }
                 player.setOnError {
+                    uiScope.launch(Dispatchers.Main) {
+                        hasError = true
+                        isPreparing = false
+                    }
+                }
+                uiScope.launch(Dispatchers.Main) {
+                    if (isDisposed.get()) {
+                        Platform.runLater {
+                            runCatching {
+                                player.stop()
+                                player.dispose()
+                            }
+                        }
+                    } else {
+                        mediaPlayerRef = player
+                    }
+                }
+            }.onFailure {
+                uiScope.launch(Dispatchers.Main) {
                     hasError = true
                     isPreparing = false
                 }
-                mediaPlayerRef = player
-            }.onFailure {
-                hasError = true
-                isPreparing = false
             }
         }
+    }
 
-        while (true) {
-            val mp = mediaPlayerRef
-            if (mp != null && !hasError) {
-                Platform.runLater {
-                    runCatching {
-                        val t = mp.currentTime.toMillis().toLong()
-                        if (t >= 0L) currentTimeMs = t
-                        val len = mp.totalDuration.toMillis().toLong()
-                        if (len > 0L) totalTimeMs = len
-                    }
+    LaunchedEffect(file.absolutePath, isPlaying, hasError, mediaPlayerRef) {
+        val mp = mediaPlayerRef ?: return@LaunchedEffect
+        while (isPlaying && !hasError && !isDisposed.get()) {
+            Platform.runLater {
+                if (isDisposed.get()) return@runLater
+                val t = runCatching { mp.currentTime.toMillis().toLong() }.getOrDefault(-1L)
+                val len = runCatching { mp.totalDuration.toMillis().toLong() }.getOrDefault(0L)
+                uiScope.launch(Dispatchers.Main) {
+                    if (t >= 0L) currentTimeMs = t
+                    if (len > 0L) totalTimeMs = len
                 }
             }
             delay(200)
@@ -193,9 +227,12 @@ internal fun DesktopEmbeddedVideoPlayer(
 
     DisposableEffect(file.absolutePath) {
         onDispose {
+            isDisposed.set(true)
             val mp = mediaPlayerRef
-            if (mp != null) {
-                Platform.runLater {
+            mediaPlayerRef = null
+            Platform.runLater {
+                runCatching { jfxPanel.scene = null }
+                if (mp != null) {
                     runCatching {
                         mp.stop()
                         mp.dispose()
@@ -344,7 +381,7 @@ internal fun DesktopEmbeddedVideoPlayer(
                         },
                     ) {
                         Text(
-                            if (playbackRate == 1f) "1×" else "${playbackRate}×",
+                            if (playbackRate == 1f) "1×" else "$playbackRate×",
                             color = Color.White,
                             style = MaterialTheme.typography.labelSmall,
                         )
@@ -414,43 +451,58 @@ internal class DesktopJfxAudioPlayer(
 ) {
     @Volatile
     private var mediaPlayer: MediaPlayer? = null
+
     @Volatile
     private var playing = false
+
     @Volatile
     private var positionMs = 0L
+
     @Volatile
     private var durationMs = 0L
+    private val generation = AtomicLong(0L)
 
     val isReady: Boolean get() = DesktopJavaFxSupport.isAvailable()
 
     fun play(file: File): Boolean {
         if (!isReady || !file.exists()) return false
         release()
+        val myGen = generation.incrementAndGet()
         Platform.runLater {
+            if (generation.get() != myGen) return@runLater
             runCatching {
                 val mp = MediaPlayer(Media(file.toURI().toString()))
+                if (generation.get() != myGen) {
+                    mp.dispose()
+                    return@runLater
+                }
                 mp.setOnReady {
+                    if (generation.get() != myGen) return@setOnReady
                     durationMs = mp.totalDuration.toMillis().toLong().coerceAtLeast(0L)
                     mp.play()
                     playing = true
                 }
-                mp.setOnPlaying { playing = true }
-                mp.setOnPaused { playing = false }
+                mp.setOnPlaying { if (generation.get() == myGen) playing = true }
+                mp.setOnPaused { if (generation.get() == myGen) playing = false }
                 mp.setOnEndOfMedia {
+                    if (generation.get() != myGen) return@setOnEndOfMedia
                     mp.seek(Duration.ZERO)
                     mp.pause()
                     playing = false
                     positionMs = 0L
-                    onFinished()
+                    SwingUtilities.invokeLater { onFinished() }
                 }
                 mp.setOnError {
+                    if (generation.get() != myGen) return@setOnError
                     playing = false
-                    onError()
+                    SwingUtilities.invokeLater { onError() }
                 }
                 mediaPlayer = mp
             }.onFailure {
-                playing = false
-                onError()
+                if (generation.get() == myGen) {
+                    playing = false
+                    SwingUtilities.invokeLater { onError() }
+                }
             }
         }
         return true
@@ -492,6 +544,7 @@ internal class DesktopJfxAudioPlayer(
     fun isPlaying(): Boolean = playing
 
     fun release() {
+        generation.incrementAndGet()
         val mp = mediaPlayer
         mediaPlayer = null
         playing = false

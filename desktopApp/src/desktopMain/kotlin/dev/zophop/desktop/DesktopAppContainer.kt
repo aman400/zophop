@@ -1500,11 +1500,16 @@ class DesktopAppContainer(
         deleteLocalMedia: Boolean = false,
     ): Result<Unit> {
         val now = System.currentTimeMillis()
-        if (deleteLocalMedia) {
-            val payload = ChatRichContentCodec.parsePayload(message.payloadJson)
-            val mediaId = payload?.mediaId.orEmpty()
-            if (mediaId.isNotBlank()) {
-                runCatching { resolveMediaFile(mediaId, payload?.fileName.orEmpty())?.delete() }
+        val payload = ChatRichContentCodec.parsePayload(message.payloadJson)
+        val mediaId = payload?.mediaId.orEmpty()
+        if (mediaId.isNotBlank()) {
+            if (deleteLocalMedia) {
+                if (!isDesktopMediaReferencedElsewhere(this, mediaId, excludingMessageId = message.id)) {
+                    unmarkDesktopMediaKept(this, mediaId)
+                    runCatching { resolveMediaFile(mediaId, payload?.fileName.orEmpty())?.delete() }
+                }
+            } else {
+                markDesktopMediaKept(this, mediaId)
             }
         }
         chatRepository.markMessageDeleted(

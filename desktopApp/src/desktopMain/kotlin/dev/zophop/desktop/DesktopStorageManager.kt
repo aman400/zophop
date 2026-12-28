@@ -103,6 +103,8 @@ import java.util.Date
 import java.util.Locale
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.Rect as SkiaRect
+import org.jetbrains.skia.Surface as SkiaSurface
 
 internal data class DesktopStorageFileEntry(
     val file: File,
@@ -215,16 +217,18 @@ internal suspend fun runDesktopScheduledCleanup(
     nowMs: Long = System.currentTimeMillis(),
 ): DesktopCleanupResult =
     withContext(Dispatchers.IO) {
+        val cutoffMs = nowMs - 60L * 60L * 1000L
         val staleResult =
             cleanupStaleFilesInDirs(
                 dirs = desktopTempCacheDirs(container),
-                cutoffMs = nowMs - 60L * 60L * 1000L,
+                cutoffMs = cutoffMs,
             )
         val snapshot = loadDesktopStorageSnapshot(container)
         var orphanFiles = 0
         var orphanBytes = 0L
         for (entry in snapshot.files) {
             if (!entry.isOrphaned) continue
+            if (entry.timestamp > 0L && entry.timestamp > cutoffMs) continue
             val len = entry.file.length()
             if (runCatching { entry.file.delete() }.getOrDefault(false)) {
                 orphanFiles++
@@ -243,6 +247,104 @@ private const val KEY_AUTO_CLEANUP_ENABLED = "storage_auto_cleanup_enabled"
 private const val KEY_LAST_CLEANUP_EPOCH_MS = "storage_last_cleanup_epoch_ms"
 private const val KEY_LAST_CLEANUP_FILES = "storage_last_cleanup_files"
 private const val KEY_LAST_CLEANUP_BYTES = "storage_last_cleanup_bytes"
+private const val KEY_KEPT_MEDIA_IDS = "storage_kept_media_ids"
+private const val DESKTOP_THUMBNAIL_MAX_DIM = 160
+private const val DESKTOP_THUMBNAIL_RAW_CAP_BYTES = 8L * 1024L * 1024L
+private const val DESKTOP_MANUAL_ORPHAN_GRACE_MS = 60L * 1000L
+
+internal fun getDesktopKeptMediaIds(container: DesktopAppContainer): Set<String> {
+    val raw = container.settingsStorage.getString(KEY_KEPT_MEDIA_IDS)
+    if (raw.isBlank()) return emptySet()
+    return raw.split('\n').mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toSet()
+}
+
+internal fun markDesktopMediaKept(
+    container: DesktopAppContainer,
+    mediaId: String,
+) {
+    val clean = mediaId.trim()
+    if (clean.isEmpty()) return
+    val updated = getDesktopKeptMediaIds(container) + clean
+    container.settingsStorage.putString(KEY_KEPT_MEDIA_IDS, updated.joinToString("\n"))
+}
+
+internal fun unmarkDesktopMediaKept(
+    container: DesktopAppContainer,
+    mediaId: String,
+) {
+    val clean = mediaId.trim()
+    if (clean.isEmpty()) return
+    val current = getDesktopKeptMediaIds(container)
+    if (clean !in current) return
+    val updated = current - clean
+    container.settingsStorage.putString(KEY_KEPT_MEDIA_IDS, updated.joinToString("\n"))
+}
+
+internal suspend fun isDesktopMediaReferencedElsewhere(
+    container: DesktopAppContainer,
+    mediaId: String,
+    excludingMessageId: String,
+): Boolean {
+    val clean = mediaId.trim()
+    if (clean.isEmpty()) return false
+    var afterTs = -1L
+    var afterId = ""
+    while (true) {
+        val page = container.chatRepository.getMessagesPageAfter(afterTs, afterId, 500)
+        if (page.isEmpty()) break
+        for (msg in page) {
+            if (msg.id == excludingMessageId || msg.isDeleted || msg.payloadJson.isBlank()) continue
+            val payload = ChatRichContentCodec.parsePayload(msg.payloadJson) ?: continue
+            if (payload.mediaId.trim() == clean) return true
+        }
+        val last = page.last()
+        afterTs = last.timestamp
+        afterId = last.id
+        if (page.size < 500) break
+    }
+    return false
+}
+
+private fun decodeDesktopThumbnail(
+    entry: DesktopStorageFileEntry,
+    isImage: Boolean,
+): ImageBitmap? {
+    if (entry.thumbnailBase64.isNotBlank()) {
+        val decoded =
+            runCatching {
+                val bytes = Base64.getDecoder().decode(entry.thumbnailBase64)
+                downsampleSkiaImage(SkiaImage.makeFromEncoded(bytes))
+            }.getOrNull()
+        if (decoded != null) return decoded
+    }
+    if (!isImage || entry.sizeBytes > DESKTOP_THUMBNAIL_RAW_CAP_BYTES) return null
+    return runCatching {
+        val bytes = entry.file.readBytes()
+        downsampleSkiaImage(SkiaImage.makeFromEncoded(bytes))
+    }.getOrNull()
+}
+
+private fun downsampleSkiaImage(src: SkiaImage): ImageBitmap {
+    val w = src.width
+    val h = src.height
+    if (w <= DESKTOP_THUMBNAIL_MAX_DIM && h <= DESKTOP_THUMBNAIL_MAX_DIM) {
+        return src.use { it.toComposeImageBitmap() }
+    }
+    val scale = DESKTOP_THUMBNAIL_MAX_DIM.toFloat() / maxOf(w, h).toFloat()
+    val targetW = (w * scale).toInt().coerceAtLeast(1)
+    val targetH = (h * scale).toInt().coerceAtLeast(1)
+    return src.use { image ->
+        SkiaSurface.makeRasterN32Premul(targetW, targetH).use { surface ->
+            surface.canvas.drawImageRect(
+                image,
+                SkiaRect.makeWH(w.toFloat(), h.toFloat()),
+                SkiaRect.makeWH(targetW.toFloat(), targetH.toFloat()),
+            )
+            surface.makeImageSnapshot().use { it.toComposeImageBitmap() }
+        }
+    }
+}
+
 private const val CLEANUP_INTERVAL_MS = 24L * 60L * 60L * 1000L
 private const val CLEANUP_POLL_MS = 6L * 60L * 60L * 1000L
 
@@ -301,11 +403,13 @@ internal suspend fun loadDesktopStorageSnapshot(container: DesktopAppContainer):
         val matchedFiles = HashSet<String>()
         var afterTs = Long.MIN_VALUE
         var afterId = ""
+        val keptMediaIds = getDesktopKeptMediaIds(container)
+        val keptByMediaId = linkedMapOf<String, DesktopStorageFileEntry>()
         while (true) {
             val page = container.chatRepository.getMessagesPageAfter(afterTs, afterId, 500)
             if (page.isEmpty()) break
             for (msg in page) {
-                if (msg.isDeleted || msg.payloadJson.isBlank()) continue
+                if (msg.payloadJson.isBlank()) continue
                 val payload = ChatRichContentCodec.parsePayload(msg.payloadJson) ?: continue
                 val mediaId = payload.mediaId.trim()
                 if (mediaId.isBlank()) continue
@@ -314,7 +418,33 @@ internal suspend fun loadDesktopStorageSnapshot(container: DesktopAppContainer):
                         ?.takeIf { it.exists() && it.isFile }
                         ?: diskByKey[mediaId]
                         ?: continue
+                if (msg.isDeleted) {
+                    if (mediaId in keptMediaIds && mediaId !in refsByMediaId) {
+                        matchedFiles.add(resolved.absolutePath)
+                        val prev = keptByMediaId[mediaId]
+                        if (prev == null || msg.timestamp > prev.timestamp) {
+                            val fileSize = resolved.length()
+                            keptByMediaId[mediaId] =
+                                DesktopStorageFileEntry(
+                                    file = resolved,
+                                    mediaId = mediaId,
+                                    fileName = payload.fileName.ifBlank { resolved.name },
+                                    messageType = msg.messageType.uppercase(Locale.ROOT),
+                                    isOutgoing = msg.direction == ChatDirection.OUTGOING,
+                                    isOrphaned = false,
+                                    chatTitle = msg.chatTitle.ifBlank { msg.sender.ifBlank { "Chat (kept)" } },
+                                    timestamp = msg.timestamp,
+                                    sizeBytes = fileSize,
+                                    formattedDate = if (msg.timestamp > 0L) dateFormat.format(Date(msg.timestamp)) else "",
+                                    formattedSize = formatDesktopByteSize(fileSize),
+                                    thumbnailBase64 = payload.thumbnailBase64,
+                                )
+                        }
+                    }
+                    continue
+                }
                 matchedFiles.add(resolved.absolutePath)
+                keptByMediaId.remove(mediaId)
                 val prev = refsByMediaId[mediaId]
                 if (prev == null || msg.timestamp > prev.timestamp) {
                     val fileSize = resolved.length()
@@ -343,10 +473,12 @@ internal suspend fun loadDesktopStorageSnapshot(container: DesktopAppContainer):
 
         val entries = mutableListOf<DesktopStorageFileEntry>()
         entries.addAll(refsByMediaId.values)
+        entries.addAll(keptByMediaId.values)
         for (f in diskFiles) {
             if (f.absolutePath in matchedFiles) continue
             val ts = f.lastModified()
             val fileSize = f.length()
+            val isKept = f.name in keptMediaIds || f.nameWithoutExtension in keptMediaIds
             entries.add(
                 DesktopStorageFileEntry(
                     file = f,
@@ -354,8 +486,8 @@ internal suspend fun loadDesktopStorageSnapshot(container: DesktopAppContainer):
                     fileName = f.name,
                     messageType = inferDesktopFileType(f.name),
                     isOutgoing = false,
-                    isOrphaned = true,
-                    chatTitle = "Deleted / unreferenced",
+                    isOrphaned = !isKept,
+                    chatTitle = if (isKept) "Kept media" else "Deleted / unreferenced",
                     timestamp = ts,
                     sizeBytes = fileSize,
                     formattedDate = if (ts > 0L) dateFormat.format(Date(ts)) else "",
@@ -574,7 +706,11 @@ internal fun DesktopStorageManagerDialog(
                                     onChanged()
                                 }
                             },
-                            onCleanOrphans = { pendingDeleteFiles = cur.files.filter { it.isOrphaned } },
+                            onCleanOrphans = {
+                                val cutoff = System.currentTimeMillis() - DESKTOP_MANUAL_ORPHAN_GRACE_MS
+                                pendingDeleteFiles =
+                                    cur.files.filter { it.isOrphaned && (it.timestamp <= 0L || it.timestamp <= cutoff) }
+                            },
                             onOpenFolder = {
                                 runCatching {
                                     container.mediaDir.mkdirs()
@@ -741,7 +877,10 @@ internal fun DesktopStorageManagerDialog(
                         selectedPaths = emptySet()
                         scope.launch {
                             withContext(Dispatchers.IO) {
-                                targets.forEach { runCatching { it.file.delete() } }
+                                targets.forEach { entry ->
+                                    runCatching { entry.file.delete() }
+                                    unmarkDesktopMediaKept(container, entry.mediaId)
+                                }
                             }
                             notice = "Deleted ${targets.size} file(s), freed ${formatDesktopByteSize(bytesToFree)}."
                             refresh()
@@ -902,26 +1041,7 @@ private fun DesktopStorageFileRow(
 
     LaunchedEffect(cacheKey) {
         if (thumbnail != null) return@LaunchedEffect
-        val hasThumb = entry.thumbnailBase64.isNotBlank()
-        if (!hasThumb && (!isImage || entry.sizeBytes > 20L * 1024L * 1024L)) return@LaunchedEffect
-        val decoded =
-            withContext(Dispatchers.IO) {
-                if (hasThumb) {
-                    runCatching {
-                        val bytes = Base64.getDecoder().decode(entry.thumbnailBase64)
-                        SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
-                    }.getOrNull()
-                } else {
-                    null
-                } ?: if (isImage && entry.sizeBytes <= 20L * 1024L * 1024L) {
-                    runCatching {
-                        val bytes = entry.file.readBytes()
-                        SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
-                    }.getOrNull()
-                } else {
-                    null
-                }
-            }
+        val decoded = withContext(Dispatchers.IO) { decodeDesktopThumbnail(entry, isImage) }
         if (decoded != null) {
             synchronized(thumbnailCache) { thumbnailCache[cacheKey] = decoded }
             thumbnail = decoded
@@ -1094,26 +1214,7 @@ private fun DesktopStorageGridItem(
 
     LaunchedEffect(cacheKey) {
         if (thumbnail != null) return@LaunchedEffect
-        val hasThumb = entry.thumbnailBase64.isNotBlank()
-        if (!hasThumb && (!isImage || entry.sizeBytes > 20L * 1024L * 1024L)) return@LaunchedEffect
-        val decoded =
-            withContext(Dispatchers.IO) {
-                if (hasThumb) {
-                    runCatching {
-                        val bytes = Base64.getDecoder().decode(entry.thumbnailBase64)
-                        SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
-                    }.getOrNull()
-                } else {
-                    null
-                } ?: if (isImage && entry.sizeBytes <= 20L * 1024L * 1024L) {
-                    runCatching {
-                        val bytes = entry.file.readBytes()
-                        SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
-                    }.getOrNull()
-                } else {
-                    null
-                }
-            }
+        val decoded = withContext(Dispatchers.IO) { decodeDesktopThumbnail(entry, isImage) }
         if (decoded != null) {
             synchronized(thumbnailCache) { thumbnailCache[cacheKey] = decoded }
             thumbnail = decoded

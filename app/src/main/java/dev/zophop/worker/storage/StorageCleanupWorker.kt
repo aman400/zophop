@@ -142,6 +142,8 @@ class StorageCleanupWorker
                 val (orphanFiles, orphanBytes) = ChatMediaStore.cleanupOrphanMedia(
                     context = applicationContext,
                     referencedMediaIds = referencedIds,
+                    minAgeMs = ORPHAN_GRACE_AGE_MS,
+                    nowMs = nowMs,
                 )
                 totalFiles += orphanFiles
                 totalBytes += orphanBytes
@@ -215,5 +217,6 @@ class StorageCleanupWorker
             const val PAGE_SIZE = 500
             const val STALE_CACHE_AGE_MS = 60L * 60L * 1000L // 1 hour
             const val PARTIAL_TRANSFER_MIN_AGE_MS = 24L * 60L * 60L * 1000L // 24 hours
+            const val ORPHAN_GRACE_AGE_MS = 60L * 60L * 1000L // 1 hour
         }
     }

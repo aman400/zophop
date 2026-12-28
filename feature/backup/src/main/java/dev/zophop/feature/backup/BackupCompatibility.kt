@@ -1,6 +1,7 @@
 package dev.zophop.feature.backup
 
 import dev.zophop.domain.model.parseJsonObjectSafe
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -140,7 +141,7 @@ object BackupCompatibility {
     ): CompatibilityCheckResult {
         val rawVersion = obj["version"]
         val version =
-            if (rawVersion != null) {
+            if (rawVersion != null && rawVersion !is JsonNull) {
                 rawVersion.toString().trim().removeSurrounding("\"").toIntOrNull()
                     ?: throw UnsupportedBackupVersionException(
                         message = "Invalid backup bundle version: $rawVersion",
