@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -442,11 +444,19 @@ internal fun DesktopStorageManagerDialog(
             if (sortByLargest) base.sortedByDescending { it.sizeBytes } else base.sortedByDescending { it.timestamp }
         }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.size(width = 760.dp, height = 620.dp),
+            tonalElevation = 6.dp,
+            modifier =
+                Modifier
+                    .fillMaxWidth(0.92f)
+                    .fillMaxHeight(0.9f)
+                    .padding(8.dp),
         ) {
             Column(modifier = Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -551,148 +561,46 @@ internal fun DesktopStorageManagerDialog(
                         }
                     }
 
+                    val summaryItem: @Composable () -> Unit = {
+                        DesktopStorageSummaryCard(
+                            cur = cur,
+                            autoCleanupEnabled = autoCleanupEnabled,
+                            lastCleanup = lastCleanup,
+                            onCleanCache = {
+                                scope.launch {
+                                    val freed = withContext(Dispatchers.IO) { cleanupDesktopTempCache(container) }
+                                    notice = "Cleared temp cache (${formatDesktopByteSize(freed)})."
+                                    refresh()
+                                    onChanged()
+                                }
+                            },
+                            onCleanOrphans = { pendingDeleteFiles = cur.files.filter { it.isOrphaned } },
+                            onOpenFolder = {
+                                runCatching {
+                                    container.mediaDir.mkdirs()
+                                    Desktop.getDesktop().open(container.mediaDir)
+                                }
+                            },
+                            onToggleAutoCleanup = { enabled ->
+                                autoCleanupEnabled = enabled
+                                DesktopStorageCleanupScheduler.setEnabled(container, enabled)
+                                notice =
+                                    if (enabled) {
+                                        "Daily auto-cleanup enabled."
+                                    } else {
+                                        "Daily auto-cleanup paused."
+                                    }
+                            },
+                        )
+                    }
+
                     if (viewMode == DesktopStorageViewMode.LIST) {
                         LazyColumn(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             contentPadding = PaddingValues(vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            item(key = "summary", contentType = "summary") {
-                                val total = cur.totalUsedBytes.coerceAtLeast(1L)
-                                val sentFraction = (cur.sentBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                                val receivedFraction = (cur.receivedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                                val cacheFraction = (cur.tempCacheBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                                val orphanFraction = (cur.orphanBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.Bottom,
-                                        ) {
-                                            Text(
-                                                "${formatDesktopByteSize(cur.totalUsedBytes)} total • ${cur.mediaCount} file(s)",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                            Text(
-                                                "Sent ${formatDesktopByteSize(cur.sentBytes)} • Received ${formatDesktopByteSize(cur.receivedBytes)} • " +
-                                                    "Cache ${formatDesktopByteSize(cur.tempCacheBytes)}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        Row(
-                                            modifier =
-                                                Modifier
-                                                    .fillMaxWidth()
-                                                    .height(8.dp)
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                                        ) {
-                                            if (sentFraction > 0.005f) {
-                                                Box(Modifier.weight(sentFraction).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
-                                            }
-                                            if (receivedFraction > 0.005f) {
-                                                Box(Modifier.weight(receivedFraction).fillMaxHeight().background(MaterialTheme.colorScheme.tertiary))
-                                            }
-                                            if (cacheFraction > 0.005f) {
-                                                Box(Modifier.weight(cacheFraction).fillMaxHeight().background(MaterialTheme.colorScheme.secondary))
-                                            }
-                                            if (orphanFraction > 0.005f) {
-                                                Box(Modifier.weight(orphanFraction).fillMaxHeight().background(MaterialTheme.colorScheme.error))
-                                            }
-                                        }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            FilledTonalButton(
-                                                enabled = cur.tempCacheBytes > 0L,
-                                                onClick = {
-                                                    scope.launch {
-                                                        val freed = withContext(Dispatchers.IO) { cleanupDesktopTempCache(container) }
-                                                        notice = "Cleared temp cache (${formatDesktopByteSize(freed)})."
-                                                        refresh()
-                                                        onChanged()
-                                                    }
-                                                },
-                                            ) {
-                                                Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Clean Cache")
-                                            }
-                                            if (cur.orphanCount > 0) {
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        pendingDeleteFiles = cur.files.filter { it.isOrphaned }
-                                                    },
-                                                ) {
-                                                    Text("Clean ${cur.orphanCount} Orphaned (${formatDesktopByteSize(cur.orphanBytes)})")
-                                                }
-                                            }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    runCatching {
-                                                        container.mediaDir.mkdirs()
-                                                        Desktop.getDesktop().open(container.mediaDir)
-                                                    }
-                                                },
-                                            ) {
-                                                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Open Folder")
-                                            }
-                                        }
-                                        HorizontalDivider()
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                                Text(
-                                                    "Auto-clean cache & orphaned files daily",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.Medium,
-                                                )
-                                                val sub =
-                                                    remember(lastCleanup) {
-                                                        if (lastCleanup != null) {
-                                                            val dateStr =
-                                                                SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
-                                                                    .format(Date(lastCleanup.first))
-                                                            "Last auto-clean $dateStr • ${lastCleanup.second} file(s) " +
-                                                                "(${formatDesktopByteSize(lastCleanup.third)})"
-                                                        } else {
-                                                            "Removes stale temp caches and unreferenced media files"
-                                                        }
-                                                    }
-                                                Text(
-                                                    sub,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                            Switch(
-                                                checked = autoCleanupEnabled,
-                                                onCheckedChange = { enabled ->
-                                                    autoCleanupEnabled = enabled
-                                                    DesktopStorageCleanupScheduler.setEnabled(container, enabled)
-                                                    notice =
-                                                        if (enabled) {
-                                                            "Daily auto-cleanup enabled."
-                                                        } else {
-                                                            "Daily auto-cleanup paused."
-                                                        }
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            item(key = "summary", contentType = "summary") { summaryItem() }
 
                             if (filtered.isEmpty()) {
                                 item(key = "empty", contentType = "empty") {
@@ -744,6 +652,11 @@ internal fun DesktopStorageManagerDialog(
                             horizontalArrangement = Arrangement.spacedBy(if (isGallery) 6.dp else 10.dp),
                             verticalArrangement = Arrangement.spacedBy(if (isGallery) 6.dp else 10.dp),
                         ) {
+                            item(
+                                key = "summary",
+                                span = { GridItemSpan(maxLineSpan) },
+                                contentType = "summary",
+                            ) { summaryItem() }
                             if (filtered.isEmpty()) {
                                 item(
                                     key = "empty",
@@ -846,6 +759,129 @@ internal fun DesktopStorageManagerDialog(
                 }
             },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DesktopStorageSummaryCard(
+    cur: DesktopStorageSnapshot,
+    autoCleanupEnabled: Boolean,
+    lastCleanup: Triple<Long, Int, Long>?,
+    onCleanCache: () -> Unit,
+    onCleanOrphans: () -> Unit,
+    onOpenFolder: () -> Unit,
+    onToggleAutoCleanup: (Boolean) -> Unit,
+) {
+    val total = cur.totalUsedBytes.coerceAtLeast(1L)
+    val sentFraction = (cur.sentBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    val receivedFraction = (cur.receivedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    val cacheFraction = (cur.tempCacheBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    val orphanFraction = (cur.orphanBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    "${formatDesktopByteSize(cur.totalUsedBytes)} total • ${cur.mediaCount} file(s)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "Sent ${formatDesktopByteSize(cur.sentBytes)} • Received ${formatDesktopByteSize(cur.receivedBytes)} • " +
+                        "Cache ${formatDesktopByteSize(cur.tempCacheBytes)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            ) {
+                if (sentFraction > 0.005f) {
+                    Box(Modifier.weight(sentFraction).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
+                }
+                if (receivedFraction > 0.005f) {
+                    Box(Modifier.weight(receivedFraction).fillMaxHeight().background(MaterialTheme.colorScheme.tertiary))
+                }
+                if (cacheFraction > 0.005f) {
+                    Box(Modifier.weight(cacheFraction).fillMaxHeight().background(MaterialTheme.colorScheme.secondary))
+                }
+                if (orphanFraction > 0.005f) {
+                    Box(Modifier.weight(orphanFraction).fillMaxHeight().background(MaterialTheme.colorScheme.error))
+                }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    enabled = cur.tempCacheBytes > 0L,
+                    onClick = onCleanCache,
+                ) {
+                    Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Clean Cache")
+                }
+                if (cur.orphanCount > 0) {
+                    OutlinedButton(onClick = onCleanOrphans) {
+                        Text("Clean ${cur.orphanCount} Orphaned (${formatDesktopByteSize(cur.orphanBytes)})")
+                    }
+                }
+                OutlinedButton(onClick = onOpenFolder) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open Folder")
+                }
+            }
+            HorizontalDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        "Auto-clean cache & orphaned files daily",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    val sub =
+                        remember(lastCleanup) {
+                            if (lastCleanup != null) {
+                                val dateStr =
+                                    SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
+                                        .format(Date(lastCleanup.first))
+                                "Last auto-clean $dateStr • ${lastCleanup.second} file(s) " +
+                                    "(${formatDesktopByteSize(lastCleanup.third)})"
+                            } else {
+                                "Removes stale temp caches and unreferenced media files"
+                            }
+                        }
+                    Text(
+                        sub,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = autoCleanupEnabled,
+                    onCheckedChange = onToggleAutoCleanup,
+                )
+            }
+        }
     }
 }
 
@@ -1205,7 +1241,9 @@ private fun DesktopStorageFilePreviewDialog(
 
     val ext = entry.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
     val isImage = entry.messageType == ChatMessageType.PHOTO || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
-    val isTextLike = !isImage && entry.sizeBytes in 1L..(512L * 1024L) && ext in setOf("txt", "json", "md", "log", "csv", "xml", "yaml", "yml")
+    val isVideo = entry.messageType == ChatMessageType.VIDEO || ext in setOf("mp4", "mkv", "mov", "webm", "avi")
+    val isAudio = entry.messageType == ChatMessageType.AUDIO || ext in setOf("mp3", "m4a", "aac", "ogg", "opus", "wav", "flac")
+    val isTextLike = !isImage && !isVideo && !isAudio && entry.sizeBytes in 1L..(512L * 1024L) && ext in setOf("txt", "json", "md", "log", "csv", "xml", "yaml", "yml")
 
     LaunchedEffect(entry.file.absolutePath) {
         val hasThumb = entry.thumbnailBase64.isNotBlank()
@@ -1279,6 +1317,21 @@ private fun DesktopStorageFilePreviewDialog(
                 ) {
                     when {
                         isLoading -> CircularProgressIndicator()
+                        isVideo -> {
+                            DesktopEmbeddedVideoPlayer(
+                                file = entry.file,
+                                fallbackThumbnail = previewImage,
+                                onOpenExternal = onOpen,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        isAudio -> {
+                            DesktopEmbeddedAudioPlayer(
+                                file = entry.file,
+                                onOpenExternal = onOpen,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                         previewImage != null -> {
                             Image(
                                 bitmap = previewImage!!,

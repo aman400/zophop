@@ -2430,6 +2430,8 @@ private fun DesktopAudioBubbleContent(
     var isPlaying by remember(payload.mediaId) { mutableStateOf(false) }
     var isLoadingAudio by remember(payload.mediaId) { mutableStateOf(false) }
     var activeClip by remember(payload.mediaId) { mutableStateOf<Clip?>(null) }
+    var jfxPlayer by remember(payload.mediaId) { mutableStateOf<DesktopJfxAudioPlayer?>(null) }
+    var jfxStarted by remember(payload.mediaId) { mutableStateOf(false) }
     val playbackScope = rememberCoroutineScope()
     val cardBg =
         if (isOutgoing) {
@@ -2443,6 +2445,7 @@ private fun DesktopAudioBubbleContent(
                 activeClip?.stop()
                 activeClip?.close()
             }
+            jfxPlayer?.release()
         }
     }
     val waveform =
@@ -2473,37 +2476,66 @@ private fun DesktopAudioBubbleContent(
                         .clickable(enabled = !isLoadingAudio) {
                             if (isPlaying) {
                                 runCatching { activeClip?.stop() }
+                                jfxPlayer?.pause()
                                 isPlaying = false
+                                return@clickable
+                            }
+                            if (jfxStarted && jfxPlayer != null) {
+                                jfxPlayer?.resume()
+                                isPlaying = true
                                 return@clickable
                             }
                             isLoadingAudio = true
                             playbackScope.launch {
+                                val file = withContext(Dispatchers.IO) { container.resolveMediaFile(payload.mediaId, payload.fileName) }
+                                if (file == null) {
+                                    isLoadingAudio = false
+                                    onNotice("Audio file not available locally")
+                                    return@launch
+                                }
+                                if (DesktopJavaFxSupport.isAvailable()) {
+                                    val player =
+                                        jfxPlayer ?: DesktopJfxAudioPlayer(
+                                            onFinished = {
+                                                isPlaying = false
+                                                jfxStarted = false
+                                            },
+                                            onError = {
+                                                isPlaying = false
+                                                jfxStarted = false
+                                                playbackScope.launch(Dispatchers.IO) {
+                                                    DesktopMediaHelper.openExternalFile(container, payload)
+                                                }
+                                            },
+                                        ).also { jfxPlayer = it }
+                                    val ok = withContext(Dispatchers.IO) { player.play(file) }
+                                    isLoadingAudio = false
+                                    if (ok) {
+                                        jfxStarted = true
+                                        isPlaying = true
+                                        return@launch
+                                    }
+                                }
                                 val result =
                                     withContext(Dispatchers.IO) {
-                                        val file = container.resolveMediaFile(payload.mediaId, payload.fileName)
-                                        if (file == null) {
-                                            "missing" to null
-                                        } else {
-                                            val clip =
-                                                runCatching {
-                                                    AudioSystem.getAudioInputStream(file).use { stream ->
-                                                        AudioSystem.getClip().apply {
-                                                            open(stream)
-                                                            start()
-                                                        }
+                                        val clip =
+                                            runCatching {
+                                                AudioSystem.getAudioInputStream(file).use { stream ->
+                                                    AudioSystem.getClip().apply {
+                                                        open(stream)
+                                                        start()
                                                     }
-                                                }.getOrNull()
-                                            if (clip != null) {
-                                                "ok" to clip
-                                            } else {
-                                                val opened = DesktopMediaHelper.openExternalFile(container, payload)
-                                                (if (opened) "external" else "unsupported") to null
-                                            }
+                                                }
+                                            }.getOrNull()
+                                        if (clip != null) {
+                                            "ok" to clip
+                                        } else {
+                                            val opened = DesktopMediaHelper.openExternalFile(container, payload)
+                                            (if (opened) "external" else "unsupported") to null
                                         }
                                     }
                                 isLoadingAudio = false
                                 when (result.first) {
-                                    "missing" -> onNotice("Audio file not available locally")
                                     "unsupported" -> onNotice("Cannot play audio format on this system")
                                     "ok" -> {
                                         val newClip = result.second

@@ -18,6 +18,14 @@ val webrtcNativeClassifier =
         osArch.contains("aarch64") || osArch.contains("arm64") -> "linux-aarch64"
         else -> "linux-x86_64"
     }
+val jfxClassifier =
+    when {
+        osName.contains("mac") && (osArch.contains("aarch64") || osArch.contains("arm64")) -> "mac-aarch64"
+        osName.contains("mac") -> "mac"
+        osName.contains("win") -> "win"
+        osArch.contains("aarch64") || osArch.contains("arm64") -> "linux-aarch64"
+        else -> "linux"
+    }
 
 val desktopAppVersion =
     providers
@@ -70,6 +78,12 @@ kotlin {
                 implementation(libs.webrtc.java)
                 implementation("dev.onvoid.webrtc:webrtc-java:${libs.versions.webrtcJava.get()}:$webrtcNativeClassifier")
                 implementation(libs.jmdns)
+                val jfxVersion = libs.versions.javafx.get()
+                implementation("org.openjfx:javafx-base:$jfxVersion:$jfxClassifier")
+                implementation("org.openjfx:javafx-graphics:$jfxVersion:$jfxClassifier")
+                implementation("org.openjfx:javafx-controls:$jfxVersion:$jfxClassifier")
+                implementation("org.openjfx:javafx-swing:$jfxVersion:$jfxClassifier")
+                implementation("org.openjfx:javafx-media:$jfxVersion:$jfxClassifier")
             }
         }
 

@@ -105,6 +105,11 @@ internal fun DesktopVideoPlayerWindow(
         }
 
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val videoFile by
+        produceState<java.io.File?>(initialValue = null, key1 = payload.mediaId) {
+            value = withContext(Dispatchers.IO) { container.resolveMediaFile(payload.mediaId, payload.fileName) }
+        }
+    val useEmbeddedVlc = remember(videoFile) { videoFile?.exists() == true && DesktopJavaFxSupport.isAvailable() }
     val launchSystemPlayer: () -> Unit = {
         scope.launch {
             val ok = withContext(Dispatchers.IO) { DesktopMediaHelper.openExternalFile(container, payload) }
@@ -150,60 +155,71 @@ internal fun DesktopVideoPlayerWindow(
                     .fillMaxSize()
                     .background(Color(0xFF0F0F0F)),
         ) {
-            // Stage thumbnail / video frame preview
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .clickable(onClick = launchSystemPlayer),
-                contentAlignment = Alignment.Center,
-            ) {
-                val bmp = previewBitmap
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.Videocam,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier.size(if (isPipMode) 48.dp else 88.dp),
-                    )
-                }
-
-                // YouTube-style scrim
+            val activeVideoFile = videoFile
+            if (useEmbeddedVlc && activeVideoFile != null) {
+                DesktopEmbeddedVideoPlayer(
+                    file = activeVideoFile,
+                    fallbackThumbnail = previewBitmap,
+                    compactMode = isPipMode,
+                    onOpenExternal = launchSystemPlayer,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                // Stage thumbnail / video frame preview
                 Box(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    0f to Color.Black.copy(alpha = 0.65f),
-                                    0.3f to Color.Black.copy(alpha = 0.14f),
-                                    0.65f to Color.Black.copy(alpha = 0.18f),
-                                    1f to Color.Black.copy(alpha = 0.88f),
-                                ),
-                            ),
-                )
-
-                // Center YouTube Play Button
-                Surface(
-                    onClick = launchSystemPlayer,
-                    shape = RoundedCornerShape(if (isPipMode) 12.dp else 18.dp),
-                    color = ytRed.copy(alpha = 0.92f),
-                    modifier = Modifier.size(width = if (isPipMode) 56.dp else 82.dp, height = if (isPipMode) 38.dp else 56.dp),
+                            .clickable(onClick = launchSystemPlayer),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Play in system player",
-                            tint = Color.White,
-                            modifier = Modifier.size(if (isPipMode) 26.dp else 38.dp),
+                    val bmp = previewBitmap
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
                         )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Videocam,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(if (isPipMode) 48.dp else 88.dp),
+                        )
+                    }
+
+                    // YouTube-style scrim
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0f to Color.Black.copy(alpha = 0.65f),
+                                        0.3f to Color.Black.copy(alpha = 0.14f),
+                                        0.65f to Color.Black.copy(alpha = 0.18f),
+                                        1f to Color.Black.copy(alpha = 0.88f),
+                                    ),
+                                ),
+                    )
+
+                    // Center YouTube Play Button
+                    Surface(
+                        onClick = launchSystemPlayer,
+                        shape = RoundedCornerShape(if (isPipMode) 12.dp else 18.dp),
+                        color = ytRed.copy(alpha = 0.92f),
+                        modifier = Modifier.size(width = if (isPipMode) 56.dp else 82.dp, height = if (isPipMode) 38.dp else 56.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Play in system player",
+                                tint = Color.White,
+                                modifier = Modifier.size(if (isPipMode) 26.dp else 38.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -296,8 +312,9 @@ internal fun DesktopVideoPlayerWindow(
                 }
             }
 
-            // Bottom YouTube-style bar
-            Column(
+            // Bottom YouTube-style bar (shown when embedded VLC player is unavailable)
+            if (!useEmbeddedVlc) {
+                Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
@@ -382,6 +399,7 @@ internal fun DesktopVideoPlayerWindow(
                         }
                     }
                 }
+            }
             }
         }
     }
