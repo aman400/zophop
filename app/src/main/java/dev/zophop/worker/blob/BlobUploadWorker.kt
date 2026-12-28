@@ -65,7 +65,10 @@ private class FileChunkRequestBody(
 }
 
 internal object BlobUrlSecurity {
-    fun normalizeAndValidate(rawUrl: String): String? {
+    fun normalizeAndValidate(
+        rawUrl: String,
+        allowDebugHttp: Boolean = dev.zophop.BuildConfig.DEBUG,
+    ): String? {
         val trimmed = rawUrl.trim().trimEnd('/')
         val uri = if (trimmed.isBlank()) null else runCatching { URI.create(trimmed) }.getOrNull()
         val scheme = uri?.scheme?.lowercase(Locale.ROOT).orEmpty()
@@ -75,12 +78,12 @@ internal object BlobUrlSecurity {
             host.endsWith(".local") ||
                 host.endsWith(".ts.net") ||
                 PRIVATE_IPV4_REGEX.matches(host)
-        val allowDebugHttp = dev.zophop.BuildConfig.DEBUG && scheme == "http" && isPrivateLanHost
+        val allowPrivateHttp = allowDebugHttp && scheme == "http" && isPrivateLanHost
         return when {
             uri == null -> null
             scheme == "https" && host.isNotBlank() -> trimmed
             scheme == "http" && isLocalHost -> trimmed
-            allowDebugHttp -> trimmed
+            allowPrivateHttp -> trimmed
             else -> null
         }
     }

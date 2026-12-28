@@ -55,27 +55,29 @@ class BlobTransferSecurityAndStoreTest {
     fun blobUrlSecurity_allowsHttpsAndLocalhost_rejectsCleartextRemote() {
         assertEquals(
             "https://blob.zophop.example",
-            BlobUrlSecurity.normalizeAndValidate("https://blob.zophop.example/"),
+            BlobUrlSecurity.normalizeAndValidate("https://blob.zophop.example/", allowDebugHttp = false),
         )
         assertEquals(
             "http://127.0.0.1:8081",
-            BlobUrlSecurity.normalizeAndValidate("http://127.0.0.1:8081/"),
+            BlobUrlSecurity.normalizeAndValidate("http://127.0.0.1:8081/", allowDebugHttp = false),
         )
         assertEquals(
             "http://localhost:8081",
-            BlobUrlSecurity.normalizeAndValidate("http://localhost:8081"),
+            BlobUrlSecurity.normalizeAndValidate("http://localhost:8081", allowDebugHttp = false),
         )
+        assertNull(BlobUrlSecurity.normalizeAndValidate("http://100.64.0.13:8081/", allowDebugHttp = false))
+        assertNull(BlobUrlSecurity.normalizeAndValidate("http://server.tailnet.ts.net:8081/", allowDebugHttp = false))
         assertEquals(
             "http://100.64.0.13:8081",
-            BlobUrlSecurity.normalizeAndValidate("http://100.64.0.13:8081/"),
+            BlobUrlSecurity.normalizeAndValidate("http://100.64.0.13:8081/", allowDebugHttp = true),
         )
         assertEquals(
             "http://server.tailnet.ts.net:8081",
-            BlobUrlSecurity.normalizeAndValidate("http://server.tailnet.ts.net:8081/"),
+            BlobUrlSecurity.normalizeAndValidate("http://server.tailnet.ts.net:8081/", allowDebugHttp = true),
         )
-        assertNull(BlobUrlSecurity.normalizeAndValidate("http://blob.zophop.example"))
-        assertNull(BlobUrlSecurity.normalizeAndValidate("ftp://blob.zophop.example"))
-        assertNull(BlobUrlSecurity.normalizeAndValidate(""))
+        assertNull(BlobUrlSecurity.normalizeAndValidate("http://blob.zophop.example", allowDebugHttp = true))
+        assertNull(BlobUrlSecurity.normalizeAndValidate("ftp://blob.zophop.example", allowDebugHttp = true))
+        assertNull(BlobUrlSecurity.normalizeAndValidate("", allowDebugHttp = true))
     }
 
     @Test
