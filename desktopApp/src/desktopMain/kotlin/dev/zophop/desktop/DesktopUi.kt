@@ -230,10 +230,10 @@ fun DesktopApp(
                     )
                 }
                 val activeMirrorCall = mirrorCall
-                if (callState.phase != CallPhase.IDLE) {
+                if (callState.phase != CallPhase.IDLE && callState.phase != CallPhase.INCOMING_RINGING) {
                     ActiveCallBanner(container = container, callState = callState)
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                } else if (activeMirrorCall != null) {
+                } else if (callState.phase == CallPhase.IDLE && activeMirrorCall != null) {
                     val mirrored = activeMirrorCall
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
@@ -451,99 +451,75 @@ fun DesktopApp(
                 )
             }
             val activeToast = inAppToast
-            // Floating Incoming Call Notification Popup (always visible above any tab)
-            if (callState.phase == CallPhase.INCOMING_RINGING) {
-                Box(modifier = Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.TopEnd) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shadowElevation = 10.dp,
-                        tonalElevation = 6.dp,
-                        modifier =
-                            Modifier
-                                .width(340.dp)
-                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(16.dp)),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Box(
-                                    modifier =
-                                        Modifier
-                                            .size(44.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primary),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        Icons.Default.Call,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        "Incoming ${callState.mediaType.name.lowercase()} call",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Text(
-                                        callState.peerName.ifBlank { callState.peerId.take(8) },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Button(
-                                    onClick = {
-                                        container.notificationManager.stopIncomingCallAlert(callState.callId)
-                                        container.callCoordinator.acceptIncomingCall()
-                                        selectedTab = DesktopTab.CALLS
-                                    },
-                                    colors =
-                                        ButtonDefaults.buttonColors(
-                                            containerColor = Color(0xFF16A34A),
-                                            contentColor = Color.White,
-                                        ),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Accept")
-                                }
-                                Button(
-                                    onClick = {
-                                        container.notificationManager.stopIncomingCallAlert(callState.callId)
-                                        container.callCoordinator.endCall()
-                                    },
-                                    colors =
-                                        ButtonDefaults.buttonColors(
-                                            containerColor = MaterialTheme.colorScheme.error,
-                                            contentColor = MaterialTheme.colorScheme.onError,
-                                        ),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(Icons.Default.CallEnd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Decline")
-                                }
-                            }
-                        }
+            val profileImageVersion by DesktopProfileImageStore.imageVersion.collectAsState()
+            val isDirectRinging = callState.phase == CallPhase.INCOMING_RINGING
+            val mirroredRinging = mirrorCall?.takeIf { !isDirectRinging }
+            val ringerVisible = isDirectRinging || mirroredRinging != null
+            val ringerCallId = if (isDirectRinging) callState.callId else mirroredRinging?.callId.orEmpty()
+            val ringerPeerId = if (isDirectRinging) callState.peerId else mirroredRinging?.remotePeerId.orEmpty()
+            val ringerCallerName =
+                if (isDirectRinging) {
+                    callState.peerName.ifBlank { callState.peerId.take(8) }
+                } else {
+                    mirroredRinging?.remotePeerName.orEmpty().ifBlank { mirroredRinging?.remotePeerId.orEmpty().take(8) }
+                }
+            val ringerIsVideo =
+                if (isDirectRinging) {
+                    callState.isVideoCall
+                } else {
+                    mirroredRinging?.mediaType.equals("VIDEO", ignoreCase = true)
+                }
+            val ringerAvatarUri =
+                remember(ringerPeerId, profileImageVersion) {
+                    if (ringerPeerId.isBlank()) {
+                        ""
+                    } else {
+                        DesktopProfileImageStore.resolvePeerImagePath(
+                            profileDir = container.profileDir,
+                            peerId = ringerPeerId,
+                            isCover = false,
+                        )
                     }
                 }
-            } else if (activeToast != null) {
+
+            // Full WhatsApp-style Incoming Call Ringer Overlay (always visible above any tab)
+            DesktopIncomingCallRingerOverlay(
+                visible = ringerVisible,
+                callId = ringerCallId,
+                callerName = ringerCallerName.ifBlank { "Incoming Call" },
+                avatarUri = ringerAvatarUri,
+                isVideoCall = ringerIsVideo,
+                isMirrorOnly = !isDirectRinging && mirroredRinging != null,
+                onAccept =
+                    if (isDirectRinging) {
+                        {
+                            container.notificationManager.stopIncomingCallAlert(callState.callId)
+                            container.callCoordinator.acceptIncomingCall()
+                            selectedTab = DesktopTab.CALLS
+                        }
+                    } else {
+                        null
+                    },
+                onDecline = {
+                    if (isDirectRinging) {
+                        container.notificationManager.stopIncomingCallAlert(callState.callId)
+                        container.callCoordinator.rejectIncomingCall()
+                    } else if (mirroredRinging != null) {
+                        container.companionClient.clearMirrorCall(mirroredRinging.callId)
+                        container.notificationManager.stopIncomingCallAlert(mirroredRinging.callId)
+                        scope.launch {
+                            container.companionClient.sendCallEvent(
+                                mirroredRinging.copy(eventType = CompanionCallEventType.DECLINED_ON_COMPANION),
+                            )
+                        }
+                    }
+                },
+                onSilenceRingtone = {
+                    container.notificationManager.stopIncomingCallAlert(ringerCallId)
+                },
+            )
+
+            if (!ringerVisible && activeToast != null) {
                 val toast = activeToast
                 Box(modifier = Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.TopEnd) {
                     Surface(
@@ -1439,45 +1415,104 @@ private fun DesktopAudioVideoDevicesCard(container: DesktopAppContainer) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DesktopStorageAndCacheCard(container: DesktopAppContainer) {
-    var mediaBytes by remember { mutableStateOf(0L) }
-    var profileBytes by remember { mutableStateOf(0L) }
+    val scope = rememberCoroutineScope()
+    var snapshot by remember { mutableStateOf<DesktopStorageSnapshot?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showFileManager by remember { mutableStateOf(false) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
 
     fun recomputeSizes() {
-        mediaBytes = directorySizeBytes(container.mediaDir)
-        profileBytes = directorySizeBytes(container.profileDir)
+        scope.launch {
+            snapshot = loadDesktopStorageSnapshot(container)
+        }
     }
 
     LaunchedEffect(container.activeStorageDir) {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { recomputeSizes() }
+        snapshot = loadDesktopStorageSnapshot(container)
     }
 
+    val cur = snapshot
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Storage & Cache", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(
-                "Cached media: ${formatDesktopByteSize(mediaBytes)} • Profile photos: ${formatDesktopByteSize(profileBytes)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text("Storage & Files", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            if (cur == null) {
+                Text(
+                    "Calculating storage usage…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    "${formatDesktopByteSize(cur.totalUsedBytes)} total • ${cur.mediaCount} file(s)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    "Sent: ${cur.sentCount} (${formatDesktopByteSize(cur.sentBytes)}) • " +
+                        "Received: ${cur.receivedCount} (${formatDesktopByteSize(cur.receivedBytes)}) • " +
+                        "Profile photos: ${formatDesktopByteSize(cur.profileBytes)} • " +
+                        "Temp cache: ${formatDesktopByteSize(cur.tempCacheBytes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (cur.orphanCount > 0) {
+                    Text(
+                        "${cur.orphanCount} orphaned file(s) (${formatDesktopByteSize(cur.orphanBytes)}) ready to clean up",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
             statusNotice?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = { showFileManager = true },
+                    enabled = cur != null,
+                ) {
+                    Text("Manage Files")
+                }
+                OutlinedButton(
+                    enabled = cur != null && cur.tempCacheBytes > 0L,
+                    onClick = {
+                        scope.launch {
+                            val freed =
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    cleanupDesktopTempCache(container)
+                                }
+                            recomputeSizes()
+                            statusNotice = "Temp cache cleared (${formatDesktopByteSize(freed)})."
+                        }
+                    },
+                ) {
+                    Text("Clean Cache")
+                }
                 OutlinedButton(
                     onClick = { showClearConfirm = true },
-                    enabled = mediaBytes > 0L,
+                    enabled = (cur?.mediaBytes ?: 0L) > 0L,
                 ) {
-                    Text("Clear Media Cache")
+                    Text("Clear All Media")
                 }
             }
         }
+    }
+
+    if (showFileManager) {
+        DesktopStorageManagerDialog(
+            container = container,
+            onDismiss = { showFileManager = false },
+            onChanged = ::recomputeSizes,
+        )
     }
 
     if (showClearConfirm) {
@@ -1486,11 +1521,13 @@ private fun DesktopStorageAndCacheCard(container: DesktopAppContainer) {
             message = "Delete all locally cached photos, videos, audio notes, and files? Messages will remain intact.",
             onConfirm = {
                 showClearConfirm = false
-                runCatching {
-                    container.mediaDir.listFiles()?.forEach { it.deleteRecursively() }
+                scope.launch {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        container.mediaDir.listFiles()?.forEach { it.deleteRecursively() }
+                    }
+                    recomputeSizes()
+                    statusNotice = "Media cache cleared."
                 }
-                recomputeSizes()
-                statusNotice = "Media cache cleared."
             },
             onDismiss = { showClearConfirm = false },
         )
@@ -1643,12 +1680,12 @@ private fun DesktopAboutCard(container: DesktopAppContainer) {
     }
 }
 
-private fun directorySizeBytes(dir: java.io.File): Long {
+internal fun directorySizeBytes(dir: java.io.File): Long {
     if (!dir.exists()) return 0L
     return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 }
 
-private fun formatDesktopByteSize(bytes: Long): String =
+internal fun formatDesktopByteSize(bytes: Long): String =
     when {
         bytes < 1024L -> "$bytes B"
         bytes < 1024L * 1024L -> "${"%.1f".format(bytes / 1024.0)} KB"
@@ -2486,6 +2523,7 @@ private fun DesktopCompanionModeCard(
     val scope = rememberCoroutineScope()
     var showSwitchConfirm by remember { mutableStateOf(false) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
+    var isSyncRequestInFlight by remember { mutableStateOf(false) }
 
     val isCompanion = compState.operatingMode == AppSettings.DESKTOP_MODE_COMPANION
     val linkedName = compState.primaryDeviceName.ifBlank { compState.primaryPeerId.take(8) }
@@ -2581,15 +2619,29 @@ private fun DesktopCompanionModeCard(
             ) {
                 if (isCompanion) {
                     Button(
+                        enabled = !isSyncRequestInFlight,
                         onClick = {
+                            if (isSyncRequestInFlight) return@Button
+                            isSyncRequestInFlight = true
+                            statusNotice = "Requesting sync from phone…"
                             scope.launch {
-                                container.companionClient.sendPresencePing()
-                                container.companionClient.requestInitialOrCatchUpSync()
-                                statusNotice = "Requested sync from phone."
+                                try {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        container.companionClient.sendPresencePing()
+                                        container.companionClient.requestInitialOrCatchUpSync(force = true)
+                                    }
+                                    statusNotice = "Requested sync from phone."
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    statusNotice = "Sync request failed: ${e.message.orEmpty()}"
+                                } finally {
+                                    isSyncRequestInFlight = false
+                                }
                             }
                         },
                     ) {
-                        Text("Sync Now")
+                        Text(if (isSyncRequestInFlight) "Syncing…" else "Sync Now")
                     }
                     if (compState.findMyDeviceRinging) {
                         Button(

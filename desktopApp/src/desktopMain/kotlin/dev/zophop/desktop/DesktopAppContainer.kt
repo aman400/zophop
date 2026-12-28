@@ -576,12 +576,14 @@ class DesktopAppContainer(
             if (companionClient.isCompanionMode() &&
                 companionClient.state.value.status != CompanionConnectionStatus.PAIRING_PENDING_APPROVAL
             ) {
+                companionClient.startAutoSyncMonitor()
                 companionClient.sendPresencePing()
-                companionClient.requestInitialOrCatchUpSync()
+                companionClient.requestInitialOrCatchUpSync(force = true)
             } else if (!companionClient.isCompanionMode()) {
                 syncPendingEdits()
             }
             DesktopCloudBackupScheduler.start(this@DesktopAppContainer)
+            DesktopStorageCleanupScheduler.start(this@DesktopAppContainer)
         }
     }
 
@@ -774,7 +776,8 @@ class DesktopAppContainer(
                             "Companion Linked",
                             "Syncing with ${approvedTransition.primaryPeer.name.ifBlank { approvedTransition.primaryPeer.deviceName }}...",
                         )
-                        scope.launch { companionClient.requestInitialOrCatchUpSync() }
+                        companionClient.startAutoSyncMonitor()
+                        scope.launch { companionClient.requestInitialOrCatchUpSync(force = true) }
                         return 1
                     }
                 }
@@ -1494,8 +1497,21 @@ class DesktopAppContainer(
     suspend fun deleteMessageWithSync(
         message: ChatMessageEntity,
         peer: P2pPeerConfig? = null,
+        deleteLocalMedia: Boolean = false,
     ): Result<Unit> {
         val now = System.currentTimeMillis()
+        val payload = ChatRichContentCodec.parsePayload(message.payloadJson)
+        val mediaId = payload?.mediaId.orEmpty()
+        if (mediaId.isNotBlank()) {
+            if (deleteLocalMedia) {
+                if (!isDesktopMediaReferencedElsewhere(this, mediaId, excludingMessageId = message.id)) {
+                    unmarkDesktopMediaKept(this, mediaId)
+                    runCatching { resolveMediaFile(mediaId, payload?.fileName.orEmpty())?.delete() }
+                }
+            } else {
+                markDesktopMediaKept(this, mediaId)
+            }
+        }
         chatRepository.markMessageDeleted(
             messageId = message.id,
             deletedAt = now,
@@ -2089,6 +2105,7 @@ class DesktopAppContainer(
     }
 
     private fun stopResources() {
+        companionClient.stopAutoSyncMonitor()
         notificationManager.shutdown()
         runCatching { locationManager.shutdown() }
         runCatching { mdnsManager.stop() }

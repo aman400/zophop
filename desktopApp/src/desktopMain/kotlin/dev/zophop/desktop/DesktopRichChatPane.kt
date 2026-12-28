@@ -84,7 +84,10 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -612,6 +615,10 @@ fun DesktopChatsPane(
         remember(reactions) {
             reactions.filter { !it.isRemoved }.groupBy { it.messageId }
         }
+    var localPeerId by remember(container) { mutableStateOf<String?>(null) }
+    LaunchedEffect(container) {
+        localPeerId = withContext(Dispatchers.IO) { P2pIdentityStore.ensureLocalIdentity(container.credentialRepository).peerId }
+    }
     val pinnedMessage by
         remember(activeChatId) {
             if (activeChatId.isBlank()) {
@@ -2294,6 +2301,7 @@ fun DesktopChatsPane(
                                                     container = container,
                                                     album = item,
                                                     reactions = albumReactions,
+                                                    selfPeerId = localPeerId,
                                                     messagesById = messagesById,
                                                     palette = palette,
                                                     isDark = isDark,
@@ -2397,6 +2405,7 @@ fun DesktopChatsPane(
                                                             peer?.avatarUri.orEmpty()
                                                         },
                                                     reactions = msgReactions,
+                                                    selfPeerId = localPeerId,
                                                     messagesById = messagesById,
                                                     palette = palette,
                                                     isDark = isDark,
@@ -3080,27 +3089,86 @@ fun DesktopChatsPane(
 
     pendingDeleteMessages?.let { (messagesToDelete, targetPeer) ->
         val count = messagesToDelete.size
-        AutomationDeleteConfirmDialog(
-            title = if (count == 1) "Delete Message?" else "Delete $count Messages?",
-            message =
-                if (count == 1) {
-                    "Are you sure you want to delete this message? This action cannot be undone."
-                } else {
-                    "Are you sure you want to delete these $count messages? This action cannot be undone."
-                },
-            onConfirm = {
-                pendingDeleteMessages = null
-                scope.launch {
-                    val failures =
-                        messagesToDelete.mapNotNull { m ->
-                            container.deleteMessageWithSync(m, targetPeer).exceptionOrNull()?.message
+        val mediaMessages =
+            messagesToDelete.filter { m ->
+                val payload = ChatRichContentCodec.parsePayload(m.payloadJson) ?: return@filter false
+                val mediaId = payload.mediaId.trim()
+                mediaId.isNotEmpty() &&
+                    container.resolveMediaFile(mediaId, payload.fileName)?.exists() == true
+            }
+        val mediaCount = mediaMessages.size
+        var deleteLocalMedia by remember(messagesToDelete) { mutableStateOf(mediaCount > 0) }
+        AlertDialog(
+            onDismissRequest = { pendingDeleteMessages = null },
+            title = { Text(if (count == 1) "Delete Message?" else "Delete $count Messages?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (count == 1) {
+                            "Are you sure you want to delete this message? This action cannot be undone."
+                        } else {
+                            "Are you sure you want to delete these $count messages? This action cannot be undone."
+                        },
+                    )
+                    if (mediaCount > 0) {
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { deleteLocalMedia = !deleteLocalMedia }
+                                    .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Checkbox(
+                                checked = deleteLocalMedia,
+                                onCheckedChange = { deleteLocalMedia = it },
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    if (mediaCount == 1) {
+                                        "Also delete media file from this computer"
+                                    } else {
+                                        "Also delete $mediaCount media files from this computer"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    "Uncheck to keep the file in local storage.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                    if (failures.isNotEmpty()) {
-                        statusMessage = failures.first()
                     }
                 }
             },
-            onDismiss = { pendingDeleteMessages = null },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteMessages = null
+                        val removeMedia = deleteLocalMedia
+                        scope.launch {
+                            val failures =
+                                messagesToDelete.mapNotNull { m ->
+                                    container.deleteMessageWithSync(m, targetPeer, deleteLocalMedia = removeMedia)
+                                        .exceptionOrNull()?.message
+                                }
+                            if (failures.isNotEmpty()) {
+                                statusMessage = failures.first()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteMessages = null }) {
+                    Text("Cancel")
+                }
+            },
         )
     }
 
@@ -3347,6 +3415,7 @@ private fun DesktopPhotoAlbumBubble(
     container: DesktopAppContainer,
     album: DesktopTimelineItem.PhotoAlbum,
     reactions: List<ChatReactionEntity>,
+    selfPeerId: String? = null,
     messagesById: Map<String, ChatMessageEntity>,
     palette: DesktopChatPalette,
     isDark: Boolean,
@@ -3531,7 +3600,12 @@ private fun DesktopPhotoAlbumBubble(
             }
         }
         if (reactions.isNotEmpty()) {
-            DesktopReactionChipsRow(reactions = reactions, palette = palette, onReact = onReact)
+            DesktopReactionChipsRow(
+                reactions = reactions,
+                palette = palette,
+                selfPeerId = selfPeerId,
+                onReact = onReact,
+            )
         }
         failedMsgs.firstOrNull()?.let { failed ->
             DesktopFailedRetryRow(errorMessage = failed.errorMessage, onRetry = { onRetry(failed) })
@@ -3550,6 +3624,7 @@ private fun DesktopMessageBubble(
     markerTitle: String,
     markerAvatarUri: String,
     reactions: List<ChatReactionEntity>,
+    selfPeerId: String? = null,
     messagesById: Map<String, ChatMessageEntity>,
     palette: DesktopChatPalette,
     isDark: Boolean,
@@ -3841,7 +3916,12 @@ private fun DesktopMessageBubble(
             }
         }
         if (reactions.isNotEmpty() && !msg.isDeleted) {
-            DesktopReactionChipsRow(reactions = reactions, palette = palette, onReact = onReact)
+            DesktopReactionChipsRow(
+                reactions = reactions,
+                palette = palette,
+                selfPeerId = selfPeerId,
+                onReact = onReact,
+            )
         }
         if (isOut && !msg.isDeleted && msg.deliveryStatus == ChatDeliveryStatus.FAILED) {
             DesktopFailedRetryRow(errorMessage = msg.errorMessage, onRetry = onRetry)
@@ -3854,25 +3934,50 @@ private fun DesktopMessageBubble(
 private fun DesktopReactionChipsRow(
     reactions: List<ChatReactionEntity>,
     palette: DesktopChatPalette,
+    selfPeerId: String?,
     onReact: (String) -> Unit,
 ) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.padding(top = 2.dp),
+        modifier = Modifier.padding(top = 3.dp),
     ) {
         reactions.groupBy { it.emoji }.forEach { (emoji, list) ->
+            val hasSelf =
+                list.any {
+                    it.reactorPeerId == ChatRichLimits.LOCAL_SELF_REACTOR_ID ||
+                        (!selfPeerId.isNullOrBlank() && it.reactorPeerId == selfPeerId)
+                }
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = palette.composerFieldBg,
-                border = BorderStroke(0.5.dp, palette.incomingBorder),
+                shape = RoundedCornerShape(16.dp),
+                color = if (hasSelf) MaterialTheme.colorScheme.primaryContainer else palette.composerFieldBg,
+                border =
+                    BorderStroke(
+                        width = 0.8.dp,
+                        color = if (hasSelf) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else palette.incomingBorder,
+                    ),
                 shadowElevation = 1.dp,
-                modifier = Modifier.clickable { onReact(emoji) },
+                modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable { onReact(emoji) },
             ) {
-                Text(
-                    "$emoji ${list.size}",
-                    style = MaterialTheme.typography.labelSmall,
+                Row(
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(emoji, style = MaterialTheme.typography.labelSmall)
+                    if (list.size > 1) {
+                        Text(
+                            list.size.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color =
+                                if (hasSelf) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                        )
+                    }
+                }
             }
         }
     }

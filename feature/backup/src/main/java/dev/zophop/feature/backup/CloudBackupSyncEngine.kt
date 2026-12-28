@@ -43,6 +43,9 @@ data class CloudSnapshotManifest(
     val reactionsCount: Int = 0,
     val mediaCount: Int = 0,
     val aadVersion: Int = 0,
+    val schemaVersion: Int = 1,
+    val appVersion: String = "",
+    val minAppVersion: String = "",
 )
 
 /**
@@ -106,6 +109,8 @@ class CloudBackupSyncEngine(
         val workflows: Int = 0,
         val credentials: Int = 0,
         val preconditions: Int = 0,
+        val warnings: List<String> = emptyList(),
+        val skippedPreconditionsCount: Int = 0,
     )
 
     suspend fun uploadSnapshot(
@@ -839,7 +844,9 @@ class CloudBackupSyncEngine(
                 messagesCount = msgDelta.messagesCount,
                 reactionsCount = reactDelta.reactionsCount,
                 mediaCount = mediaResult.finalMediaItems.size,
-                aadVersion = 1,
+                aadVersion = BackupCompatibility.CURRENT_CLOUD_AAD_VERSION,
+                schemaVersion = BackupCompatibility.CURRENT_CLOUD_MANIFEST_SCHEMA_VERSION,
+                appVersion = options.appVersion,
             )
         val manEnc =
             BackupEnvelopeCrypto.encryptBytesWithKey(
@@ -921,7 +928,9 @@ class CloudBackupSyncEngine(
                 ?: error("Missing manifest download URL")
             client.downloadObjectFromTarget(serverUrl, sessionToken, manUrl, tmp)
             val manPlain = BackupEnvelopeCrypto.decryptBytesWithKey(tmp.readBytes(), chatKey)
-            val manifest = AppJson.decodeFromString(CloudSnapshotManifest.serializer(), String(manPlain, Charsets.UTF_8))
+            val manJson = String(manPlain, Charsets.UTF_8)
+            val manifest = AppJson.decodeFromString(CloudSnapshotManifest.serializer(), manJson)
+            BackupCompatibility.validateCloudSnapshotManifest(manifest, manJson)
             // Backfill config counts for older cloud snapshots created before counts were stored in the manifest
             if (needsConfigCountBackfill(manifest)) {
                 backfillConfigCounts(serverUrl, sessionToken, brk, manifest, scratchDir)
@@ -987,7 +996,10 @@ class CloudBackupSyncEngine(
         return try {
             client.downloadObjectFromTarget(serverUrl, sessionToken, manUrl, tmp)
             val plain = BackupEnvelopeCrypto.decryptBytesWithKey(tmp.readBytes(), chatKey)
-            AppJson.decodeFromString(CloudSnapshotManifest.serializer(), String(plain, Charsets.UTF_8))
+            val manJson = String(plain, Charsets.UTF_8)
+            val manifest = AppJson.decodeFromString(CloudSnapshotManifest.serializer(), manJson)
+            BackupCompatibility.validateCloudSnapshotManifest(manifest, manJson)
+            manifest
         } finally {
             tmp.delete()
         }
@@ -1024,7 +1036,9 @@ class CloudBackupSyncEngine(
         val session = createSession(serverUrl, sessionToken, brk, scratchDir)
 
         try {
-            val manifest = downloadRestoreManifest(session, snapshot)
+            val currentAppVersion = bridge.getAppVersion()
+            val (manifest, manifestCompat) = downloadRestoreManifest(session, snapshot, currentAppVersion)
+            val warnings = manifestCompat.warnings.toMutableList()
             val msgChunkKeys =
                 manifest.chatMessageChunkKeys.ifEmpty {
                     listOfNotNull(manifest.messagesObjectKey.takeIf { it.isNotBlank() })
@@ -1059,8 +1073,10 @@ class CloudBackupSyncEngine(
                             restoreWorkflows = restoreWorkflows,
                             restorePreconditions = restorePreconditions,
                             restoreCredentials = restoreCredentials,
+                            currentAppVersion = currentAppVersion,
                         )
                     } ?: ConfigRestoreCounts()
+            warnings.addAll(configCounts.warnings)
 
             val msgCount =
                 if (restoreChats && manifest.includesChats) {
@@ -1088,6 +1104,8 @@ class CloudBackupSyncEngine(
                 importedReactionsCount = reactCount,
                 importedMediaCount = mediaCount,
                 message = "Cloud backup restored",
+                warnings = warnings.distinct(),
+                skippedPreconditionsCount = configCounts.skippedPreconditionsCount,
             )
         } finally {
             session.zeroKeys()
@@ -1097,7 +1115,8 @@ class CloudBackupSyncEngine(
     private fun downloadRestoreManifest(
         session: SnapshotSession,
         snapshot: CloudSnapshotRecord,
-    ): CloudSnapshotManifest {
+        currentAppVersion: String = "",
+    ): Pair<CloudSnapshotManifest, CompatibilityCheckResult> {
         val relManifestKey = toRelativeKey(snapshot.manifestObjectKey)
         val manUrl =
             client.presignGet(session.serverUrl, session.sessionToken, listOf(relManifestKey))
@@ -1108,7 +1127,10 @@ class CloudBackupSyncEngine(
         return try {
             client.downloadObjectFromTarget(session.serverUrl, session.sessionToken, manUrl, manFile)
             val manPlain = BackupEnvelopeCrypto.decryptBytesWithKey(manFile.readBytes(), session.chatKey)
-            AppJson.decodeFromString(CloudSnapshotManifest.serializer(), String(manPlain, Charsets.UTF_8))
+            val manJson = String(manPlain, Charsets.UTF_8)
+            val manifest = AppJson.decodeFromString(CloudSnapshotManifest.serializer(), manJson)
+            val compat = BackupCompatibility.validateCloudSnapshotManifest(manifest, manJson, currentAppVersion)
+            manifest to compat
         } finally {
             manFile.delete()
         }
@@ -1151,6 +1173,7 @@ class CloudBackupSyncEngine(
         restoreWorkflows: Boolean,
         restorePreconditions: Boolean,
         restoreCredentials: Boolean,
+        currentAppVersion: String = "",
     ): ConfigRestoreCounts {
         val tmp = File(session.scratchDir, "restore-config.enc")
         val plain =
@@ -1160,7 +1183,7 @@ class CloudBackupSyncEngine(
             } finally {
                 tmp.delete()
             }
-        val parsed = BackupSerializer.parseImport(String(plain, Charsets.UTF_8))
+        val parsed = BackupSerializer.parseImport(String(plain, Charsets.UTF_8), currentAppVersion)
         val filteredParsed =
             parsed.copy(
                 workflows = if (restoreWorkflows) parsed.workflows else emptyList(),
@@ -1182,6 +1205,8 @@ class CloudBackupSyncEngine(
             workflows = resolved.workflows.size,
             credentials = resolved.credentials.size,
             preconditions = resolved.preconditions.size,
+            warnings = parsed.warnings,
+            skippedPreconditionsCount = parsed.skippedPreconditionsCount,
         )
     }
 

@@ -143,6 +143,7 @@ class DefaultBackupService(
             password = password,
             decryptLocalStorageValue = { bridge.decryptLocalStorageValue(it) },
             includePrivateKeys = options.includePrivateKeys,
+            appVersion = options.appVersion.ifBlank { bridge.getAppVersion() },
         )
     }
 
@@ -150,25 +151,36 @@ class DefaultBackupService(
         options: ExportOptions,
         outFile: File,
     ): BackupArchiveManifest = withContext(dispatcher) {
-        val includesConfig = options.includeWorkflows || options.includeCredentials || options.includePreconditions
+        val effectiveOptions =
+            if (options.appVersion.isBlank()) {
+                options.copy(appVersion = bridge.getAppVersion())
+            } else {
+                options
+            }
+        val includesConfig =
+            effectiveOptions.includeWorkflows ||
+                effectiveOptions.includeCredentials ||
+                effectiveOptions.includePreconditions
         val configJson =
             if (includesConfig) {
                 // Inside an encrypted .zophopbackup archive, the archive's BRK envelope already encrypts config.json.enc,
                 // so P2P identity private keys are preserved while unencrypted exports keep local-only filtering.
-                exportBackup(options.copy(encryptSecrets = false, password = null, includePrivateKeys = true))
+                exportBackup(
+                    effectiveOptions.copy(encryptSecrets = false, password = null, includePrivateKeys = true),
+                )
             } else {
                 null
             }
         BackupArchiveCodec.exportArchiveToFile(
             bridge = bridge,
-            options = options,
+            options = effectiveOptions,
             outFile = outFile,
             configJson = configJson,
         )
     }
 
     override suspend fun inspectArchive(archiveFile: File): BackupArchiveManifest = withContext(dispatcher) {
-        BackupArchiveCodec.readArchiveManifest(archiveFile)
+        BackupArchiveCodec.readArchiveManifest(archiveFile, bridge.getAppVersion())
     }
 
     override suspend fun importArchive(
@@ -197,7 +209,7 @@ class DefaultBackupService(
     }
 
     override suspend fun parseImport(jsonText: String): ParsedBackupData = withContext(dispatcher) {
-        val parsed = BackupSerializer.parseImport(jsonText)
+        val parsed = BackupSerializer.parseImport(jsonText, bridge.getAppVersion())
         val hasRemoteIdentity =
             parsed.credentials.any { it.type.equals(CredentialType.P2P_IDENTITY, ignoreCase = true) }
         val suggestIdentity = hasRemoteIdentity && !bridge.hasLocalP2pIdentity()
@@ -236,6 +248,8 @@ class DefaultBackupService(
             importedCredentialsCount = resolved.credentials.size,
             importedPreconditionsCount = resolved.preconditions.size,
             message = "Import completed successfully",
+            warnings = data.warnings,
+            skippedPreconditionsCount = data.skippedPreconditionsCount,
         )
     }
 

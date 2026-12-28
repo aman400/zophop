@@ -361,6 +361,8 @@ fun ChatDetailScreen(
     onMarkAsRead: () -> Unit,
     onDeleteMessage: (String) -> Unit,
     onDeleteMessageForEveryone: ((String) -> Unit)? = null,
+    onDeleteMessageWithMedia: ((messageId: String, deleteMedia: Boolean) -> Unit)? = null,
+    onDeleteMessageForEveryoneWithMedia: ((messageId: String, deleteMedia: Boolean) -> Unit)? = null,
     onEditMessage: ((messageId: String, newBody: String) -> Unit)? = null,
     onDeleteChat: () -> Unit,
     liveLocationSessions: Map<String, ChatLiveLocationSession> = emptyMap(),
@@ -1596,8 +1598,17 @@ fun ChatDetailScreen(
                                 }
                             },
                         onDeleteMessages = { ids ->
-                            if (onDeleteMessageForEveryone != null) {
-                                pendingDeleteMessages = messages.filter { it.id in ids }
+                            val selected = messages.filter { it.id in ids }
+                            val hasMedia =
+                                selected.any { m ->
+                                    m.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
+                                        m.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true) ||
+                                        m.messageType.equals(ChatMessageType.FILE, ignoreCase = true) ||
+                                        m.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true) ||
+                                        ChatRichContentCodec.parsePayload(m.payloadJson)?.mediaId.orEmpty().isNotBlank()
+                                }
+                            if (onDeleteMessageForEveryone != null || hasMedia) {
+                                pendingDeleteMessages = selected
                             } else {
                                 ids.forEach(onDeleteMessage)
                                 if (replyTargetMessage?.id in ids) {
@@ -2723,19 +2734,31 @@ fun ChatDetailScreen(
                 onBack()
             },
             onDismissDeleteMessagesDialog = { pendingDeleteMessages = emptyList() },
-            onConfirmDeleteForMe = {
+            onConfirmDeleteForMe = { deleteMedia ->
                 val ids = pendingDeleteMessages.map { it.id }
                 pendingDeleteMessages = emptyList()
-                ids.forEach(onDeleteMessage)
+                ids.forEach { id ->
+                    if (onDeleteMessageWithMedia != null) {
+                        onDeleteMessageWithMedia(id, deleteMedia)
+                    } else {
+                        onDeleteMessage(id)
+                    }
+                }
                 if (replyTargetMessage?.id in ids) {
                     replyTargetMessage = null
                 }
                 selectedMessageIds = emptySet()
             },
-            onConfirmDeleteForEveryone = {
+            onConfirmDeleteForEveryone = { deleteMedia ->
                 val ids = pendingDeleteMessages.map { it.id }
                 pendingDeleteMessages = emptyList()
-                ids.forEach { id -> onDeleteMessageForEveryone?.invoke(id) }
+                ids.forEach { id ->
+                    if (onDeleteMessageForEveryoneWithMedia != null) {
+                        onDeleteMessageForEveryoneWithMedia(id, deleteMedia)
+                    } else {
+                        onDeleteMessageForEveryone?.invoke(id)
+                    }
+                }
                 if (replyTargetMessage?.id in ids) {
                     replyTargetMessage = null
                 }

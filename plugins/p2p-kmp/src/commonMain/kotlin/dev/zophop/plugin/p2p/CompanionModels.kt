@@ -238,6 +238,9 @@ data class CompanionConfigSyncPayload(
     val mapLibreStyleUrl: String = "",
     val blobServerUrl: String = "",
     val blobServerToken: String = "",
+    val immichServerUrl: String = "",
+    val immichApiKey: String = "",
+    val immichName: String = "",
     val capabilities: List<String> = emptyList(),
     val epochId: String = "",
 )

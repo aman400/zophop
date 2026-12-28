@@ -107,11 +107,13 @@ data class BackupArchiveManifest(
     val isEncrypted: Boolean = false,
     val keyEnvelopeJson: String? = null,
     val verificationToken: String? = null,
+    val appVersion: String = "",
+    val minAppVersion: String = "",
 )
 
 @Serializable
 data class BackupBundle(
-    val version: Int = 1,
+    val version: Int = BackupCompatibility.CURRENT_BUNDLE_VERSION,
     val type: String = "ZOPHOP_BACKUP",
     val exportedAt: Long = 0L,
     val isEncrypted: Boolean = false,
@@ -119,6 +121,8 @@ data class BackupBundle(
     val workflows: List<Workflow> = emptyList(),
     val credentials: List<Credential> = emptyList(),
     val preconditions: List<PreconditionEntity> = emptyList(),
+    val appVersion: String = "",
+    val minAppVersion: String = "",
 )
 
 data class ParsedBackupData(
@@ -128,6 +132,10 @@ data class ParsedBackupData(
     val isEncrypted: Boolean = false,
     val verificationToken: String? = null,
     val suggestP2pIdentity: Boolean = false,
+    val schemaVersion: Int = BackupCompatibility.CURRENT_BUNDLE_VERSION,
+    val warnings: List<String> = emptyList(),
+    val unknownPreconditionTypes: Set<String> = emptySet(),
+    val skippedPreconditionsCount: Int = 0,
 ) {
     val totalCount: Int get() = workflows.size + credentials.size + preconditions.size
     val isEmpty: Boolean get() = totalCount == 0
@@ -147,6 +155,7 @@ data class ExportOptions(
     val encryptSecrets: Boolean = false,
     val password: String? = null,
     val includePrivateKeys: Boolean = false,
+    val appVersion: String = "",
 )
 
 data class ImportResult(
@@ -157,6 +166,8 @@ data class ImportResult(
     val importedReactionsCount: Int = 0,
     val importedMediaCount: Int = 0,
     val message: String = "",
+    val warnings: List<String> = emptyList(),
+    val skippedPreconditionsCount: Int = 0,
 )
 
 data class BackupCounts(

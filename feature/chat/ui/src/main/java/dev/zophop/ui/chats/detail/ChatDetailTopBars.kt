@@ -94,7 +94,6 @@ import dev.zophop.data.ChatRichPayload
 import dev.zophop.data.ChatTransferState
 import dev.zophop.data.PeerProfileImageStore
 import dev.zophop.feature.location.ui.LiveLocationFreshnessIcon
-import dev.zophop.ui.chats.ChatAttachmentHelper
 import dev.zophop.ui.chats.ChatDetailSearchTopBar
 import dev.zophop.ui.chats.ConnectedChatDevice
 import dev.zophop.ui.chats.resolveWorkflowSourceVisual
@@ -333,6 +332,7 @@ internal fun ChatDetailSelectionTopBarSlot(
         selectedMessages.any {
             !it.isDeleted && !it.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)
         }
+    val externalLauncher = dev.zophop.ui.chats.rememberMediaExternalActionLauncher()
     ChatSelectionTopBar(
         selectedMessages = selectedMessages,
         onClearSelection = onClearSelectedMessages,
@@ -371,8 +371,7 @@ internal fun ChatDetailSelectionTopBarSlot(
         onShareExternally = {
             if (!hasIncompleteOrFailedFile) {
                 if (singleMediaPayload != null && singleMediaPayload.mediaId.isNotBlank()) {
-                    ChatAttachmentHelper.shareMediaFile(
-                        context = context,
+                    externalLauncher.shareExternally(
                         mediaId = singleMediaPayload.mediaId,
                         fileName = singleMediaPayload.fileName,
                         mimeType = singleMediaPayload.mimeType,

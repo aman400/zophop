@@ -45,6 +45,7 @@ import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.plugin.p2p.P2pProfileSyncPayload
 import dev.zophop.ui.chats.peerChatId
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +54,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Base64
@@ -119,7 +121,8 @@ class DesktopCompanionClient(
 
     @Volatile
     private var consecutiveAuthRejections = 0
-    private val endedMirrorCallIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val endedMirrorCallIds = LinkedHashSet<String>()
+    private val syncDebounceLock = Any()
 
     private val _hasMoreOlderByChat = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val hasMoreOlderByChat: StateFlow<Map<String, Boolean>> = _hasMoreOlderByChat.asStateFlow()
@@ -139,6 +142,78 @@ class DesktopCompanionClient(
 
     @Volatile
     private var profileSyncRequestedThisSession = false
+
+    @Volatile
+    private var relayMonitorJob: Job? = null
+
+    @Volatile
+    private var autoSyncLoopJob: Job? = null
+
+    @Volatile
+    private var lastSyncRequestAtMs = 0L
+
+    fun startAutoSyncMonitor() {
+        if (relayMonitorJob?.isActive != true) {
+            relayMonitorJob =
+                scope.launch(Dispatchers.IO) {
+                    var wasRelayConnected = container.relayClient.state.value.isConnected
+                    container.relayClient.state.collect { relayState ->
+                        val isNowConnected = relayState.isConnected
+                        val reconnected = !wasRelayConnected && isNowConnected
+                        wasRelayConnected = isNowConnected
+                        val st = _state.value
+                        if (reconnected &&
+                            st.operatingMode == AppSettings.DESKTOP_MODE_COMPANION &&
+                            st.primaryPeerId.isNotBlank() &&
+                            st.status != CompanionConnectionStatus.PAIRING_PENDING_APPROVAL &&
+                            st.status != CompanionConnectionStatus.REVOKED
+                        ) {
+                            sendPresencePing()
+                            requestInitialOrCatchUpSync(force = true)
+                        }
+                    }
+                }
+        }
+        if (autoSyncLoopJob?.isActive != true) {
+            autoSyncLoopJob =
+                scope.launch(Dispatchers.IO) {
+                    while (true) {
+                        val st = _state.value
+                        val intervalMs =
+                            when (st.status) {
+                                CompanionConnectionStatus.OFFLINE,
+                                CompanionConnectionStatus.SYNCING,
+                                -> RECONNECT_SYNC_INTERVAL_MS
+                                else -> KEEPALIVE_SYNC_INTERVAL_MS
+                            }
+                        delay(intervalMs.milliseconds)
+                        val cur = _state.value
+                        if (cur.operatingMode != AppSettings.DESKTOP_MODE_COMPANION ||
+                            cur.primaryPeerId.isBlank() ||
+                            cur.status == CompanionConnectionStatus.PAIRING_PENDING_APPROVAL ||
+                            cur.status == CompanionConnectionStatus.REVOKED
+                        ) {
+                            continue
+                        }
+                        val staleSync =
+                            cur.status == CompanionConnectionStatus.OFFLINE ||
+                                cur.status == CompanionConnectionStatus.SYNCING ||
+                                (System.currentTimeMillis() - cur.lastSyncAtMs) >= KEEPALIVE_SYNC_INTERVAL_MS
+                        if (staleSync) {
+                            runCatching { sendPresencePing() }
+                            runCatching { requestInitialOrCatchUpSync(force = false) }
+                        }
+                    }
+                }
+        }
+    }
+
+    fun stopAutoSyncMonitor() {
+        relayMonitorJob?.cancel()
+        relayMonitorJob = null
+        autoSyncLoopJob?.cancel()
+        autoSyncLoopJob = null
+    }
 
     fun isCompanionMode(): Boolean = _state.value.operatingMode == AppSettings.DESKTOP_MODE_COMPANION
 
@@ -280,9 +355,19 @@ class DesktopCompanionClient(
             )
     }
 
-    suspend fun requestInitialOrCatchUpSync() {
+    suspend fun requestInitialOrCatchUpSync(force: Boolean = false) {
         val st = _state.value
         if (st.operatingMode != AppSettings.DESKTOP_MODE_COMPANION || st.primaryPeerId.isBlank()) return
+        val now = System.currentTimeMillis()
+        val allowed =
+            synchronized(syncDebounceLock) {
+                if (!force && (now - lastSyncRequestAtMs) < SYNC_REQUEST_DEBOUNCE_MS) {
+                    false
+                } else {
+                    true
+                }
+            }
+        if (!allowed) return
         val scopeMode =
             if (!st.snapshotDone || st.lastSyncedSeq <= 0L || _syncedPeers.value.isEmpty()) {
                 CompanionSyncScope.FULL_SNAPSHOT
@@ -298,9 +383,14 @@ class DesktopCompanionClient(
                 limitPerChat = P2pConstants.COMPANION_INITIAL_MESSAGES_PER_CHAT,
                 includeWorkflowSinks = hasCapability(CompanionCapability.WORKFLOW_SINK_READ),
             )
-        sendToPrimary(P2pConstants.COMPANION_SYNC_REQ_TOPIC, AppJson.encodeToString(req))
-        if (scopeMode == CompanionSyncScope.INCREMENTAL && !profileSyncRequestedThisSession) {
-            requestPeerProfiles()
+        val sendResult = sendToPrimary(P2pConstants.COMPANION_SYNC_REQ_TOPIC, AppJson.encodeToString(req))
+        if (sendResult.isSuccess) {
+            synchronized(syncDebounceLock) {
+                lastSyncRequestAtMs = System.currentTimeMillis()
+            }
+            if (scopeMode == CompanionSyncScope.INCREMENTAL && !profileSyncRequestedThisSession) {
+                requestPeerProfiles()
+            }
         }
     }
 
@@ -473,7 +563,11 @@ class DesktopCompanionClient(
                     callSignalJson = CallSignalCodec.encode(packet),
                 ),
             )
-        return sendToPrimary(P2pConstants.COMPANION_CALL_SIGNAL_TOPIC, body).map { "companion-proxy" }
+        val res = sendToPrimary(P2pConstants.COMPANION_CALL_SIGNAL_TOPIC, body).map { "companion-proxy" }
+        if (res.isFailure) {
+            runCatching { container.relayClient.reconnectNow() }
+        }
+        return res
     }
 
     suspend fun sendCallEvent(event: CompanionCallEventPacket): Result<Unit> =
@@ -559,6 +653,11 @@ class DesktopCompanionClient(
                 }
             }
             P2pConstants.COMPANION_CALL_EVENT_TOPIC -> {
+                _state.value =
+                    _state.value.copy(
+                        status = if (viaRelay) CompanionConnectionStatus.CONNECTED_RELAY else CompanionConnectionStatus.CONNECTED_LAN,
+                        lastSyncAtMs = System.currentTimeMillis(),
+                    )
                 val ev = runCatching { AppJson.decodeFromString<CompanionCallEventPacket>(msg.body) }.getOrNull() ?: return 0
                 when (ev.eventType) {
                     CompanionCallEventType.INCOMING_RINGING -> {
@@ -589,6 +688,11 @@ class DesktopCompanionClient(
                 }
             }
             P2pConstants.COMPANION_CALL_SIGNAL_TOPIC -> {
+                _state.value =
+                    _state.value.copy(
+                        status = if (viaRelay) CompanionConnectionStatus.CONNECTED_RELAY else CompanionConnectionStatus.CONNECTED_LAN,
+                        lastSyncAtMs = System.currentTimeMillis(),
+                    )
                 val sig = runCatching { AppJson.decodeFromString<CompanionProxiedCallSignal>(msg.body) }.getOrNull() ?: return 0
                 if (sig.direction == "FROM_REMOTE") {
                     val packet = CallSignalCodec.decode(sig.callSignalJson) ?: return 0
@@ -602,13 +706,17 @@ class DesktopCompanionClient(
             }
             P2pConstants.COMPANION_PRESENCE_TOPIC -> {
                 val pres = runCatching { AppJson.decodeFromString<CompanionPresencePacket>(msg.body) }.getOrNull() ?: return 0
+                val prevStatus = _state.value.status
+                val wasDisconnected =
+                    prevStatus == CompanionConnectionStatus.OFFLINE ||
+                        prevStatus == CompanionConnectionStatus.DISCONNECTED
                 _state.value =
                     _state.value.copy(
                         status = if (viaRelay) CompanionConnectionStatus.CONNECTED_RELAY else CompanionConnectionStatus.CONNECTED_LAN,
                         lastSyncAtMs = System.currentTimeMillis(),
                     )
-                if (pres.activeSeq > _state.value.lastSyncedSeq) {
-                    scope.launch { requestInitialOrCatchUpSync() }
+                if (wasDisconnected || pres.activeSeq > _state.value.lastSyncedSeq) {
+                    scope.launch { requestInitialOrCatchUpSync(force = wasDisconnected) }
                 }
             }
         }
@@ -663,10 +771,14 @@ class DesktopCompanionClient(
 
     private fun markMirrorCallEnded(callId: String) {
         if (callId.isNotBlank()) {
-            if (endedMirrorCallIds.size >= MAX_ENDED_MIRROR_CALL_IDS) {
-                endedMirrorCallIds.clear()
+            synchronized(endedMirrorCallIds) {
+                endedMirrorCallIds.remove(callId)
+                while (endedMirrorCallIds.size >= MAX_ENDED_MIRROR_CALL_IDS) {
+                    val oldest = endedMirrorCallIds.firstOrNull() ?: break
+                    endedMirrorCallIds.remove(oldest)
+                }
+                endedMirrorCallIds.add(callId)
             }
-            endedMirrorCallIds.add(callId)
         }
         if (callId.isBlank() || _activeMirrorCall.value?.callId == callId) {
             mirrorCallAutoClearJob?.cancel()
@@ -676,10 +788,13 @@ class DesktopCompanionClient(
     }
 
     private fun clearInMemoryState() {
+        stopAutoSyncMonitor()
         _syncedPeers.value = emptyList()
         mirrorCallAutoClearJob?.cancel()
         mirrorCallAutoClearJob = null
-        endedMirrorCallIds.clear()
+        synchronized(endedMirrorCallIds) {
+            endedMirrorCallIds.clear()
+        }
         _activeMirrorCall.value = null
         _hasMoreOlderByChat.value = emptyMap()
         _loadingOlderChatIds.value = emptySet()
@@ -942,112 +1057,135 @@ class DesktopCompanionClient(
             )
     }
 
-    private fun applyConfigSync(config: CompanionConfigSyncPayload) {
-        val current = container.settingsRepository.getSettings()
-        val syncedCaps = config.capabilities.toSet()
-        val allowCreds = CompanionCapability.CREDENTIALS_VIEW in syncedCaps
-        val allowSettings = CompanionCapability.SETTINGS_VIEW in syncedCaps
-        val syncedRelayUrl = if (allowCreds) config.relayUrl.trim() else ""
-        val syncedRelayToken = if (allowCreds) config.relayToken.trim() else ""
-        val syncedStunUrls = if (allowCreds || allowSettings) config.callStunUrls.trim() else ""
-        val syncedTurnUrl = if (allowCreds) config.callTurnUrl.trim() else ""
-        val syncedTurnUser = if (allowCreds) config.callTurnUsername.trim() else ""
-        val syncedTurnPass = if (allowCreds) config.callTurnPassword else ""
-        val nextRelayCredId =
-            if (syncedRelayUrl.isNotBlank()) {
-                COMPANION_SYNCED_RELAY_CRED_ID
-            } else {
-                current.p2pRelayCredentialId.takeUnless { it == COMPANION_SYNCED_RELAY_CRED_ID }.orEmpty()
-            }
-        val nextTurnCredId =
-            if (syncedTurnUrl.isNotBlank() || syncedStunUrls.isNotBlank()) {
-                COMPANION_SYNCED_TURN_CRED_ID
-            } else {
-                current.p2pCallTurnCredentialId.takeUnless { it == COMPANION_SYNCED_TURN_CRED_ID }.orEmpty()
-            }
-        // Do not persist synced secrets or revoked settings into plaintext settings.properties.
-        container.settingsRepository.saveSettings(
-            current.copy(
-                p2pRelayEnabled = allowSettings && config.relayEnabled,
-                p2pRelayUrl = "",
-                p2pRelayToken = "",
-                p2pRelayCredentialId = if (allowCreds) nextRelayCredId else "",
-                p2pCallIceEnabled = allowSettings && config.callIceEnabled,
-                p2pCallStunUrls = syncedStunUrls,
-                p2pCallTurnUrl = "",
-                p2pCallTurnUsername = "",
-                p2pCallTurnPassword = "",
-                p2pCallTurnCredentialId = if (allowCreds) nextTurnCredId else "",
-                p2pCallForceRelay = allowSettings && config.callForceRelay,
-                mapLibreStyleUrl = if (allowSettings) config.mapLibreStyleUrl else "",
-            ),
-        )
-        persistCapabilities(syncedCaps)
-        _state.value =
-            _state.value.copy(
-                primaryDeviceName = config.primaryDeviceName.ifBlank { _state.value.primaryDeviceName },
-                capabilities = syncedCaps,
-            )
-        val safeBlobUrl =
-            if (allowCreds) {
-                DesktopBlobTransferClient.normalizeAndValidateBlobUrl(config.blobServerUrl)
-            } else {
-                null
-            }
-        val blobToken = if (allowCreds) config.blobServerToken.trim() else ""
-        scope.launch {
-            configSyncMutex.withLock {
+    private suspend fun applyConfigSync(config: CompanionConfigSyncPayload) {
+        configSyncMutex.withLock {
+            val current = container.settingsRepository.getSettings()
+            val syncedCaps = config.capabilities.toSet()
+            val allowCreds = CompanionCapability.CREDENTIALS_VIEW in syncedCaps
+            val allowSettings = CompanionCapability.SETTINGS_VIEW in syncedCaps
+            val syncedRelayUrl = if (allowCreds) config.relayUrl.trim() else ""
+            val syncedRelayToken = if (allowCreds) config.relayToken.trim() else ""
+            val syncedStunUrls = if (allowCreds || allowSettings) config.callStunUrls.trim() else ""
+            val syncedTurnUrl = if (allowCreds) config.callTurnUrl.trim() else ""
+            val syncedTurnUser = if (allowCreds) config.callTurnUsername.trim() else ""
+            val syncedTurnPass = if (allowCreds) config.callTurnPassword else ""
+            val nextRelayCredId =
                 if (syncedRelayUrl.isNotBlank()) {
-                    container.credentialRepository.saveCredential(
-                        Credential(
-                            id = COMPANION_SYNCED_RELAY_CRED_ID,
-                            name = COMPANION_SYNCED_RELAY_CRED_NAME,
-                            type = CredentialType.RELAY_AUTH,
-                            dataMap =
-                                buildMap {
-                                    put("relayUrl", syncedRelayUrl)
-                                    if (syncedRelayToken.isNotBlank()) put("token", syncedRelayToken)
-                                },
-                        ),
-                    )
+                    COMPANION_SYNCED_RELAY_CRED_ID
                 } else {
-                    container.credentialRepository.deleteCredential(COMPANION_SYNCED_RELAY_CRED_ID)
+                    current.p2pRelayCredentialId.takeUnless { it == COMPANION_SYNCED_RELAY_CRED_ID }.orEmpty()
                 }
+            val nextTurnCredId =
                 if (syncedTurnUrl.isNotBlank() || syncedStunUrls.isNotBlank()) {
-                    container.credentialRepository.saveCredential(
-                        Credential(
-                            id = COMPANION_SYNCED_TURN_CRED_ID,
-                            name = COMPANION_SYNCED_TURN_CRED_NAME,
-                            type = CredentialType.RELAY_AUTH,
-                            dataMap =
-                                buildMap {
-                                    if (syncedTurnUrl.isNotBlank()) put("relayUrl", syncedTurnUrl)
-                                    if (syncedStunUrls.isNotBlank()) put("stunUrls", syncedStunUrls)
-                                    if (syncedTurnUser.isNotBlank()) put("username", syncedTurnUser)
-                                    if (syncedTurnPass.isNotBlank()) put("token", syncedTurnPass)
-                                },
-                        ),
-                    )
+                    COMPANION_SYNCED_TURN_CRED_ID
                 } else {
-                    container.credentialRepository.deleteCredential(COMPANION_SYNCED_TURN_CRED_ID)
+                    current.p2pCallTurnCredentialId.takeUnless { it == COMPANION_SYNCED_TURN_CRED_ID }.orEmpty()
                 }
-                if (safeBlobUrl != null) {
-                    container.credentialRepository.saveCredential(
-                        Credential(
-                            id = DesktopBlobTransferClient.COMPANION_SYNCED_BLOB_CRED_ID,
-                            name = DesktopBlobTransferClient.COMPANION_SYNCED_BLOB_CRED_NAME,
-                            type = CredentialType.BLOB_AUTH,
-                            dataMap =
-                                mapOf(
-                                    "serverUrl" to safeBlobUrl,
-                                    "token" to blobToken,
-                                ),
-                        ),
-                    )
+            // Do not persist synced secrets or revoked settings into plaintext settings.properties.
+            container.settingsRepository.saveSettings(
+                current.copy(
+                    p2pRelayEnabled = allowSettings && config.relayEnabled,
+                    p2pRelayUrl = "",
+                    p2pRelayToken = "",
+                    p2pRelayCredentialId = if (allowCreds) nextRelayCredId else "",
+                    p2pCallIceEnabled = allowSettings && config.callIceEnabled,
+                    p2pCallStunUrls = syncedStunUrls,
+                    p2pCallTurnUrl = "",
+                    p2pCallTurnUsername = "",
+                    p2pCallTurnPassword = "",
+                    p2pCallTurnCredentialId = if (allowCreds) nextTurnCredId else "",
+                    p2pCallForceRelay = allowSettings && config.callForceRelay,
+                    mapLibreStyleUrl = if (allowSettings) config.mapLibreStyleUrl else "",
+                ),
+            )
+            persistCapabilities(syncedCaps)
+            _state.value =
+                _state.value.copy(
+                    primaryDeviceName = config.primaryDeviceName.ifBlank { _state.value.primaryDeviceName },
+                    capabilities = syncedCaps,
+                )
+            val safeBlobUrl =
+                if (allowCreds) {
+                    DesktopBlobTransferClient.normalizeAndValidateBlobUrl(config.blobServerUrl)
                 } else {
-                    // Always purge synced blob credential when blank, revoked, or rejected as non-HTTPS.
-                    container.credentialRepository.deleteCredential(DesktopBlobTransferClient.COMPANION_SYNCED_BLOB_CRED_ID)
+                    null
                 }
+            val blobToken = if (allowCreds) config.blobServerToken.trim() else ""
+            val safeImmichUrl =
+                if (allowCreds) {
+                    DesktopImmichClient.normalizeServerUrl(config.immichServerUrl)
+                } else {
+                    null
+                }
+            val immichApiKey = if (allowCreds) config.immichApiKey.trim() else ""
+            val immichName =
+                config.immichName.trim().ifBlank { COMPANION_SYNCED_IMMICH_CRED_NAME }
+            if (syncedRelayUrl.isNotBlank()) {
+                container.credentialRepository.saveCredential(
+                    Credential(
+                        id = COMPANION_SYNCED_RELAY_CRED_ID,
+                        name = COMPANION_SYNCED_RELAY_CRED_NAME,
+                        type = CredentialType.RELAY_AUTH,
+                        dataMap =
+                            buildMap {
+                                put("relayUrl", syncedRelayUrl)
+                                if (syncedRelayToken.isNotBlank()) put("token", syncedRelayToken)
+                            },
+                    ),
+                )
+            } else {
+                container.credentialRepository.deleteCredential(COMPANION_SYNCED_RELAY_CRED_ID)
+            }
+            if (syncedTurnUrl.isNotBlank() || syncedStunUrls.isNotBlank()) {
+                container.credentialRepository.saveCredential(
+                    Credential(
+                        id = COMPANION_SYNCED_TURN_CRED_ID,
+                        name = COMPANION_SYNCED_TURN_CRED_NAME,
+                        type = CredentialType.RELAY_AUTH,
+                        dataMap =
+                            buildMap {
+                                if (syncedTurnUrl.isNotBlank()) put("relayUrl", syncedTurnUrl)
+                                if (syncedStunUrls.isNotBlank()) put("stunUrls", syncedStunUrls)
+                                if (syncedTurnUser.isNotBlank()) put("username", syncedTurnUser)
+                                if (syncedTurnPass.isNotBlank()) put("token", syncedTurnPass)
+                            },
+                    ),
+                )
+            } else {
+                container.credentialRepository.deleteCredential(COMPANION_SYNCED_TURN_CRED_ID)
+            }
+            if (safeBlobUrl != null) {
+                container.credentialRepository.saveCredential(
+                    Credential(
+                        id = DesktopBlobTransferClient.COMPANION_SYNCED_BLOB_CRED_ID,
+                        name = DesktopBlobTransferClient.COMPANION_SYNCED_BLOB_CRED_NAME,
+                        type = CredentialType.BLOB_AUTH,
+                        dataMap =
+                            mapOf(
+                                "serverUrl" to safeBlobUrl,
+                                "token" to blobToken,
+                            ),
+                    ),
+                )
+            } else {
+                // Always purge synced blob credential when blank, revoked, or rejected as non-HTTPS.
+                container.credentialRepository.deleteCredential(DesktopBlobTransferClient.COMPANION_SYNCED_BLOB_CRED_ID)
+            }
+            if (safeImmichUrl != null && immichApiKey.isNotBlank()) {
+                container.credentialRepository.saveCredential(
+                    Credential(
+                        id = COMPANION_SYNCED_IMMICH_CRED_ID,
+                        name = immichName,
+                        type = CredentialType.IMMICH_AUTH,
+                        dataMap =
+                            mapOf(
+                                "serverUrl" to safeImmichUrl,
+                                "apiKey" to immichApiKey,
+                            ),
+                    ),
+                )
+            } else {
+                container.credentialRepository.deleteCredential(COMPANION_SYNCED_IMMICH_CRED_ID)
             }
             container.configureRelayFromSettings()
         }
@@ -1153,48 +1291,49 @@ class DesktopCompanionClient(
     private suspend fun sendToPrimary(
         topic: String,
         body: String,
-    ): Result<Unit> {
-        val primaryId = _state.value.primaryPeerId
-        if (primaryId.isBlank()) return Result.failure(IllegalStateException("No primary Android phone linked"))
-        val primaryPeer =
-            P2pIdentityStore.findPeerByPeerId(container.credentialRepository, primaryId)
-                ?: return Result.failure(IllegalStateException("Primary phone peer config missing"))
-        val identity = P2pIdentityStore.ensureLocalIdentity(container.credentialRepository)
-        val outcome =
-            container.p2pClient.sendMessage(
-                P2pMessageSendRequest(
-                    peer = primaryPeer,
-                    localIdentity = identity,
-                    topic = topic,
-                    body = body,
-                    messageId = UUID.randomUUID().toString(),
-                    timeoutSeconds = 12L,
-                ),
-            )
-        return if (outcome.isSuccess) {
-            consecutiveAuthRejections = 0
-            Result.success(Unit)
-        } else {
-            val isAuthRejection = isCompanionAuthRejectionError(outcome.errorReason)
-            if (isAuthRejection) {
-                consecutiveAuthRejections++
-                if (consecutiveAuthRejections >= MAX_CONSECUTIVE_AUTH_REJECTIONS) {
-                    val wasRevoked = _state.value.status == CompanionConnectionStatus.REVOKED
-                    _state.value =
-                        _state.value.copy(
-                            status = CompanionConnectionStatus.REVOKED,
-                            lastError = "This computer appears to be unlinked or rejected by your phone.",
-                        )
-                    if (!wasRevoked) {
-                        onNotify("Companion Unlinked", "Your phone rejected this computer. Re-pair or unlink to continue.")
+    ): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val primaryId = _state.value.primaryPeerId
+            if (primaryId.isBlank()) return@withContext Result.failure(IllegalStateException("No primary Android phone linked"))
+            val primaryPeer =
+                P2pIdentityStore.findPeerByPeerId(container.credentialRepository, primaryId)
+                    ?: return@withContext Result.failure(IllegalStateException("Primary phone peer config missing"))
+            val identity = P2pIdentityStore.ensureLocalIdentity(container.credentialRepository)
+            val outcome =
+                container.p2pClient.sendMessage(
+                    P2pMessageSendRequest(
+                        peer = primaryPeer,
+                        localIdentity = identity,
+                        topic = topic,
+                        body = body,
+                        messageId = UUID.randomUUID().toString(),
+                        timeoutSeconds = 12L,
+                    ),
+                )
+            if (outcome.isSuccess) {
+                consecutiveAuthRejections = 0
+                Result.success(Unit)
+            } else {
+                val isAuthRejection = isCompanionAuthRejectionError(outcome.errorReason)
+                if (isAuthRejection) {
+                    consecutiveAuthRejections++
+                    if (consecutiveAuthRejections >= MAX_CONSECUTIVE_AUTH_REJECTIONS) {
+                        val wasRevoked = _state.value.status == CompanionConnectionStatus.REVOKED
+                        _state.value =
+                            _state.value.copy(
+                                status = CompanionConnectionStatus.REVOKED,
+                                lastError = "This computer appears to be unlinked or rejected by your phone.",
+                            )
+                        if (!wasRevoked) {
+                            onNotify("Companion Unlinked", "Your phone rejected this computer. Re-pair or unlink to continue.")
+                        }
+                        return@withContext Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Companion rejected by phone" }))
                     }
-                    return Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Companion rejected by phone" }))
                 }
+                _state.value = _state.value.copy(status = CompanionConnectionStatus.OFFLINE, lastError = outcome.errorReason)
+                Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Phone unreachable" }))
             }
-            _state.value = _state.value.copy(status = CompanionConnectionStatus.OFFLINE, lastError = outcome.errorReason)
-            Result.failure(IllegalStateException(outcome.errorReason.ifBlank { "Phone unreachable" }))
         }
-    }
 
     private fun isCompanionAuthRejectionError(reason: String): Boolean {
         val lower = reason.lowercase()
@@ -1276,6 +1415,8 @@ class DesktopCompanionClient(
         )
 
     companion object {
+        const val COMPANION_SYNCED_IMMICH_CRED_ID = "companion_synced_immich"
+        const val COMPANION_SYNCED_IMMICH_CRED_NAME = "Immich (Synced from Phone)"
         private const val MAX_CONSECUTIVE_AUTH_REJECTIONS = 3
         private const val RECENT_NOTIFY_WINDOW_MS = 120_000L
         private const val OUTGOING_CHUNK_RAW_BYTES = 450_000
@@ -1284,6 +1425,9 @@ class DesktopCompanionClient(
         private const val MIRROR_CALL_TIMEOUT_MS = 55_000L
         private const val MAX_ENDED_MIRROR_CALL_IDS = 32
         private const val UNLINK_NOTIFY_TIMEOUT_MS = 2_000L
+        private const val SYNC_REQUEST_DEBOUNCE_MS = 2_500L
+        private const val RECONNECT_SYNC_INTERVAL_MS = 20_000L
+        private const val KEEPALIVE_SYNC_INTERVAL_MS = 60_000L
 
         fun detectDesktopPlatform(): String {
             val os = System.getProperty("os.name").orEmpty().lowercase()
