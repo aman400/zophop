@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.zophop.ZopHopApplication
 import dev.zophop.bridge.AppChatTransportBridge
 import dev.zophop.core.ui.AppThemeMode
 import dev.zophop.core.ui.AppThemePalette
@@ -875,6 +876,7 @@ class MainViewModel @Inject constructor(
     fun updateP2pCallIceEnabled(enabled: Boolean) {
         _uiState.value = _uiState.value.copy(p2pCallIceEnabled = enabled)
         saveCurrentSettings()
+        notifyCompanionConfigChanged()
     }
 
     fun updateP2pCallIceServers(
@@ -893,6 +895,7 @@ class MainViewModel @Inject constructor(
                 p2pCallForceRelay = forceRelay && turnUrl.isNotBlank(),
             )
         saveCurrentSettings()
+        notifyCompanionConfigChanged()
     }
 
     fun updateP2pCallWakeNodeId(nodeId: String) {
@@ -903,6 +906,7 @@ class MainViewModel @Inject constructor(
     fun updateP2pCallTurnCredentialId(credentialId: String) {
         _uiState.value = _uiState.value.copy(p2pCallTurnCredentialId = credentialId.trim())
         saveCurrentSettings()
+        notifyCompanionConfigChanged()
     }
 
     fun updateImmichSettings(
@@ -920,6 +924,7 @@ class MainViewModel @Inject constructor(
                 immichAutoSaveWifiOnly = wifiOnly ?: current.immichAutoSaveWifiOnly,
             )
         saveCurrentSettings()
+        notifyCompanionConfigChanged()
     }
 
     fun updateP2pCallQuality(
@@ -939,18 +944,21 @@ class MainViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(p2pRelayEnabled = enabled)
         saveCurrentSettings()
         syncP2pListenerAndService()
+        notifyCompanionConfigChanged()
     }
 
     fun updateP2pRelayCredentialId(credentialId: String) {
         _uiState.value = _uiState.value.copy(p2pRelayCredentialId = credentialId.trim())
         saveCurrentSettings()
         syncP2pListenerAndService()
+        notifyCompanionConfigChanged()
     }
 
     fun updateP2pBlobCredentialId(credentialId: String) {
         _uiState.value = _uiState.value.copy(p2pBlobCredentialId = credentialId.trim())
         saveCurrentSettings()
         refreshBlobServerCapability(forceRefresh = true)
+        notifyCompanionConfigChanged()
     }
 
     fun updateP2pLargeFileTransferMode(mode: String) {
@@ -1009,16 +1017,19 @@ class MainViewModel @Inject constructor(
             )
         saveCurrentSettings()
         syncP2pListenerAndService()
+        notifyCompanionConfigChanged()
     }
 
     fun updateMapLibreStyleCredentialId(credentialId: String) {
         _uiState.value = _uiState.value.copy(mapLibreStyleCredentialId = credentialId.trim())
         saveCurrentSettings()
+        notifyCompanionConfigChanged()
     }
 
     fun updateMapLibreStyleUrl(styleUrl: String) {
         _uiState.value = _uiState.value.copy(mapLibreStyleUrl = styleUrl.trim())
         saveCurrentSettings()
+        notifyCompanionConfigChanged()
     }
 
     fun updateLongTermLocationConfig(
@@ -1324,9 +1335,20 @@ class MainViewModel @Inject constructor(
                 credentialRepository.saveCredential(credential)
                 if (credential.type.equals(CredentialType.P2P_PEER, ignoreCase = true)) {
                     syncRenamedPeerChatThread(previous = previous, updated = credential)
+                } else if (isCompanionSyncedCredentialType(credential.type)) {
+                    notifyCompanionConfigChanged()
                 }
             }
         }
+    }
+
+    private fun isCompanionSyncedCredentialType(type: String): Boolean =
+        type.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) ||
+            type.equals(CredentialType.RELAY_AUTH, ignoreCase = true) ||
+            type.equals(CredentialType.BLOB_AUTH, ignoreCase = true)
+
+    private fun notifyCompanionConfigChanged() {
+        (getApplication<Application>() as? ZopHopApplication)?.notifyCompanionConfigChanged()
     }
 
     private suspend fun syncRenamedPeerChatThread(
@@ -1417,6 +1439,8 @@ class MainViewModel @Inject constructor(
                             ChatNotificationHelper.removeConversationShortcut(getApplication(), peer.peerId)
                         }
                     }
+                } else if (existing != null && isCompanionSyncedCredentialType(existing.type)) {
+                    notifyCompanionConfigChanged()
                 }
             }
         }

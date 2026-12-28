@@ -31,7 +31,7 @@ data class BackupKeySlot(
 
 @Serializable
 data class BackupKeyEnvelope(
-    val version: Int = 1,
+    val version: Int = BackupCompatibility.CURRENT_ENVELOPE_VERSION,
     val slots: List<BackupKeySlot> = emptyList(),
 )
 

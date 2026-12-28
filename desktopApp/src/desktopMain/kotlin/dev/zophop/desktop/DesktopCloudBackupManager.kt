@@ -454,6 +454,10 @@ private data class DesktopCloudSnapshotManifest(
     val messagesCount: Int = 0,
     val reactionsCount: Int = 0,
     val mediaCount: Int = 0,
+    val aadVersion: Int = 0,
+    val schemaVersion: Int = 1,
+    val appVersion: String = "",
+    val minAppVersion: String = "",
 )
 
 @Serializable
@@ -466,7 +470,86 @@ private data class DesktopBackupConfigBundle(
     val workflows: List<Workflow> = emptyList(),
     val credentials: List<Credential> = emptyList(),
     val preconditions: List<PreconditionEntity> = emptyList(),
+    val appVersion: String = "",
+    val minAppVersion: String = "",
 )
+
+internal const val DESKTOP_MAX_SUPPORTED_CLOUD_SCHEMA_VERSION = 1
+internal const val DESKTOP_MAX_SUPPORTED_CLOUD_AAD_VERSION = 1
+internal const val DESKTOP_MAX_SUPPORTED_BUNDLE_VERSION = 1
+internal val DESKTOP_APP_VERSION: String =
+    System.getProperty("jpackage.app-version")?.trim()?.takeIf { it.isNotEmpty() } ?: "4.5.0"
+
+private fun parseDesktopVersionParts(version: String): List<Int>? {
+    val clean = version.trim().removePrefix("v").substringBefore('-').substringBefore('+')
+    if (clean.isEmpty()) return null
+    val parts = clean.split('.')
+    val parsed = parts.mapNotNull { it.toIntOrNull() }
+    return parsed.takeIf { it.size == parts.size && it.isNotEmpty() }
+}
+
+private fun isDesktopVersionNewer(
+    requiredVersion: String,
+    currentVersion: String,
+): Boolean {
+    val reqParts = parseDesktopVersionParts(requiredVersion) ?: return false
+    val curParts = parseDesktopVersionParts(currentVersion) ?: return false
+    val maxLen = maxOf(reqParts.size, curParts.size)
+    for (i in 0 until maxLen) {
+        val r = reqParts.getOrElse(i) { 0 }
+        val c = curParts.getOrElse(i) { 0 }
+        if (r != c) return r > c
+    }
+    return false
+}
+
+internal fun validateDesktopMinAppVersion(
+    minAppVersion: String,
+    contextLabel: String,
+    currentAppVersion: String = DESKTOP_APP_VERSION,
+) {
+    val cleanMin = minAppVersion.trim()
+    if (cleanMin.isNotEmpty() && isDesktopVersionNewer(cleanMin, currentAppVersion)) {
+        throw IllegalArgumentException(
+            "$contextLabel requires ZopHop Desktop v$cleanMin or newer (current: v$currentAppVersion).",
+        )
+    }
+}
+
+internal fun validateDesktopCloudVersions(
+    schemaVersion: Int,
+    aadVersion: Int,
+    minAppVersion: String = "",
+    currentAppVersion: String = DESKTOP_APP_VERSION,
+) {
+    if (schemaVersion < 1 || schemaVersion > DESKTOP_MAX_SUPPORTED_CLOUD_SCHEMA_VERSION) {
+        throw IllegalArgumentException(
+            "Cloud backup manifest v$schemaVersion requires a newer version of ZopHop Desktop " +
+                "(max supported: v$DESKTOP_MAX_SUPPORTED_CLOUD_SCHEMA_VERSION).",
+        )
+    }
+    if (aadVersion < 0 || aadVersion > DESKTOP_MAX_SUPPORTED_CLOUD_AAD_VERSION) {
+        throw IllegalArgumentException(
+            "Cloud backup encryption format (AAD v$aadVersion) requires a newer version of ZopHop Desktop " +
+                "(max supported: AAD v$DESKTOP_MAX_SUPPORTED_CLOUD_AAD_VERSION).",
+        )
+    }
+    validateDesktopMinAppVersion(minAppVersion, "Cloud backup", currentAppVersion)
+}
+
+internal fun validateDesktopBundleVersion(
+    version: Int,
+    minAppVersion: String = "",
+    currentAppVersion: String = DESKTOP_APP_VERSION,
+) {
+    if (version < 1 || version > DESKTOP_MAX_SUPPORTED_BUNDLE_VERSION) {
+        throw IllegalArgumentException(
+            "Backup bundle format v$version requires a newer version of ZopHop Desktop " +
+                "(max supported: v$DESKTOP_MAX_SUPPORTED_BUNDLE_VERSION).",
+        )
+    }
+    validateDesktopMinAppVersion(minAppVersion, "Backup bundle", currentAppVersion)
+}
 
 @Serializable
 internal data class DesktopCommitObjectInput(
@@ -2152,13 +2235,16 @@ internal suspend fun restoreDesktopCloudSnapshot(
             }
         val manifestV2 =
             manifestTargets.firstOrNull()?.let { target ->
-                runCatching {
-                    val raw = client.downloadBytes(serverUrl, sessionToken, target)
-                    val plain = DesktopCloudBackupCrypto.decryptBytes(chatKey, raw).toString(Charsets.UTF_8)
-                    AppJson.decodeFromString(DesktopCloudSnapshotManifest.serializer(), plain)
-                }.getOrNull()
+                val raw = client.downloadBytes(serverUrl, sessionToken, target)
+                val plain = DesktopCloudBackupCrypto.decryptBytes(chatKey, raw).toString(Charsets.UTF_8)
+                AppJson.decodeFromString(DesktopCloudSnapshotManifest.serializer(), plain)
             }
         if (manifestV2 != null) {
+            validateDesktopCloudVersions(
+                schemaVersion = manifestV2.schemaVersion,
+                aadVersion = manifestV2.aadVersion,
+                minAppVersion = manifestV2.minAppVersion,
+            )
             var restoredMsgs = 0
             var restoredWfs = 0
             var restoredCreds = 0
@@ -2167,6 +2253,7 @@ internal suspend fun restoreDesktopCloudSnapshot(
                 if (cfgTarget != null) {
                     val cfgPlain = DesktopCloudBackupCrypto.decryptBytes(configKey, client.downloadBytes(serverUrl, sessionToken, cfgTarget)).toString(Charsets.UTF_8)
                     val bundle = AppJson.decodeFromString(DesktopBackupConfigBundle.serializer(), cfgPlain)
+                    validateDesktopBundleVersion(bundle.version, minAppVersion = bundle.minAppVersion)
                     bundle.workflows.forEach { container.workflowRepository.saveWorkflow(it) }
                     bundle.credentials.forEach { container.credentialRepository.saveCredential(it) }
                     bundle.preconditions.forEach { container.preconditionRepository.savePrecondition(it) }
@@ -2279,6 +2366,7 @@ internal suspend fun performDesktopCloudBackup(
                     workflows = wfs,
                     credentials = creds,
                     preconditions = pcs,
+                    appVersion = DESKTOP_APP_VERSION,
                 ),
             )
         val cfgCanonical = cfgJson.replace(Regex("\"exportedAt\"\\s*:\\s*\\d+"), "\"exportedAt\":0").toByteArray(Charsets.UTF_8)
@@ -2395,6 +2483,9 @@ internal suspend fun performDesktopCloudBackup(
                 messagesCount = msgs.size,
                 reactionsCount = reacts.size,
                 mediaCount = 0,
+                aadVersion = DESKTOP_MAX_SUPPORTED_CLOUD_AAD_VERSION,
+                schemaVersion = DESKTOP_MAX_SUPPORTED_CLOUD_SCHEMA_VERSION,
+                appVersion = DESKTOP_APP_VERSION,
             )
         val encManifest =
             DesktopCloudBackupCrypto.encryptBytes(

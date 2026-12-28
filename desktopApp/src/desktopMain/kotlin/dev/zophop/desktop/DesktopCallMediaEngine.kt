@@ -108,7 +108,7 @@ class DesktopCallMediaEngine(
                 onFrameReady = { _remoteVideoFrame.value = it },
             )
         }
-    private val localSink =
+    internal val localSink =
         VideoTrackSink { frame ->
             scheduleFrameConversion(
                 frame = frame,
@@ -130,31 +130,37 @@ class DesktopCallMediaEngine(
         isRemote: Boolean,
         onFrameReady: (ImageBitmap) -> Unit,
     ) {
-        if (!inFlight.compareAndSet(false, true)) return
-        val nowNs = System.nanoTime()
-        val lastNs = if (isRemote) lastRemoteFrameNs else lastLocalFrameNs
-        if (nowNs - lastNs < minIntervalNs) {
-            inFlight.set(false)
-            return
-        }
-        if (isRemote) lastRemoteFrameNs = nowNs else lastLocalFrameNs = nowNs
-
-        // Copy I420 frame data immediately so WebRTC's native buffer can be released without blocking
-        val copied = copyI420Frame(frame, maxDimPx)
-        if (copied == null) {
-            inFlight.set(false)
-            return
-        }
-        runCatching {
-            executor.execute {
-                try {
-                    copied.toImageBitmap()?.let(onFrameReady)
-                } finally {
-                    inFlight.set(false)
-                }
+        try {
+            if (!inFlight.compareAndSet(false, true)) return
+            val nowNs = System.nanoTime()
+            val lastNs = if (isRemote) lastRemoteFrameNs else lastLocalFrameNs
+            if (nowNs - lastNs < minIntervalNs) {
+                inFlight.set(false)
+                return
             }
-        }.onFailure {
-            inFlight.set(false)
+            if (isRemote) lastRemoteFrameNs = nowNs else lastLocalFrameNs = nowNs
+
+            // Copy I420 frame data immediately so WebRTC's native buffer can be released without blocking.
+            val copied = copyI420Frame(frame, maxDimPx)
+            if (copied == null) {
+                inFlight.set(false)
+                return
+            }
+            runCatching {
+                executor.execute {
+                    try {
+                        copied.toImageBitmap()?.let(onFrameReady)
+                    } finally {
+                        inFlight.set(false)
+                    }
+                }
+            }.onFailure {
+                inFlight.set(false)
+            }
+        } finally {
+            // VideoTrack$Delivery transfers ownership of the VideoFrame reference to the sink;
+            // every exit path (including skipped/rate-limited frames) must release it.
+            runCatching { frame.release() }
         }
     }
 
@@ -422,6 +428,10 @@ class DesktopCallMediaEngine(
         audioTrack = null
         runCatching { audioSource?.dispose() }
         audioSource = null
+        remoteConverting.set(false)
+        localConverting.set(false)
+        lastRemoteFrameNs = 0L
+        lastLocalFrameNs = 0L
         _remoteVideoFrame.value = null
         _localVideoFrame.value = null
     }
@@ -443,11 +453,13 @@ class DesktopCallMediaEngine(
         runCatching {
             val caps = MediaDevices.getVideoCaptureCapabilities(cam).orEmpty()
             if (caps.isEmpty()) return null
-            val bounded =
+            val boundedRes =
                 caps.filter {
                     it.width in 320..quality.maxWidth && it.height in 240..quality.maxHeight
                 }
-            val pool = bounded.ifEmpty { caps }
+            val resPool = boundedRes.ifEmpty { caps }
+            val boundedFps = resPool.filter { it.frameRate in 1..quality.maxFps }
+            val pool = boundedFps.ifEmpty { resPool }
             pool.maxByOrNull { cap ->
                 val area = cap.width.toLong() * cap.height.toLong()
                 val fpsScore = cap.frameRate.coerceIn(1, quality.maxFps).toLong() * 100_000L
@@ -606,7 +618,8 @@ private fun copyI420Frame(
     maxDimPx: Int,
 ): CopiedI420Frame? =
     runCatching {
-        val i420 = frame.buffer.toI420()
+        val srcBuffer = frame.buffer
+        val i420 = srcBuffer.toI420()
         try {
             val w = i420.width
             val h = i420.height
@@ -635,6 +648,9 @@ private fun copyI420Frame(
                 vStride = i420.strideV,
             )
         } finally {
-            i420.release()
+            // NativeI420Buffer.toI420() returns `this` without retaining; only release if a new buffer was allocated.
+            if (i420 !== srcBuffer) {
+                i420.release()
+            }
         }
     }.getOrNull()

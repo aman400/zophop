@@ -311,23 +311,62 @@ class ChatsViewModel @Inject constructor(
         }
     }
 
-    fun deleteChatMessage(messageId: String) {
+    fun deleteChatMessage(
+        messageId: String,
+        deleteMedia: Boolean = true,
+    ) {
         persistentMutationScope.launch {
             withContext(NonCancellable) {
                 val msg = chatRepository.getMessageById(messageId)
                 val mediaId = msg?.payloadJson?.let { ChatRichContentCodec.parsePayload(it)?.mediaId }.orEmpty()
                 if (mediaId.isNotBlank()) {
-                    ChatMediaStore.deleteMedia(getApplication(), mediaId)
+                    if (deleteMedia) {
+                        val referencedElsewhere = isMediaReferencedElsewhere(mediaId, excludingMessageId = messageId)
+                        if (!referencedElsewhere) {
+                            ChatMediaStore.unmarkMediaKept(getApplication(), mediaId)
+                            ChatMediaStore.deleteMedia(getApplication(), mediaId)
+                        }
+                    } else {
+                        ChatMediaStore.markMediaKept(getApplication(), mediaId)
+                    }
                 }
                 chatRepository.deleteMessage(messageId)
             }
         }
     }
 
-    fun deleteChatMessageForEveryone(messageId: String) {
+    private suspend fun isMediaReferencedElsewhere(
+        mediaId: String,
+        excludingMessageId: String,
+    ): Boolean {
+        var afterTs = Long.MIN_VALUE
+        var afterId = ""
+        var referenced = false
+        do {
+            val page = chatRepository.getMessagesPageAfter(afterTs, afterId, 500)
+            referenced =
+                page.any { candidate ->
+                    candidate.id != excludingMessageId &&
+                        !candidate.isDeleted &&
+                        candidate.payloadJson.isNotBlank() &&
+                        ChatRichContentCodec.parsePayload(candidate.payloadJson)?.mediaId == mediaId
+                }
+            if (!referenced && page.isNotEmpty()) {
+                val last = page.last()
+                afterTs = last.timestamp
+                afterId = last.id
+            }
+        } while (!referenced && page.size >= 500)
+        return referenced
+    }
+
+    fun deleteChatMessageForEveryone(
+        messageId: String,
+        deleteMedia: Boolean = true,
+    ) {
         persistentMutationScope.launch {
             withContext(NonCancellable) {
-                chatTransportBridge.deleteMessageForEveryone(messageId)
+                chatTransportBridge.deleteMessageForEveryone(messageId, deleteMedia = deleteMedia)
             }
         }
     }

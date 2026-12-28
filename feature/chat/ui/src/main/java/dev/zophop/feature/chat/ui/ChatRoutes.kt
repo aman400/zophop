@@ -412,6 +412,10 @@ fun ChatDetailRoute(
         onMarkAsRead = { chatsViewModel.markChatAsRead(effectiveChatId) },
         onDeleteMessage = { msgId -> chatsViewModel.deleteChatMessage(msgId) },
         onDeleteMessageForEveryone = { msgId -> chatsViewModel.deleteChatMessageForEveryone(msgId) },
+        onDeleteMessageWithMedia = { msgId, deleteMedia -> chatsViewModel.deleteChatMessage(msgId, deleteMedia) },
+        onDeleteMessageForEveryoneWithMedia = { msgId, deleteMedia ->
+            chatsViewModel.deleteChatMessageForEveryone(msgId, deleteMedia)
+        },
         onEditMessage = { msgId, newBody -> chatsViewModel.editChatMessage(msgId, newBody) },
         onDeleteChat = { chatsViewModel.deleteChatThread(effectiveChatId) },
         liveLocationSessions = liveLocationSessions,

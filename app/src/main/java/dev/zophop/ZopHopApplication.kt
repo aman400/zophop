@@ -215,6 +215,7 @@ class ZopHopApplication :
         appScope.launch {
             cleanupStaleBackupTempFiles()
             ChatMediaStore.cleanupStaleShareCache(this@ZopHopApplication)
+            dev.zophop.worker.storage.StorageCleanupScheduler.ensureScheduledFromPrefs(this@ZopHopApplication)
             BuiltInPluginRegistry.discoverBundledModules()
             workflowQueueManager.processQueuedWorkflows()
             liveLocationCoordinator.syncBackgroundEngines()
@@ -231,6 +232,12 @@ class ZopHopApplication :
                     file.delete()
                 }
             }
+        }
+    }
+
+    fun notifyCompanionConfigChanged() {
+        if (::companionHubManager.isInitialized) {
+            companionHubManager.scheduleConfigSyncBroadcast()
         }
     }
 

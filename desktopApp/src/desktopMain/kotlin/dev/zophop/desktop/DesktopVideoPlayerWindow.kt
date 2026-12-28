@@ -65,9 +65,7 @@ import java.util.Locale
 /**
  * Separate YouTube-style Desktop video player window with an always-on-top Mini PiP mode.
  *
- * Embedded video decoding (e.g., JavaFX Media / VLCJ) is not currently bundled in the Desktop JVM
- * build, so Play opens the decrypted video file in the OS default player (QuickTime, VLC, etc.)
- * while this window can stay pinned above chat as a reference/control mini-window.
+ * Uses bundled JavaFX Media for in-app playback and falls back to the OS default player when needed.
  */
 @Composable
 internal fun DesktopVideoPlayerWindow(
@@ -105,6 +103,11 @@ internal fun DesktopVideoPlayerWindow(
         }
 
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val videoFile by
+        produceState<java.io.File?>(initialValue = null, key1 = payload.mediaId) {
+            value = withContext(Dispatchers.IO) { container.resolveMediaFile(payload.mediaId, payload.fileName) }
+        }
+    val useEmbeddedPlayer = remember(videoFile) { videoFile?.exists() == true && DesktopJavaFxSupport.isAvailable() }
     val launchSystemPlayer: () -> Unit = {
         scope.launch {
             val ok = withContext(Dispatchers.IO) { DesktopMediaHelper.openExternalFile(container, payload) }
@@ -150,60 +153,71 @@ internal fun DesktopVideoPlayerWindow(
                     .fillMaxSize()
                     .background(Color(0xFF0F0F0F)),
         ) {
-            // Stage thumbnail / video frame preview
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .clickable(onClick = launchSystemPlayer),
-                contentAlignment = Alignment.Center,
-            ) {
-                val bmp = previewBitmap
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.Videocam,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier.size(if (isPipMode) 48.dp else 88.dp),
-                    )
-                }
-
-                // YouTube-style scrim
+            val activeVideoFile = videoFile
+            if (useEmbeddedPlayer && activeVideoFile != null) {
+                DesktopEmbeddedVideoPlayer(
+                    file = activeVideoFile,
+                    fallbackThumbnail = previewBitmap,
+                    compactMode = isPipMode,
+                    onOpenExternal = launchSystemPlayer,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                // Stage thumbnail / video frame preview
                 Box(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    0f to Color.Black.copy(alpha = 0.65f),
-                                    0.3f to Color.Black.copy(alpha = 0.14f),
-                                    0.65f to Color.Black.copy(alpha = 0.18f),
-                                    1f to Color.Black.copy(alpha = 0.88f),
-                                ),
-                            ),
-                )
-
-                // Center YouTube Play Button
-                Surface(
-                    onClick = launchSystemPlayer,
-                    shape = RoundedCornerShape(if (isPipMode) 12.dp else 18.dp),
-                    color = ytRed.copy(alpha = 0.92f),
-                    modifier = Modifier.size(width = if (isPipMode) 56.dp else 82.dp, height = if (isPipMode) 38.dp else 56.dp),
+                            .clickable(onClick = launchSystemPlayer),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Play in system player",
-                            tint = Color.White,
-                            modifier = Modifier.size(if (isPipMode) 26.dp else 38.dp),
+                    val bmp = previewBitmap
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
                         )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Videocam,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(if (isPipMode) 48.dp else 88.dp),
+                        )
+                    }
+
+                    // YouTube-style scrim
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0f to Color.Black.copy(alpha = 0.65f),
+                                        0.3f to Color.Black.copy(alpha = 0.14f),
+                                        0.65f to Color.Black.copy(alpha = 0.18f),
+                                        1f to Color.Black.copy(alpha = 0.88f),
+                                    ),
+                                ),
+                    )
+
+                    // Center YouTube Play Button
+                    Surface(
+                        onClick = launchSystemPlayer,
+                        shape = RoundedCornerShape(if (isPipMode) 12.dp else 18.dp),
+                        color = ytRed.copy(alpha = 0.92f),
+                        modifier = Modifier.size(width = if (isPipMode) 56.dp else 82.dp, height = if (isPipMode) 38.dp else 56.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Play in system player",
+                                tint = Color.White,
+                                modifier = Modifier.size(if (isPipMode) 26.dp else 38.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -296,88 +310,90 @@ internal fun DesktopVideoPlayerWindow(
                 }
             }
 
-            // Bottom YouTube-style bar
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = if (isPipMode) 10.dp else 18.dp, vertical = if (isPipMode) 8.dp else 14.dp),
-                verticalArrangement = Arrangement.spacedBy(if (isPipMode) 4.dp else 8.dp),
-            ) {
-                // Visual YouTube red bar
-                Box(
+            // Bottom YouTube-style bar (shown when embedded JavaFX player is unavailable)
+            if (!useEmbeddedPlayer) {
+                Column(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.25f)),
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = if (isPipMode) 10.dp else 18.dp, vertical = if (isPipMode) 8.dp else 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isPipMode) 4.dp else 8.dp),
                 ) {
+                    // Visual YouTube red bar
                     Box(
                         modifier =
                             Modifier
-                                .fillMaxWidth(0.08f)
+                                .fillMaxWidth()
                                 .height(3.dp)
-                                .background(ytRed),
-                    )
-                }
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color.White.copy(alpha = 0.25f)),
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth(0.08f)
+                                    .height(3.dp)
+                                    .background(ytRed),
+                        )
+                    }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val durLabel =
-                        if (payload.durationMs > 0L) {
-                            ChatRichContentFormatter.formatAudioDuration(payload.durationMs)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val durLabel =
+                            if (payload.durationMs > 0L) {
+                                ChatRichContentFormatter.formatAudioDuration(payload.durationMs)
+                            } else {
+                                ChatRichContentFormatter.formatByteSize(payload.sizeBytes)
+                            }
+                        if (!isPipMode) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = durLabel,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "Embedded video decoding isn't bundled on Desktop yet — click Play to open in your system player, or pin this window as PiP.",
+                                    color = Color.White.copy(alpha = 0.62f),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Button(
+                                onClick = launchSystemPlayer,
+                                colors = ButtonDefaults.buttonColors(containerColor = ytRed, contentColor = Color.White),
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Play in Player", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            }
                         } else {
-                            ChatRichContentFormatter.formatByteSize(payload.sizeBytes)
-                        }
-                    if (!isPipMode) {
-                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = durLabel,
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = "Embedded video decoding isn't bundled on Desktop yet — click Play to open in your system player, or pin this window as PiP.",
-                                color = Color.White.copy(alpha = 0.62f),
+                                color = Color.White.copy(alpha = 0.85f),
                                 style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Button(
-                            onClick = launchSystemPlayer,
-                            colors = ButtonDefaults.buttonColors(containerColor = ytRed, contentColor = Color.White),
-                            shape = RoundedCornerShape(20.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Play in Player", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        }
-                    } else {
-                        Text(
-                            text = durLabel,
-                            color = Color.White.copy(alpha = 0.85f),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                        Surface(
-                            onClick = launchSystemPlayer,
-                            shape = RoundedCornerShape(12.dp),
-                            color = ytRed,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            Surface(
+                                onClick = launchSystemPlayer,
+                                shape = RoundedCornerShape(12.dp),
+                                color = ytRed,
                             ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                                Text("Open", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                    Text("Open", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }

@@ -113,16 +113,28 @@ class DesktopBlobTransferClientTest {
     }
 
     @Test
-    fun companionConfigSyncPayloadAndPeerSummary_roundTripBlobFields() {
+    fun companionConfigSyncPayloadAndPeerSummary_roundTripBlobAndImmichFields() {
         val config =
             CompanionConfigSyncPayload(
                 primaryPeerId = "peer-1",
                 blobServerUrl = "https://blob.zophop.example",
                 blobServerToken = "tok-123",
+                immichServerUrl = "https://immich.zophop.example",
+                immichApiKey = "immich-key-xyz",
+                immichName = "Home Immich",
             )
         val decodedConfig = AppJson.decodeFromString<CompanionConfigSyncPayload>(AppJson.encodeToString(config))
         assertEquals("https://blob.zophop.example", decodedConfig.blobServerUrl)
         assertEquals("tok-123", decodedConfig.blobServerToken)
+        assertEquals("https://immich.zophop.example", decodedConfig.immichServerUrl)
+        assertEquals("immich-key-xyz", decodedConfig.immichApiKey)
+        assertEquals("Home Immich", decodedConfig.immichName)
+
+        // Older Android payloads without Immich fields must decode cleanly with empty defaults
+        val legacyConfig = AppJson.decodeFromString<CompanionConfigSyncPayload>("""{"primaryPeerId":"peer-1"}""")
+        assertEquals("", legacyConfig.immichServerUrl)
+        assertEquals("", legacyConfig.immichApiKey)
+        assertEquals("", legacyConfig.immichName)
 
         val peer =
             CompanionPeerSummary(

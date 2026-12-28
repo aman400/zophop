@@ -230,6 +230,21 @@ class P2pRichChatAndReactionsIntegrationTest {
         return (managerA to bOnA) to (managerB to aOnB)
     }
 
+    private suspend fun awaitMessage(
+        repo: RoomChatRepository,
+        messageId: String,
+        timeoutMs: Long = 3_000L,
+    ): ChatMessageEntity {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            repo.getMessageById(messageId)?.let { return it }
+            kotlinx.coroutines.delay(25)
+        }
+        return requireNotNull(repo.getMessageById(messageId)) {
+            "Timed out waiting for message '$messageId' in repository"
+        }
+    }
+
     @Test
     fun richMessages_photoReplyContactLocationAndReactionsSyncOverRealTls() =
         runBlocking {
@@ -307,7 +322,7 @@ class P2pRichChatAndReactionsIntegrationTest {
                 afterPhotoSync.deliveryStatus,
             )
 
-            val receivedOnA = chatRepoA.getMessageById("msg_photo_reply")!!
+            val receivedOnA = awaitMessage(chatRepoA, "msg_photo_reply")
             assertEquals(ChatMessageType.PHOTO, receivedOnA.messageType)
             assertEquals("Lake view", receivedOnA.body)
             assertEquals("msg_text_1", receivedOnA.replyToMessageId)
@@ -343,7 +358,13 @@ class P2pRichChatAndReactionsIntegrationTest {
                 )
             chatRepoA.saveMessage(contactMsg)
             managerA.syncPendingChatMessages(targetPeerId = bOnA.peerId, ignoreBackoff = true)
-            val contactOnB = chatRepoB.getMessageById("msg_contact_1")!!
+            val afterContactSync = chatRepoA.getMessageById("msg_contact_1")!!
+            assertEquals(
+                "Contact sync failed with status=${afterContactSync.deliveryStatus}, err=${afterContactSync.errorMessage}",
+                ChatDeliveryStatus.DELIVERED,
+                afterContactSync.deliveryStatus,
+            )
+            val contactOnB = awaitMessage(chatRepoB, "msg_contact_1")
             assertEquals(ChatMessageType.CONTACT, contactOnB.messageType)
             assertEquals("Dr. Ada", ChatRichContentCodec.parsePayload(contactOnB.payloadJson)?.displayName)
 
@@ -373,7 +394,13 @@ class P2pRichChatAndReactionsIntegrationTest {
                 )
             chatRepoA.saveMessage(locationMsg)
             managerA.syncPendingChatMessages(targetPeerId = bOnA.peerId, ignoreBackoff = true)
-            val locOnB = chatRepoB.getMessageById("msg_loc_1")!!
+            val afterLocSync = chatRepoA.getMessageById("msg_loc_1")!!
+            assertEquals(
+                "Location sync failed with status=${afterLocSync.deliveryStatus}, err=${afterLocSync.errorMessage}",
+                ChatDeliveryStatus.DELIVERED,
+                afterLocSync.deliveryStatus,
+            )
+            val locOnB = awaitMessage(chatRepoB, "msg_loc_1")
             assertEquals(ChatMessageType.LOCATION, locOnB.messageType)
             assertEquals("Paris", ChatRichContentCodec.parsePayload(locOnB.payloadJson)?.label)
 

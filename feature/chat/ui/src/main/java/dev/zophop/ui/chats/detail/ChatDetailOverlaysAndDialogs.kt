@@ -6,10 +6,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -17,14 +24,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatReactionEntity
@@ -293,8 +304,8 @@ internal fun ChatDetailDialogs(
     onDismissDeleteDialog: () -> Unit,
     onConfirmDeleteChat: () -> Unit,
     onDismissDeleteMessagesDialog: () -> Unit = {},
-    onConfirmDeleteForMe: () -> Unit = {},
-    onConfirmDeleteForEveryone: () -> Unit = {},
+    onConfirmDeleteForMe: (deleteMedia: Boolean) -> Unit = {},
+    onConfirmDeleteForEveryone: (deleteMedia: Boolean) -> Unit = {},
 ) {
     activeEntityForAction?.let { entity ->
         ChatEntityActionDialog(
@@ -339,8 +350,11 @@ internal fun ChatDetailDialogs(
     }
 
     if (pendingDeleteMessages.isNotEmpty()) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val mediaCount = pendingDeleteMessages.count { hasAssociatedMediaFile(context, it) }
         ChatDeleteMessagesDialog(
             count = pendingDeleteMessages.size,
+            mediaCount = mediaCount,
             canDeleteForEveryone = canDeleteForEveryone,
             onDeleteForEveryone = onConfirmDeleteForEveryone,
             onDeleteForMe = onConfirmDeleteForMe,
@@ -349,27 +363,73 @@ internal fun ChatDetailDialogs(
     }
 }
 
+private fun hasAssociatedMediaFile(
+    context: Context,
+    msg: ChatMessageEntity,
+): Boolean {
+    val payload = ChatRichContentCodec.parsePayload(msg.payloadJson) ?: return false
+    val mediaId = payload.mediaId.trim()
+    return mediaId.isNotEmpty() && ChatMediaStore.hasMedia(context, mediaId)
+}
+
 @Composable
 internal fun ChatDeleteMessagesDialog(
     count: Int,
+    mediaCount: Int = 0,
     canDeleteForEveryone: Boolean,
-    onDeleteForEveryone: () -> Unit,
-    onDeleteForMe: () -> Unit,
+    onDeleteForEveryone: (deleteMedia: Boolean) -> Unit,
+    onDeleteForMe: (deleteMedia: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val titleText = if (count == 1) "Delete message?" else "Delete $count messages?"
+    var deleteMedia by remember(count, mediaCount) { mutableStateOf(mediaCount > 0) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(titleText) },
         text = {
-            Text(
-                text =
-                    if (canDeleteForEveryone) {
-                        "Delete for everyone removes the message for both devices, or delete only from this device."
-                    } else {
-                        "Remove the selected message${if (count == 1) "" else "s"} from this device?"
-                    },
-            )
+            Column {
+                Text(
+                    text =
+                        if (canDeleteForEveryone) {
+                            "Delete for everyone removes the message for both devices, or delete only from this device."
+                        } else {
+                            "Remove the selected message${if (count == 1) "" else "s"} from this device?"
+                        },
+                )
+                if (mediaCount > 0) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { deleteMedia = !deleteMedia }
+                                .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Checkbox(
+                            checked = deleteMedia,
+                            onCheckedChange = { deleteMedia = it },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text =
+                                    if (mediaCount == 1) {
+                                        "Also delete media file from device"
+                                    } else {
+                                        "Also delete $mediaCount media files from device"
+                                    },
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = "Uncheck to keep the file in storage.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
         },
         confirmButton = {
             Column(
@@ -378,14 +438,14 @@ internal fun ChatDeleteMessagesDialog(
             ) {
                 if (canDeleteForEveryone) {
                     TextButton(
-                        onClick = onDeleteForEveryone,
+                        onClick = { onDeleteForEveryone(deleteMedia) },
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     ) {
                         Text("Delete for everyone")
                     }
                 }
                 TextButton(
-                    onClick = onDeleteForMe,
+                    onClick = { onDeleteForMe(deleteMedia) },
                     colors =
                         if (canDeleteForEveryone) {
                             ButtonDefaults.textButtonColors()

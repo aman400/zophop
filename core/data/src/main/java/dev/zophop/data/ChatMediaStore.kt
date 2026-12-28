@@ -460,11 +460,58 @@ object ChatMediaStore {
         }
     }
 
+    private const val KEPT_MEDIA_PREFS = "zophop_kept_media_prefs"
+    private const val KEY_KEPT_MEDIA_IDS = "kept_media_ids"
+
+    @Volatile
+    private var lastShareCacheCleanupMs = 0L
+
+    private fun keptMediaPrefs(context: Context) =
+        runCatching {
+            context.applicationContext.getSharedPreferences(KEPT_MEDIA_PREFS, Context.MODE_PRIVATE)
+        }.getOrNull()
+
+    fun markMediaKept(
+        context: Context,
+        mediaId: String,
+    ) {
+        val clean = ChatRichContentCodec.sanitizeMediaId(mediaId)
+        if (clean.isBlank()) return
+        val prefs = keptMediaPrefs(context) ?: return
+        val updated = prefs.getStringSet(KEY_KEPT_MEDIA_IDS, emptySet()).orEmpty().toMutableSet()
+        if (updated.add(clean)) {
+            prefs.edit().putStringSet(KEY_KEPT_MEDIA_IDS, updated).apply()
+        }
+    }
+
+    fun unmarkMediaKept(
+        context: Context,
+        mediaId: String,
+    ) {
+        val clean = ChatRichContentCodec.sanitizeMediaId(mediaId)
+        if (clean.isBlank()) return
+        val prefs = keptMediaPrefs(context) ?: return
+        val existing = prefs.getStringSet(KEY_KEPT_MEDIA_IDS, emptySet()).orEmpty()
+        if (clean in existing) {
+            prefs.edit().putStringSet(KEY_KEPT_MEDIA_IDS, existing - clean).apply()
+        }
+    }
+
+    fun getKeptMediaIds(context: Context): Set<String> =
+        keptMediaPrefs(context)
+            ?.getStringSet(KEY_KEPT_MEDIA_IDS, emptySet())
+            .orEmpty()
+
     fun cleanupStaleShareCache(
         context: Context,
         maxAgeMs: Long = SHARE_CACHE_MAX_AGE_MS,
         nowMs: Long = System.currentTimeMillis(),
+        throttle: Boolean = false,
     ) {
+        if (throttle && nowMs - lastShareCacheCleanupMs < 30_000L) {
+            return
+        }
+        lastShareCacheCleanupMs = nowMs
         runCatching {
             val root = File(context.applicationContext.cacheDir, SHARE_CACHE_DIR_NAME)
             if (!root.exists()) return
@@ -499,23 +546,249 @@ object ChatMediaStore {
         runCatching { shareCacheDir(context).deleteRecursively() }
     }
 
+    data class MediaStorageStats(
+        val mediaFileCount: Int = 0,
+        val mediaBytes: Long = 0L,
+        val partialFileCount: Int = 0,
+        val partialBytes: Long = 0L,
+        val shareCacheBytes: Long = 0L,
+        val backupsCacheBytes: Long = 0L,
+        val immichCacheBytes: Long = 0L,
+        val appUpdatesCacheBytes: Long = 0L,
+    ) {
+        val totalCacheBytes: Long get() = shareCacheBytes + backupsCacheBytes + immichCacheBytes + appUpdatesCacheBytes
+        val totalUsedBytes: Long get() = mediaBytes + partialBytes + totalCacheBytes
+    }
+
+    fun getStorageStats(context: Context): MediaStorageStats {
+        val appCtx = context.applicationContext
+        val mDir = File(appCtx.filesDir, MEDIA_DIR_NAME)
+        var mediaCount = 0
+        var mediaBytes = 0L
+        var partCount = 0
+        var partBytes = 0L
+        mDir.listFiles()?.forEach { file ->
+            if (!file.isFile) return@forEach
+            val name = file.name.lowercase(Locale.ROOT)
+            when {
+                name.endsWith(".enc") -> {
+                    mediaCount++
+                    mediaBytes += file.length()
+                }
+                name.endsWith(".part") || name.endsWith(".state") || name.endsWith(".tmp") -> {
+                    partCount++
+                    partBytes += file.length()
+                }
+            }
+        }
+        return MediaStorageStats(
+            mediaFileCount = mediaCount,
+            mediaBytes = mediaBytes,
+            partialFileCount = partCount,
+            partialBytes = partBytes,
+            shareCacheBytes = directorySizeBytes(File(appCtx.cacheDir, SHARE_CACHE_DIR_NAME)),
+            backupsCacheBytes = directorySizeBytes(File(appCtx.cacheDir, "backups")),
+            immichCacheBytes = directorySizeBytes(File(appCtx.cacheDir, "immich_stage")),
+            appUpdatesCacheBytes = directorySizeBytes(File(appCtx.cacheDir, "app_updates")),
+        )
+    }
+
+    fun listDownloadedUpdateApks(context: Context): List<File> {
+        val updatesDir = File(context.applicationContext.cacheDir, "app_updates")
+        if (!updatesDir.exists() || !updatesDir.isDirectory) return emptyList()
+        return updatesDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".apk", ignoreCase = true) }
+            .orEmpty()
+    }
+
+    fun listStoredMediaFiles(context: Context): Map<String, Long> {
+        val mDir = File(context.applicationContext.filesDir, MEDIA_DIR_NAME)
+        val result = LinkedHashMap<String, Long>()
+        mDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.endsWith(".enc", ignoreCase = true)) {
+                val id = file.name.removeSuffix(".enc").removeSuffix(".ENC")
+                if (id.isNotBlank()) result[id] = file.length()
+            }
+        }
+        return result
+    }
+
+    fun cleanupPartialTransfers(
+        context: Context,
+        minAgeMs: Long = 0L,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Pair<Int, Long> {
+        val mDir = File(context.applicationContext.filesDir, MEDIA_DIR_NAME)
+        val cutoff = nowMs - minAgeMs.coerceAtLeast(0L)
+        var count = 0
+        var bytesFreed = 0L
+        mDir.listFiles()?.forEach { file ->
+            val name = file.name.lowercase(Locale.ROOT)
+            val isPartial = name.endsWith(".part") || name.endsWith(".state") || name.endsWith(".tmp")
+            val oldEnough = minAgeMs <= 0L || file.lastModified() < cutoff
+            if (file.isFile && isPartial && oldEnough) {
+                val len = file.length()
+                if (file.delete()) {
+                    count++
+                    bytesFreed += len
+                }
+            }
+        }
+        return count to bytesFreed
+    }
+
+    fun cleanupOrphanMedia(
+        context: Context,
+        referencedMediaIds: Set<String>,
+        minAgeMs: Long = 0L,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Pair<Int, Long> {
+        val mDir = File(context.applicationContext.filesDir, MEDIA_DIR_NAME)
+        val normalizedRefs =
+            (referencedMediaIds + getKeptMediaIds(context))
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toSet()
+        val cutoffMs = if (minAgeMs > 0L) nowMs - minAgeMs else Long.MAX_VALUE
+        var count = 0
+        var bytesFreed = 0L
+        val candidateFiles =
+            mDir.listFiles().orEmpty().filter { file ->
+                file.isFile &&
+                    file.name.endsWith(".enc", ignoreCase = true) &&
+                    (minAgeMs <= 0L || file.lastModified() < cutoffMs)
+            }
+        for (file in candidateFiles) {
+            val mediaId = file.name.removeSuffix(".enc").removeSuffix(".ENC")
+            if (mediaId.isBlank() || mediaId in normalizedRefs) continue
+            val len = file.length()
+            if (file.delete()) {
+                count++
+                bytesFreed += len
+                deletePartFiles(context, mediaId)
+            }
+        }
+        return count to bytesFreed
+    }
+
+    fun cleanupAllCaches(
+        context: Context,
+        minUpdateApkAgeMs: Long = 24L * 60L * 60L * 1000L,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long {
+        val appCtx = context.applicationContext
+        val targets =
+            listOf(
+                File(appCtx.cacheDir, SHARE_CACHE_DIR_NAME),
+                File(appCtx.cacheDir, "backups"),
+                File(appCtx.cacheDir, "immich_stage"),
+            )
+        var bytesFreed = 0L
+        for (dir in targets) {
+            if (dir.exists()) {
+                bytesFreed += directorySizeBytes(dir)
+                runCatching { dir.deleteRecursively() }
+            }
+        }
+        bytesFreed += cleanupUpdateApks(File(appCtx.cacheDir, "app_updates"), minUpdateApkAgeMs, nowMs)
+        return bytesFreed
+    }
+
+    private fun cleanupUpdateApks(
+        updatesDir: File,
+        minUpdateApkAgeMs: Long,
+        nowMs: Long,
+    ): Long {
+        if (!updatesDir.exists() || !updatesDir.isDirectory) return 0L
+        val cutoff = nowMs - minUpdateApkAgeMs.coerceAtLeast(0L)
+        var bytesFreed = 0L
+        updatesDir.listFiles().orEmpty().forEach { entry ->
+            if (entry.isFile && (minUpdateApkAgeMs <= 0L || entry.lastModified() in 1 until cutoff)) {
+                val len = entry.length()
+                if (runCatching { entry.delete() }.getOrDefault(false)) {
+                    bytesFreed += len
+                }
+            }
+        }
+        return bytesFreed
+    }
+
+    private fun directorySizeBytes(dir: File): Long {
+        if (!dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        return dir.listFiles()?.sumOf { directorySizeBytes(it) } ?: 0L
+    }
+
     fun exportDecryptedToShareCache(
         context: Context,
         mediaId: String,
         fileName: String,
+    ): File? =
+        exportDecryptedToShareCacheWithProgress(
+            context = context,
+            mediaId = mediaId,
+            fileName = fileName,
+            onProgress = { _, _ -> },
+        )
+
+    fun exportDecryptedToShareCacheWithProgress(
+        context: Context,
+        mediaId: String,
+        fileName: String,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
     ): File? {
-        cleanupStaleShareCache(context)
-        val target = encryptedFileFor(context, mediaId)
+        cleanupStaleShareCache(context, throttle = true)
+        val target = if (isCancelled()) null else encryptedFileFor(context, mediaId)
         if (target == null || !target.exists() || !target.isFile) return null
+        val totalBytes = target.length().coerceAtLeast(0L)
         val safeName = ChatRichContentCodec.sanitizeFileName(fileName)
         val outDir = File(shareCacheDir(context), ChatRichContentCodec.sanitizeMediaId(mediaId)).apply {
             if (!exists()) mkdirs()
         }
         val outFile = File(outDir, safeName)
         return runCatching {
-            target.inputStream().use { inStream ->
+            onProgress(0L, totalBytes)
+            target.inputStream().use { rawIn ->
+                val countingIn =
+                    object : java.io.FilterInputStream(rawIn) {
+                        private var readSoFar = 0L
+                        private var lastReported = 0L
+
+                        override fun read(): Int {
+                            if (isCancelled() || Thread.currentThread().isInterrupted) {
+                                throw java.io.InterruptedIOException("Export cancelled")
+                            }
+                            val b = super.read()
+                            if (b >= 0) {
+                                readSoFar++
+                                reportIfNeeded()
+                            }
+                            return b
+                        }
+
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            if (isCancelled() || Thread.currentThread().isInterrupted) {
+                                throw java.io.InterruptedIOException("Export cancelled")
+                            }
+                            val n = super.read(b, off, len)
+                            if (n > 0) {
+                                readSoFar += n
+                                reportIfNeeded()
+                            }
+                            return n
+                        }
+
+                        private fun reportIfNeeded() {
+                            if (readSoFar - lastReported >= 65_536L || (totalBytes > 0L && readSoFar >= totalBytes)) {
+                                lastReported = readSoFar
+                                onProgress(readSoFar, totalBytes)
+                            }
+                        }
+                    }
                 outFile.outputStream().use { outStream ->
-                    if (DatabaseEncryption.decryptStream(inStream, outStream)) {
+                    if (!isCancelled() && DatabaseEncryption.decryptStream(countingIn, outStream) && !isCancelled()) {
+                        onProgress(totalBytes, totalBytes)
                         outFile
                     } else {
                         outFile.delete()
@@ -523,6 +796,8 @@ object ChatMediaStore {
                     }
                 }
             }
+        }.onFailure {
+            outFile.delete()
         }.getOrNull()
     }
 

@@ -454,11 +454,11 @@ internal fun ChatReactionChipsRow(
     FlowRow(
         modifier =
             Modifier
-                .padding(start = 6.dp, end = 6.dp)
+                .padding(horizontal = 2.dp)
                 .animateContentSize(
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.8f),
                 ),
-        horizontalArrangement = if (isOutgoing) Arrangement.End else Arrangement.Start,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, if (isOutgoing) Alignment.End else Alignment.Start),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         grouped.forEach { (emoji, list) ->
@@ -491,25 +491,24 @@ internal fun ChatReactionChipsRow(
                         if (hasSelf) {
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                         } else {
-                            MaterialTheme.colorScheme.outlineVariant
+                            MaterialTheme.colorScheme.background.copy(alpha = 0.9f)
                         },
                     animationSpec = tween(180),
                     label = "ReactionChipBorder",
                 )
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = chipBg,
-                border = BorderStroke(width = 0.8.dp, color = chipBorder),
+                border = BorderStroke(width = 1.dp, color = chipBorder),
                 shadowElevation = 2.dp,
                 tonalElevation = 2.dp,
                 modifier =
                     Modifier
-                        .padding(end = 4.dp)
                         .graphicsLayer {
                             scaleX = scaleAnim.value
                             scaleY = scaleAnim.value
                         }
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .combinedClickable(
                             onClick = { onToggleReaction(emoji) },
                             onLongClick = onShowDetails,
