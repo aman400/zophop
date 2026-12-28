@@ -88,4 +88,10 @@ interface BackupBridge {
      * (neither built-in nor provided by an enabled external plugin).
      */
     suspend fun getMissingNodeTypes(nodeTypes: Collection<String>): Set<String> = emptySet()
+
+    /**
+     * Returns the host application version name (e.g., "4.4.0") for embedding in backup
+     * manifests and enforcing `minAppVersion` checks. Empty string disables app-version checks.
+     */
+    fun getAppVersion(): String = ""
 }

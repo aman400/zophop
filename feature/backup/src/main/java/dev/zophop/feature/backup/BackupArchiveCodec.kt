@@ -40,6 +40,7 @@ object BackupArchiveCodec {
         val chatKey: ByteArray?,
         val mediaIndexKey: ByteArray?,
         val mediaWrapKey: ByteArray?,
+        val warnings: List<String> = emptyList(),
     ) {
         fun clear() {
             brk?.fill(0)
@@ -54,6 +55,8 @@ object BackupArchiveCodec {
         val workflows: Int = 0,
         val credentials: Int = 0,
         val preconditions: Int = 0,
+        val warnings: List<String> = emptyList(),
+        val skippedPreconditionsCount: Int = 0,
     )
 
     private data class ArchiveChatExportStats(
@@ -108,6 +111,7 @@ object BackupArchiveCodec {
                         totalMediaBytes = totalMediaBytes,
                         isEncrypted = keys.brk != null,
                         keyEnvelopeJson = keys.keyEnvelope?.let { AppJson.encodeToString(it) },
+                        appVersion = options.appVersion,
                     )
                 zip.putNextEntry(ZipEntry(ENTRY_MANIFEST))
                 zip.write(AppJson.encodeToString(manifest).toByteArray(Charsets.UTF_8))
@@ -396,18 +400,30 @@ object BackupArchiveCodec {
         return ok
     }
 
-    fun readArchiveManifest(archiveFile: File): BackupArchiveManifest {
+    fun readArchiveManifest(
+        archiveFile: File,
+        currentAppVersion: String = "",
+    ): BackupArchiveManifest = readArchiveManifestWithCompatibility(archiveFile, currentAppVersion).first
+
+    internal fun readArchiveManifestWithCompatibility(
+        archiveFile: File,
+        currentAppVersion: String = "",
+    ): Pair<BackupArchiveManifest, CompatibilityCheckResult> {
         ZipFile(archiveFile).use { zip ->
             val entry = zip.getEntry(ENTRY_MANIFEST)
                 ?: throw IllegalArgumentException("Invalid archive: missing $ENTRY_MANIFEST")
             val json = zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).readText()
-            val manifest = AppJson.decodeFromString(BackupArchiveManifest.serializer(), json)
+            val decoded = AppJson.decodeFromString(BackupArchiveManifest.serializer(), json)
+            val manifest = BackupCompatibility.migrateArchiveManifest(decoded)
+            val compatCheck = BackupCompatibility.validateArchiveManifest(manifest, json, currentAppVersion)
             // Backfill counts for older unencrypted archives created before counts were recorded in manifest.json
-            return if (needsUnencryptedCountBackfill(manifest)) {
-                backfillUnencryptedConfigCounts(zip, manifest)
-            } else {
-                manifest
-            }
+            val resolved =
+                if (needsUnencryptedCountBackfill(manifest)) {
+                    backfillUnencryptedConfigCounts(zip, manifest)
+                } else {
+                    manifest
+                }
+            return resolved to compatCheck
         }
     }
 
@@ -443,12 +459,15 @@ object BackupArchiveCodec {
         restorePreconditions: Boolean = true,
         restoreCredentials: Boolean = true,
     ): ImportResult {
-        val manifest = readArchiveManifest(archiveFile)
+        val currentAppVersion = bridge.getAppVersion()
+        val (manifest, manifestCompat) = readArchiveManifestWithCompatibility(archiveFile, currentAppVersion)
         val keys = deriveImportKeys(manifest, passphrase)
         var configCounts = ArchiveConfigCounts()
         var msgCount = 0
         var reactCount = 0
         var mediaCount = 0
+        val warnings = manifestCompat.warnings.toMutableList()
+        warnings.addAll(keys.warnings)
 
         try {
             ZipFile(archiveFile).use { zip ->
@@ -464,7 +483,9 @@ object BackupArchiveCodec {
                             restoreWorkflows = restoreWorkflows,
                             restorePreconditions = restorePreconditions,
                             restoreCredentials = restoreCredentials,
+                            currentAppVersion = currentAppVersion,
                         )
+                    warnings.addAll(configCounts.warnings)
                 }
 
                 if (restoreChats && manifest.includesChats) {
@@ -488,6 +509,8 @@ object BackupArchiveCodec {
             importedReactionsCount = reactCount,
             importedMediaCount = mediaCount,
             message = "Archive restored successfully",
+            warnings = warnings.distinct(),
+            skippedPreconditionsCount = configCounts.skippedPreconditionsCount,
         )
     }
 
@@ -495,12 +518,14 @@ object BackupArchiveCodec {
         manifest: BackupArchiveManifest,
         passphrase: CharSequence?,
     ): ArchiveKeys {
+        val warnings = mutableListOf<String>()
         val brk: ByteArray? =
             if (manifest.isEncrypted) {
                 val envJson = manifest.keyEnvelopeJson ?: error("Encrypted archive missing key envelope")
                 val pass = passphrase?.takeIf { it.isNotBlank() }
                     ?: throw SecurityException("Passphrase or recovery key required")
                 val envelope = AppJson.decodeFromString(BackupKeyEnvelope.serializer(), envJson)
+                warnings.addAll(BackupCompatibility.validateKeyEnvelope(envelope, envJson).warnings)
                 val recoverySlot = envelope.slots.firstOrNull { it.slotType == BackupEnvelopeCrypto.SLOT_TYPE_RECOVERY }
                     ?: throw SecurityException("No recovery slot found in archive")
                 BackupEnvelopeCrypto.unwrapKeySlotWithPassphrase(recoverySlot, pass)
@@ -514,6 +539,7 @@ object BackupArchiveCodec {
             chatKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_CHAT) },
             mediaIndexKey = null,
             mediaWrapKey = brk?.let { BackupEnvelopeCrypto.deriveSubkey(it, BackupEnvelopeCrypto.INFO_MEDIA_WRAP) },
+            warnings = warnings,
         )
     }
 
@@ -539,10 +565,11 @@ object BackupArchiveCodec {
         restoreWorkflows: Boolean,
         restorePreconditions: Boolean,
         restoreCredentials: Boolean,
+        currentAppVersion: String = "",
     ): ArchiveConfigCounts {
         val entryName = if (configKey != null) ENTRY_CONFIG_ENC else ENTRY_CONFIG_PLAIN
         val plainBytes = readOptionallyDecryptedEntry(zip, entryName, configKey) ?: return ArchiveConfigCounts()
-        val parsed = BackupSerializer.parseImport(String(plainBytes, Charsets.UTF_8))
+        val parsed = BackupSerializer.parseImport(String(plainBytes, Charsets.UTF_8), currentAppVersion)
         val filteredParsed =
             parsed.copy(
                 workflows = if (restoreWorkflows) parsed.workflows else emptyList(),
@@ -564,6 +591,8 @@ object BackupArchiveCodec {
             workflows = resolved.workflows.size,
             credentials = resolved.credentials.size,
             preconditions = resolved.preconditions.size,
+            warnings = parsed.warnings,
+            skippedPreconditionsCount = parsed.unknownPreconditionTypes.size,
         )
     }
 

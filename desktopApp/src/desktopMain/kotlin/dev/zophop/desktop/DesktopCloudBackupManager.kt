@@ -454,6 +454,10 @@ private data class DesktopCloudSnapshotManifest(
     val messagesCount: Int = 0,
     val reactionsCount: Int = 0,
     val mediaCount: Int = 0,
+    val aadVersion: Int = 0,
+    val schemaVersion: Int = 1,
+    val appVersion: String = "",
+    val minAppVersion: String = "",
 )
 
 @Serializable
@@ -466,7 +470,40 @@ private data class DesktopBackupConfigBundle(
     val workflows: List<Workflow> = emptyList(),
     val credentials: List<Credential> = emptyList(),
     val preconditions: List<PreconditionEntity> = emptyList(),
+    val appVersion: String = "",
+    val minAppVersion: String = "",
 )
+
+internal const val DESKTOP_MAX_SUPPORTED_CLOUD_SCHEMA_VERSION = 1
+internal const val DESKTOP_MAX_SUPPORTED_CLOUD_AAD_VERSION = 1
+internal const val DESKTOP_MAX_SUPPORTED_BUNDLE_VERSION = 1
+
+internal fun validateDesktopCloudVersions(
+    schemaVersion: Int,
+    aadVersion: Int,
+) {
+    if (schemaVersion < 1 || schemaVersion > DESKTOP_MAX_SUPPORTED_CLOUD_SCHEMA_VERSION) {
+        throw IllegalArgumentException(
+            "Cloud backup manifest v$schemaVersion requires a newer version of ZopHop Desktop " +
+                "(max supported: v$DESKTOP_MAX_SUPPORTED_CLOUD_SCHEMA_VERSION).",
+        )
+    }
+    if (aadVersion < 0 || aadVersion > DESKTOP_MAX_SUPPORTED_CLOUD_AAD_VERSION) {
+        throw IllegalArgumentException(
+            "Cloud backup encryption format (AAD v$aadVersion) requires a newer version of ZopHop Desktop " +
+                "(max supported: AAD v$DESKTOP_MAX_SUPPORTED_CLOUD_AAD_VERSION).",
+        )
+    }
+}
+
+internal fun validateDesktopBundleVersion(version: Int) {
+    if (version < 1 || version > DESKTOP_MAX_SUPPORTED_BUNDLE_VERSION) {
+        throw IllegalArgumentException(
+            "Backup bundle format v$version requires a newer version of ZopHop Desktop " +
+                "(max supported: v$DESKTOP_MAX_SUPPORTED_BUNDLE_VERSION).",
+        )
+    }
+}
 
 @Serializable
 internal data class DesktopCommitObjectInput(
@@ -2159,6 +2196,10 @@ internal suspend fun restoreDesktopCloudSnapshot(
                 }.getOrNull()
             }
         if (manifestV2 != null) {
+            validateDesktopCloudVersions(
+                schemaVersion = manifestV2.schemaVersion,
+                aadVersion = manifestV2.aadVersion,
+            )
             var restoredMsgs = 0
             var restoredWfs = 0
             var restoredCreds = 0
@@ -2167,6 +2208,7 @@ internal suspend fun restoreDesktopCloudSnapshot(
                 if (cfgTarget != null) {
                     val cfgPlain = DesktopCloudBackupCrypto.decryptBytes(configKey, client.downloadBytes(serverUrl, sessionToken, cfgTarget)).toString(Charsets.UTF_8)
                     val bundle = AppJson.decodeFromString(DesktopBackupConfigBundle.serializer(), cfgPlain)
+                    validateDesktopBundleVersion(bundle.version)
                     bundle.workflows.forEach { container.workflowRepository.saveWorkflow(it) }
                     bundle.credentials.forEach { container.credentialRepository.saveCredential(it) }
                     bundle.preconditions.forEach { container.preconditionRepository.savePrecondition(it) }
@@ -2395,6 +2437,8 @@ internal suspend fun performDesktopCloudBackup(
                 messagesCount = msgs.size,
                 reactionsCount = reacts.size,
                 mediaCount = 0,
+                aadVersion = DESKTOP_MAX_SUPPORTED_CLOUD_AAD_VERSION,
+                schemaVersion = DESKTOP_MAX_SUPPORTED_CLOUD_SCHEMA_VERSION,
             )
         val encManifest =
             DesktopCloudBackupCrypto.encryptBytes(

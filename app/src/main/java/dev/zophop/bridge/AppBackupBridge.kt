@@ -209,4 +209,11 @@ class AppBackupBridge(
             }
         }
     }
+
+    override fun getAppVersion(): String {
+        val ctx = appContext ?: return ""
+        return runCatching {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName.orEmpty()
+        }.getOrDefault("")
+    }
 }

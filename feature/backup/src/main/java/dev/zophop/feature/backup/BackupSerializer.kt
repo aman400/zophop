@@ -28,8 +28,8 @@ import java.security.GeneralSecurityException
 import java.util.UUID
 
 object BackupSerializer {
-    const val BACKUP_TYPE = "ZOPHOP_BACKUP"
-    const val CURRENT_VERSION = 1
+    const val BACKUP_TYPE = BackupCompatibility.BACKUP_BUNDLE_TYPE
+    const val CURRENT_VERSION = BackupCompatibility.CURRENT_BUNDLE_VERSION
     const val VERIFICATION_SENTINEL = "ZOPHOP_SECRET_VERIFY_OK"
 
     /**
@@ -43,6 +43,7 @@ object BackupSerializer {
         password: String? = null,
         decryptLocalStorageValue: (String) -> String = { DatabaseEncryption.decrypt(it) },
         includePrivateKeys: Boolean = !password.isNullOrBlank(),
+        appVersion: String = "",
     ): String {
         val hasPassword = !password.isNullOrBlank()
         val verificationToken =
@@ -109,6 +110,7 @@ object BackupSerializer {
                 workflows = processedWorkflows,
                 credentials = processedCredentials,
                 preconditions = processedPreconditions,
+                appVersion = appVersion,
             )
 
         return AppJson.encodeToString(bundle)
@@ -121,7 +123,10 @@ object BackupSerializer {
      * 3. A single Credential or array of Credentials
      * 4. A single PreconditionEntity or array of PreconditionEntities
      */
-    fun parseImport(jsonString: String): ParsedBackupData {
+    fun parseImport(
+        jsonString: String,
+        currentAppVersion: String = "",
+    ): ParsedBackupData {
         val trimmed = jsonString.trim()
         if (trimmed.isEmpty()) return ParsedBackupData()
 
@@ -130,43 +135,51 @@ object BackupSerializer {
         }
 
         return if (trimmed.startsWith("[")) {
-            parseJsonArray(parseJsonArraySafe(trimmed))
+            parseJsonArray(parseJsonArraySafe(trimmed), currentAppVersion)
         } else {
-            parseJsonObject(parseJsonObjectSafe(trimmed))
+            parseJsonObject(parseJsonObjectSafe(trimmed), currentAppVersion)
         }
     }
 
-    private fun parseJsonObject(obj: JsonObject): ParsedBackupData {
-        if (isBundleObject(obj)) {
-            return parseBundle(obj)
+    private fun parseJsonObject(
+        obj: JsonObject,
+        currentAppVersion: String = "",
+    ): ParsedBackupData {
+        val unknownPrecTypes = mutableSetOf<String>()
+        val warnings = mutableListOf<String>()
+        return when {
+            isBundleObject(obj) -> parseBundle(obj, currentAppVersion)
+            isWorkflowObject(obj) -> {
+                val wf = parseWorkflow(obj, unknownPrecTypes, warnings)
+                ParsedBackupData(
+                    workflows = listOf(wf),
+                    isEncrypted = workflowHasEncryptedSecrets(wf),
+                    warnings = warnings,
+                    unknownPreconditionTypes = unknownPrecTypes,
+                )
+            }
+            isCredentialObject(obj) -> {
+                val cred = parseCredential(obj)
+                val hasEncrypted = cred.dataMap.values.any { PasswordBasedEncryption.isEncryptedWithPassword(it) }
+                ParsedBackupData(credentials = listOf(cred), isEncrypted = hasEncrypted)
+            }
+            isPreconditionObject(obj) -> {
+                val prec = parsePreconditionEntity(obj, unknownPrecTypes, warnings)
+                val hasEncrypted =
+                    PasswordBasedEncryption.containsEncryptedPasswordPayload(prec.headers) ||
+                        PasswordBasedEncryption.containsEncryptedPasswordPayload(prec.pipelineJson)
+                ParsedBackupData(
+                    preconditions = listOf(prec),
+                    isEncrypted = hasEncrypted,
+                    warnings = warnings,
+                    unknownPreconditionTypes = unknownPrecTypes,
+                )
+            }
+            else ->
+                throw IllegalArgumentException(
+                    "Unrecognized JSON schema: does not match Workflows, Credentials, or Preconditions",
+                )
         }
-        if (isWorkflowObject(obj)) {
-            val wf = parseWorkflow(obj)
-            val hasEncrypted = workflowHasEncryptedSecrets(wf)
-            return ParsedBackupData(
-                workflows = listOf(wf),
-                isEncrypted = hasEncrypted,
-            )
-        }
-        if (isCredentialObject(obj)) {
-            val cred = parseCredential(obj)
-            val hasEncrypted = cred.dataMap.values.any { PasswordBasedEncryption.isEncryptedWithPassword(it) }
-            return ParsedBackupData(
-                credentials = listOf(cred),
-                isEncrypted = hasEncrypted,
-            )
-        }
-        if (isPreconditionObject(obj)) {
-            val prec = parsePreconditionEntity(obj)
-            val hasEncrypted = PasswordBasedEncryption.containsEncryptedPasswordPayload(prec.headers) ||
-                PasswordBasedEncryption.containsEncryptedPasswordPayload(prec.pipelineJson)
-            return ParsedBackupData(
-                preconditions = listOf(prec),
-                isEncrypted = hasEncrypted,
-            )
-        }
-
-        throw IllegalArgumentException("Unrecognized JSON schema: does not match Workflows, Credentials, or Preconditions")
     }
 
     private fun isBundleObject(obj: JsonObject): Boolean =
@@ -182,91 +195,150 @@ object BackupSerializer {
     private fun isPreconditionObject(obj: JsonObject): Boolean =
         obj.containsKey("type") && (obj.containsKey("onFailureAction") || obj.containsKey("targetUrl") || obj.containsKey("minBatteryPercent"))
 
-    private fun parseBundle(obj: JsonObject): ParsedBackupData {
-        try {
-            val bundle = AppJson.decodeFromString<BackupBundle>(obj.toString())
-            val normalizedWorkflows =
-                bundle.workflows.map { wf ->
+    private fun parseBundle(
+        rawObj: JsonObject,
+        currentAppVersion: String = "",
+    ): ParsedBackupData {
+        val compatCheck = BackupCompatibility.validateBundleObject(rawObj, currentAppVersion)
+        val bundleVersion =
+            if (rawObj.containsKey("version")) {
+                rawObj.optInt("version", BackupCompatibility.CURRENT_BUNDLE_VERSION)
+            } else {
+                1
+            }
+        val obj = BackupCompatibility.migrateBundleJson(rawObj, bundleVersion)
+        val warnings = compatCheck.warnings.toMutableList()
+        val unknownPrecTypes = mutableSetOf<String>()
+
+        return runCatching { decodeBundleStrict(obj, warnings, unknownPrecTypes) }
+            .getOrElse { parseBundleFallback(obj, bundleVersion, warnings, unknownPrecTypes) }
+    }
+
+    private fun decodeBundleStrict(
+        obj: JsonObject,
+        warnings: MutableList<String>,
+        unknownPrecTypes: MutableSet<String>,
+    ): ParsedBackupData {
+        val bundle = AppJson.decodeFromString<BackupBundle>(obj.toString())
+        val rawWfArr = obj.optJsonArray("workflows")
+        val normalizedWorkflows =
+            bundle.workflows.mapIndexed { idx, wf ->
+                val rawWfObj = rawWfArr?.getOrNull(idx) as? JsonObject
+                if (rawWfObj != null && needsLegacyGraphFallback(wf, rawWfObj)) {
+                    parseWorkflow(rawWfObj, unknownPrecTypes, warnings)
+                } else {
                     wf.copy(nodes = wf.nodes.map(::decryptLocalDbNodeSecrets))
                 }
-            val normalizedPreconditions =
-                bundle.preconditions.map { prec ->
-                    prec.copy(
-                        headers = DatabaseEncryption.decrypt(prec.headers),
-                        pipelineJson = decryptLocalDbPipelineSecrets(prec.pipelineJson),
-                    )
-                }
-            val hasEncryptedItems =
-                bundle.isEncrypted ||
-                    bundle.verificationToken != null ||
-                    bundle.credentials.any { it.dataMap.values.any { v -> PasswordBasedEncryption.isEncryptedWithPassword(v) } } ||
-                    normalizedWorkflows.any { workflowHasEncryptedSecrets(it) } ||
-                    normalizedPreconditions.any {
-                        PasswordBasedEncryption.containsEncryptedPasswordPayload(it.headers) ||
-                            PasswordBasedEncryption.containsEncryptedPasswordPayload(it.pipelineJson)
-                    }
-
-            return ParsedBackupData(
+            }
+        val normalizedPreconditions =
+            bundle.preconditions.map { prec ->
+                checkPreconditionEntityType(prec.type, unknownPrecTypes, warnings)
+                prec.copy(
+                    headers = DatabaseEncryption.decrypt(prec.headers),
+                    pipelineJson = decryptLocalDbPipelineSecrets(prec.pipelineJson),
+                )
+            }
+        val hasEncrypted =
+            bundleHasEncryptedItems(
+                isEncryptedFlag = bundle.isEncrypted,
+                verificationToken = bundle.verificationToken,
                 workflows = normalizedWorkflows,
                 credentials = bundle.credentials,
                 preconditions = normalizedPreconditions,
-                isEncrypted = hasEncryptedItems,
-                verificationToken = bundle.verificationToken,
             )
-        } catch (_: Exception) {
-        }
+        return ParsedBackupData(
+            workflows = normalizedWorkflows,
+            credentials = bundle.credentials,
+            preconditions = normalizedPreconditions,
+            isEncrypted = hasEncrypted,
+            verificationToken = bundle.verificationToken,
+            schemaVersion = bundle.version,
+            warnings = warnings.distinct(),
+            unknownPreconditionTypes = unknownPrecTypes,
+        )
+    }
 
+    private fun parseBundleFallback(
+        obj: JsonObject,
+        bundleVersion: Int,
+        warnings: MutableList<String>,
+        unknownPrecTypes: MutableSet<String>,
+    ): ParsedBackupData {
         val verificationToken = obj.optString("verificationToken").takeIf { it.isNotBlank() }
         val isEncryptedFlag = obj.optBoolean("isEncrypted", false)
 
-        val workflows = mutableListOf<Workflow>()
-        val wfArr = obj.optJsonArray("workflows") ?: JsonArray(emptyList())
-        for (elem in wfArr) {
-            val o = elem as? JsonObject ?: continue
-            workflows.add(parseWorkflow(o))
-        }
+        val workflows =
+            (obj.optJsonArray("workflows") ?: JsonArray(emptyList()))
+                .mapNotNull { (it as? JsonObject)?.let { o -> parseWorkflow(o, unknownPrecTypes, warnings) } }
+        val credentials =
+            (obj.optJsonArray("credentials") ?: JsonArray(emptyList()))
+                .mapNotNull { (it as? JsonObject)?.let(::parseCredential) }
+        val preconditions =
+            (obj.optJsonArray("preconditions") ?: JsonArray(emptyList()))
+                .mapNotNull { (it as? JsonObject)?.let { o -> parsePreconditionEntity(o, unknownPrecTypes, warnings) } }
 
-        val credentials = mutableListOf<Credential>()
-        val credArr = obj.optJsonArray("credentials") ?: JsonArray(emptyList())
-        for (elem in credArr) {
-            val o = elem as? JsonObject ?: continue
-            credentials.add(parseCredential(o))
-        }
-
-        val preconditions = mutableListOf<PreconditionEntity>()
-        val precArr = obj.optJsonArray("preconditions") ?: JsonArray(emptyList())
-        for (elem in precArr) {
-            val o = elem as? JsonObject ?: continue
-            preconditions.add(parsePreconditionEntity(o))
-        }
-
-        val hasEncryptedItems = isEncryptedFlag ||
-            verificationToken != null ||
-            credentials.any { it.dataMap.values.any { v -> PasswordBasedEncryption.isEncryptedWithPassword(v) } } ||
-            workflows.any { workflowHasEncryptedSecrets(it) } ||
-            preconditions.any {
-                PasswordBasedEncryption.containsEncryptedPasswordPayload(it.headers) ||
-                    PasswordBasedEncryption.containsEncryptedPasswordPayload(it.pipelineJson)
-            }
-
+        val hasEncrypted =
+            bundleHasEncryptedItems(
+                isEncryptedFlag = isEncryptedFlag,
+                verificationToken = verificationToken,
+                workflows = workflows,
+                credentials = credentials,
+                preconditions = preconditions,
+            )
         return ParsedBackupData(
             workflows = workflows,
             credentials = credentials,
             preconditions = preconditions,
-            isEncrypted = hasEncryptedItems,
+            isEncrypted = hasEncrypted,
             verificationToken = verificationToken,
+            schemaVersion = bundleVersion,
+            warnings = warnings.distinct(),
+            unknownPreconditionTypes = unknownPrecTypes,
         )
     }
 
-    private fun parseJsonArray(arr: JsonArray): ParsedBackupData {
+    private fun needsLegacyGraphFallback(
+        wf: Workflow,
+        rawWfObj: JsonObject?,
+    ): Boolean {
+        val hasDirectGraph = wf.nodes.isNotEmpty() || wf.connections.isNotEmpty()
+        return !hasDirectGraph && rawWfObj?.optString("graphJson")?.isNotBlank() == true
+    }
+
+    private fun bundleHasEncryptedItems(
+        isEncryptedFlag: Boolean,
+        verificationToken: String?,
+        workflows: List<Workflow>,
+        credentials: List<Credential>,
+        preconditions: List<PreconditionEntity>,
+    ): Boolean {
+        val credsEncrypted =
+            credentials.any { it.dataMap.values.any { v -> PasswordBasedEncryption.isEncryptedWithPassword(v) } }
+        val wfEncrypted = workflows.any { workflowHasEncryptedSecrets(it) }
+        val precEncrypted =
+            preconditions.any {
+                PasswordBasedEncryption.containsEncryptedPasswordPayload(it.headers) ||
+                    PasswordBasedEncryption.containsEncryptedPasswordPayload(it.pipelineJson)
+            }
+        return isEncryptedFlag || verificationToken != null || credsEncrypted || wfEncrypted || precEncrypted
+    }
+
+    private fun parseJsonArray(
+        arr: JsonArray,
+        currentAppVersion: String = "",
+    ): ParsedBackupData {
         val workflows = mutableListOf<Workflow>()
         val credentials = mutableListOf<Credential>()
         val preconditions = mutableListOf<PreconditionEntity>()
+        val warnings = mutableListOf<String>()
+        val unknownPrecTypes = mutableSetOf<String>()
 
         for (elem in arr) {
             val item = elem as? JsonObject ?: continue
             val parsedItem = try {
-                parseJsonObject(item)
+                parseJsonObject(item, currentAppVersion)
+            } catch (e: UnsupportedBackupVersionException) {
+                throw e
             } catch (_: IllegalArgumentException) {
                 null
             } ?: continue
@@ -274,6 +346,8 @@ object BackupSerializer {
             workflows.addAll(parsedItem.workflows)
             credentials.addAll(parsedItem.credentials)
             preconditions.addAll(parsedItem.preconditions)
+            warnings.addAll(parsedItem.warnings)
+            unknownPrecTypes.addAll(parsedItem.unknownPreconditionTypes)
         }
 
         val hasEncrypted = credentials.any { it.dataMap.values.any { v -> PasswordBasedEncryption.isEncryptedWithPassword(v) } } ||
@@ -288,6 +362,8 @@ object BackupSerializer {
             credentials = credentials,
             preconditions = preconditions,
             isEncrypted = hasEncrypted,
+            warnings = warnings.distinct(),
+            unknownPreconditionTypes = unknownPrecTypes,
         )
     }
 
@@ -520,7 +596,11 @@ object BackupSerializer {
 
     // --- Deserialization Helpers ---
 
-    private fun parseWorkflow(obj: JsonObject): Workflow {
+    private fun parseWorkflow(
+        obj: JsonObject,
+        unknownPrecTypes: MutableSet<String> = mutableSetOf(),
+        warnings: MutableList<String> = mutableListOf(),
+    ): Workflow {
         val id = obj.optString("id").ifBlank { generateShortWorkflowId() }
         val name = obj.optString("name", "Imported Workflow")
         val description = obj.optString("description", "")
@@ -533,7 +613,7 @@ object BackupSerializer {
         val nodesArr = extractNodesArray(obj)
         for (elem in nodesArr) {
             val nObj = elem as? JsonObject ?: continue
-            nodesList.add(parseWorkflowNode(nObj))
+            nodesList.add(parseWorkflowNode(nObj, unknownPrecTypes, warnings))
         }
 
         val connectionsList = mutableListOf<WorkflowConnection>()
@@ -595,7 +675,11 @@ object BackupSerializer {
         }
     }
 
-    private fun parseWorkflowNode(nodeObj: JsonObject): WorkflowNode {
+    private fun parseWorkflowNode(
+        nodeObj: JsonObject,
+        unknownPrecTypes: MutableSet<String> = mutableSetOf(),
+        warnings: MutableList<String> = mutableListOf(),
+    ): WorkflowNode {
         val id = nodeObj.optString("id", UUID.randomUUID().toString())
         val name = nodeObj.optString("name", "Node")
         val typeStr = nodeObj.optString("type", "")
@@ -607,7 +691,7 @@ object BackupSerializer {
         val preArr = nodeObj.optJsonArray("preconditions") ?: JsonArray(emptyList())
         for (elem in preArr) {
             val pObj = elem as? JsonObject ?: continue
-            preconditions.add(parsePrecondition(pObj))
+            parsePrecondition(pObj, unknownPrecTypes, warnings)?.let(preconditions::add)
         }
 
         return WorkflowNode(
@@ -620,7 +704,11 @@ object BackupSerializer {
         )
     }
 
-    private fun parsePrecondition(pObj: JsonObject): Precondition {
+    private fun parsePrecondition(
+        pObj: JsonObject,
+        unknownPrecTypes: MutableSet<String> = mutableSetOf(),
+        warnings: MutableList<String> = mutableListOf(),
+    ): Precondition? {
         val pId = pObj.optString("id", UUID.randomUUID().toString())
         val pTypeStr = pObj.optString("type", "")
         val pIcon = pObj.optString("icon", "")
@@ -631,10 +719,15 @@ object BackupSerializer {
         val pRetryStrategy = pObj.optString("retryStrategy", "FIXED")
         val pQueueTimeout = pObj.optInt("queueTimeoutMinutes", 10)
 
+        val normalizedType = pTypeStr.uppercase().trim()
         val precType = try {
-            PreconditionType.valueOf(pTypeStr.uppercase().trim())
+            PreconditionType.valueOf(normalizedType)
         } catch (_: IllegalArgumentException) {
-            PreconditionType.INTERNET_CHECK
+            val label = pTypeStr.ifBlank { "<missing>" }
+            if (unknownPrecTypes.add(label)) {
+                warnings.add("Skipped unsupported precondition type '$label' (requires a newer version of ZopHop).")
+            }
+            return null
         }
 
         return when (precType) {
@@ -673,7 +766,7 @@ object BackupSerializer {
                 queueTimeoutMinutes = pQueueTimeout,
             )
             PreconditionType.CHAINED_CHECK -> {
-                val (chainNodes, chainConnections) = parseChainedCheckGraph(pObj)
+                val (chainNodes, chainConnections) = parseChainedCheckGraph(pObj, unknownPrecTypes, warnings)
                 Precondition.ChainCheck(
                     id = pId, name = pObj.optString("name", "Chain"), icon = pIcon, isEnabled = isPEnabled,
                     nodes = chainNodes, connections = chainConnections, onFailureAction = pFailureAction,
@@ -684,7 +777,11 @@ object BackupSerializer {
         }
     }
 
-    private fun parseChainedCheckGraph(pObj: JsonObject): Pair<List<WorkflowNode>, List<WorkflowConnection>> {
+    private fun parseChainedCheckGraph(
+        pObj: JsonObject,
+        unknownPrecTypes: MutableSet<String> = mutableSetOf(),
+        warnings: MutableList<String> = mutableListOf(),
+    ): Pair<List<WorkflowNode>, List<WorkflowConnection>> {
         val directNodesArr = pObj.optJsonArray("nodes")
         val directConnArr = pObj.optJsonArray("connections")
         val pJsonStr = pObj.optString("pipelineJson", "")
@@ -693,7 +790,7 @@ object BackupSerializer {
             directNodesArr != null || directConnArr != null -> {
                 val nodes =
                     directNodesArr
-                        ?.mapNotNull { elem -> (elem as? JsonObject)?.let(::parseWorkflowNode) }
+                        ?.mapNotNull { elem -> (elem as? JsonObject)?.let { parseWorkflowNode(it, unknownPrecTypes, warnings) } }
                         ?: emptyList()
                 val connections =
                     directConnArr
@@ -716,7 +813,7 @@ object BackupSerializer {
                         n.copy(configJson = DatabaseEncryption.decryptNodeConfig(n.configJson))
                     } to graph.connections
                 } catch (_: Exception) {
-                    parseChainedCheckGraph(parseJsonObjectSafe(pJsonStr))
+                    parseChainedCheckGraph(parseJsonObjectSafe(pJsonStr), unknownPrecTypes, warnings)
                 }
             }
             else -> emptyList<WorkflowNode>() to emptyList()
@@ -787,11 +884,35 @@ object BackupSerializer {
         )
     }
 
-    private fun parsePreconditionEntity(obj: JsonObject): PreconditionEntity =
-        PreconditionEntity(
+    private fun checkPreconditionEntityType(
+        rawType: String,
+        unknownPrecTypes: MutableSet<String>,
+        warnings: MutableList<String>,
+    ) {
+        val normalized = rawType.uppercase().trim()
+        val known = PreconditionType.entries.any { it.name == normalized }
+        if (!known) {
+            val label = rawType.ifBlank { "<missing>" }
+            if (unknownPrecTypes.add(label)) {
+                warnings.add(
+                    "Precondition type '$label' is unrecognized by this version of ZopHop; " +
+                        "its definition was preserved but may not execute until you upgrade.",
+                )
+            }
+        }
+    }
+
+    private fun parsePreconditionEntity(
+        obj: JsonObject,
+        unknownPrecTypes: MutableSet<String> = mutableSetOf(),
+        warnings: MutableList<String> = mutableListOf(),
+    ): PreconditionEntity {
+        val type = obj.optString("type", PreconditionType.INTERNET_CHECK.name)
+        checkPreconditionEntityType(type, unknownPrecTypes, warnings)
+        return PreconditionEntity(
             id = obj.optString("id", UUID.randomUUID().toString()),
             name = obj.optString("name", "Imported Precondition"),
-            type = obj.optString("type", PreconditionType.INTERNET_CHECK.name),
+            type = type,
             isEnabled = obj.optBoolean("isEnabled", true),
             icon = obj.optString("icon", ""),
             targetUrl = obj.optString("targetUrl", ""),
@@ -812,6 +933,7 @@ object BackupSerializer {
             showNotificationOnFailure = obj.optBoolean("showNotificationOnFailure", false),
             updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
         )
+    }
 
     private fun encryptSensitiveJsonKeys(jsonString: String, password: String): String {
         if (jsonString.isBlank()) return jsonString

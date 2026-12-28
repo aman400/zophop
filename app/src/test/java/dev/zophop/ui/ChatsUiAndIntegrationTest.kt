@@ -1936,7 +1936,7 @@ class ChatsUiAndIntegrationTest {
         }
 
     @Test
-    fun mainAppScreen_chatsTab_fabOpensNewChatConnectedDevicesAndStartsChat() =
+    fun mainAppScreen_chatsTab_fabOpensNewChatConnectedDevicesAndStartsChat(): Unit =
         runBlocking {
             val db = AppDatabase.getInstance(application)
             db.chatDao().clearAllChats()
@@ -1959,33 +1959,54 @@ class ChatsUiAndIntegrationTest {
             )
             MainViewModel.awaitPendingMutationsForTest()
 
-            composeTestRule.setContent {
-                MainAppScreen(
-                    viewModel = viewModel,
-                    hasSmsPermission = true,
-                    onRequestSmsPermission = {},
-                    hasNotificationPermission = true,
-                    onRequestNotificationPermission = {},
-                )
+            try {
+                composeTestRule.setContent {
+                    MainAppScreen(
+                        viewModel = viewModel,
+                        hasSmsPermission = true,
+                        onRequestSmsPermission = {},
+                        hasNotificationPermission = true,
+                        onRequestNotificationPermission = {},
+                    )
+                }
+
+                composeTestRule.onAllNodesWithText("Chats")[0].performClick()
+                composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                    composeTestRule
+                        .onAllNodesWithContentDescription("New chat")
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+                }
+
+                composeTestRule.onNodeWithContentDescription("New chat").performClick()
+                composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                    composeTestRule
+                        .onAllNodesWithText("Connected devices")
+                        .fetchSemanticsNodes()
+                        .isNotEmpty() &&
+                        composeTestRule
+                            .onAllNodesWithText("Pixel 9")
+                            .fetchSemanticsNodes()
+                            .isNotEmpty()
+                }
+
+                composeTestRule.onNodeWithText("New chat").assertIsDisplayed()
+                composeTestRule.onNodeWithText("Connected devices").assertIsDisplayed()
+                composeTestRule.onNodeWithText("Pixel 9").performClick()
+                composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                    composeTestRule
+                        .onAllNodesWithText("Message")
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+                }
+
+                composeTestRule.onNodeWithText("Pixel 9").assertIsDisplayed()
+                composeTestRule.onNodeWithText("Message").assertIsDisplayed()
+            } finally {
+                viewModel.cancelViewModelScopeForTest()
+                db.chatDao().clearAllChats()
+                db.credentialDao().deleteCredentialById(credId)
             }
-
-            composeTestRule.onAllNodesWithText("Chats")[0].performClick()
-            composeTestRule.waitForIdle()
-
-            composeTestRule.onNodeWithContentDescription("New chat").performClick()
-            composeTestRule.waitForIdle()
-
-            composeTestRule.onNodeWithText("New chat").assertIsDisplayed()
-            composeTestRule.onNodeWithText("Connected devices").assertIsDisplayed()
-            composeTestRule.onNodeWithText("Pixel 9").performClick()
-            composeTestRule.waitForIdle()
-
-            composeTestRule.onNodeWithText("Pixel 9").assertIsDisplayed()
-            composeTestRule.onNodeWithText("Message").assertIsDisplayed()
-
-            viewModel.cancelViewModelScopeForTest()
-            db.chatDao().clearAllChats()
-            db.credentialDao().deleteCredentialById(credId)
         }
 
     @Test
