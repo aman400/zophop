@@ -27,6 +27,7 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -64,7 +65,10 @@ private class FileChunkRequestBody(
 }
 
 internal object BlobUrlSecurity {
-    fun normalizeAndValidate(rawUrl: String): String? {
+    fun normalizeAndValidate(
+        rawUrl: String,
+        allowDebugHttp: Boolean = dev.zophop.BuildConfig.DEBUG,
+    ): String? {
         val trimmed = rawUrl.trim().trimEnd('/')
         val uri = if (trimmed.isBlank()) null else runCatching { URI.create(trimmed) }.getOrNull()
         val scheme = uri?.scheme?.lowercase(Locale.ROOT).orEmpty()
@@ -72,19 +76,22 @@ internal object BlobUrlSecurity {
         val isLocalHost = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
         val isPrivateLanHost =
             host.endsWith(".local") ||
+                host.endsWith(".ts.net") ||
                 PRIVATE_IPV4_REGEX.matches(host)
-        val allowDebugHttp = dev.zophop.BuildConfig.DEBUG && scheme == "http" && isPrivateLanHost
+        val allowPrivateHttp = allowDebugHttp && scheme == "http" && isPrivateLanHost
         return when {
             uri == null -> null
             scheme == "https" && host.isNotBlank() -> trimmed
             scheme == "http" && isLocalHost -> trimmed
-            allowDebugHttp -> trimmed
+            allowPrivateHttp -> trimmed
             else -> null
         }
     }
 
     private val PRIVATE_IPV4_REGEX =
-        Regex("^(10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3}|172\\.(1[6-9]|2\\d|3[0-1])\\.\\d{1,3}\\.\\d{1,3})$")
+        Regex(
+            "^(10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3}|172\\.(1[6-9]|2\\d|3[0-1])\\.\\d{1,3}\\.\\d{1,3}|100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3})$",
+        )
 }
 
 internal object BlobWorkerHttpClients {
@@ -237,16 +244,391 @@ class BlobUploadWorker
             } else {
                 val client = BlobWorkerHttpClients.uploadClient()
                 val outcome =
-                    if (stagingFile.length() <= CHUNK_SIZE_BYTES) {
-                        uploadSingle(client, blobUrl, authToken, stagingFile, transferKeyBase64)
-                    } else {
-                        uploadChunked(client, blobUrl, authToken, blobId, stagingFile, reusedStagingFile, transferKeyBase64)
-                    }
+                    uploadViaS3PresignIfSupported(client, blobUrl, authToken, blobId, stagingFile, transferKeyBase64)
+                        ?: if (stagingFile.length() <= CHUNK_SIZE_BYTES) {
+                            uploadSingle(client, blobUrl, authToken, stagingFile, transferKeyBase64)
+                        } else {
+                            uploadChunked(client, blobUrl, authToken, blobId, stagingFile, reusedStagingFile, transferKeyBase64)
+                        }
                 if (outcome is UploadOutcome.Success || outcome is UploadOutcome.PermanentFailure) {
                     stagingFile.delete()
                 }
                 outcome
             }
+        }
+
+        private suspend fun uploadViaS3PresignIfSupported(
+            client: OkHttpClient,
+            blobUrl: String,
+            authToken: String?,
+            blobId: String,
+            stagingFile: File,
+            transferKeyBase64: String,
+        ): UploadOutcome? {
+            val totalLength = stagingFile.length()
+            val reqJson =
+                JSONObject()
+                    .put("blob_id", blobId)
+                    .put("size", totalLength)
+                    .toString()
+            val reqBuilder =
+                Request.Builder()
+                    .url("$blobUrl/blob/v1/presign-put")
+                    .post(reqJson.toRequestBody("application/json".toMediaTypeOrNull()))
+            if (!authToken.isNullOrBlank()) {
+                reqBuilder.addHeader("Authorization", "Bearer $authToken")
+            }
+
+            var earlyFailure: UploadOutcome? = null
+            var unsupportedPresign = false
+            val initJson =
+                try {
+                    client.newCall(reqBuilder.build()).execute().use { resp ->
+                        when {
+                            resp.code == 404 || resp.code == 501 -> {
+                                unsupportedPresign = true
+                                null
+                            }
+                            resp.isSuccessful -> JSONObject(resp.body.string())
+                            isRetryableHttpCode(resp.code) -> {
+                                earlyFailure = UploadOutcome.TransientFailure("S3 presign-put HTTP ${resp.code}")
+                                null
+                            }
+                            else -> {
+                                earlyFailure =
+                                    UploadOutcome.PermanentFailure("Blob server rejected S3 presign-put (HTTP ${resp.code})")
+                                null
+                            }
+                        }
+                    }
+                } catch (ioe: IOException) {
+                    earlyFailure = UploadOutcome.TransientFailure(ioe.message ?: "S3 presign network error")
+                    null
+                }
+
+            return when {
+                unsupportedPresign -> null
+                initJson == null -> earlyFailure
+                else -> {
+                    val resolvedBlobId = initJson.optString("blob_id").trim().ifBlank { blobId }
+                    when (initJson.optString("mode").trim()) {
+                        "single" -> {
+                            val uploadUrl = initJson.optString("upload_url").trim()
+                            if (uploadUrl.isBlank()) {
+                                UploadOutcome.PermanentFailure("Blob server returned empty S3 upload_url")
+                            } else {
+                                uploadSingleToPresignedUrl(client, uploadUrl, resolvedBlobId, stagingFile, transferKeyBase64)
+                            }
+                        }
+                        "multipart" -> {
+                            uploadMultipartToPresignedUrls(
+                                client = client,
+                                blobUrl = blobUrl,
+                                authToken = authToken,
+                                blobId = resolvedBlobId,
+                                initJson = initJson,
+                                stagingFile = stagingFile,
+                                totalLength = totalLength,
+                                transferKeyBase64 = transferKeyBase64,
+                            )
+                        }
+                        else -> null
+                    }
+                }
+            }
+        }
+
+        private fun uploadSingleToPresignedUrl(
+            client: OkHttpClient,
+            uploadUrl: String,
+            blobId: String,
+            stagingFile: File,
+            transferKeyBase64: String,
+        ): UploadOutcome {
+            val mediaType = "application/octet-stream".toMediaTypeOrNull()
+            val req =
+                Request.Builder()
+                    .url(uploadUrl)
+                    .put(stagingFile.asRequestBody(mediaType))
+                    .build()
+            return try {
+                client.newCall(req).execute().use { resp ->
+                    when {
+                        resp.isSuccessful -> UploadOutcome.Success(blobId, transferKeyBase64)
+                        isRetryableHttpCode(resp.code) -> UploadOutcome.TransientFailure("S3 PUT HTTP ${resp.code}")
+                        else -> UploadOutcome.PermanentFailure("S3 rejected upload (HTTP ${resp.code})")
+                    }
+                }
+            } catch (ioe: IOException) {
+                UploadOutcome.TransientFailure(ioe.message ?: "S3 PUT network error")
+            }
+        }
+
+        @Suppress("LongParameterList")
+        private suspend fun uploadMultipartToPresignedUrls(
+            client: OkHttpClient,
+            blobUrl: String,
+            authToken: String?,
+            blobId: String,
+            initJson: JSONObject,
+            stagingFile: File,
+            totalLength: Long,
+            transferKeyBase64: String,
+        ): UploadOutcome {
+            val uploadId = initJson.optString("upload_id").trim()
+            val partSize = initJson.optLong("part_size_bytes", 5L * 1024L * 1024L).coerceAtLeast(1L)
+            val totalParts = initJson.optInt("total_parts", 0)
+            if (uploadId.isBlank() || totalParts <= 0) {
+                return UploadOutcome.PermanentFailure("Invalid multipart presign response")
+            }
+
+            val partUrls = mutableMapOf<Int, String>()
+            initJson.optJSONObject("part_urls")?.let { obj ->
+                obj.keys().forEach { k ->
+                    k.toIntOrNull()?.let { partNum ->
+                        partUrls[partNum] = obj.optString(k)
+                    }
+                }
+            }
+
+            val completedParts = JSONArray()
+            var failureOutcome: UploadOutcome? = null
+            var partNumber = 1
+            while (partNumber <= totalParts && failureOutcome == null) {
+                failureOutcome =
+                    processNextMultipartPart(
+                        client = client,
+                        blobUrl = blobUrl,
+                        authToken = authToken,
+                        blobId = blobId,
+                        uploadId = uploadId,
+                        partNumber = partNumber,
+                        totalParts = totalParts,
+                        partSize = partSize,
+                        totalLength = totalLength,
+                        stagingFile = stagingFile,
+                        partUrls = partUrls,
+                        completedParts = completedParts,
+                    )
+                partNumber++
+            }
+
+            return if (failureOutcome != null) {
+                failureOutcome
+            } else {
+                completeMultipartUpload(
+                    client = client,
+                    blobUrl = blobUrl,
+                    authToken = authToken,
+                    blobId = blobId,
+                    uploadId = uploadId,
+                    completedParts = completedParts,
+                    transferKeyBase64 = transferKeyBase64,
+                )
+            }
+        }
+
+        @Suppress("LongParameterList")
+        private suspend fun processNextMultipartPart(
+            client: OkHttpClient,
+            blobUrl: String,
+            authToken: String?,
+            blobId: String,
+            uploadId: String,
+            partNumber: Int,
+            totalParts: Int,
+            partSize: Long,
+            totalLength: Long,
+            stagingFile: File,
+            partUrls: MutableMap<Int, String>,
+            completedParts: JSONArray,
+        ): UploadOutcome? {
+            if (isStopped) return UploadOutcome.TransientFailure("Upload interrupted")
+            val partUrl =
+                partUrls[partNumber]
+                    ?: fetchAdditionalPartUrls(client, blobUrl, authToken, blobId, uploadId, partNumber, totalParts, partUrls)
+                    ?: return UploadOutcome.TransientFailure("Failed to presign S3 part $partNumber")
+            val partResult =
+                uploadSingleMultipartPart(
+                    client = client,
+                    blobUrl = blobUrl,
+                    authToken = authToken,
+                    blobId = blobId,
+                    uploadId = uploadId,
+                    partNumber = partNumber,
+                    partUrl = partUrl,
+                    partSize = partSize,
+                    totalLength = totalLength,
+                    stagingFile = stagingFile,
+                )
+            if (partResult.failure != null) return partResult.failure
+            completedParts.put(
+                JSONObject()
+                    .put("part_number", partNumber)
+                    .put("etag", partResult.etag),
+            )
+            val pct = ((partNumber.toFloat() / totalParts.toFloat()) * 100f).toInt().coerceIn(0, 99)
+            setProgress(workDataOf(KEY_PROGRESS_PERCENT to pct))
+            return null
+        }
+
+        @Suppress("LongParameterList")
+        private fun completeMultipartUpload(
+            client: OkHttpClient,
+            blobUrl: String,
+            authToken: String?,
+            blobId: String,
+            uploadId: String,
+            completedParts: JSONArray,
+            transferKeyBase64: String,
+        ): UploadOutcome {
+            val completeJson =
+                JSONObject()
+                    .put("blob_id", blobId)
+                    .put("upload_id", uploadId)
+                    .put("parts", completedParts)
+                    .toString()
+            val completeReq =
+                Request.Builder()
+                    .url("$blobUrl/blob/v1/multipart/complete")
+                    .post(completeJson.toRequestBody("application/json".toMediaTypeOrNull()))
+                    .apply {
+                        if (!authToken.isNullOrBlank()) {
+                            addHeader("Authorization", "Bearer $authToken")
+                        }
+                    }.build()
+
+            return try {
+                client.newCall(completeReq).execute().use { resp ->
+                    when {
+                        resp.isSuccessful -> UploadOutcome.Success(blobId, transferKeyBase64)
+                        isRetryableHttpCode(resp.code) ->
+                            UploadOutcome.TransientFailure("S3 complete HTTP ${resp.code}")
+                        else ->
+                            UploadOutcome.PermanentFailure("S3 multipart assembly rejected (HTTP ${resp.code})")
+                    }
+                }
+            } catch (ioe: IOException) {
+                UploadOutcome.TransientFailure(ioe.message ?: "S3 complete network error")
+            }
+        }
+
+        private class MultipartPartResult(
+            val etag: String = "",
+            val failure: UploadOutcome? = null,
+        )
+
+        @Suppress("LongParameterList")
+        private fun uploadSingleMultipartPart(
+            client: OkHttpClient,
+            blobUrl: String,
+            authToken: String?,
+            blobId: String,
+            uploadId: String,
+            partNumber: Int,
+            partUrl: String,
+            partSize: Long,
+            totalLength: Long,
+            stagingFile: File,
+        ): MultipartPartResult {
+            val offset = (partNumber - 1).toLong() * partSize
+            val length = minOf(partSize, totalLength - offset)
+            val body = FileChunkRequestBody(stagingFile, offset, length, "application/octet-stream".toMediaTypeOrNull())
+            val putReq = Request.Builder().url(partUrl).put(body).build()
+            return try {
+                client.newCall(putReq).execute().use { resp ->
+                    when {
+                        resp.isSuccessful -> MultipartPartResult(etag = resp.header("ETag").orEmpty().trim())
+                        isRetryableHttpCode(resp.code) ->
+                            MultipartPartResult(
+                                failure = UploadOutcome.TransientFailure("S3 part $partNumber HTTP ${resp.code}"),
+                            )
+                        else -> {
+                            abortS3Multipart(client, blobUrl, authToken, blobId, uploadId)
+                            MultipartPartResult(
+                                failure =
+                                    UploadOutcome.PermanentFailure(
+                                        "S3 rejected part $partNumber (HTTP ${resp.code})",
+                                    ),
+                            )
+                        }
+                    }
+                }
+            } catch (ioe: IOException) {
+                MultipartPartResult(
+                    failure = UploadOutcome.TransientFailure(ioe.message ?: "S3 part $partNumber network error"),
+                )
+            }
+        }
+
+        @Suppress("LongParameterList")
+        private fun fetchAdditionalPartUrls(
+            client: OkHttpClient,
+            blobUrl: String,
+            authToken: String?,
+            blobId: String,
+            uploadId: String,
+            startPart: Int,
+            totalParts: Int,
+            cache: MutableMap<Int, String>,
+        ): String? {
+            val endPart = minOf(totalParts, startPart + 127)
+            val body =
+                JSONObject()
+                    .put("blob_id", blobId)
+                    .put("upload_id", uploadId)
+                    .put("start_part", startPart)
+                    .put("end_part", endPart)
+                    .toString()
+            val req =
+                Request.Builder()
+                    .url("$blobUrl/blob/v1/multipart/parts")
+                    .post(body.toRequestBody("application/json".toMediaTypeOrNull()))
+                    .apply {
+                        if (!authToken.isNullOrBlank()) {
+                            addHeader("Authorization", "Bearer $authToken")
+                        }
+                    }.build()
+            return runCatching {
+                client.newCall(req).execute().use { resp ->
+                    val obj =
+                        if (resp.isSuccessful) {
+                            JSONObject(resp.body.string()).optJSONObject("part_urls")
+                        } else {
+                            null
+                        }
+                    obj?.keys()?.forEach { k ->
+                        k.toIntOrNull()?.let { partNum ->
+                            cache[partNum] = obj.optString(k)
+                        }
+                    }
+                    if (obj != null) cache[startPart] else null
+                }
+            }.getOrNull()
+        }
+
+        private fun abortS3Multipart(
+            client: OkHttpClient,
+            blobUrl: String,
+            authToken: String?,
+            blobId: String,
+            uploadId: String,
+        ) {
+            val body =
+                JSONObject()
+                    .put("blob_id", blobId)
+                    .put("upload_id", uploadId)
+                    .toString()
+            val req =
+                Request.Builder()
+                    .url("$blobUrl/blob/v1/multipart/abort")
+                    .post(body.toRequestBody("application/json".toMediaTypeOrNull()))
+                    .apply {
+                        if (!authToken.isNullOrBlank()) {
+                            addHeader("Authorization", "Bearer $authToken")
+                        }
+                    }.build()
+            runCatching { client.newCall(req).execute().close() }
         }
 
         private suspend fun resolveAuthToken(blobUrl: String): String? {

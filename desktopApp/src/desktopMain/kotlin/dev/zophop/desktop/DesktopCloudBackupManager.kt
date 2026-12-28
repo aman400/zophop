@@ -2284,6 +2284,58 @@ internal suspend fun performDesktopCloudBackup(
         val cfgCanonical = cfgJson.replace(Regex("\"exportedAt\"\\s*:\\s*\\d+"), "\"exportedAt\":0").toByteArray(Charsets.UTF_8)
         val cfgBlind = DesktopCloudBackupCrypto.computeBlindMediaKey(mediaIndexKey, DesktopCloudBackupCrypto.sha256Hex(cfgCanonical))
         val configObjKey = "config/$cfgBlind.enc"
+
+        var lastModifiedMs = 0L
+        msgs.forEach { m ->
+            if (m.editedAt > lastModifiedMs) lastModifiedMs = m.editedAt
+            if (m.deletedAt > lastModifiedMs) lastModifiedMs = m.deletedAt
+        }
+        var lastReactMs = 0L
+        reacts.forEach { r ->
+            if (r.updatedAt > lastReactMs) lastReactMs = r.updatedAt
+        }
+        val latestMsgTs = msgs.lastOrNull()?.timestamp ?: Long.MIN_VALUE
+        val latestMsgId = msgs.lastOrNull()?.id.orEmpty()
+
+        // Never commit a 0-byte diff snapshot when nothing changed since the latest backup (or on an empty install).
+        val previousManifest =
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val latestSnap =
+                        client.listSnapshotsPage(serverUrl, sessionToken, page = 1, pageSize = 1).snapshots.firstOrNull()
+                    if (latestSnap != null && latestSnap.manifestObjectKey.isNotBlank()) {
+                        val target =
+                            client.presignGet(serverUrl, sessionToken, listOf(latestSnap.manifestObjectKey)).downloadUrls.firstOrNull()
+                        target?.let {
+                            val raw = client.downloadBytes(serverUrl, sessionToken, it)
+                            val plain = DesktopCloudBackupCrypto.decryptBytes(chatKey, raw).toString(Charsets.UTF_8)
+                            AppJson.decodeFromString(DesktopCloudSnapshotManifest.serializer(), plain)
+                        }
+                    } else {
+                        null
+                    }
+                }.getOrNull()
+            }
+        val isEmptyFirstBackup =
+            previousManifest == null &&
+                msgs.isEmpty() &&
+                reacts.isEmpty() &&
+                wfs.isEmpty() &&
+                creds.isEmpty() &&
+                pcs.isEmpty()
+        val isUnchanged =
+            previousManifest != null &&
+                previousManifest.configObjectKey == configObjKey &&
+                previousManifest.lastMessageTimestamp == latestMsgTs &&
+                previousManifest.lastMessageId == latestMsgId &&
+                previousManifest.lastModifiedAtMs == lastModifiedMs &&
+                previousManifest.messagesCount == msgs.size &&
+                previousManifest.lastReactionUpdatedAtMs == lastReactMs &&
+                previousManifest.reactionsCount == reacts.size
+        if (isUnchanged || isEmptyFirstBackup) {
+            return "No changes since last backup"
+        }
+
         val encConfig = DesktopCloudBackupCrypto.encryptBytes(configKey, cfgJson.toByteArray(Charsets.UTF_8))
         stagedBlobs[configObjKey] = encConfig
         commitObjects += DesktopCommitObjectInput(configObjKey, "config", encConfig.size.toLong())
@@ -2291,13 +2343,10 @@ internal suspend fun performDesktopCloudBackup(
         // 2. Chat messages JSONL.gz (Android-compatible v2 chunk, encrypted with chatKey)
         val msgChunkKeys = mutableListOf<String>()
         var chatBytes = 0L
-        var lastModifiedMs = 0L
         if (msgs.isNotEmpty()) {
             val sb = StringBuilder()
             msgs.forEach { m ->
                 sb.append(AppJson.encodeToString(DesktopChatMessageDto.serializer(), m.toDto())).append('\n')
-                if (m.editedAt > lastModifiedMs) lastModifiedMs = m.editedAt
-                if (m.deletedAt > lastModifiedMs) lastModifiedMs = m.deletedAt
             }
             val gzMsgs = DesktopCloudBackupCrypto.gzipBytes(sb.toString().toByteArray(Charsets.UTF_8))
             val encMsgs = DesktopCloudBackupCrypto.encryptBytes(chatKey, gzMsgs)
@@ -2310,12 +2359,10 @@ internal suspend fun performDesktopCloudBackup(
 
         // 3. Chat reactions JSONL.gz (Android-compatible v2 chunk, encrypted with chatKey)
         val reactChunkKeys = mutableListOf<String>()
-        var lastReactMs = 0L
         if (reacts.isNotEmpty()) {
             val sb = StringBuilder()
             reacts.forEach { r ->
                 sb.append(AppJson.encodeToString(DesktopChatReactionDto.serializer(), r.toDto())).append('\n')
-                if (r.updatedAt > lastReactMs) lastReactMs = r.updatedAt
             }
             val gzReacts = DesktopCloudBackupCrypto.gzipBytes(sb.toString().toByteArray(Charsets.UTF_8))
             val encReacts = DesktopCloudBackupCrypto.encryptBytes(chatKey, gzReacts)
@@ -2338,8 +2385,8 @@ internal suspend fun performDesktopCloudBackup(
                 configObjectKey = configObjKey,
                 chatMessageChunkKeys = msgChunkKeys,
                 chatReactionChunkKeys = reactChunkKeys,
-                lastMessageTimestamp = msgs.lastOrNull()?.timestamp ?: Long.MIN_VALUE,
-                lastMessageId = msgs.lastOrNull()?.id.orEmpty(),
+                lastMessageTimestamp = latestMsgTs,
+                lastMessageId = latestMsgId,
                 lastModifiedAtMs = lastModifiedMs,
                 lastReactionUpdatedAtMs = lastReactMs,
                 workflowsCount = wfs.size,

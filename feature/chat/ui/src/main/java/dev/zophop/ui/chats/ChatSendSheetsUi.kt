@@ -31,7 +31,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.LocationOn
@@ -93,11 +92,12 @@ import java.util.Base64
 @Composable
 internal fun ChatAttachmentPickerSheet(
     onPickPhoto: () -> Unit,
-    onTakePhoto: () -> Unit,
+    @Suppress("UnusedParameter") onTakePhoto: () -> Unit,
     onRecordVideo: () -> Unit = {},
     onPickFile: () -> Unit,
     onPickContact: () -> Unit,
     onShareLocation: () -> Unit,
+    onPickFromImmich: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -127,15 +127,6 @@ internal fun ChatAttachmentPickerSheet(
                     },
                 )
                 AttachmentOptionTile(
-                    icon = Icons.Default.CameraAlt,
-                    label = "Camera",
-                    tint = Color(0xFFDB2777),
-                    onClick = {
-                        onDismiss()
-                        onTakePhoto()
-                    },
-                )
-                AttachmentOptionTile(
                     icon = Icons.Default.Videocam,
                     label = "Video",
                     tint = Color(0xFFE11D48),
@@ -144,11 +135,6 @@ internal fun ChatAttachmentPickerSheet(
                         onRecordVideo()
                     },
                 )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
                 AttachmentOptionTile(
                     icon = Icons.AutoMirrored.Filled.InsertDriveFile,
                     label = "File",
@@ -158,6 +144,11 @@ internal fun ChatAttachmentPickerSheet(
                         onPickFile()
                     },
                 )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
                 AttachmentOptionTile(
                     icon = Icons.Default.Contacts,
                     label = "Contact",
@@ -176,9 +167,61 @@ internal fun ChatAttachmentPickerSheet(
                         onShareLocation()
                     },
                 )
+                if (onPickFromImmich != null) {
+                    ImmichAttachmentOptionTile(
+                        onClick = {
+                            onDismiss()
+                            onPickFromImmich()
+                        },
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(10.dp))
         }
+    }
+}
+
+@Composable
+private fun ImmichAttachmentOptionTile(onClick: () -> Unit) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by
+        animateFloatAsState(
+            targetValue = if (isPressed) 0.92f else 1f,
+            animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+            label = "ImmichAttachTileScale",
+        )
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier =
+            Modifier
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = androidx.compose.material3.ripple(),
+                    onClick = onClick,
+                )
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.size(54.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                ImmichBrandIcon(size = 28.dp)
+            }
+        }
+        Text(
+            text = "Immich",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 
@@ -250,7 +293,7 @@ internal fun ChatMediaPreviewSendSheet(
     val cachedPreview =
         remember(attachment.payload.mediaId, messageType, isPdf) {
             when {
-                messageType == ChatMessageType.PHOTO ->
+                messageType == ChatMessageType.PHOTO || messageType == ChatMessageType.VIDEO ->
                     ChatMediaBitmapCache.getCached(
                         attachment.payload.mediaId,
                         ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
@@ -279,7 +322,8 @@ internal fun ChatMediaPreviewSendSheet(
                                 attachment.mediaBytes,
                                 ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX,
                             )
-                        (messageType == ChatMessageType.PHOTO || isPdf) && attachment.payload.thumbnailBase64.isNotBlank() ->
+                        (messageType == ChatMessageType.PHOTO || messageType == ChatMessageType.VIDEO || isPdf) &&
+                            attachment.payload.thumbnailBase64.isNotBlank() ->
                             runCatching {
                                 val bytes = Base64.getDecoder().decode(attachment.payload.thumbnailBase64)
                                 ChatMediaBitmapCache.decodeSampledBitmap(
@@ -304,6 +348,7 @@ internal fun ChatMediaPreviewSendSheet(
                 text =
                     when {
                         messageType == ChatMessageType.PHOTO -> "Send Photo"
+                        messageType == ChatMessageType.VIDEO -> "Send Video"
                         isPdf -> "Send PDF"
                         else -> "Send File"
                     },
@@ -311,10 +356,12 @@ internal fun ChatMediaPreviewSendSheet(
                 fontWeight = FontWeight.SemiBold,
             )
             val resolvedPreviewBitmap = previewBitmap
-            if (resolvedPreviewBitmap != null && messageType == ChatMessageType.PHOTO) {
+            if (resolvedPreviewBitmap != null &&
+                (messageType == ChatMessageType.PHOTO || messageType == ChatMessageType.VIDEO)
+            ) {
                 Image(
                     bitmap = resolvedPreviewBitmap,
-                    contentDescription = "Photo preview",
+                    contentDescription = if (messageType == ChatMessageType.VIDEO) "Video preview" else "Photo preview",
                     contentScale = ContentScale.Fit,
                     modifier =
                         Modifier

@@ -3,6 +3,7 @@ package dev.zophop.feature.backup
 import dev.zophop.data.DatabaseEncryption
 import dev.zophop.data.decryptStreamWithKey
 import dev.zophop.data.encryptStreamWithKey
+import dev.zophop.data.encryptZMedia2StreamWithKey
 import kotlinx.serialization.Serializable
 import java.io.InputStream
 import java.io.OutputStream
@@ -184,6 +185,23 @@ object BackupEnvelopeCrypto {
         output: OutputStream,
         key: ByteArray,
     ): Boolean = DatabaseEncryption.encryptStreamWithKey(input, output, key)
+
+    fun encryptZMedia2StreamWithKey(
+        input: InputStream,
+        output: OutputStream,
+        key: ByteArray,
+        totalPlainBytes: Long,
+        blockPlainSize: Int = DatabaseEncryption.ZMEDIA2_DEFAULT_BLOCK_SIZE,
+        onProgress: ((processedPlainBytes: Long, totalPlainBytes: Long) -> Unit)? = null,
+    ): Boolean =
+        DatabaseEncryption.encryptZMedia2StreamWithKey(
+            inputStream = input,
+            outputStream = output,
+            rawKey = key,
+            totalPlainBytes = totalPlainBytes,
+            blockPlainSize = blockPlainSize,
+            onProgress = onProgress,
+        )
 
     fun decryptStreamWithKey(
         input: InputStream,

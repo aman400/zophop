@@ -214,7 +214,7 @@ class CloudBackupWorker
                 val engine = CloudBackupSyncEngine()
                 val snapshot =
                     uploadMutex.withLock {
-                        engine.uploadSnapshot(
+                        engine.uploadSnapshotIfChanged(
                             bridge = backupBridge,
                             backupService = backupService,
                             serverUrl = serverUrl,
@@ -251,6 +251,16 @@ class CloudBackupWorker
                             },
                         )
                     }
+                if (snapshot == null) {
+                    dismissBackupNotifications()
+                    return Result.success(
+                        workDataOf(
+                            "skipped_no_changes" to true,
+                            "uploaded_bytes" to 0L,
+                            KEY_PROGRESS_STAGE to "No changes since last backup",
+                        ),
+                    )
+                }
                 prefs.edit()
                     .putLong(CloudBackupPrefs.KEY_LAST_BACKUP_MS, System.currentTimeMillis())
                     .putLong(CloudBackupPrefs.KEY_LAST_CHAT_BYTES, snapshot.chatBytes)
@@ -334,16 +344,25 @@ class CloudBackupWorker
             percent: Int,
         ): Notification {
             val cancelIntent = WorkManager.getInstance(context).createCancelPendingIntent(id)
-            val detail =
+            val title =
                 if (totalBytes > 0L) {
-                    "$stage • ${formatMegabytes(uploadedBytes)} / ${formatMegabytes(totalBytes)} ($percent%)"
+                    "ZopHop Cloud Backup • $percent%"
                 } else {
-                    stage
+                    "ZopHop Cloud Backup"
                 }
+            val metrics =
+                if (totalBytes > 0L) {
+                    "${formatMegabytes(uploadedBytes)} / ${formatMegabytes(totalBytes)}"
+                } else {
+                    null
+                }
+            val detail = if (metrics != null) "$metrics • $stage" else stage
+            val expanded = if (metrics != null) "$metrics\n$stage" else stage
             return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle("ZopHop Cloud Backup")
+                .setContentTitle(title)
                 .setContentText(detail)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(expanded))
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)

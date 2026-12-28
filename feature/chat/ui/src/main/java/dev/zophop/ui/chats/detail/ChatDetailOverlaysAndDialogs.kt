@@ -47,6 +47,7 @@ import dev.zophop.ui.chats.ChatPdfViewerDialog
 import dev.zophop.ui.chats.ChatPhotoViewerDialog
 import dev.zophop.ui.chats.ChatReactionDetailsSheet
 import dev.zophop.ui.chats.ChatUnsupportedFileViewerDialog
+import dev.zophop.ui.chats.ImmichConnectionConfig
 import dev.zophop.ui.chats.PreparedMediaAttachment
 import dev.zophop.ui.chats.shareChatText
 
@@ -84,6 +85,7 @@ internal fun ChatDetailRichOverlays(
     onPickFile: () -> Unit,
     onPickContact: () -> Unit,
     onShareLocation: () -> Unit,
+    onPickFromImmich: (() -> Unit)? = null,
     onDismissAttachmentPicker: () -> Unit,
     onSendMedia: (String, String, PreparedMediaAttachment) -> Unit,
     onDismissMediaPreview: () -> Unit,
@@ -96,6 +98,7 @@ internal fun ChatDetailRichOverlays(
     onSendLocation: (ChatRichPayload, String) -> Unit,
     onStartLiveLocation: ((durationMs: Long, isAlways: Boolean, isApproximate: Boolean) -> Unit)? = null,
     mapLibreStyleConfig: MapLibreStyleConfig = MapLibreStyleConfig(MapLibreStyleResolver.DEFAULT_STYLE_URL),
+    immichConfig: ImmichConnectionConfig? = null,
     onDismissLocationSheet: () -> Unit,
 ) {
     showEmojiPickerForMessage?.let { targetMsg ->
@@ -147,6 +150,7 @@ internal fun ChatDetailRichOverlays(
             ChatPhotoViewerDialog(
                 photos = viewerList,
                 initialIndex = if (matchedIdx >= 0) matchedIdx else 0,
+                immichConfig = immichConfig,
                 onDismiss = onDismissPhotoViewer,
             )
         }
@@ -180,6 +184,7 @@ internal fun ChatDetailRichOverlays(
             onPickFile = onPickFile,
             onPickContact = onPickContact,
             onShareLocation = onShareLocation,
+            onPickFromImmich = onPickFromImmich,
             onDismiss = onDismissAttachmentPicker,
         )
     }

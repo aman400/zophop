@@ -291,8 +291,35 @@ object P2pPluginModule : NodePluginModule {
             ),
         )
 
+    private val immichAuthCredentialSpec =
+        CredentialSpec(
+            typeId = CredentialType.IMMICH_AUTH,
+            displayName = "Immich",
+            description = "Connect your self-hosted Immich photo & video library (share from chat & auto-save media).",
+            fields =
+                listOf(
+                    ConfigFieldSpec.TextField(
+                        key = "serverUrl",
+                        label = "Immich Server URL",
+                        placeholder = "https://photos.yourdomain.com",
+                    ),
+                    ConfigFieldSpec.TextField(
+                        key = "apiKey",
+                        label = "API Key",
+                        placeholder = "Paste API key from Immich Account Settings → API Keys",
+                        isSecret = true,
+                    ),
+                ),
+        )
+
     override fun getCredentialSpecs(): List<CredentialSpec> =
-        listOf(peerCredentialSpec, localIdentityCredentialSpec, blobAuthCredentialSpec, relayAuthCredentialSpec)
+        listOf(
+            peerCredentialSpec,
+            localIdentityCredentialSpec,
+            blobAuthCredentialSpec,
+            relayAuthCredentialSpec,
+            immichAuthCredentialSpec,
+        )
 
     override fun createExecutor(
         typeId: String,

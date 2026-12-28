@@ -35,20 +35,29 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -109,6 +118,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -505,14 +515,17 @@ private fun AlbumPhotoTile(
     }
 }
 
+@Suppress("CyclomaticComplexMethod")
 @Composable
 fun ChatPhotoViewerDialog(
     photos: List<Pair<ChatRichPayload, String>>,
     initialIndex: Int = 0,
+    immichConfig: ImmichConnectionConfig? = null,
     onDismiss: () -> Unit,
 ) {
     if (photos.isEmpty()) return
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val savePhotoAction =
         rememberChatSaveMediaAction(
             permissionKind = ChatPermissionKind.PHOTOS,
@@ -523,6 +536,8 @@ fun ChatPhotoViewerDialog(
     var activeScale by remember { mutableFloatStateOf(1f) }
     var activeOffset by remember { mutableStateOf(Offset.Zero) }
     var showChrome by remember { mutableStateOf(true) }
+    var isSavingToImmich by remember { mutableStateOf(false) }
+    val immichSyncVersion by ImmichMediaSyncStore.syncVersion.collectAsState()
 
     LaunchedEffect(pagerState.currentPage) {
         activeScale = 1f
@@ -530,6 +545,35 @@ fun ChatPhotoViewerDialog(
     }
 
     val (currentPayload, currentCaption) = photos[pagerState.currentPage]
+    val isCurrentSavedToImmich =
+        remember(currentPayload.mediaId, immichSyncVersion) {
+            ImmichMediaSyncStore.isMediaSaved(context, currentPayload.mediaId)
+        }
+
+    LaunchedEffect(currentPayload.mediaId, immichConfig) {
+        val cfg = immichConfig ?: return@LaunchedEffect
+        val mediaId = currentPayload.mediaId
+        if (mediaId.isBlank() || ImmichMediaSyncStore.isMediaSaved(context, mediaId)) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            val sha1 =
+                runCatching {
+                    ImmichApiClient.computeSha1HexFrom { out ->
+                        ChatMediaStore.decryptToStream(context, mediaId, out)
+                    }
+                }.getOrNull() ?: return@withContext
+            val check =
+                ImmichApiClient
+                    .checkBulkUpload(
+                        serverUrl = cfg.serverUrl,
+                        apiKey = cfg.apiKey,
+                        items = listOf(ImmichBulkCheckItem(id = mediaId, checksum = sha1)),
+                    ).getOrNull()
+                    ?.firstOrNull()
+            if (check != null && check.isDuplicate) {
+                ImmichMediaSyncStore.markMediaSaved(context, mediaId, check.assetId)
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -661,6 +705,95 @@ fun ChatPhotoViewerDialog(
                                 !ChatTransferState.isCancelledOrFailed(currentPayload)
                         if (canExportCurrent) {
                             Row {
+                                if (immichConfig != null && !isCurrentSavedToImmich && currentPayload.mediaId.isNotBlank()) {
+                                    IconButton(
+                                        enabled = !isSavingToImmich,
+                                        onClick = {
+                                            if (isSavingToImmich) return@IconButton
+                                            isSavingToImmich = true
+                                            val targetPayload = currentPayload
+                                            scope.launch {
+                                                val resultMsg =
+                                                    withContext(Dispatchers.IO) {
+                                                        val sha1 =
+                                                            runCatching {
+                                                                ImmichApiClient.computeSha1HexFrom { out ->
+                                                                    ChatMediaStore.decryptToStream(context, targetPayload.mediaId, out)
+                                                                }
+                                                            }.getOrNull() ?: return@withContext "Media file unavailable"
+                                                        val bulkCheck =
+                                                            ImmichApiClient
+                                                                .checkBulkUpload(
+                                                                    serverUrl = immichConfig.serverUrl,
+                                                                    apiKey = immichConfig.apiKey,
+                                                                    items = listOf(ImmichBulkCheckItem(targetPayload.mediaId, sha1)),
+                                                                ).getOrNull()
+                                                                ?.firstOrNull()
+                                                        if (bulkCheck != null && bulkCheck.isDuplicate) {
+                                                            ImmichMediaSyncStore.markMediaSaved(
+                                                                context,
+                                                                targetPayload.mediaId,
+                                                                bulkCheck.assetId,
+                                                            )
+                                                            return@withContext "Already saved in Immich"
+                                                        }
+                                                        val stageDir = java.io.File(context.cacheDir, "immich_stage").apply { mkdirs() }
+                                                        val rawName = targetPayload.fileName.ifBlank { "${targetPayload.mediaId}.jpg" }
+                                                        val ext = rawName.substringAfterLast('.', "").takeIf { it.isNotBlank() && it.length <= 10 }
+                                                        val tempFile =
+                                                            java.io.File.createTempFile(
+                                                                "immich_",
+                                                                if (ext != null) ".$ext" else ".bin",
+                                                                stageDir,
+                                                            )
+                                                        try {
+                                                            if (!ChatMediaStore.decryptToFile(context, targetPayload.mediaId, tempFile)) {
+                                                                return@withContext "Media file unavailable"
+                                                            }
+                                                            val uploadRes =
+                                                                ImmichApiClient.uploadAsset(
+                                                                    serverUrl = immichConfig.serverUrl,
+                                                                    apiKey = immichConfig.apiKey,
+                                                                    file = tempFile,
+                                                                    fileName = rawName,
+                                                                    mimeType = targetPayload.mimeType,
+                                                                    deviceAssetId = "zophop_${targetPayload.mediaId}",
+                                                                )
+                                                            uploadRes.fold(
+                                                                onSuccess = {
+                                                                    ImmichMediaSyncStore.markMediaSaved(
+                                                                        context,
+                                                                        targetPayload.mediaId,
+                                                                        it.assetId,
+                                                                    )
+                                                                    "Saved to Immich"
+                                                                },
+                                                                onFailure = { it.message ?: "Immich upload failed" },
+                                                            )
+                                                        } finally {
+                                                            tempFile.delete()
+                                                        }
+                                                    }
+                                                isSavingToImmich = false
+                                                Toast.makeText(context, resultMsg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                    ) {
+                                        if (isSavingToImmich) {
+                                            CircularProgressIndicator(
+                                                color = Color.White,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Default.CloudUpload,
+                                                contentDescription = "Save to Immich",
+                                                tint = Color.White,
+                                            )
+                                        }
+                                    }
+                                }
                                 IconButton(
                                     onClick = { savePhotoAction(currentPayload) },
                                 ) {
@@ -1187,6 +1320,33 @@ fun ChatYouTubeVideoPlayer(
             }
         }
 
+        val isPreparingPlayback = (isPlaying && !isPrepared) || isBuffering
+        val showPreparingOverlay = isPreparingPlayback && !hasVideoError && !isInPipMode
+        if (showPreparingOverlay && !controlsVisible) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Color.Black.copy(alpha = 0.68f),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = if (isPrepared) "Buffering…" else "Preparing video…",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
+
         AnimatedVisibility(
             visible = controlsVisible && !hasVideoError,
             enter = fadeIn(tween(160)),
@@ -1197,6 +1357,7 @@ fun ChatYouTubeVideoPlayer(
                 title = payload.fileName.ifBlank { "Video" },
                 caption = caption,
                 isPlaying = isPlaying,
+                isPreparing = isPreparingPlayback,
                 isEnded = isEnded,
                 isMuted = isMuted,
                 playbackSpeed = playbackSpeed,
@@ -1385,12 +1546,14 @@ private fun StreamingVideoSurface(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Suppress("LongParameterList")
 @Composable
 private fun VideoViewerControlsOverlay(
     title: String,
     caption: String,
     isPlaying: Boolean,
+    isPreparing: Boolean,
     isEnded: Boolean,
     isMuted: Boolean,
     playbackSpeed: Float,
@@ -1465,22 +1628,30 @@ private fun VideoViewerControlsOverlay(
                         .size(72.dp)
                         .background(Color.Black.copy(alpha = 0.58f), CircleShape),
             ) {
-                Icon(
-                    imageVector =
-                        when {
-                            isEnded -> Icons.Default.Replay
-                            isPlaying -> Icons.Default.Pause
-                            else -> Icons.Default.PlayArrow
-                        },
-                    contentDescription =
-                        when {
-                            isEnded -> "Replay"
-                            isPlaying -> "Pause"
-                            else -> "Play"
-                        },
-                    tint = Color.White,
-                    modifier = Modifier.size(44.dp),
-                )
+                if (isPreparing) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(34.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector =
+                            when {
+                                isEnded -> Icons.Default.Replay
+                                isPlaying -> Icons.Default.Pause
+                                else -> Icons.Default.PlayArrow
+                            },
+                        contentDescription =
+                            when {
+                                isEnded -> "Replay"
+                                isPlaying -> "Pause"
+                                else -> "Play"
+                            },
+                        tint = Color.White,
+                        modifier = Modifier.size(44.dp),
+                    )
+                }
             }
             IconButton(
                 onClick = onForward10,
@@ -1505,7 +1676,12 @@ private fun VideoViewerControlsOverlay(
                     .align(Alignment.BottomCenter)
                     .then(
                         if (isFullscreenWindow) {
-                            Modifier.navigationBarsPadding().padding(bottom = 14.dp, start = 16.dp, end = 16.dp)
+                            Modifier
+                                .windowInsetsPadding(
+                                    WindowInsets.navigationBarsIgnoringVisibility
+                                        .union(WindowInsets.displayCutout)
+                                        .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+                                ).padding(bottom = 14.dp, start = 16.dp, end = 16.dp)
                         } else {
                             Modifier.padding(bottom = 72.dp, start = 16.dp, end = 16.dp)
                         },
@@ -1655,6 +1831,7 @@ private fun VideoViewerControlsOverlay(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VideoViewerTopBar(
     title: String,
@@ -1668,8 +1845,11 @@ private fun VideoViewerTopBar(
         modifier =
             modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .windowInsetsPadding(
+                    WindowInsets.statusBarsIgnoringVisibility
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                ).padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {

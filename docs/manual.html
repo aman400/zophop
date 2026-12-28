@@ -163,8 +163,10 @@
           <p>Share photos, videos, PDFs, contacts, locations, GIFs, and stickers securely between paired devices. Everything saved on your phone is encrypted at rest.</p>
           <ul>
             <li><strong>No tiny attachment cap:</strong> Small files (up to <strong>1.5 MiB</strong>) ride straight inside the encrypted chat message. Larger files stream automatically with <strong>no hard app size cap</strong> (bounded by your available disk space).</li>
-            <li><strong>Hybrid delivery:</strong> When both devices are online, large files stream directly peer-to-peer over a WebRTC DataChannel with checksum verification. When the other device is offline and you've configured a self-hosted ZopHop Server, files upload encrypted and wait until they come back online.</li>
+            <li><strong>Hybrid delivery &amp; transfer mode setting:</strong> In <strong>Settings &rarr; Chat Settings &rarr; Large File Transfers (&gt;1.5 MiB)</strong>, choose between <strong>P2P Direct (ZopHop Server fallback)</strong> (default: streams directly over WebRTC DataChannel when online and falls back to ZopHop Server / S3 when offline), <strong>ZopHop Server (if configured)</strong> (always uploads via ZopHop Server / S3 when a credential is configured, falling back to P2P if not), or <strong>P2P Direct Only</strong>.</li>
             <li><strong>Pause, resume &amp; cancel:</strong> Transfer bubbles show live progress with working <strong>Pause</strong>, <strong>Resume</strong>, and <strong>Cancel</strong> buttons. Files stay locked from opening or forwarding until the transfer finishes cleanly.</li>
+            <li><strong>Video player window &amp; Picture-in-Picture:</strong> Tapping a chat video opens a dedicated player window with landscape fullscreen, playback speed controls, seek scrubbing, and Android Picture-in-Picture (PiP) support.</li>
+            <li><strong>Immich photo &amp; video integration:</strong> Add an <strong>Immich</strong> credential in Vault (API key with <code>asset.read</code>, <code>asset.download</code>, <code>asset.upload</code>, and <code>asset.view</code> permissions) to browse and multi-select Immich photos/videos from the chat attachment sheet, save received media to Immich, or enable <strong>Auto-save to Immich</strong> in <strong>Chat Settings</strong> with automatic bulk-check deduplication.</li>
             <li><strong>Keyboard GIFs &amp; stickers:</strong> Pick a GIF or animated sticker straight from your Android keyboard and it drops right into the active chat instead of opening a share sheet.</li>
             <li><strong>In-app viewers &amp; Android Bubbles:</strong> View zoomable photos and multi-page PDFs without leaving ZopHop. On Android 11+, pop any chat into a floating resizable Conversation Bubble.</li>
           </ul>
@@ -173,9 +175,9 @@
             <summary>Technical details: encryption &amp; transfer framing</summary>
             <div class="details-body">
               <ul>
-                <li>Attachments are encrypted at rest with AES-256-GCM in <code>ChatMediaStore</code>, and temporary share exports expire on a 10-minute cleanup timer.</li>
+                <li>Attachments are encrypted at rest with AES-256-GCM in <code>ChatMediaStore</code> (<code>ZMEDIA2</code> chunked streaming encryption for large files and backups), and temporary share exports expire on a 10-minute cleanup timer.</li>
                 <li>Direct WebRTC DataChannel transfers split files into 256 KiB SHA-256 integrity blocks framed as 16 KiB SCTP packets.</li>
-                <li>Single-blob encrypted <code>zmedia1</code> archives carry a 60 GiB cryptographic safety limit under AES-GCM nonce bounds.</li>
+                <li>Legacy single-blob <code>zmedia1</code> archives remain supported for restore and carry a 60 GiB cryptographic safety limit under AES-GCM nonce bounds.</li>
               </ul>
             </div>
           </details>
@@ -195,6 +197,7 @@
             <li><strong>Natural ringing:</strong> Outgoing calls play a gentle dual-tone ringback on both Android and Desktop so you always know the call is going through.</li>
             <li><strong>Smooth hang-up:</strong> Ending a call tears down audio and video cleanly in the background and shows a brief, animated <strong>Call Ended</strong> screen with a <strong>Done</strong> button—no frozen UI.</li>
             <li><strong>Picture-in-Picture &amp; camera controls:</strong> Video calls include front/rear camera switching, camera on/off toggle, a draggable tap-to-swap self-preview, and system Picture-in-Picture when you leave the app.</li>
+            <li><strong>Call quality &amp; audio bitrate controls:</strong> In <strong>Settings &rarr; Chat Settings</strong> (and Desktop Settings), pick your preferred video resolution/FPS preset and audio bitrate with live estimated data usage per minute.</li>
             <li><strong>Handles flaky networks:</strong> Calls automatically try to reconnect when you walk from Wi-Fi to cellular and display a live path pill (<em>Direct LAN</em>, <em>VPN</em>, <em>Direct P2P</em>, <em>STUN</em>, or <em>Relay</em>).</li>
           </ul>
         </section>
@@ -423,7 +426,7 @@
           </div>
 
           <ul>
-            <li><strong>Built-in secret types:</strong> Bearer Token, Basic Auth, Custom Header Set, ntfy, Gotify, ZopHop Server (<code>BLOB_AUTH</code>), Relay Auth (<code>RELAY_AUTH</code>), Paired P2P Peers, plus custom forms added by plugins like Telegram and SMTP.</li>
+            <li><strong>Built-in secret types:</strong> Bearer Token, Basic Auth, Custom Header Set, ntfy, Gotify, ZopHop Server (<code>BLOB_AUTH</code>), Relay Auth (<code>RELAY_AUTH</code>), Immich (<code>IMMICH_AUTH</code>), Paired P2P Peers, plus custom forms added by plugins like Telegram and SMTP.</li>
             <li><strong>Password-protected &amp; local <code>.zophopbackup</code> archives:</strong> Export JSON backups or streaming <code>.zophopbackup</code> archives with separate Chats and Media (Photos, Videos, Audio, Documents) encrypted with PBKDF2-HMAC-SHA256 + AES-256-GCM. When importing, pick <em>Overwrite</em>, <em>Keep Both</em>, or <em>Skip Existing</em>.</li>
             <li><strong>Encrypted Cloud &amp; Chat Backup (ZopHop Server + S3 / MinIO):</strong>
               <ol>
@@ -431,7 +434,7 @@
                 <li><strong>Reuse or save Vault credentials:</strong> Add a <strong>ZopHop Server</strong> (<code>BLOB_AUTH</code>) credential in Vault (used for both &gt;1.5 MiB file transfers on Android/Desktop and backups), then open <strong>Settings &rarr; Backup &amp; Data Management &rarr; Cloud &amp; Chat Backup</strong> and pick it from the credential dropdown.</li>
                 <li><strong>Choose backup key mode:</strong> Select <strong>Easy Restore (Server-Managed)</strong> or <strong>Zero-Knowledge (Passphrase + Recovery Key)</strong> and store any generated Recovery Key safely.</li>
                 <li><strong>Verify Recovery Email (optional):</strong> Enter your email, tap <strong>Send Code</strong>, and enter the 6-digit SMTP OTP to enable email-based account portal sign-in and password reset.</li>
-                <li><strong>Configure Incremental Sync &amp; Schedule:</strong> Toggle <strong>Include Chat History</strong> and <strong>Include Media</strong> separately, enable <strong>Wi-Fi only</strong>, and pick <strong>Daily</strong> or <strong>Weekly</strong> automatic backups.</li>
+                <li><strong>Configure Incremental Sync &amp; Restore History:</strong> Toggle <strong>Include Chat History</strong> and <strong>Include Media</strong> separately, enable <strong>Wi-Fi only</strong>, and pick <strong>Daily</strong> or <strong>Weekly</strong> automatic backups. Empty 0-byte diff snapshots are skipped automatically, and <strong>Restore Cloud Backup</strong> provides a full-screen paginated history sheet with infinite scroll.</li>
               </ol>
             </li>
           </ul>
@@ -540,7 +543,7 @@ BACKUP_ENABLED=true
 BACKUP_MASTER_KEY=&lt;base64-32-byte-secret&gt;   # optional; auto-generated if blank</pre>
                   </div>
                 </li>
-                <li><strong>Storage backend (MinIO or external S3):</strong> MinIO starts automatically with Docker Compose. To use an external S3-compatible provider instead, set <code>S3_ENDPOINT</code>, <code>S3_PUBLIC_ENDPOINT</code>, <code>S3_BUCKET</code>, <code>S3_ACCESS_KEY_ID</code>, <code>S3_SECRET_ACCESS_KEY</code>, and <code>S3_FORCE_PATH_STYLE=true</code>. Grant the bucket policy <code>s3:PutObject</code>, <code>s3:GetObject</code>, <code>s3:DeleteObject</code>, <code>s3:ListBucket</code>, <code>s3:AbortMultipartUpload</code>, and <code>s3:ListMultipartUploadParts</code>.</li>
+                <li><strong>Storage backend (MinIO or external S3):</strong> MinIO starts automatically with Docker Compose. To use a separate MinIO server or an external S3-compatible provider instead, set <code>S3_ENDPOINT</code>, <code>S3_PUBLIC_ENDPOINT</code>, <code>S3_BUCKET</code>, <code>S3_ACCESS_KEY_ID</code>, <code>S3_SECRET_ACCESS_KEY</code>, and <code>S3_FORCE_PATH_STYLE=true</code>. With an external/separate S3 endpoint, <code>BLOB_STORAGE_BACKEND=auto</code> also automatically enables direct presigned S3 single &amp; multipart uploads for &gt;1.5 MiB file transfers. Grant the bucket policy <code>s3:PutObject</code>, <code>s3:GetObject</code>, <code>s3:DeleteObject</code>, <code>s3:ListBucket</code>, <code>s3:AbortMultipartUpload</code>, and <code>s3:ListMultipartUploadParts</code>.</li>
                 <li><strong>Optional SMTP recovery &amp; quotas:</strong> Configure <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, <code>SMTP_USER</code>, <code>SMTP_PASS</code>, and <code>SMTP_FROM</code> to enable email OTP sign-in and password reset. Manage per-user storage quotas and tokens in <code>https://$ZOPHOP_DOMAIN/admin</code> or via <code>-set-quota</code>.</li>
                 <li><strong>Launch the stack:</strong> Run <code>docker compose up -d</code> inside <code>deploy/</code>. Caddy automatically provisions HTTPS.</li>
                 <li><strong>Configure Android &amp; Desktop apps:</strong> Provision a user &amp; token in <code>/admin</code>, save the server URL and user token in <strong>Vault</strong> as a <strong>ZopHop Server</strong> (<code>BLOB_AUTH</code>) credential, then select it in <strong>Settings &rarr; Cloud &amp; Chat Backup</strong>.</li>

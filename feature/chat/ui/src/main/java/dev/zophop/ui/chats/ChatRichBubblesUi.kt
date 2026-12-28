@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,7 +35,6 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
@@ -47,29 +47,20 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,8 +80,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import dev.zophop.data.ChatMediaStore
 import dev.zophop.data.ChatMessageEntity
 import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatRichContentFormatter
@@ -104,11 +93,8 @@ import dev.zophop.feature.location.ui.MapLibreLocationView
 import dev.zophop.feature.location.ui.formatLiveBadgeText
 import dev.zophop.ui.chats.detail.describeBlockedMediaMessage
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.Base64
 import java.util.Locale
 
@@ -157,7 +143,6 @@ internal fun ChatRichBubbleContent(
                 metaColor = metaColor,
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
-                errorMessage = message.errorMessage,
                 onPauseTransfer = onPauseTransfer,
                 onCancelTransfer = onCancelTransfer,
                 onResumeTransfer = onResumeTransfer,
@@ -179,7 +164,6 @@ internal fun ChatRichBubbleContent(
                 textColor = textColor,
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
-                errorMessage = message.errorMessage,
                 isMediaReady = isMediaReady,
                 onPauseTransfer = onPauseTransfer,
                 onCancelTransfer = onCancelTransfer,
@@ -191,7 +175,16 @@ internal fun ChatRichBubbleContent(
                     } else if (!isMediaReady) {
                         Toast.makeText(context, blockedReason, Toast.LENGTH_SHORT).show()
                     } else {
-                        onOpenPhotoViewer()
+                        val intent =
+                            ChatVideoPlayerActivity.createIntent(
+                                context = context,
+                                payload = payload,
+                                caption = message.body,
+                            )
+                        if (context !is android.app.Activity) {
+                            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
                     }
                 },
             )
@@ -203,7 +196,6 @@ internal fun ChatRichBubbleContent(
                     textColor = textColor,
                     accentColor = accentColor,
                     isOutgoing = isOutgoing,
-                    errorMessage = message.errorMessage,
                     isMediaReady = isMediaReady,
                     onPauseTransfer = onPauseTransfer,
                     onCancelTransfer = onCancelTransfer,
@@ -215,7 +207,16 @@ internal fun ChatRichBubbleContent(
                         } else if (!isMediaReady) {
                             Toast.makeText(context, blockedReason, Toast.LENGTH_SHORT).show()
                         } else {
-                            onOpenPhotoViewer()
+                            val intent =
+                                ChatVideoPlayerActivity.createIntent(
+                                    context = context,
+                                    payload = payload,
+                                    caption = message.body,
+                                )
+                            if (context !is android.app.Activity) {
+                                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
                         }
                     },
                 )
@@ -228,7 +229,6 @@ internal fun ChatRichBubbleContent(
                     accentColor = accentColor,
                     isOutgoing = isOutgoing,
                     isDark = isDark,
-                    errorMessage = message.errorMessage,
                     onPauseTransfer = onPauseTransfer,
                     onCancelTransfer = onCancelTransfer,
                     onResumeTransfer = onResumeTransfer,
@@ -258,7 +258,6 @@ internal fun ChatRichBubbleContent(
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
                 isDark = isDark,
-                errorMessage = message.errorMessage,
                 isMediaReady = isMediaReady,
                 onTogglePlay = {
                     if (isSelectionInterceptActive && onSelectionInterceptClick != null) {
@@ -341,7 +340,6 @@ internal fun ChatAudioBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
-    errorMessage: String = "",
     isMediaReady: Boolean = true,
     onTogglePlay: () -> Unit,
     onSeekFraction: (Float) -> Unit,
@@ -466,7 +464,6 @@ internal fun ChatAudioBubbleContent(
                     payload = payload,
                     accentColor = accentColor,
                     isOutgoing = isOutgoing,
-                    errorMessage = errorMessage,
                     compact = false,
                     onPauseTransfer = onPauseTransfer,
                     onCancelTransfer = onCancelTransfer,
@@ -682,7 +679,6 @@ internal fun ChatTransferProgressOverlay(
     accentColor: Color,
     modifier: Modifier = Modifier,
     isOutgoing: Boolean = true,
-    errorMessage: String = "",
     compact: Boolean = false,
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
@@ -745,16 +741,6 @@ internal fun ChatTransferProgressOverlay(
             isPaused -> MaterialTheme.colorScheme.onSecondaryContainer
             else -> accentColor
         }
-    val cleanReason =
-        errorMessage
-            .removeSuffix("• Tap to retry")
-            .removeSuffix("• Tap to resume")
-            .trim()
-    val showReasonLine =
-        !compact &&
-            (isCancelled || isFailed || isPaused) &&
-            cleanReason.isNotBlank() &&
-            !cleanReason.equals(statusLabel, ignoreCase = true)
 
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -766,6 +752,7 @@ internal fun ChatTransferProgressOverlay(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(
+                modifier = Modifier.height(24.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -825,12 +812,17 @@ internal fun ChatTransferProgressOverlay(
                 }
                 Text(
                     text = statusLabel,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.Bold,
                     color = contentTint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = if (!compact) Modifier.weight(1f, fill = false) else Modifier,
+                    modifier =
+                        if (!compact) {
+                            Modifier.weight(1f, fill = false)
+                        } else {
+                            Modifier.widthIn(min = 34.dp)
+                        },
                 )
                 if (canPause && onPauseTransfer != null) {
                     Box(
@@ -897,16 +889,6 @@ internal fun ChatTransferProgressOverlay(
                     }
                 }
             }
-            if (showReasonLine) {
-                Text(
-                    text = cleanReason,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontSize = 10.sp,
-                    color = contentTint.copy(alpha = 0.85f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
     }
 }
@@ -919,7 +901,6 @@ private fun ChatVideoBubbleContent(
     textColor: Color,
     accentColor: Color = Color(0xFF00A884),
     isOutgoing: Boolean = true,
-    errorMessage: String = "",
     isMediaReady: Boolean = true,
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
@@ -928,23 +909,6 @@ private fun ChatVideoBubbleContent(
     onOpenViewer: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    var isPlaying by remember { mutableStateOf(false) }
-    var isMuted by remember { mutableStateOf(false) }
-    var isPreparingVideo by remember { mutableStateOf(false) }
-    var videoFile by remember { mutableStateOf<File?>(null) }
-
-    DisposableEffect(payload.mediaId) {
-        onDispose {
-            runCatching { videoFile?.delete() }
-        }
-    }
-
-    LaunchedEffect(isMediaReady) {
-        if (!isMediaReady && isPlaying) {
-            isPlaying = false
-        }
-    }
 
     Column(
         modifier = Modifier
@@ -964,30 +928,19 @@ private fun ChatVideoBubbleContent(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            val file = videoFile
-            val canRenderVideoView = isMediaReady && isPlaying && file != null
-            if (canRenderVideoView) {
-                ActiveInlineVideoPlayer(
-                    file = file,
-                    initialDurationMs = payload.durationMs,
-                    isMuted = isMuted,
-                    onToggleMute = { isMuted = !isMuted },
-                    onStopPlaying = { isPlaying = false },
-                    onOpenViewer = onOpenViewer,
-                    onLongClick = onLongClick,
-                )
-            } else {
+            run {
                 val hasThumb = payload.thumbnailBase64.isNotEmpty()
                 val cachedThumb =
-                    remember(payload.mediaId) {
+                    remember(payload.mediaId, isMediaReady) {
                         ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX)
                     }
                 val thumbBitmap by produceState<ImageBitmap?>(
                     initialValue = cachedThumb,
                     key1 = payload.mediaId,
                     key2 = hasThumb,
+                    key3 = isMediaReady,
                 ) {
-                    if (value == null) {
+                    if (cachedThumb == null) {
                         value = withContext(Dispatchers.IO) {
                             ChatMediaBitmapCache.loadPayloadBitmap(
                                 context = context,
@@ -1017,51 +970,18 @@ private fun ChatVideoBubbleContent(
 
                 if (isMediaReady) {
                     Surface(
-                        onClick = {
-                            if (isPreparingVideo) return@Surface
-                            val existingFile = videoFile
-                            if (existingFile?.exists() == true) {
-                                isPlaying = true
-                            } else {
-                                isPreparingVideo = true
-                                coroutineScope.launch {
-                                    val exported =
-                                        withContext(Dispatchers.IO) {
-                                            ChatMediaStore.exportDecryptedToShareCache(
-                                                context,
-                                                payload.mediaId,
-                                                payload.fileName.ifBlank { "video_${System.currentTimeMillis()}.mp4" },
-                                            )
-                                        }
-                                    isPreparingVideo = false
-                                    videoFile = exported
-                                    if (exported?.exists() == true) {
-                                        isPlaying = true
-                                    } else {
-                                        Toast.makeText(context, "Video file unavailable", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }
-                        },
+                        onClick = onOpenViewer,
                         color = Color.Black.copy(alpha = 0.55f),
                         shape = CircleShape,
                         modifier = Modifier.size(54.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            if (isPreparingVideo) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(26.dp),
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = "Play Video",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(34.dp),
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Play Video",
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp),
+                            )
                         }
                     }
                 }
@@ -1097,7 +1017,6 @@ private fun ChatVideoBubbleContent(
                     payload = payload,
                     accentColor = accentColor,
                     isOutgoing = isOutgoing,
-                    errorMessage = errorMessage,
                     compact = true,
                     onPauseTransfer = onPauseTransfer,
                     onCancelTransfer = onCancelTransfer,
@@ -1120,201 +1039,6 @@ private fun ChatVideoBubbleContent(
 
 @Suppress("LongParameterList")
 @Composable
-private fun ActiveInlineVideoPlayer(
-    file: File,
-    initialDurationMs: Long,
-    isMuted: Boolean,
-    onToggleMute: () -> Unit,
-    onStopPlaying: () -> Unit,
-    onOpenViewer: () -> Unit,
-    onLongClick: (() -> Unit)?,
-) {
-    var isPrepared by remember(file.absolutePath) { mutableStateOf(false) }
-    var currentPosMs by remember(file.absolutePath) { mutableLongStateOf(0L) }
-    var durationMs by remember(file.absolutePath) { mutableLongStateOf(initialDurationMs) }
-    var videoViewRef by remember(file.absolutePath) { mutableStateOf<android.widget.VideoView?>(null) }
-    var mediaPlayerRef by remember(file.absolutePath) { mutableStateOf<android.media.MediaPlayer?>(null) }
-
-    DisposableEffect(file.absolutePath) {
-        onDispose {
-            mediaPlayerRef = null
-            runCatching { videoViewRef?.stopPlayback() }
-        }
-    }
-
-    LaunchedEffect(isMuted, mediaPlayerRef) {
-        val vol = if (isMuted) 0f else 1f
-        runCatching { mediaPlayerRef?.setVolume(vol, vol) }
-    }
-
-    LaunchedEffect(isPrepared, videoViewRef) {
-        if (isPrepared && videoViewRef != null) {
-            while (isActive) {
-                runCatching {
-                    val pos = videoViewRef?.currentPosition?.toLong() ?: 0L
-                    currentPosMs = pos.coerceAtLeast(0L)
-                }
-                delay(250)
-            }
-        }
-    }
-
-    AndroidView(
-        factory = { ctx ->
-            android.widget.VideoView(ctx).apply {
-                setVideoPath(file.absolutePath)
-                setOnPreparedListener { mp ->
-                    mediaPlayerRef = mp
-                    isPrepared = true
-                    if (durationMs <= 0L) {
-                        durationMs = mp.duration.toLong().coerceAtLeast(0L)
-                    }
-                    mp.isLooping = true
-                    val vol = if (isMuted) 0f else 1f
-                    mp.setVolume(vol, vol)
-                    start()
-                }
-                setOnErrorListener { _, _, _ ->
-                    mediaPlayerRef = null
-                    onStopPlaying()
-                    onOpenViewer()
-                    true
-                }
-                videoViewRef = this
-            }
-        },
-        update = { vv -> videoViewRef = vv },
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .combinedClickable(onClick = onOpenViewer, onLongClick = onLongClick),
-    )
-
-    Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.25f))
-                .padding(8.dp),
-    ) {
-        ChatVideoPlaybackOverlay(
-            isPlaying = true,
-            isMuted = isMuted,
-            currentPosMs = currentPosMs,
-            durationMs = durationMs,
-            onTogglePlay = {
-                runCatching { videoViewRef?.pause() }
-                onStopPlaying()
-            },
-            onToggleMute = onToggleMute,
-            onSeek = { targetMs ->
-                currentPosMs = targetMs
-                videoViewRef?.seekTo(targetMs.toInt())
-            },
-            onOpenViewer = onOpenViewer,
-        )
-    }
-}
-
-@Composable
-private fun ChatVideoPlaybackOverlay(
-    isPlaying: Boolean,
-    isMuted: Boolean,
-    currentPosMs: Long,
-    durationMs: Long,
-    onTogglePlay: () -> Unit,
-    onToggleMute: () -> Unit,
-    onSeek: (Long) -> Unit,
-    onOpenViewer: () -> Unit,
-) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        IconButton(
-            onClick = onTogglePlay,
-            modifier =
-                Modifier
-                    .align(Alignment.Center)
-                    .size(44.dp)
-                    .background(Color.Black.copy(alpha = 0.5f), CircleShape),
-        ) {
-            Icon(
-                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = if (isPlaying) "Pause" else "Play",
-                tint = Color.White,
-                modifier = Modifier.size(28.dp),
-            )
-        }
-
-        IconButton(
-            onClick = onOpenViewer,
-            modifier =
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .size(32.dp)
-                    .background(Color.Black.copy(alpha = 0.5f), CircleShape),
-        ) {
-            Icon(
-                imageVector = Icons.Default.Fullscreen,
-                contentDescription = "Full Screen",
-                tint = Color.White,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter),
-        ) {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "${ChatRichContentFormatter.formatAudioDuration(currentPosMs)} / ${ChatRichContentFormatter.formatAudioDuration(durationMs)}",
-                    style = TextStyle(fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Medium),
-                )
-                IconButton(
-                    onClick = onToggleMute,
-                    modifier = Modifier.size(28.dp),
-                ) {
-                    Icon(
-                        imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                        contentDescription = "Mute Toggle",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
-            if (durationMs > 0L) {
-                Slider(
-                    value = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
-                    onValueChange = { fraction ->
-                        onSeek((fraction * durationMs).toLong())
-                    },
-                    colors =
-                        SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = Color(0xFF00A884),
-                            inactiveTrackColor = Color.White.copy(alpha = 0.35f),
-                        ),
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .height(24.dp),
-                )
-            }
-        }
-    }
-}
-
-@Suppress("LongParameterList")
-@Composable
 private fun ChatPhotoBubbleContent(
     payload: ChatRichPayload,
     caption: String,
@@ -1322,7 +1046,6 @@ private fun ChatPhotoBubbleContent(
     metaColor: Color,
     accentColor: Color = Color(0xFF00A884),
     isOutgoing: Boolean = true,
-    errorMessage: String = "",
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
     onResumeTransfer: (() -> Unit)? = null,
@@ -1331,16 +1054,20 @@ private fun ChatPhotoBubbleContent(
 ) {
     val context = LocalContext.current
     val hasThumb = payload.thumbnailBase64.isNotEmpty()
+    val isMediaReady =
+        payload.transferStatus.isBlank() ||
+            payload.transferStatus.equals("COMPLETED", ignoreCase = true)
     val initialBitmap =
-        remember(payload.mediaId) {
+        remember(payload.mediaId, isMediaReady) {
             ChatMediaBitmapCache.getCached(payload.mediaId, ChatMediaBitmapCache.BUBBLE_MAX_DIM_PX)
         }
     val previewBitmap by produceState<ImageBitmap?>(
         initialValue = initialBitmap,
         key1 = payload.mediaId,
         key2 = hasThumb,
+        key3 = isMediaReady,
     ) {
-        if (value == null) {
+        if (initialBitmap == null) {
             value =
                 withContext(Dispatchers.IO) {
                     ChatMediaBitmapCache.loadPayloadBitmap(
@@ -1433,7 +1160,6 @@ private fun ChatPhotoBubbleContent(
                 payload = payload,
                 accentColor = accentColor,
                 isOutgoing = isOutgoing,
-                errorMessage = errorMessage,
                 compact = true,
                 onPauseTransfer = onPauseTransfer,
                 onCancelTransfer = onCancelTransfer,
@@ -1461,7 +1187,6 @@ private fun ChatFileBubbleContent(
     accentColor: Color,
     isOutgoing: Boolean,
     isDark: Boolean,
-    errorMessage: String = "",
     onPauseTransfer: (() -> Unit)? = null,
     onCancelTransfer: (() -> Unit)? = null,
     onResumeTransfer: (() -> Unit)? = null,
@@ -1678,12 +1403,11 @@ private fun ChatFileBubbleContent(
                         payload = payload,
                         accentColor = iconTint,
                         isOutgoing = isOutgoing,
-                        errorMessage = errorMessage,
                         compact = false,
                         onPauseTransfer = onPauseTransfer,
                         onCancelTransfer = onCancelTransfer,
                         onResumeTransfer = onResumeTransfer,
-                        modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
                     )
                 }
             }

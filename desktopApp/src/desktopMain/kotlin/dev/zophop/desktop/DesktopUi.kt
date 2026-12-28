@@ -1321,6 +1321,19 @@ private fun DesktopAudioVideoDevicesCard(container: DesktopAppContainer) {
     var mics by remember { mutableStateOf(emptyList<String>()) }
     var speakers by remember { mutableStateOf(emptyList<String>()) }
     var selectedCamera by remember { mutableStateOf(container.callMediaEngine.getPreferredVideoDeviceName()) }
+    val initialSettings = remember { container.settingsRepository.getSettings() }
+    var selectedVideoQuality by remember {
+        mutableStateOf(
+            dev.zophop.feature.calls.domain.CallVideoQualityPreset
+                .fromKey(initialSettings.p2pCallVideoQuality),
+        )
+    }
+    var selectedAudioQuality by remember {
+        mutableStateOf(
+            dev.zophop.feature.calls.domain.CallAudioQualityPreset
+                .fromKey(initialSettings.p2pCallAudioQuality),
+        )
+    }
 
     fun refreshDevices() {
         cameras = container.callMediaEngine.listVideoCaptureDevices()
@@ -1389,6 +1402,39 @@ private fun DesktopAudioVideoDevicesCard(container: DesktopAppContainer) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            HorizontalDivider()
+            Text("Call Quality & Data Usage", style = MaterialTheme.typography.labelLarge)
+            Text(
+                "Video: ${selectedVideoQuality.dataUsageSummary} • Audio: ${selectedAudioQuality.dataUsageSummary} (per direction)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                dev.zophop.feature.calls.domain.CallVideoQualityPreset.entries.forEach { preset ->
+                    FilterChip(
+                        selected = selectedVideoQuality == preset,
+                        onClick = {
+                            selectedVideoQuality = preset
+                            val cur = container.settingsRepository.getSettings()
+                            container.settingsRepository.saveSettings(cur.copy(p2pCallVideoQuality = preset.key))
+                        },
+                        label = { Text(preset.label) },
+                    )
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                dev.zophop.feature.calls.domain.CallAudioQualityPreset.entries.forEach { preset ->
+                    FilterChip(
+                        selected = selectedAudioQuality == preset,
+                        onClick = {
+                            selectedAudioQuality = preset
+                            val cur = container.settingsRepository.getSettings()
+                            container.settingsRepository.saveSettings(cur.copy(p2pCallAudioQuality = preset.key))
+                        },
+                        label = { Text(preset.label) },
+                    )
+                }
+            }
         }
     }
 }

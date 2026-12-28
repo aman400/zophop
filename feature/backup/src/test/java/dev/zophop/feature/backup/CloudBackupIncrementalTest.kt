@@ -6,8 +6,10 @@ import dev.zophop.data.ChatMessageType
 import dev.zophop.data.ChatReactionEntity
 import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.DatabaseEncryption
 import dev.zophop.data.PreconditionEntity
 import dev.zophop.data.StreamMediaSaveResult
+import dev.zophop.data.decryptStreamWithKey
 import dev.zophop.domain.model.AppJson
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.Workflow
@@ -15,15 +17,21 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 class CloudBackupIncrementalTest {
@@ -284,6 +292,13 @@ class CloudBackupIncrementalTest {
             assertEquals(1, uploadedKeys.count { it.startsWith("media/") })
             assertEquals(1, uploadedKeys.count { it.startsWith("chats/delta-") })
 
+            // Run 3: Zero changes MUST NOT commit a 0-byte diff snapshot
+            uploadedKeys.clear()
+            val snap3 = engine.uploadSnapshotIfChanged(bridge, service, serverUrl, "sess", brk, opts, scratch)
+            assertEquals(null, snap3)
+            assertEquals(2, snapshots.size)
+            assertTrue(uploadedKeys.isEmpty())
+
             // Restore into a fresh empty bridge and verify both m1 (edited) and m2 + pic1 & pic2 are restored!
             val restoreBridge = InMemoryCloudBridge()
             val result =
@@ -304,5 +319,68 @@ class CloudBackupIncrementalTest {
         } finally {
             server.stop(0)
         }
+    }
+
+    @Test
+    fun zmedia2StreamWithKey_roundTripsMultiBlockAndReportsProgress() {
+        val blockSize = DatabaseEncryption.ZMEDIA2_DEFAULT_BLOCK_SIZE
+        val plain = ByteArray(blockSize * 4 + 13_337) { idx -> (idx * 37 + 11).toByte() }
+        val expectedSha =
+            MessageDigest
+                .getInstance("SHA-256")
+                .digest(plain)
+                .joinToString("") { "%02x".format(Locale.ROOT, it) }
+        val key = BackupEnvelopeCrypto.generateBackupRootKey()
+        val wrongKey = BackupEnvelopeCrypto.generateBackupRootKey()
+        val progressUpdates = mutableListOf<Pair<Long, Long>>()
+
+        val cipherOut = ByteArrayOutputStream()
+        val ok =
+            BackupEnvelopeCrypto.encryptZMedia2StreamWithKey(
+                input = ByteArrayInputStream(plain),
+                output = cipherOut,
+                key = key,
+                totalPlainBytes = plain.size.toLong(),
+                onProgress = { done, total -> progressUpdates.add(done to total) },
+            )
+        assertTrue(ok)
+        val cipherBytes = cipherOut.toByteArray()
+        assertTrue(DatabaseEncryption.isZMedia2Magic(cipherBytes.copyOfRange(0, 8)))
+        assertEquals(5, progressUpdates.size)
+        assertEquals(plain.size.toLong() to plain.size.toLong(), progressUpdates.last())
+
+        val plainOut = ByteArrayOutputStream()
+        val actualSha = DatabaseEncryption.decryptStreamWithKey(ByteArrayInputStream(cipherBytes), plainOut, key)
+        assertEquals(expectedSha, actualSha)
+        assertArrayEquals(plain, plainOut.toByteArray())
+
+        // Wrong key rejected
+        assertNull(DatabaseEncryption.decryptStreamWithKey(ByteArrayInputStream(cipherBytes), ByteArrayOutputStream(), wrongKey))
+
+        // Tampered ciphertext rejected
+        val tampered = cipherBytes.copyOf()
+        tampered[tampered.size - 10] = (tampered[tampered.size - 10].toInt() xor 0xFF).toByte()
+        assertFalse(BackupEnvelopeCrypto.decryptStreamWithKey(ByteArrayInputStream(tampered), ByteArrayOutputStream(), key))
+    }
+
+    @Test
+    fun decryptStreamWithKey_remainsBackwardCompatibleWithZMedia1() {
+        val plain = ByteArray(100_000) { idx -> (idx * 17 + 3).toByte() }
+        val expectedSha =
+            MessageDigest
+                .getInstance("SHA-256")
+                .digest(plain)
+                .joinToString("") { "%02x".format(Locale.ROOT, it) }
+        val key = BackupEnvelopeCrypto.generateBackupRootKey()
+
+        val cipherOut = ByteArrayOutputStream()
+        assertTrue(BackupEnvelopeCrypto.encryptStreamWithKey(ByteArrayInputStream(plain), cipherOut, key))
+        val cipherBytes = cipherOut.toByteArray()
+        assertTrue(DatabaseEncryption.isZMedia1Magic(cipherBytes.copyOfRange(0, 8)))
+
+        val plainOut = ByteArrayOutputStream()
+        val actualSha = DatabaseEncryption.decryptStreamWithKey(ByteArrayInputStream(cipherBytes), plainOut, key)
+        assertEquals(expectedSha, actualSha)
+        assertArrayEquals(plain, plainOut.toByteArray())
     }
 }

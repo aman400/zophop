@@ -3,12 +3,15 @@ package dev.zophop.feature.backup
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.net.URI
 import java.util.Locale
@@ -125,7 +128,8 @@ class CloudBackupClient(
         OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(2, TimeUnit.MINUTES)
-            .writeTimeout(5, TimeUnit.MINUTES)
+            .writeTimeout(90, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .build(),
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -270,18 +274,81 @@ class CloudBackupClient(
         }
     }
 
+    private class ProgressFileRequestBody(
+        private val file: File,
+        private val mediaType: MediaType,
+        private val onBytesWritten: ((writtenBytes: Long, totalBytes: Long) -> Unit)?,
+    ) : RequestBody() {
+        private val totalLength: Long = file.length()
+
+        override fun contentType(): MediaType = mediaType
+
+        override fun contentLength(): Long = totalLength
+
+        override fun isOneShot(): Boolean = false
+
+        override fun writeTo(sink: BufferedSink) {
+            val buffer = ByteArray(64 * 1024)
+            var written = 0L
+            var lastReportNs = 0L
+            onBytesWritten?.invoke(0L, totalLength)
+            FileInputStream(file).use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    sink.write(buffer, 0, read)
+                    written += read
+                    lastReportNs = maybeReportProgress(written, lastReportNs)
+                }
+            }
+            onBytesWritten?.invoke(written, totalLength)
+        }
+
+        private fun maybeReportProgress(
+            written: Long,
+            lastReportNs: Long,
+        ): Long {
+            val callback = onBytesWritten ?: return lastReportNs
+            val now = System.nanoTime()
+            if (now - lastReportNs < 120_000_000L) return lastReportNs
+            callback(written, totalLength)
+            return now
+        }
+    }
+
     fun uploadObjectToTarget(
         serverUrl: String,
         sessionToken: String,
         target: CloudPresignedTarget,
         file: File,
+        onBytesWritten: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null,
     ) {
         val fullUrl = resolveTargetUrl(serverUrl, target)
-        val builder = Request.Builder().url(fullUrl).put(file.asRequestBody(octetStreamType))
-        if (target.useRawPath) {
-            builder.header("Authorization", "Bearer $sessionToken")
+        val maxAttempts = 3
+        var lastError: IOException? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                val body = ProgressFileRequestBody(file, octetStreamType, onBytesWritten)
+                val builder = Request.Builder().url(fullUrl).put(body)
+                if (target.useRawPath) {
+                    builder.header("Authorization", "Bearer $sessionToken")
+                }
+                executeEmpty(builder.build())
+                return
+            } catch (e: IOException) {
+                lastError = e
+                val code = Regex("^HTTP (\\d{3})").find(e.message.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+                val retryable = code == null || code == 429 || code in 500..599
+                if (!retryable || attempt >= maxAttempts) throw e
+                try {
+                    Thread.sleep(1000L * attempt)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
         }
-        executeEmpty(builder.build())
+        throw lastError ?: IOException("Upload failed")
     }
 
     fun downloadObjectFromTarget(

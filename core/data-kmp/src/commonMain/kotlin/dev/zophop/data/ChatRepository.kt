@@ -1,8 +1,13 @@
 package dev.zophop.data
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 interface ChatRepository {
     suspend fun saveMessage(message: ChatMessageEntity)
@@ -223,14 +228,46 @@ class RoomChatRepository(
         chatDao.insertMessageIfAbsent(message.encryptedForStorage()) != -1L
 
     override fun getChatThreadsFlow(): Flow<List<ChatThreadSummary>> =
-        chatDao.getChatThreadsFlow().map { list -> list.map { it.decryptedForDomain() } }.flowOn(ioDispatcher)
+        chatDao
+            .getChatThreadsFlow()
+            .map { list ->
+                decryptBatch(
+                    items = list,
+                    needsDecrypt = { isCacheMiss(it.lastBody) || isCacheMiss(it.lastPayloadJson) },
+                    decrypt = { it.decryptedForDomain() },
+                )
+            }.flowOn(ioDispatcher)
 
     override fun getMessagesForChatFlow(chatId: String): Flow<List<ChatMessageEntity>> =
-        chatDao.getMessagesForChatFlow(chatId).map { list -> list.map { it.decryptedForDomain() } }.flowOn(ioDispatcher)
+        chatDao
+            .getMessagesForChatFlow(chatId)
+            .map { list ->
+                decryptBatch(
+                    items = list,
+                    needsDecrypt = {
+                        isCacheMiss(it.body) ||
+                            isCacheMiss(it.payloadJson) ||
+                            isCacheMiss(it.replyToPreview)
+                    },
+                    decrypt = { it.decryptedForDomain() },
+                )
+            }.flowOn(ioDispatcher)
 
     override fun getMessagesForChatFlow(chatId: String, limit: Int): Flow<List<ChatMessageEntity>> =
         if (limit > 0) {
-            chatDao.getRecentMessagesForChatFlow(chatId, limit).map { list -> list.map { it.decryptedForDomain() } }.flowOn(ioDispatcher)
+            chatDao
+                .getRecentMessagesForChatFlow(chatId, limit)
+                .map { list ->
+                    decryptBatch(
+                        items = list,
+                        needsDecrypt = {
+                            isCacheMiss(it.body) ||
+                                isCacheMiss(it.payloadJson) ||
+                                isCacheMiss(it.replyToPreview)
+                        },
+                        decrypt = { it.decryptedForDomain() },
+                    )
+                }.flowOn(ioDispatcher)
         } else {
             getMessagesForChatFlow(chatId)
         }
@@ -718,6 +755,57 @@ class RoomChatRepository(
             DatabaseEncryption.decrypt(value)
         }
 
+    private fun isCacheMiss(value: String): Boolean {
+        if (!DatabaseEncryption.isEncrypted(value)) return false
+        return platformSynchronized(decryptCacheLock) {
+            when {
+                value.length <= MAX_CACHED_CIPHERTEXT_CHARS -> !decryptedFieldCache.containsKey(value)
+                value.length <= MAX_LARGE_CACHED_CIPHERTEXT_CHARS -> !largeDecryptFieldCache.containsKey(value)
+                else -> true
+            }
+        }
+    }
+
+    private suspend fun <T> decryptBatch(
+        items: List<T>,
+        needsDecrypt: (T) -> Boolean,
+        decrypt: (T) -> T,
+    ): List<T> {
+        val missIndices =
+            if (items.size <= 4) {
+                null
+            } else {
+                buildList {
+                    items.forEachIndexed { idx, item ->
+                        if (needsDecrypt(item)) add(idx)
+                    }
+                }.takeIf { it.size >= 4 }
+            }
+        if (missIndices == null) {
+            return items.map(decrypt)
+        }
+        val missSet = missIndices.toHashSet()
+        val out = ArrayList<T>(items.size)
+        items.forEachIndexed { idx, item ->
+            out.add(if (idx in missSet) item else decrypt(item))
+        }
+        coroutineScope {
+            val semaphore = Semaphore(DECRYPT_CONCURRENCY)
+            missIndices
+                .map { idx ->
+                    async(ioDispatcher) {
+                        semaphore.withPermit {
+                            idx to decrypt(items[idx])
+                        }
+                    }
+                }.awaitAll()
+                .forEach { (idx, decrypted) ->
+                    out[idx] = decrypted
+                }
+        }
+        return out
+    }
+
     private val decryptCacheLock = platformCreateSynchronizedLock()
     private val decryptedFieldCache = LinkedHashMap<String, String>(DECRYPT_CACHE_CAPACITY)
     private val largeDecryptFieldCache = LinkedHashMap<String, String>(LARGE_DECRYPT_CACHE_CAPACITY)
@@ -725,7 +813,8 @@ class RoomChatRepository(
     private companion object {
         private const val SQLITE_IN_CHUNK_SIZE = 500
         private const val SEARCH_SCAN_LIMIT = 500
-        private const val DECRYPT_CACHE_CAPACITY = 512
+        private const val DECRYPT_CONCURRENCY = 4
+        private const val DECRYPT_CACHE_CAPACITY = 2_048
         private const val MAX_CACHED_CIPHERTEXT_CHARS = 8_192
         private const val LARGE_DECRYPT_CACHE_CAPACITY = 64
         private const val MAX_LARGE_CACHED_CIPHERTEXT_CHARS = 65_536

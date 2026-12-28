@@ -1,0 +1,548 @@
+package dev.zophop.ui.chats
+
+import dev.zophop.domain.model.AppJson
+import dev.zophop.domain.model.Credential
+import dev.zophop.domain.model.CredentialType
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.io.FileInputStream
+import java.io.OutputStream
+import java.net.URI
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+data class ImmichConnectionConfig(
+    val credentialId: String,
+    val name: String,
+    val serverUrl: String,
+    val apiKey: String,
+)
+
+data class ImmichUserInfo(
+    val id: String,
+    val email: String,
+    val name: String,
+)
+
+data class ImmichAssetItem(
+    val id: String,
+    val type: String,
+    val originalFileName: String,
+    val originalMimeType: String,
+    val fileCreatedAt: String,
+    val duration: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+) {
+    val isVideo: Boolean
+        get() = type.equals("VIDEO", ignoreCase = true) ||
+            originalMimeType.startsWith("video/", ignoreCase = true)
+}
+
+data class ImmichBulkCheckItem(
+    val id: String,
+    val checksum: String,
+)
+
+data class ImmichBulkCheckResult(
+    val id: String,
+    val action: String,
+    val reason: String,
+    val assetId: String,
+) {
+    val isDuplicate: Boolean
+        get() = action.equals("reject", ignoreCase = true) &&
+            reason.equals("duplicate", ignoreCase = true)
+}
+
+data class ImmichUploadResult(
+    val assetId: String,
+    val status: String,
+)
+
+object ImmichUrlSecurity {
+    private val PRIVATE_IPV4_REGEX =
+        Regex(
+            "^(10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3}|172\\.(1[6-9]|2\\d|3[0-1])\\.\\d{1,3}\\.\\d{1,3}|100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3})$",
+        )
+
+    fun normalizeAndValidate(
+        rawUrl: String,
+        allowDebugHttp: Boolean = false,
+    ): String? {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        val uri = if (trimmed.isBlank()) null else runCatching { URI.create(trimmed) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val host = uri?.host?.lowercase(Locale.ROOT).orEmpty()
+        val isLocalHost = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        val isPrivateHost =
+            host.endsWith(".local") ||
+                host.endsWith(".ts.net") ||
+                PRIVATE_IPV4_REGEX.matches(host)
+        return when {
+            uri == null || host.isBlank() -> null
+            scheme == "https" -> trimmed
+            scheme == "http" && isLocalHost -> trimmed
+            allowDebugHttp && scheme == "http" && isPrivateHost -> trimmed
+            else -> null
+        }
+    }
+}
+
+object ImmichApiClient {
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient
+            .Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(3, TimeUnit.MINUTES)
+            .build()
+    }
+
+    fun resolveConfig(
+        credentials: List<Credential>,
+        preferredCredentialId: String = "",
+        allowDebugHttp: Boolean = false,
+    ): ImmichConnectionConfig? {
+        val immichCreds =
+            credentials.filter {
+                it.type.equals(CredentialType.IMMICH_AUTH, ignoreCase = true)
+            }
+        val selected =
+            preferredCredentialId
+                .trim()
+                .takeIf { it.isNotBlank() }
+                ?.let { id -> immichCreds.firstOrNull { it.id == id } }
+                ?: immichCreds.firstOrNull()
+        val serverUrl =
+            selected?.let { cred ->
+                ImmichUrlSecurity.normalizeAndValidate(
+                    cred.dataMap["serverUrl"].orEmpty(),
+                    allowDebugHttp = allowDebugHttp,
+                )
+            }
+        val apiKey =
+            selected?.let { cred ->
+                cred.dataMap["apiKey"]?.trim()?.takeIf { it.isNotBlank() }
+                    ?: cred.dataMap["token"]?.trim()?.takeIf { it.isNotBlank() }
+            }
+        return if (selected != null && serverUrl != null && apiKey != null) {
+            ImmichConnectionConfig(
+                credentialId = selected.id,
+                name = selected.name,
+                serverUrl = serverUrl,
+                apiKey = apiKey,
+            )
+        } else {
+            null
+        }
+    }
+
+    fun verifyConnection(
+        serverUrl: String,
+        apiKey: String,
+        httpClient: OkHttpClient = client,
+    ): Result<ImmichUserInfo> =
+        runCatching {
+            val cleanUrl = serverUrl.trim().trimEnd('/')
+            val req =
+                Request
+                    .Builder()
+                    .url("$cleanUrl/api/users/me")
+                    .addHeader("x-api-key", apiKey.trim())
+                    .addHeader("Accept", "application/json")
+                    .get()
+                    .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    error("Immich returned HTTP ${resp.code}")
+                }
+                val json = AppJson.parseToJsonElement(resp.body.string()).jsonObject
+                ImmichUserInfo(
+                    id = json.optString("id"),
+                    email = json.optString("email"),
+                    name = json.optString("name"),
+                )
+            }
+        }
+
+    fun listAssets(
+        serverUrl: String,
+        apiKey: String,
+        page: Int = 1,
+        size: Int = 60,
+        query: String = "",
+        type: String? = null,
+        httpClient: OkHttpClient = client,
+    ): Result<List<ImmichAssetItem>> =
+        runCatching {
+            val cleanUrl = serverUrl.trim().trimEnd('/')
+            val trimmedQuery = query.trim()
+            val endpoint =
+                if (trimmedQuery.isNotBlank()) {
+                    "$cleanUrl/api/search/smart"
+                } else {
+                    "$cleanUrl/api/search/metadata"
+                }
+            val bodyJson =
+                buildJsonObject {
+                    put("page", page.coerceAtLeast(1))
+                    put("size", size.coerceIn(1, 100))
+                    put("order", "desc")
+                    if (trimmedQuery.isNotBlank()) {
+                        put("query", trimmedQuery)
+                    }
+                    if (!type.isNullOrBlank()) {
+                        put("type", type)
+                    }
+                }.toString()
+            val req =
+                Request
+                    .Builder()
+                    .url(endpoint)
+                    .addHeader("x-api-key", apiKey.trim())
+                    .addHeader("Accept", "application/json")
+                    .post(bodyJson.toRequestBody(jsonMediaType))
+                    .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    error("Immich search failed (HTTP ${resp.code})")
+                }
+                val root = AppJson.parseToJsonElement(resp.body.string()).jsonObject
+                val itemsArray = root["assets"]?.jsonObject?.get("items")?.jsonArray ?: JsonArray(emptyList())
+                buildList {
+                    for (elem in itemsArray) {
+                        val obj = elem.jsonObject
+                        val id = obj.optString("id").trim()
+                        if (id.isBlank()) continue
+                        val exif = obj["exifInfo"] as? JsonObject
+                        add(
+                            ImmichAssetItem(
+                                id = id,
+                                type = obj.optString("type", "IMAGE"),
+                                originalFileName = obj.optString("originalFileName", "$id.jpg"),
+                                originalMimeType = obj.optString("originalMimeType", ""),
+                                fileCreatedAt = obj.optString("fileCreatedAt", ""),
+                                duration = obj.optString("duration", ""),
+                                width = exif?.get("exifImageWidth")?.jsonPrimitive?.intOrNull ?: 0,
+                                height = exif?.get("exifImageHeight")?.jsonPrimitive?.intOrNull ?: 0,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+    fun getThumbnailResult(
+        serverUrl: String,
+        apiKey: String,
+        assetId: String,
+        httpClient: OkHttpClient = client,
+    ): Result<ByteArray> =
+        runCatching {
+            val cleanUrl = serverUrl.trim().trimEnd('/')
+            val req =
+                Request
+                    .Builder()
+                    .url("$cleanUrl/api/assets/$assetId/thumbnail?size=thumbnail")
+                    .addHeader("x-api-key", apiKey.trim())
+                    .addHeader("Accept", "image/*")
+                    .get()
+                    .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val hint =
+                        when (resp.code) {
+                            401 -> "Unauthorized (check API key)"
+                            403 -> "Forbidden (ensure API key has asset.view permission)"
+                            else -> resp.message.ifBlank { "Request failed" }
+                        }
+                    error("HTTP ${resp.code}: $hint")
+                }
+                val bytes = resp.body.bytes()
+                if (bytes.isEmpty()) error("Empty thumbnail response")
+                bytes
+            }
+        }
+
+    fun getThumbnailBytes(
+        serverUrl: String,
+        apiKey: String,
+        assetId: String,
+        httpClient: OkHttpClient = client,
+    ): ByteArray? = getThumbnailResult(serverUrl, apiKey, assetId, httpClient).getOrNull()
+
+    fun downloadOriginal(
+        serverUrl: String,
+        apiKey: String,
+        assetId: String,
+        destFile: File,
+        httpClient: OkHttpClient = client,
+        onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
+    ): Boolean =
+        runCatching {
+            val cleanUrl = serverUrl.trim().trimEnd('/')
+            val req =
+                Request
+                    .Builder()
+                    .url("$cleanUrl/api/assets/$assetId/original")
+                    .addHeader("x-api-key", apiKey.trim())
+                    .get()
+                    .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching false
+                val total = resp.body.contentLength()
+                destFile.parentFile?.mkdirs()
+                var downloaded = 0L
+                var lastReportNs = 0L
+                val buf = ByteArray(64 * 1024)
+                resp.body.byteStream().use { input ->
+                    destFile.outputStream().use { out ->
+                        onProgress?.invoke(0L, total)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            downloaded += read
+                            if (onProgress != null) {
+                                val now = System.nanoTime()
+                                if (now - lastReportNs >= 80_000_000L) {
+                                    lastReportNs = now
+                                    onProgress(downloaded, total)
+                                }
+                            }
+                        }
+                        onProgress?.invoke(downloaded, total)
+                    }
+                }
+                destFile.exists() && destFile.length() > 0L
+            }
+        }.getOrDefault(false)
+
+    fun checkBulkUpload(
+        serverUrl: String,
+        apiKey: String,
+        items: List<ImmichBulkCheckItem>,
+        httpClient: OkHttpClient = client,
+    ): Result<List<ImmichBulkCheckResult>> =
+        runCatching {
+            if (items.isEmpty()) return@runCatching emptyList()
+            val cleanUrl = serverUrl.trim().trimEnd('/')
+            val bodyJson =
+                buildJsonObject {
+                    put(
+                        "assets",
+                        buildJsonArray {
+                            items.forEach { item ->
+                                add(
+                                    buildJsonObject {
+                                        put("id", item.id)
+                                        put("checksum", item.checksum)
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }.toString()
+            val req =
+                Request
+                    .Builder()
+                    .url("$cleanUrl/api/assets/bulk-upload-check")
+                    .addHeader("x-api-key", apiKey.trim())
+                    .addHeader("Accept", "application/json")
+                    .post(bodyJson.toRequestBody(jsonMediaType))
+                    .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    error("Immich bulk-upload-check failed (HTTP ${resp.code})")
+                }
+                val root = AppJson.parseToJsonElement(resp.body.string()).jsonObject
+                val arr = root["results"]?.jsonArray ?: JsonArray(emptyList())
+                buildList {
+                    for (elem in arr) {
+                        val obj = elem.jsonObject
+                        add(
+                            ImmichBulkCheckResult(
+                                id = obj.optString("id"),
+                                action = obj.optString("action"),
+                                reason = obj.optString("reason"),
+                                assetId = obj.optString("assetId"),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+    fun uploadAsset(
+        serverUrl: String,
+        apiKey: String,
+        file: File,
+        fileName: String,
+        mimeType: String,
+        deviceAssetId: String,
+        deviceId: String = "ZopHop",
+        createdAtMillis: Long = System.currentTimeMillis(),
+        httpClient: OkHttpClient = client,
+    ): Result<ImmichUploadResult> =
+        runCatching {
+            val cleanUrl = serverUrl.trim().trimEnd('/')
+            val isoTime =
+                DateTimeFormatter.ISO_INSTANT.format(
+                    Instant.ofEpochMilli(createdAtMillis.coerceAtLeast(0L)).atOffset(ZoneOffset.UTC),
+                )
+            val resolvedMime = mimeType.ifBlank { "application/octet-stream" }.toMediaTypeOrNull()
+            val multipartBody =
+                MultipartBody
+                    .Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("deviceAssetId", deviceAssetId)
+                    .addFormDataPart("deviceId", deviceId)
+                    .addFormDataPart("fileCreatedAt", isoTime)
+                    .addFormDataPart("fileModifiedAt", isoTime)
+                    .addFormDataPart("isFavorite", "false")
+                    .addFormDataPart("assetData", fileName.ifBlank { file.name }, file.asRequestBody(resolvedMime))
+                    .build()
+            val req =
+                Request
+                    .Builder()
+                    .url("$cleanUrl/api/assets")
+                    .addHeader("x-api-key", apiKey.trim())
+                    .addHeader("Accept", "application/json")
+                    .post(multipartBody)
+                    .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    error("Immich upload failed (HTTP ${resp.code})")
+                }
+                val json = AppJson.parseToJsonElement(resp.body.string()).jsonObject
+                ImmichUploadResult(
+                    assetId = json.optString("id"),
+                    status = json.optString("status", "created"),
+                )
+            }
+        }
+
+    fun computeSha1Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-1")
+        val buf = ByteArray(64 * 1024)
+        FileInputStream(file).use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun computeSha1HexFrom(writeTo: (OutputStream) -> Boolean): String? {
+        val digest = MessageDigest.getInstance("SHA-1")
+        val sink =
+            object : OutputStream() {
+                override fun write(b: Int) {
+                    digest.update(b.toByte())
+                }
+
+                override fun write(
+                    b: ByteArray,
+                    off: Int,
+                    len: Int,
+                ) {
+                    digest.update(b, off, len)
+                }
+            }
+        if (!writeTo(sink)) return null
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Formats an Immich asset duration into `M:SS` or `H:MM:SS`.
+     * Supports numeric milliseconds (Immich `AssetResponseDto` standard),
+     * colon-separated `H:MM:SS(.frac)` / `MM:SS(.frac)` strings, and ISO-8601 `PT...` strings.
+     */
+    fun formatDuration(raw: String): String {
+        val trimmed = raw.trim()
+        val totalSeconds =
+            trimmed
+                .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                ?.let(::parseDurationSeconds)
+                ?.takeIf { it > 0L }
+                ?: return ""
+        val h = totalSeconds / 3600L
+        val m = (totalSeconds % 3600L) / 60L
+        val s = totalSeconds % 60L
+        return if (h > 0L) {
+            "%d:%02d:%02d".format(java.util.Locale.US, h, m, s)
+        } else {
+            "%d:%02d".format(java.util.Locale.US, m, s)
+        }
+    }
+
+    private fun parseDurationSeconds(value: String): Long? {
+        val seconds: Double? =
+            when {
+                value.toDoubleOrNull()?.isFinite() == true -> value.toDouble() / 1000.0
+                value.contains(':') -> parseColonDurationSeconds(value)
+                value.startsWith("P", ignoreCase = true) -> parseIsoDurationSeconds(value)
+                else -> null
+            }
+        return seconds?.let { sec ->
+            if (sec <= 0.0) 0L else maxOf(1L, kotlin.math.round(sec).toLong())
+        }
+    }
+
+    private fun parseColonDurationSeconds(value: String): Double? {
+        val parts = value.substringBefore('.').split(':')
+        val frac =
+            value
+                .substringAfter('.', "")
+                .takeIf { it.isNotEmpty() }
+                ?.let { "0.$it".toDoubleOrNull() ?: 0.0 }
+                ?: 0.0
+        val nums = parts.mapNotNull { it.toLongOrNull() }
+        val wholeSeconds =
+            if (nums.size != parts.size) {
+                null
+            } else {
+                when (nums.size) {
+                    3 -> nums[0] * 3600L + nums[1] * 60L + nums[2]
+                    2 -> nums[0] * 60L + nums[1]
+                    else -> null
+                }
+            }
+        return wholeSeconds?.let { it + frac }
+    }
+
+    private fun parseIsoDurationSeconds(value: String): Double? =
+        runCatching {
+            val d = java.time.Duration.parse(value)
+            d.seconds + d.nano / 1_000_000_000.0
+        }.getOrNull()
+
+    private fun JsonObject.optString(
+        key: String,
+        fallback: String = "",
+    ): String = this[key]?.jsonPrimitive?.contentOrNull ?: fallback
+}

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -626,6 +627,7 @@ internal fun credentialIconForType(type: String): ImageVector =
         "TELEGRAM_AUTH" -> Icons.AutoMirrored.Filled.Send
         "SMTP_AUTH" -> Icons.Default.Email
         CredentialType.P2P_IDENTITY, CredentialType.P2P_PEER -> Icons.Default.Shield
+        CredentialType.IMMICH_AUTH -> Icons.Default.PhotoLibrary
         CredentialType.BASIC_AUTH, CredentialType.BEARER_TOKEN, CredentialType.HEADER_SET -> Icons.Default.Key
         else -> Icons.Default.VpnKey
     }
@@ -641,6 +643,7 @@ internal fun friendlyCredentialTypeLabel(type: String): String =
         CredentialType.HEADER_SET -> "Header Set"
         CredentialType.RELAY_AUTH -> "Relay Auth"
         CredentialType.BLOB_AUTH -> "ZopHop Server"
+        CredentialType.IMMICH_AUTH -> "Immich"
         CredentialType.MAPLIBRE_STYLE -> "Map Style"
         CredentialType.P2P_IDENTITY -> "Local P2P Identity"
         CredentialType.P2P_PEER -> "Paired Peer"

@@ -381,7 +381,12 @@ object BackupArchiveCodec {
         val ok =
             tempDecrypted.inputStream().use { plainIn ->
                 if (fileDek != null) {
-                    BackupEnvelopeCrypto.encryptStreamWithKey(plainIn, zip, fileDek)
+                    BackupEnvelopeCrypto.encryptZMedia2StreamWithKey(
+                        input = plainIn,
+                        output = zip,
+                        key = fileDek,
+                        totalPlainBytes = tempDecrypted.length(),
+                    )
                 } else {
                     plainIn.copyTo(zip)
                     true

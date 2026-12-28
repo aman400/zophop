@@ -98,7 +98,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.zophop.core.ui.rememberUse24HourTime
 import dev.zophop.data.ChatChecklistBlock
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
@@ -527,74 +526,15 @@ internal fun WhatsAppPhotoAlbumBubble(
         if (reactionsForAlbum.isNotEmpty()) {
             Spacer(modifier = Modifier.height(16.dp))
         }
-        val pausedAlbumMsgs = album.items.filter { !it.first.isDeleted && ChatTransferState.isPaused(it.second) }
-        val cancelledAlbumMsgs =
-            album.items.filter { pair ->
-                val msg = pair.first
-                val payload = pair.second
-                !msg.isDeleted &&
-                    (ChatTransferState.isCancelled(payload) ||
-                        (msg.direction == ChatDirection.OUTGOING &&
-                            msg.deliveryStatus == ChatDeliveryStatus.FAILED &&
-                            msg.errorMessage.contains("cancelled", ignoreCase = true)))
-            }
-        val failedTransferMsgs =
-            album.items.filter { pair ->
-                !pair.first.isDeleted && ChatTransferState.isFailed(pair.second)
-            }
         when {
-            pausedAlbumMsgs.isNotEmpty() -> {
-                val canResumeAlbum =
-                    pausedAlbumMsgs.any { pair ->
-                        ChatTransferState.isResumableTransfer(
-                            pair.second,
-                            pair.first.direction == ChatDirection.OUTGOING,
-                        )
-                    }
-                PausedTransferStatusRow(
-                    errorMessage = pausedAlbumMsgs.last().first.errorMessage,
-                    isDark = isDark,
-                    canResume = canResumeAlbum,
-                    onResume = { pausedAlbumMsgs.forEach { pair -> onRetryMessage(pair.first.id) } },
-                )
-            }
-            cancelledAlbumMsgs.isNotEmpty() -> {
-                val canRetryAlbum =
-                    cancelledAlbumMsgs.any { pair ->
-                        pair.first.direction == ChatDirection.OUTGOING ||
-                            ChatTransferState.isResumableTransfer(pair.second, false)
-                    }
-                FailedMessageRetryRow(
-                    errorMessage = cancelledAlbumMsgs.last().first.errorMessage.ifBlank { "Transfer cancelled" },
-                    headline = if (canRetryAlbum) "Cancelled • Tap to retry" else "Transfer cancelled",
-                    onRetry = if (canRetryAlbum) ({ cancelledAlbumMsgs.forEach { pair -> onRetryMessage(pair.first.id) } }) else null,
-                )
-            }
             failedMsgs.isNotEmpty() -> {
                 FailedMessageRetryRow(
-                    errorMessage = failedMsgs.last().errorMessage,
                     onRetry = { failedMsgs.forEach { onRetryMessage(it.id) } },
-                )
-            }
-            failedTransferMsgs.isNotEmpty() -> {
-                val canRetryAlbum =
-                    failedTransferMsgs.any { pair ->
-                        ChatTransferState.isResumableTransfer(
-                            pair.second,
-                            pair.first.direction == ChatDirection.OUTGOING,
-                        )
-                    }
-                FailedMessageRetryRow(
-                    errorMessage = failedTransferMsgs.last().first.errorMessage.ifBlank { "Transfer failed" },
-                    headline = if (canRetryAlbum) "Failed • Tap to retry" else "Transfer failed",
-                    onRetry = if (canRetryAlbum) ({ failedTransferMsgs.forEach { pair -> onRetryMessage(pair.first.id) } }) else null,
                 )
             }
             queuedMsgs.isNotEmpty() -> {
                 QueuedMessageStatusRow(
-                    message = queuedMsgs.last(),
                     isDark = isDark,
-                    use24Hour = use24Hour,
                     onRetry = { queuedMsgs.forEach { onRetryMessage(it.id) } },
                 )
             }
@@ -714,6 +654,7 @@ internal fun WhatsAppMessageBubble(
                 emptyList()
             } else {
                 getCachedChatEntities(message.body)
+                    ?: if (message.body.length <= 2_000) detectChatEntities(message.body) else null
             }
         }
     val detectedEntities by
@@ -1078,35 +1019,35 @@ internal fun WhatsAppMessageBubble(
             Spacer(modifier = Modifier.height(16.dp))
         }
 
-        if (isTransferPaused) {
-            PausedTransferStatusRow(
-                errorMessage = message.errorMessage,
-                isDark = isDark,
-                canResume = canRetryOrResume,
-                onResume = onRetry,
-            )
-        } else if (isTransferCancelled || (isFailed && message.errorMessage.contains("cancelled", ignoreCase = true))) {
-            val cleanReason =
-                message.errorMessage
-                    .removeSuffix("• Tap to retry")
-                    .trim()
-                    .ifBlank { "Transfer cancelled" }
-            FailedMessageRetryRow(
-                errorMessage = cleanReason,
-                headline = if (canRetryOrResume) "Cancelled • Tap to retry" else "Transfer cancelled",
-                onRetry = if (canRetryOrResume) onRetry else null,
-            )
-        } else if (isFailed || isTransferFailed) {
-            val cleanReason =
-                message.errorMessage
-                    .ifBlank { if (isTransferFailed) "Transfer failed" else "" }
-            FailedMessageRetryRow(
-                errorMessage = cleanReason,
-                headline = if (canRetryOrResume) "Failed • Tap to retry" else "Transfer failed",
-                onRetry = if (canRetryOrResume) onRetry else null,
-            )
-        } else if (isQueued) {
-            QueuedMessageStatusRow(message = message, isDark = isDark, use24Hour = use24Hour, onRetry = onRetry)
+        val isTransferActive = richPayload != null && ChatTransferState.isActiveTransfer(richPayload)
+        val hasInBubbleTransferOverlay =
+            richPayload != null &&
+                (message.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
+                    message.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true) ||
+                    message.messageType.equals(ChatMessageType.FILE, ignoreCase = true) ||
+                    message.messageType.equals(ChatMessageType.AUDIO, ignoreCase = true)) &&
+                (isTransferActive || isTransferPaused || isTransferCancelled || isTransferFailed)
+
+        if (!hasInBubbleTransferOverlay) {
+            if (isTransferPaused) {
+                PausedTransferStatusRow(
+                    isDark = isDark,
+                    canResume = canRetryOrResume,
+                    onResume = onRetry,
+                )
+            } else if (isTransferCancelled || (isFailed && message.errorMessage.contains("cancelled", ignoreCase = true))) {
+                FailedMessageRetryRow(
+                    headline = if (canRetryOrResume) "Cancelled • Tap to retry" else "Transfer cancelled",
+                    onRetry = if (canRetryOrResume) onRetry else null,
+                )
+            } else if (isFailed || isTransferFailed) {
+                FailedMessageRetryRow(
+                    headline = if (canRetryOrResume) "Failed • Tap to retry" else "Transfer failed",
+                    onRetry = if (canRetryOrResume) onRetry else null,
+                )
+            } else if (isQueued) {
+                QueuedMessageStatusRow(isDark = isDark, onRetry = onRetry)
+            }
         }
     }
 }
@@ -1201,7 +1142,20 @@ private fun rememberChatContextualActions(
             if (!enabled) {
                 emptyList()
             } else {
-                synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) }.orEmpty()
+                synchronized(contextualActionsCache) { contextualActionsCache.get(cacheKey) }
+                    ?: ChatContextualActionEngine.extractFastActions(
+                        body = message.body,
+                        sender = message.sender,
+                        topic = message.topic,
+                        workflowName = message.workflowName,
+                        direction = message.direction,
+                    ).also { fast ->
+                        if (!ChatContextualActionEngine.mayNeedOsClassifier(message.body, fast)) {
+                            synchronized(contextualActionsCache) {
+                                contextualActionsCache.put(cacheKey, fast)
+                            }
+                        }
+                    }
             }
         }
     val actionsState =
@@ -1951,27 +1905,10 @@ private fun MessageBubbleFooter(
 
 @Composable
 private fun QueuedMessageStatusRow(
-    message: ChatMessageEntity,
     isDark: Boolean,
-    use24Hour: Boolean = rememberUse24HourTime(),
     onRetry: () -> Unit,
 ) {
     val tint = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
-    val nextRetryLabel =
-        remember(message.nextRetryAtMs, use24Hour) {
-            if (message.nextRetryAtMs > System.currentTimeMillis()) {
-                val timeStr = formatMessageTime(message.nextRetryAtMs, use24Hour)
-                " (next $timeStr)"
-            } else {
-                ""
-            }
-        }
-    val statusText =
-        buildString {
-            append(message.errorMessage.ifBlank { "Queued for retry" })
-            append(nextRetryLabel)
-            append(" • Tap to retry")
-        }
     Row(
         modifier =
             Modifier
@@ -1989,12 +1926,12 @@ private fun QueuedMessageStatusRow(
             modifier = Modifier.size(13.dp),
         )
         Text(
-            text = statusText,
+            text = "Queued • Tap to retry",
             style = MaterialTheme.typography.labelSmall,
             fontSize = 11.sp,
             color = tint,
             fontWeight = FontWeight.Medium,
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -2002,61 +1939,37 @@ private fun QueuedMessageStatusRow(
 
 @Composable
 private fun PausedTransferStatusRow(
-    errorMessage: String = "",
     isDark: Boolean,
     canResume: Boolean = true,
     onResume: () -> Unit,
 ) {
     val tint = if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
     val headline = if (canResume) "Paused • Tap to resume" else "Transfer paused"
-    val cleanReason =
-        errorMessage
-            .removeSuffix("• Tap to resume")
-            .removeSuffix("• Tap to retry")
-            .trim()
-    val showReason =
-        cleanReason.isNotBlank() &&
-            !cleanReason.equals("Transfer paused", ignoreCase = true) &&
-            !cleanReason.equals("Paused", ignoreCase = true)
-
-    Column(
-        modifier = Modifier.padding(top = 2.dp, end = 4.dp),
-        horizontalAlignment = Alignment.End,
+    Row(
+        modifier =
+            Modifier
+                .padding(top = 2.dp, end = 4.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .then(if (canResume) Modifier.clickable(onClick = onResume) else Modifier)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(
-            modifier =
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .then(if (canResume) Modifier.clickable(onClick = onResume) else Modifier)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.Pause,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(13.dp),
-            )
-            Text(
-                text = headline,
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 11.sp,
-                color = tint,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-        if (showReason) {
-            Text(
-                text = cleanReason,
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 10.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 6.dp),
-            )
-        }
+        Icon(
+            imageVector = Icons.Default.Pause,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(13.dp),
+        )
+        Text(
+            text = headline,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 11.sp,
+            color = tint,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -2498,48 +2411,33 @@ private fun ChecklistBubbleItemRow(
 
 @Composable
 private fun FailedMessageRetryRow(
-    errorMessage: String = "",
     headline: String = "Failed • Tap to retry",
     onRetry: (() -> Unit)?,
 ) {
-    Column(
-        modifier = Modifier.padding(top = 2.dp, end = 4.dp),
-        horizontalAlignment = Alignment.End,
+    Row(
+        modifier =
+            Modifier
+                .padding(top = 2.dp, end = 4.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .then(if (onRetry != null) Modifier.clickable(onClick = onRetry) else Modifier)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(
-            modifier =
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .then(if (onRetry != null) Modifier.clickable(onClick = onRetry) else Modifier)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.ErrorOutline,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(13.dp),
-            )
-            Text(
-                text = headline,
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.error,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-        val cleanReason = errorMessage.removeSuffix("• Tap to retry").trim()
-        if (cleanReason.isNotBlank() && !cleanReason.equals(headline, ignoreCase = true)) {
-            Text(
-                text = cleanReason,
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 10.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 6.dp),
-            )
-        }
+        Icon(
+            imageVector = Icons.Default.ErrorOutline,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(13.dp),
+        )
+        Text(
+            text = headline,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.error,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
