@@ -59,7 +59,7 @@ private fun buildPingTerminalEntries(
     targetLabel: String,
     packets: List<P2pPingPacketResult>,
     isRunning: Boolean,
-    stats: PingStats,
+    stats: PingStatsSummary,
 ): List<TerminalLogLine> =
     buildList {
         add(

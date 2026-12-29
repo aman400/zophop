@@ -100,9 +100,19 @@ class CredentialBiometricUnlockTest {
     }
 
     private fun renderedText(nodeLabel: String): String {
-        val node = composeTestRule.onNodeWithText(nodeLabel).fetchSemanticsNode()
+        val textFieldNode =
+            composeTestRule
+                .onAllNodes(
+                    androidx.compose.ui.test.hasSetTextAction() and
+                        androidx.compose.ui.test.hasAnyDescendant(
+                            androidx.compose.ui.test.hasText(nodeLabel, substring = true),
+                        ),
+                    useUnmergedTree = true,
+                ).fetchSemanticsNodes()
+                .firstOrNull()
+                ?: composeTestRule.onNodeWithText(nodeLabel, substring = true).fetchSemanticsNode()
         val results = mutableListOf<TextLayoutResult>()
-        node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
+        textFieldNode.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
         return results.firstOrNull()?.layoutInput?.text?.text.orEmpty()
     }
 

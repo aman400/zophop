@@ -71,7 +71,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import dev.zophop.BuildConfig
 import dev.zophop.core.ui.components.BiometricAuthHelper
 import dev.zophop.core.ui.components.CredentialBottomSheet
 import dev.zophop.core.ui.components.TerminalLogBottomSheet
@@ -86,7 +85,6 @@ import dev.zophop.domain.model.Workflow
 import dev.zophop.domain.model.optString
 import dev.zophop.domain.model.parseJsonObjectSafe
 import dev.zophop.p2p.P2pServerStatus
-import dev.zophop.plugin.immich.ImmichCredentialSection
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.plugin.p2p.P2pPeerConfig
 import dev.zophop.ui.MainViewModel
@@ -523,36 +521,11 @@ fun CredentialsScreen(
                 showAddDialog = false
             },
             extraContent = { selectedTypeId, dataMap, onDataChanged ->
-                when {
-                    selectedTypeId.equals(CredentialType.BLOB_AUTH, ignoreCase = true) -> {
-                        ZopHopServerCredentialSection(
-                            credentialId = null,
-                            credentialDataMap = dataMap,
-                            onDataChanged = onDataChanged,
-                        )
+                val sectionWidget =
+                    remember(selectedTypeId) {
+                        DefaultCredentialSectionRegistry.resolve(selectedTypeId, credentialId = null)
                     }
-                    selectedTypeId.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) -> {
-                        var showImmichTerminal by remember { mutableStateOf(false) }
-                        ImmichCredentialSection(
-                            credentialDataMap = dataMap,
-                            allowDebugHttp = BuildConfig.DEBUG,
-                            onTestWithTerminal = { _, _ -> showImmichTerminal = true },
-                        )
-                        if (showImmichTerminal) {
-                            CredentialHealthcheckTerminalSheet(
-                                credentialType = selectedTypeId,
-                                credentialDataMap = dataMap,
-                                onDismiss = { showImmichTerminal = false },
-                            )
-                        }
-                    }
-                    dev.zophop.domain.engine.CredentialHealthChecker.supportsHealthcheck(selectedTypeId) -> {
-                        CredentialHealthcheckSection(
-                            credentialType = selectedTypeId,
-                            credentialDataMap = dataMap,
-                        )
-                    }
-                }
+                sectionWidget?.Content(dataMap = dataMap, onDataChanged = onDataChanged)
             },
         )
     }
@@ -639,36 +612,11 @@ fun CredentialsScreen(
                 editingCredential = null
             },
             extraContent = { selectedTypeId, dataMap, onDataChanged ->
-                when {
-                    selectedTypeId.equals(CredentialType.BLOB_AUTH, ignoreCase = true) -> {
-                        ZopHopServerCredentialSection(
-                            credentialId = cred.id,
-                            credentialDataMap = dataMap,
-                            onDataChanged = onDataChanged,
-                        )
+                val sectionWidget =
+                    remember(selectedTypeId, cred.id) {
+                        DefaultCredentialSectionRegistry.resolve(selectedTypeId, credentialId = cred.id)
                     }
-                    selectedTypeId.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) -> {
-                        var showImmichTerminal by remember { mutableStateOf(false) }
-                        ImmichCredentialSection(
-                            credentialDataMap = dataMap,
-                            allowDebugHttp = BuildConfig.DEBUG,
-                            onTestWithTerminal = { _, _ -> showImmichTerminal = true },
-                        )
-                        if (showImmichTerminal) {
-                            CredentialHealthcheckTerminalSheet(
-                                credentialType = selectedTypeId,
-                                credentialDataMap = dataMap,
-                                onDismiss = { showImmichTerminal = false },
-                            )
-                        }
-                    }
-                    dev.zophop.domain.engine.CredentialHealthChecker.supportsHealthcheck(selectedTypeId) -> {
-                        CredentialHealthcheckSection(
-                            credentialType = selectedTypeId,
-                            credentialDataMap = dataMap,
-                        )
-                    }
-                }
+                sectionWidget?.Content(dataMap = dataMap, onDataChanged = onDataChanged)
             },
         )
     }
@@ -1144,7 +1092,7 @@ private fun LinkedCompanionsSection(context: android.content.Context) {
 }
 
 @Composable
-private fun CredentialHealthcheckSection(
+internal fun CredentialHealthcheckSection(
     credentialType: String,
     credentialDataMap: Map<String, String>,
 ) {
