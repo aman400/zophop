@@ -1,7 +1,6 @@
 package dev.zophop.desktop
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,28 +21,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NetworkPing
-import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,29 +61,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.zophop.core.ui.formatShortDateTime
-import dev.zophop.core.ui.rememberUse24HourTime
-import dev.zophop.data.WorkflowExecutionLogEntity
 import dev.zophop.domain.engine.CredentialHealthChecker
 import dev.zophop.domain.engine.plugin.BuiltInPluginRegistry
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
-import dev.zophop.domain.model.Workflow
 import dev.zophop.plugin.api.ConfigFieldSpec
-import dev.zophop.plugin.immich.ImmichClient
 import dev.zophop.plugin.p2p.P2pIdentityStore
 import dev.zophop.ui.chats.peerChatId
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-private val CREATABLE_CREDENTIAL_TYPES =
+internal val CREATABLE_CREDENTIAL_TYPES =
     listOf(
         CredentialType.RELAY_AUTH,
         CredentialType.BLOB_AUTH,
@@ -109,7 +87,7 @@ private val CREATABLE_CREDENTIAL_TYPES =
         CredentialType.HEADER_SET,
     )
 
-private val VISIBLE_CALL_CHAT_CREDENTIAL_TYPES =
+internal val VISIBLE_CALL_CHAT_CREDENTIAL_TYPES =
     setOf(
         CredentialType.P2P_PEER,
         CredentialType.RELAY_AUTH,
@@ -122,20 +100,9 @@ private val VISIBLE_CALL_CHAT_CREDENTIAL_TYPES =
         CredentialType.HEADER_SET,
     )
 
-private val SAFE_HINT_KEYS = listOf("serverUrl", "baseUrl", "url", "host", "smtpHost", "username", "fromEmail", "email")
+internal val SAFE_HINT_KEYS = listOf("serverUrl", "baseUrl", "url", "host", "smtpHost", "username", "fromEmail", "email")
 
-private enum class LogStatusFilter(
-    val label: String,
-    val rawStatus: String?,
-) {
-    ALL("All", null),
-    SUCCESS("Success", "SUCCESS"),
-    PRECONDITION_FAILED("Guard Blocked", "PRECONDITION_FAILED"),
-    FAILED("Failed", "FAILED"),
-    CANCELLED("Cancelled", "CANCELLED"),
-}
-
-private enum class DesktopCredentialSortOption(
+internal enum class DesktopCredentialSortOption(
     val label: String,
 ) {
     NAME_ASC("Name (A–Z)"),
@@ -579,7 +546,7 @@ fun DesktopCredentialsPane(container: DesktopAppContainer) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CredentialListRow(
+internal fun CredentialListRow(
     credential: Credential,
     linkedWorkflowCount: Int,
     linkedPreconditionCount: Int,
@@ -648,7 +615,7 @@ private fun CredentialListRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CredentialDetailEditorPane(
+internal fun CredentialDetailEditorPane(
     initial: Credential?,
     onSave: (Credential) -> Unit,
     onCancelNew: () -> Unit,
@@ -989,692 +956,5 @@ private fun CredentialDetailEditorPane(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun DesktopCredentialHealthcheckSection(
-    credentialType: String,
-    credentialDataMap: Map<String, String>,
-) {
-    val scope = rememberCoroutineScope()
-    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-    var isTesting by remember(credentialType, credentialDataMap) { mutableStateOf(false) }
-    var testStatus by remember(credentialType, credentialDataMap) { mutableStateOf<Pair<Boolean, String>?>(null) }
-    var healthLogs by remember(credentialType, credentialDataMap) { mutableStateOf<List<String>>(emptyList()) }
-
-    OutlinedCard(
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.CheckCircle,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = "Service Healthcheck",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            Button(
-                onClick = {
-                    isTesting = true
-                    testStatus = null
-                    scope.launch {
-                        val report = CredentialHealthChecker.checkHealthWithLogs(credentialType, credentialDataMap)
-                        isTesting = false
-                        testStatus = report.ok to report.summary
-                        healthLogs = healthLogs + report.logs
-                    }
-                },
-                enabled = !isTesting,
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                if (isTesting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Checking…")
-                } else {
-                    Text("Check Health")
-                }
-            }
-            testStatus?.let { (ok, msg) ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = if (ok) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
-                        contentDescription = null,
-                        tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-            if (healthLogs.isNotEmpty()) {
-                DesktopHealthcheckTerminalLogBox(
-                    logs = healthLogs,
-                    onCopy = { clipboard.setText(AnnotatedString(healthLogs.joinToString("\n"))) },
-                    onClear = { healthLogs = emptyList() },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DesktopHealthcheckTerminalLogBox(
-    logs: List<String>,
-    onCopy: () -> Unit,
-    onClear: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = androidx.compose.ui.graphics.Color(0xFF0E141B),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Healthcheck Logs",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = androidx.compose.ui.graphics.Color(0xFF8FA4B8),
-                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = onCopy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                        Text("Copy", fontSize = 11.sp, color = androidx.compose.ui.graphics.Color(0xFF9EC5FE))
-                    }
-                    TextButton(onClick = onClear, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                        Text("Clear", fontSize = 11.sp, color = androidx.compose.ui.graphics.Color(0xFF8FA4B8))
-                    }
-                }
-            }
-            Text(
-                text = logs.joinToString("\n"),
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                ),
-                color = androidx.compose.ui.graphics.Color(0xFFD5E1EC),
-                modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
-            )
-        }
-    }
-}
-
-@Composable
-private fun DesktopImmichCredentialSection(credentialDataMap: Map<String, String>) {
-    val scope = rememberCoroutineScope()
-    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-    var isTesting by remember { mutableStateOf(false) }
-    var testStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
-    var healthLogs by remember(credentialDataMap) { mutableStateOf<List<String>>(emptyList()) }
-
-    val rawUrl = credentialDataMap["serverUrl"].orEmpty().trim()
-    val apiKey =
-        credentialDataMap["apiKey"]?.trim()?.takeIf { it.isNotBlank() }
-            ?: credentialDataMap["token"]?.trim().orEmpty()
-    val validUrl = ImmichClient.normalizeServerUrl(rawUrl)
-
-    OutlinedCard(
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PhotoLibrary,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = "Immich API Key Setup",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            Text(
-                text = "In your Immich web dashboard, open Account Settings → API Keys → New API Key, then paste the key above.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Required API Key Permissions:",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                val permissions =
-                    listOf(
-                        "user.read" to "Verify connection & account info",
-                        "asset.read" to "Browse/search library & duplicate check",
-                        "asset.view" to "Load photo & video thumbnails",
-                        "asset.download" to "Download originals to share in chat",
-                        "asset.upload" to "Save chat photos & auto-save incoming media",
-                    )
-                permissions.forEach { (perm, desc) ->
-                    Text(
-                        text = "• $perm — $desc",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            if (rawUrl.isNotBlank() && validUrl == null) {
-                Text(
-                    text = "Server URL must be a valid http(s) URL (e.g. https://photos.example.com).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            Button(
-                onClick = {
-                    val url = validUrl ?: return@Button
-                    isTesting = true
-                    testStatus = null
-                    scope.launch {
-                        val report =
-                            CredentialHealthChecker.checkHealthWithLogs(
-                                CredentialType.IMMICH_AUTH,
-                                credentialDataMap + ("serverUrl" to url),
-                            )
-                        isTesting = false
-                        testStatus = report.ok to report.summary
-                        healthLogs = healthLogs + report.logs
-                    }
-                },
-                enabled = !isTesting && validUrl != null && apiKey.isNotBlank(),
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                if (isTesting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Testing…")
-                } else {
-                    Text("Test Immich Connection")
-                }
-            }
-            testStatus?.let { (ok, msg) ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = if (ok) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
-                        contentDescription = null,
-                        tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-            if (healthLogs.isNotEmpty()) {
-                DesktopHealthcheckTerminalLogBox(
-                    logs = healthLogs,
-                    onCopy = { clipboard.setText(AnnotatedString(healthLogs.joinToString("\n"))) },
-                    onClear = { healthLogs = emptyList() },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CredentialFieldReadOnlyRow(
-    label: String,
-    value: String,
-    isSecret: Boolean,
-    isRevealed: Boolean,
-    onToggleReveal: () -> Unit,
-    onCopy: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                val displayText =
-                    when {
-                        value.isBlank() -> "Not set"
-                        isSecret && !isRevealed -> "•".repeat(value.length.coerceIn(8, 24))
-                        else -> value
-                    }
-                SelectionContainer {
-                    Text(
-                        text = displayText,
-                        style =
-                            if (isSecret && value.isNotBlank()) {
-                                MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
-                            } else {
-                                MaterialTheme.typography.bodyMedium
-                            },
-                        color =
-                            if (value.isBlank()) {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                    )
-                }
-            }
-            if (isSecret && value.isNotBlank()) {
-                IconButton(onClick = onToggleReveal, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = if (isRevealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                        contentDescription = if (isRevealed) "Hide value" else "Show value",
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-            if (value.isNotBlank()) {
-                IconButton(onClick = onCopy, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.ContentCopy,
-                        contentDescription = "Copy value",
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CredentialFieldEditorRow(
-    label: String,
-    value: String,
-    placeholder: String?,
-    tooltip: String?,
-    singleLine: Boolean,
-    minLines: Int,
-    isSecret: Boolean,
-    isRevealed: Boolean,
-    onValueChange: (String) -> Unit,
-    onToggleReveal: () -> Unit,
-    onCopy: () -> Unit,
-) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text(label) },
-        placeholder = placeholder?.takeIf { it.isNotBlank() }?.let { ph -> { Text(ph) } },
-        supportingText = tooltip?.takeIf { it.isNotBlank() }?.let { tip -> { Text(tip) } },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = singleLine,
-        minLines = if (singleLine) 1 else minLines.coerceAtLeast(2),
-        maxLines = if (singleLine) 1 else 6,
-        shape = RoundedCornerShape(10.dp),
-        textStyle =
-            if (isSecret) {
-                MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
-            } else {
-                MaterialTheme.typography.bodyMedium
-            },
-        visualTransformation =
-            if (isSecret && !isRevealed) {
-                PasswordVisualTransformation()
-            } else {
-                VisualTransformation.None
-            },
-        trailingIcon = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isSecret) {
-                    IconButton(onClick = onToggleReveal, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            imageVector = if (isRevealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = if (isRevealed) "Hide value" else "Show value",
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-                if (value.isNotBlank()) {
-                    IconButton(onClick = onCopy, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.ContentCopy,
-                            contentDescription = "Copy value",
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
-        },
-    )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun ExecutionLogsSection(
-    container: DesktopAppContainer,
-    logs: List<WorkflowExecutionLogEntity>,
-    workflows: List<Workflow>,
-    initialWorkflowFilterId: String?,
-    onClearWorkflowFilter: () -> Unit,
-) {
-    var searchQuery by remember { mutableStateOf("") }
-    var statusFilter by remember { mutableStateOf(LogStatusFilter.ALL) }
-    var expandedLogIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var confirmClearWorkflowLogs by remember { mutableStateOf(false) }
-    val use24Hour = rememberUse24HourTime()
-    val scope = rememberCoroutineScope()
-
-    val workflowNames = remember(workflows) { workflows.associate { it.id to it.name } }
-    val scopedLogs =
-        remember(logs, initialWorkflowFilterId) {
-            if (initialWorkflowFilterId == null) logs else logs.filter { it.workflowId == initialWorkflowFilterId }
-        }
-
-    val filteredLogs =
-        remember(scopedLogs, searchQuery, statusFilter, workflowNames) {
-            val q = searchQuery.trim()
-            scopedLogs.filter { log ->
-                val matchesStatus =
-                    statusFilter.rawStatus == null || log.status.equals(statusFilter.rawStatus, ignoreCase = true)
-                val wfName = workflowNames[log.workflowId].orEmpty()
-                val matchesQuery =
-                    q.isEmpty() ||
-                        wfName.contains(q, ignoreCase = true) ||
-                        log.workflowId.contains(q, ignoreCase = true) ||
-                        log.logs.contains(q, ignoreCase = true) ||
-                        log.errorReason.orEmpty().contains(q, ignoreCase = true)
-                matchesStatus && matchesQuery
-            }
-        }
-
-    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AutomationSearchBar(
-                query = searchQuery,
-                placeholder = "Search logs, workflows, or errors…",
-                onQueryChange = { searchQuery = it },
-                modifier = Modifier.weight(1f),
-            )
-            if (initialWorkflowFilterId != null && scopedLogs.isNotEmpty()) {
-                OutlinedButton(
-                    onClick = { confirmClearWorkflowLogs = true },
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Clear Logs")
-                }
-            }
-        }
-
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (initialWorkflowFilterId != null) {
-                val wfLabel = workflowNames[initialWorkflowFilterId] ?: "#$initialWorkflowFilterId"
-                FilterChip(
-                    selected = true,
-                    onClick = onClearWorkflowFilter,
-                    label = { Text("Workflow: $wfLabel") },
-                    trailingIcon = {
-                        Icon(Icons.Default.Close, contentDescription = "Clear workflow filter", modifier = Modifier.size(14.dp))
-                    },
-                )
-            }
-            LogStatusFilter.entries.forEach { filter ->
-                val count =
-                    if (filter.rawStatus == null) {
-                        scopedLogs.size
-                    } else {
-                        scopedLogs.count { it.status.equals(filter.rawStatus, ignoreCase = true) }
-                    }
-                if (filter == LogStatusFilter.ALL || count > 0 || statusFilter == filter) {
-                    FilterChip(
-                        selected = statusFilter == filter,
-                        onClick = { statusFilter = filter },
-                        label = { Text("${filter.label} ($count)") },
-                    )
-                }
-            }
-        }
-
-        when {
-            scopedLogs.isEmpty() -> {
-                AutomationEmptyStateCard(
-                    icon = Icons.Default.History,
-                    title = "No execution logs yet",
-                    subtitle = "Run any workflow to inspect step-by-step execution output and precondition checks here.",
-                )
-            }
-            filteredLogs.isEmpty() -> {
-                AutomationEmptyStateCard(
-                    icon = Icons.Default.History,
-                    title = "No matching logs",
-                    subtitle = "Try clearing your search or switching the status filter.",
-                    actionLabel = "Reset Filters",
-                    onAction = {
-                        searchQuery = ""
-                        statusFilter = LogStatusFilter.ALL
-                    },
-                )
-            }
-            else -> {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                ) {
-                    items(
-                        filteredLogs,
-                        key = { it.id },
-                        contentType = { "execution_log_row" },
-                    ) { log ->
-                        val (statusBg, statusFg) = executionStatusColors(log.status)
-                        val isExpanded = log.id in expandedLogIds
-                        val wfName = workflowNames[log.workflowId] ?: "Deleted Workflow"
-                        OutlinedCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp).animateContentSize(animationSpec = tween(180)),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Row(
-                                        modifier = Modifier.weight(1f),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        AutomationMetaBadge(
-                                            text = friendlyStatusLabel(log.status),
-                                            containerColor = statusBg,
-                                            contentColor = statusFg,
-                                            borderColor = statusFg.copy(alpha = 0.25f),
-                                        )
-                                        Text(
-                                            text = wfName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                            shape = RoundedCornerShape(6.dp),
-                                        ) {
-                                            Text(
-                                                text = "#${log.workflowId}",
-                                                fontFamily = FontFamily.Monospace,
-                                                fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            )
-                                        }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(
-                                            text = formatShortDateTime(log.timestamp, use24Hour = use24Hour),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        IconButton(
-                                            onClick = { scope.launch { container.workflowRepository.deleteExecutionLogById(log.id) } },
-                                            modifier = Modifier.size(28.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Delete,
-                                                contentDescription = "Delete log",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                    }
-                                }
-
-                                log.errorReason?.takeIf { it.isNotBlank() }?.let { err ->
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
-                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Icon(Icons.Default.Error, contentDescription = null, modifier = Modifier.size(14.dp))
-                                            Text(err, style = MaterialTheme.typography.bodySmall)
-                                        }
-                                    }
-                                }
-
-                                if (log.logs.isNotBlank()) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                                    Row(
-                                        modifier =
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    expandedLogIds =
-                                                        if (isExpanded) expandedLogIds - log.id else expandedLogIds + log.id
-                                                }.padding(vertical = 2.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = if (isExpanded) "Hide execution output" else "Show execution output",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                        Icon(
-                                            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-                                    if (isExpanded) {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            SelectionContainer {
-                                                Text(
-                                                    text = log.logs,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontSize = 11.sp,
-                                                    modifier = Modifier.padding(10.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (confirmClearWorkflowLogs && initialWorkflowFilterId != null) {
-        val wfLabel = workflowNames[initialWorkflowFilterId] ?: "#$initialWorkflowFilterId"
-        AutomationDeleteConfirmDialog(
-            title = "Clear Workflow Logs?",
-            message = "Delete all execution logs for '$wfLabel'?",
-            onConfirm = {
-                scope.launch {
-                    container.workflowRepository.clearLogsForWorkflow(initialWorkflowFilterId)
-                    confirmClearWorkflowLogs = false
-                }
-            },
-            onDismiss = { confirmClearWorkflowLogs = false },
-        )
     }
 }

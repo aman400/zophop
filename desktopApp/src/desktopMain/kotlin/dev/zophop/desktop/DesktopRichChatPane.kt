@@ -1,10 +1,5 @@
 package dev.zophop.desktop
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,19 +19,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -44,31 +35,20 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.Videocam
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,7 +58,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -105,7 +84,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import dev.zophop.core.ui.LocalAppIsDark
 import dev.zophop.core.ui.formatClockTime
 import dev.zophop.core.ui.rememberUse24HourTime
@@ -117,7 +95,6 @@ import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.ChatRichPayload
-import dev.zophop.data.ChatThreadSummary
 import dev.zophop.data.ChatTransferState
 import dev.zophop.feature.calls.domain.P2pCallMediaType
 import dev.zophop.plugin.immich.DesktopImmichAssetPickerDialog
@@ -132,7 +109,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -147,7 +123,6 @@ import kotlin.time.Duration.Companion.milliseconds
 
 internal val QUICK_EMOJIS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
 internal val WHITESPACE_REGEX: Regex = Regex("\\s+")
-internal val LocalDesktopListScrolling = compositionLocalOf { false }
 internal val EXTRA_REACTION_EMOJIS =
     listOf("🔥", "🎉", "👏", "💯", "😍", "🤔", "👀", "🥳", "✅", "❌", "🚀", "🤝")
 private const val INITIAL_MESSAGE_LIMIT = 50
@@ -161,199 +136,6 @@ internal const val TYPING_DOT2_DELAY_MS = 110
 internal const val TYPING_DOT3_DELAY_MS = 220
 private const val DESKTOP_FILE_COPY_BUFFER_BYTES = 262_144
 private const val DESKTOP_FILE_PROGRESS_INTERVAL_NS = 60_000_000L
-
-private data class DesktopPendingFileCopy(
-    val fileName: String,
-    val copiedBytes: Long = 0L,
-    val totalBytes: Long = -1L,
-    val queueIndex: Int = 1,
-    val queueCount: Int = 1,
-    val job: Job? = null,
-)
-
-@Composable
-private fun DesktopAttachmentProcessingBanner(
-    state: DesktopPendingFileCopy?,
-    palette: DesktopChatPalette,
-    onCancel: () -> Unit,
-) {
-    AnimatedVisibility(
-        visible = state != null,
-        enter = fadeIn(tween(140)) + slideInVertically { it / 2 },
-        exit = fadeOut(tween(110)),
-    ) {
-        val current = state ?: return@AnimatedVisibility
-        val progress =
-            if (current.totalBytes > 0L) {
-                (current.copiedBytes.toFloat() / current.totalBytes.toFloat()).coerceIn(0f, 1f)
-            } else {
-                null
-            }
-        val subtitle =
-            buildString {
-                if (current.queueCount > 1) {
-                    append("File ${current.queueIndex}/${current.queueCount} • ")
-                }
-                if (current.totalBytes > 0L) {
-                    val pct = ((progress ?: 0f) * 100f).toInt()
-                    append(
-                        "${ChatRichContentFormatter.formatByteSize(current.copiedBytes)} / ${
-                            ChatRichContentFormatter.formatByteSize(current.totalBytes)
-                        } ($pct%)",
-                    )
-                } else {
-                    append("Processing file…")
-                }
-            }
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(palette.accent.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = palette.accent,
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.Description,
-                                contentDescription = null,
-                                tint = palette.accent,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = current.fileName.ifBlank { "Preparing file…" },
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (progress != null) {
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
-                                color = palette.accent,
-                                trackColor = palette.accent.copy(alpha = 0.18f),
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
-                                color = palette.accent,
-                                trackColor = palette.accent.copy(alpha = 0.18f),
-                            )
-                        }
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    TextButton(onClick = onCancel) {
-                        Text("Cancel", color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            }
-        }
-    }
-}
-
-private suspend fun copyFileWithProgress(
-    source: File,
-    target: File,
-    onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit,
-) = withContext(Dispatchers.IO) {
-    val ctx = coroutineContext
-    val total = source.length().coerceAtLeast(0L)
-    val buffer = ByteArray(DESKTOP_FILE_COPY_BUFFER_BYTES)
-    var copied = 0L
-    var lastEmitNs = 0L
-    source.inputStream().use { input ->
-        target.outputStream().use { output ->
-            while (true) {
-                ctx.ensureActive()
-                val read = input.read(buffer)
-                if (read < 0) break
-                output.write(buffer, 0, read)
-                copied += read
-                val now = System.nanoTime()
-                if (lastEmitNs == 0L || (now - lastEmitNs) >= DESKTOP_FILE_PROGRESS_INTERVAL_NS) {
-                    lastEmitNs = now
-                    onProgress(copied, total)
-                }
-            }
-            output.flush()
-        }
-    }
-    onProgress(copied, total)
-}
-
-private enum class DesktopChatFilter {
-    ALL,
-    UNREAD,
-    STARRED,
-}
-
-private enum class DesktopChatSortOption(
-    val label: String,
-) {
-    RECENT("Most Recent"),
-    UNREAD_FIRST("Unread First"),
-    NAME_ASC("Name (A–Z)"),
-}
-
-private sealed interface DesktopChatListItem {
-    val chatId: String
-    val title: String
-    val timestamp: Long
-    val unreadCount: Int
-    val thread: ChatThreadSummary?
-
-    data class PeerItem(
-        val peer: P2pPeerConfig,
-        override val chatId: String,
-        override val title: String,
-        override val timestamp: Long,
-        override val unreadCount: Int,
-        override val thread: ChatThreadSummary?,
-        val isNearby: Boolean,
-    ) : DesktopChatListItem
-
-    data class SinkItem(
-        override val thread: ChatThreadSummary,
-    ) : DesktopChatListItem {
-        override val chatId: String get() = thread.chatId
-        override val title: String
-            get() = thread.chatTitle.ifBlank { thread.lastSender }.ifBlank { thread.chatId }
-        override val timestamp: Long get() = thread.lastTimestamp
-        override val unreadCount: Int get() = thread.unreadCount
-    }
-}
 
 @Composable
 fun DesktopChatsPane(
@@ -897,476 +679,37 @@ fun DesktopChatsPane(
     }
 
     Row(modifier = Modifier.fillMaxSize()) {
-        // Left WhatsApp-style Chats Sidebar
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.width(360.dp).fillMaxHeight(),
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 14.dp, bottom = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Chats", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    IconButton(onClick = onOpenPairDialog) {
-                        Icon(Icons.Default.QrCode2, contentDescription = "Pair New Device")
-                    }
-                }
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search or start a chat", style = MaterialTheme.typography.bodySmall) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    colors =
-                        OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            unfocusedBorderColor = Color.Transparent,
-                        ),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FilterChip(
-                        selected = chatFilter == DesktopChatFilter.ALL,
-                        onClick = { chatFilter = DesktopChatFilter.ALL },
-                        label = { Text("All") },
-                    )
-                    FilterChip(
-                        selected = chatFilter == DesktopChatFilter.UNREAD,
-                        onClick = { chatFilter = DesktopChatFilter.UNREAD },
-                        label = { Text(if (unreadThreadCount > 0) "Unread ($unreadThreadCount)" else "Unread") },
-                    )
-                    FilterChip(
-                        selected = chatFilter == DesktopChatFilter.STARRED,
-                        onClick = { chatFilter = DesktopChatFilter.STARRED },
-                        label = { Text("Starred") },
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Box {
-                        IconButton(
-                            onClick = { showChatSortMenu = true },
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.SwapVert,
-                                contentDescription = "Sort chats",
-                                tint =
-                                    if (chatSort != DesktopChatSortOption.RECENT) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showChatSortMenu,
-                            onDismissRequest = { showChatSortMenu = false },
-                        ) {
-                            DesktopChatSortOption.entries.forEach { option ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = option.label,
-                                            color =
-                                                if (chatSort == option) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                },
-                                        )
-                                    },
-                                    onClick = {
-                                        chatSort = option
-                                        showChatSortMenu = false
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                if (chatFilter == DesktopChatFilter.STARRED) {
-                    if (filteredStarredGlobal.isEmpty()) {
-                        Column(
-                            modifier = Modifier.fillMaxSize().padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                Icons.Default.Star,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.size(36.dp),
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text("No starred messages yet", style = MaterialTheme.typography.titleSmall)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "Use a message's dropdown menu to star important messages.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    } else {
-                        LazyColumn(modifier = Modifier.fillMaxSize().graphicsLayer()) {
-                            itemsIndexed(
-                                filteredStarredGlobal,
-                                key = { _, m -> "star_${m.id}" },
-                                contentType = { _, _ -> "starred_row" },
-                            ) { index, msg ->
-                                val preview = remember(msg) { formatDesktopMessagePreview(msg).replace('\n', ' ') }
-                                Row(
-                                    modifier =
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                selectedChatId = msg.chatId
-                                                showStarredPanel = false
-                                                messageLimitFlow.value = 0
-                                                pendingScrollMessageId = msg.id
-                                            }.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Default.Star,
-                                        contentDescription = null,
-                                        tint = palette.accent,
-                                        modifier = Modifier.padding(top = 3.dp).size(16.dp),
-                                    )
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                msg.chatTitle.ifBlank { msg.sender }.ifBlank { "Chat" },
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            Text(
-                                                formatClockTime(msg.timestamp, use24Hour = use24Hour),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        Text(
-                                            preview,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { scope.launch { container.toggleStarWithSync(msg) } },
-                                        modifier = Modifier.size(26.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Close,
-                                            contentDescription = "Unstar",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
-                                }
-                                if (index < filteredStarredGlobal.lastIndex) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 40.dp),
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } else if (!canReadChats) {
-                    Column(
-                        modifier = Modifier.fillMaxSize().padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(
-                            Icons.Default.Lock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(32.dp),
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            "Chat access is disabled",
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Enable Chat Read permission on your linked phone to view conversations.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                } else if (filteredChatItems.isEmpty()) {
-                    Column(
-                        modifier = Modifier.fillMaxSize().padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        val trimmedQuery = searchQuery.trim()
-                        Text(
-                            when {
-                                trimmedQuery.isNotEmpty() -> "No chats matching \"$trimmedQuery\""
-                                chatFilter == DesktopChatFilter.UNREAD -> "No unread chats"
-                                else -> "No chats or paired devices yet"
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        if (trimmedQuery.isNotEmpty()) {
-                            TextButton(onClick = { searchQuery = "" }) {
-                                Text("Clear search")
-                            }
-                        } else if (chatFilter == DesktopChatFilter.ALL) {
-                            Button(onClick = onOpenPairDialog) {
-                                Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Pair Device")
-                            }
-                        }
-                    }
-                } else {
-                    LazyColumn(modifier = Modifier.fillMaxSize().graphicsLayer()) {
-                        itemsIndexed(
-                            filteredChatItems,
-                            key = { _, item -> item.chatId },
-                            contentType = { _, item -> if (item is DesktopChatListItem.PeerItem) "peer_row" else "sink_row" },
-                        ) { index, item ->
-                            val isSelected = selectedChatId == item.chatId
-                            val thread = item.thread
-                            val unread = item.unreadCount
-
-                            Row(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            if (isSelected) {
-                                                MaterialTheme.colorScheme.surfaceContainerHighest
-                                            } else {
-                                                Color.Transparent
-                                            },
-                                        ).clickable { selectedChatId = item.chatId }
-                                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Box {
-                                    when (item) {
-                                        is DesktopChatListItem.PeerItem -> {
-                                            PeerAvatar(name = item.title, sizeDp = 46, avatarUri = item.peer.avatarUri)
-                                            if (item.isNearby) {
-                                                Box(
-                                                    modifier =
-                                                        Modifier
-                                                            .size(12.dp)
-                                                            .clip(CircleShape)
-                                                            .background(MaterialTheme.colorScheme.primary)
-                                                            .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                                                            .align(Alignment.BottomEnd),
-                                                )
-                                            }
-                                        }
-                                        is DesktopChatListItem.SinkItem -> {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                                modifier = Modifier.size(46.dp),
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.AccountTree,
-                                                        contentDescription = "Workflow Sink",
-                                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                        modifier = Modifier.size(22.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            item.title,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        val ts = thread?.lastTimestamp ?: 0L
-                                        if (ts > 0L) {
-                                            Text(
-                                                formatClockTime(ts, use24Hour = use24Hour),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color =
-                                                    if (unread > 0) {
-                                                        MaterialTheme.colorScheme.primary
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                    },
-                                            )
-                                        }
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.weight(1f),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            val peerIsTyping =
-                                                item is DesktopChatListItem.PeerItem &&
-                                                    remoteTypingState[item.peer.peerId] == true
-                                            if (peerIsTyping) {
-                                                Text(
-                                                    "typing...",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    fontWeight = FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            } else {
-                                                if (thread?.lastDirection == ChatDirection.OUTGOING) {
-                                                    DeliveryStatusIcon(thread.lastDeliveryStatus)
-                                                }
-                                                val isSinkItem = item is DesktopChatListItem.SinkItem
-                                                val formattedLast =
-                                                    remember(
-                                                        thread?.lastMessageType,
-                                                        thread?.lastBody,
-                                                        thread?.lastPayloadJson,
-                                                        isSinkItem,
-                                                    ) {
-                                                        thread?.let {
-                                                            val rawPreview =
-                                                                ChatRichContentFormatter.formatPreview(
-                                                                    messageType = it.lastMessageType,
-                                                                    body = it.lastBody,
-                                                                    payloadJson = it.lastPayloadJson,
-                                                                )
-                                                            if (isSinkItem) {
-                                                                formatDesktopWorkflowBody(rawPreview)
-                                                            } else {
-                                                                rawPreview
-                                                            }
-                                                        }
-                                                    }
-                                                val fallbackText =
-                                                    when (item) {
-                                                        is DesktopChatListItem.PeerItem ->
-                                                            if (item.isNearby) "Online on LAN" else "Tap to message"
-                                                        is DesktopChatListItem.SinkItem ->
-                                                            item.thread.lastWorkflowName.ifBlank {
-                                                                item.thread.lastSourceType.ifBlank { "Workflow feed" }
-                                                            }
-                                                    }
-                                                Text(
-                                                    formattedLast?.takeIf { it.isNotBlank() } ?: fallbackText,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                        val rowIncomingLive =
-                                            if (item is DesktopChatListItem.PeerItem) {
-                                                liveSessions.values.firstOrNull { session ->
-                                                    !session.isOutgoing &&
-                                                        session.isEffectivelyActive() &&
-                                                        (
-                                                            session.chatId == item.chatId ||
-                                                                session.peerId.equals(item.peer.peerId, ignoreCase = true)
-                                                        )
-                                                }
-                                            } else {
-                                                null
-                                            }
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            if (rowIncomingLive != null) {
-                                                DesktopLiveLocationFreshnessIcon(
-                                                    updatedAtMs = rowIncomingLive.updatedAtMs,
-                                                    containerHeight = 22.dp,
-                                                    iconSize = 18.dp,
-                                                    modifier =
-                                                        Modifier
-                                                            .clip(RoundedCornerShape(999.dp))
-                                                            .clickable {
-                                                                selectedChatId = item.chatId
-                                                                pendingOpenLiveSession = rowIncomingLive
-                                                            },
-                                                )
-                                            }
-                                            if (unread > 0) {
-                                                Box(
-                                                    modifier =
-                                                        Modifier
-                                                            .size(20.dp)
-                                                            .clip(CircleShape)
-                                                            .background(MaterialTheme.colorScheme.primary),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Text(
-                                                        unread.toString(),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onPrimary,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (index < filteredChatItems.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = 72.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        DesktopChatsSidebarPane(
+            searchQuery = searchQuery,
+            onSearchQueryChange = { searchQuery = it },
+            chatFilter = chatFilter,
+            onChatFilterChange = { chatFilter = it },
+            unreadThreadCount = unreadThreadCount,
+            chatSort = chatSort,
+            onChatSortChange = { chatSort = it },
+            filteredStarredGlobal = filteredStarredGlobal,
+            filteredChatItems = filteredChatItems,
+            selectedChatId = selectedChatId,
+            remoteTypingState = remoteTypingState,
+            liveSessions = liveSessions,
+            use24Hour = use24Hour,
+            onSelectChat = { selectedChatId = it },
+            onJumpToStarredMessage = { targetChatId, msgId ->
+                selectedChatId = targetChatId
+                showStarredPanel = false
+                messageLimitFlow.value = 0
+                pendingScrollMessageId = msgId
+            },
+            onOpenLiveSession = { targetChatId, session ->
+                selectedChatId = targetChatId
+                pendingOpenLiveSession = session
+            },
+            onOpenPairDialog = onOpenPairDialog,
+            palette = palette,
+            scope = scope,
+            canReadChats = canReadChats,
+            container = container,
+        )
         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         // Right WhatsApp-style Active Conversation Pane
@@ -3140,139 +2483,45 @@ fun DesktopChatsPane(
     }
 
     pendingDeleteMessages?.let { (messagesToDelete, targetPeer) ->
-        val count = messagesToDelete.size
-        val mediaMessages =
-            messagesToDelete.filter { m ->
-                val payload = ChatRichContentCodec.parsePayload(m.payloadJson) ?: return@filter false
-                val mediaId = payload.mediaId.trim()
-                mediaId.isNotEmpty() &&
-                    container.resolveMediaFile(mediaId, payload.fileName)?.exists() == true
-            }
-        val mediaCount = mediaMessages.size
-        var deleteLocalMedia by remember(messagesToDelete) { mutableStateOf(mediaCount > 0) }
-        AlertDialog(
-            onDismissRequest = { pendingDeleteMessages = null },
-            title = { Text(if (count == 1) "Delete Message?" else "Delete $count Messages?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        if (count == 1) {
-                            "Are you sure you want to delete this message? This action cannot be undone."
-                        } else {
-                            "Are you sure you want to delete these $count messages? This action cannot be undone."
-                        },
-                    )
-                    if (mediaCount > 0) {
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable { deleteLocalMedia = !deleteLocalMedia }
-                                    .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Checkbox(
-                                checked = deleteLocalMedia,
-                                onCheckedChange = { deleteLocalMedia = it },
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    if (mediaCount == 1) {
-                                        "Also delete media file from this computer"
-                                    } else {
-                                        "Also delete $mediaCount media files from this computer"
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                                Text(
-                                    "Uncheck to keep the file in local storage.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+        DesktopDeleteMessagesConfirmDialog(
+            container = container,
+            messagesToDelete = messagesToDelete,
+            onConfirmDelete = { removeMedia ->
+                pendingDeleteMessages = null
+                scope.launch {
+                    val failures =
+                        messagesToDelete.mapNotNull { m ->
+                            container.deleteMessageWithSync(m, targetPeer, deleteLocalMedia = removeMedia)
+                                .exceptionOrNull()?.message
                         }
+                    if (failures.isNotEmpty()) {
+                        statusMessage = failures.first()
                     }
                 }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingDeleteMessages = null
-                        val removeMedia = deleteLocalMedia
-                        scope.launch {
-                            val failures =
-                                messagesToDelete.mapNotNull { m ->
-                                    container.deleteMessageWithSync(m, targetPeer, deleteLocalMedia = removeMedia)
-                                        .exceptionOrNull()?.message
-                                }
-                            if (failures.isNotEmpty()) {
-                                statusMessage = failures.first()
-                            }
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteMessages = null }) {
-                    Text("Cancel")
-                }
-            },
+            onDismiss = { pendingDeleteMessages = null },
         )
     }
 
     peerProfileToShow?.let { targetPeer ->
-        val peerName = targetPeer.name.ifBlank { targetPeer.deviceName }.ifBlank { targetPeer.peerId }
-        val targetChatId = peerChatId(targetPeer.peerId)
-        val targetIsNearby = mdnsPeers.any { it.peerId == targetPeer.peerId }
-        Dialog(onDismissRequest = { peerProfileToShow = null }) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.widthIn(max = 560.dp),
-            ) {
-                DesktopCallPeerProfileView(
-                    peer = targetPeer,
-                    isNearby = targetIsNearby,
-                    onAudioCall = {
-                        peerProfileToShow = null
-                        val canCallMedia =
-                            companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_CONTROL) &&
-                                companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_MEDIA)
-                        if (canCallMedia) {
-                            container.callCoordinator.startOutgoingCall(
-                                peerId = targetPeer.peerId,
-                                peerName = peerName,
-                                chatId = targetChatId,
-                                mediaType = P2pCallMediaType.AUDIO,
-                            )
-                        } else {
-                            statusMessage = "Calls are disabled on your linked phone"
-                        }
-                    },
-                    onVideoCall = {
-                        peerProfileToShow = null
-                        val canCallMedia =
-                            companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_CONTROL) &&
-                                companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_MEDIA)
-                        if (canCallMedia) {
-                            container.callCoordinator.startOutgoingCall(
-                                peerId = targetPeer.peerId,
-                                peerName = peerName,
-                                chatId = targetChatId,
-                                mediaType = P2pCallMediaType.VIDEO,
-                            )
-                        } else {
-                            statusMessage = "Calls are disabled on your linked phone"
-                        }
-                    },
-                    onClose = { peerProfileToShow = null },
+        val canCallMedia =
+            companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_CONTROL) &&
+                companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CALL_MEDIA)
+        DesktopPeerProfileDialog(
+            targetPeer = targetPeer,
+            isNearby = mdnsPeers.any { it.peerId == targetPeer.peerId },
+            canCallMedia = canCallMedia,
+            onStartCall = { peerArg, nameArg, chatIdArg, mediaType ->
+                container.callCoordinator.startOutgoingCall(
+                    peerId = peerArg.peerId,
+                    peerName = nameArg,
+                    chatId = chatIdArg,
+                    mediaType = mediaType,
                 )
-            }
-        }
+            },
+            onCallsDisabledNotice = { statusMessage = "Calls are disabled on your linked phone" },
+            onDismiss = { peerProfileToShow = null },
+        )
     }
 
     if (showSharedMediaDialog && activeItem != null) {
@@ -3304,158 +2553,25 @@ fun DesktopChatsPane(
     }
 
     forwardTarget?.let { msgToForward ->
-        val preview = remember(msgToForward) { formatDesktopMessagePreview(msgToForward).replace('\n', ' ') }
-        Dialog(onDismissRequest = { forwardTarget = null }) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.widthIn(min = 340.dp, max = 460.dp),
-            ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Forward Message", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        IconButton(onClick = { forwardTarget = null }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = preview.ifBlank { msgToForward.body },
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(10.dp),
-                        )
-                    }
-                    if (peers.isEmpty()) {
-                        Text(
-                            "No paired peers available to forward to.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            peers.forEach { targetPeer ->
-                                val targetName =
-                                    targetPeer.name.ifBlank { targetPeer.deviceName }.ifBlank { targetPeer.peerId }
-                                Row(
-                                    modifier =
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                val forwardBody =
-                                                    if (msgToForward.messageType == ChatMessageType.TEXT) {
-                                                        msgToForward.body
-                                                    } else {
-                                                        formatDesktopMessagePreview(msgToForward)
-                                                    }
-                                                forwardTarget = null
-                                                scope.launch {
-                                                    val res =
-                                                        container.sendChatMessage(
-                                                            peer = targetPeer,
-                                                            body = forwardBody,
-                                                        )
-                                                    statusMessage =
-                                                        res.exceptionOrNull()?.message ?: "Forwarded to $targetName"
-                                                }
-                                            }.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    PeerAvatar(name = targetName, sizeDp = 34, avatarUri = targetPeer.avatarUri)
-                                    Text(
-                                        targetName,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.Forward,
-                                        contentDescription = "Forward to $targetName",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
+        DesktopForwardMessageDialog(
+            msgToForward = msgToForward,
+            peers = peers,
+            onForwardToPeer = { targetPeer, forwardBody, targetName ->
+                forwardTarget = null
+                scope.launch {
+                    val res = container.sendChatMessage(peer = targetPeer, body = forwardBody)
+                    statusMessage = res.exceptionOrNull()?.message ?: "Forwarded to $targetName"
                 }
-            }
-        }
+            },
+            onDismiss = { forwardTarget = null },
+        )
     }
 
     messageInfoTarget?.let { infoMsg ->
-        Dialog(onDismissRequest = { messageInfoTarget = null }) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.widthIn(min = 340.dp, max = 460.dp),
-            ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Message Info", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        IconButton(onClick = { messageInfoTarget = null }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                    val formattedTime = formatClockTime(infoMsg.timestamp, use24Hour = use24Hour)
-                    val infoRows =
-                        listOfNotNull(
-                            "Sender" to infoMsg.sender.ifBlank { "Unknown" },
-                            "Direction" to infoMsg.direction,
-                            "Type" to infoMsg.messageType,
-                            "Status" to infoMsg.deliveryStatus.ifBlank { "UNKNOWN" },
-                            "Timestamp" to "$formattedTime (${infoMsg.timestamp})",
-                            infoMsg.takeIf { it.isEdited && it.editedAt > 0L }?.let {
-                                "Edited at" to formatClockTime(it.editedAt, use24Hour = use24Hour)
-                            },
-                            infoMsg.errorMessage.takeIf { it.isNotBlank() }?.let { "Error" to it },
-                            "Pinned" to if (infoMsg.isPinned) "Yes" else "No",
-                            "Starred" to if (infoMsg.isStarred) "Yes" else "No",
-                            "Message ID" to infoMsg.id,
-                        )
-                    infoRows.forEach { (k, v) ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Text(
-                                k,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            SelectionContainer {
-                                Text(
-                                    v,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        DesktopMessageInfoDialog(
+            infoMsg = infoMsg,
+            use24Hour = use24Hour,
+            onDismiss = { messageInfoTarget = null },
+        )
     }
 }
