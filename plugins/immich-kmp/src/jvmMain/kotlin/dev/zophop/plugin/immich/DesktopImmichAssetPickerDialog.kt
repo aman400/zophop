@@ -1,4 +1,4 @@
-package dev.zophop.desktop
+package dev.zophop.plugin.immich
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -132,13 +132,13 @@ private fun decodeImmichThumbnail(bytes: ByteArray): ImageBitmap? {
         }.getOrNull()
 }
 
-private fun formatImmichDuration(raw: String): String = DesktopImmichClient.formatDuration(raw)
+private fun formatImmichDuration(raw: String): String = ImmichClient.formatDuration(raw)
 
 @Composable
-internal fun DesktopImmichAssetPickerDialog(
-    configs: List<DesktopImmichConnectionConfig>,
+fun DesktopImmichAssetPickerDialog(
+    configs: List<ImmichConnectionConfig>,
     maxSelection: Int,
-    onAssetsSelected: (config: DesktopImmichConnectionConfig, assets: List<DesktopImmichAssetItem>) -> Unit,
+    onAssetsSelected: (config: ImmichConnectionConfig, assets: List<ImmichAssetItem>) -> Unit,
     onError: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -154,7 +154,7 @@ internal fun DesktopImmichAssetPickerDialog(
     var filter by remember { mutableStateOf(ImmichAssetFilter.ALL) }
     var refreshNonce by remember { mutableIntStateOf(0) }
 
-    var assets by remember { mutableStateOf<List<DesktopImmichAssetItem>>(emptyList()) }
+    var assets by remember { mutableStateOf<List<ImmichAssetItem>>(emptyList()) }
     var currentPage by remember { mutableIntStateOf(1) }
     var hasMore by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(true) }
@@ -172,7 +172,7 @@ internal fun DesktopImmichAssetPickerDialog(
         currentPage = 1
         val res =
             withContext(Dispatchers.IO) {
-                DesktopImmichClient.listAssets(
+                ImmichClient.listAssets(
                     serverUrl = activeConfig.serverUrl,
                     apiKey = activeConfig.apiKey,
                     page = 1,
@@ -202,7 +202,7 @@ internal fun DesktopImmichAssetPickerDialog(
         scope.launch {
             val res =
                 withContext(Dispatchers.IO) {
-                    DesktopImmichClient.listAssets(
+                    ImmichClient.listAssets(
                         serverUrl = activeConfig.serverUrl,
                         apiKey = activeConfig.apiKey,
                         page = nextPage,
@@ -595,8 +595,8 @@ internal fun DesktopImmichAssetPickerDialog(
 
 @Composable
 private fun DesktopImmichAssetTile(
-    config: DesktopImmichConnectionConfig,
-    asset: DesktopImmichAssetItem,
+    config: ImmichConnectionConfig,
+    asset: ImmichAssetItem,
     selectionNumber: Int?,
     enabled: Boolean,
     onThumbnailError: (String) -> Unit,
@@ -611,7 +611,7 @@ private fun DesktopImmichAssetTile(
             val outcome =
                 withContext(Dispatchers.IO) {
                     desktopImmichThumbSemaphore.withPermit {
-                        DesktopImmichClient.getThumbnailResult(config.serverUrl, config.apiKey, asset.id).mapCatching { bytes ->
+                        ImmichClient.getThumbnailResult(config.serverUrl, config.apiKey, asset.id).mapCatching { bytes ->
                             decodeImmichThumbnail(bytes) ?: error("Failed to decode thumbnail image")
                         }
                     }

@@ -1,5 +1,12 @@
 package dev.zophop.ui.chats
 
+import dev.zophop.plugin.immich.ImmichBulkCheckItem
+import dev.zophop.plugin.immich.ImmichClient
+import dev.zophop.plugin.immich.ImmichConnectionConfig
+import dev.zophop.plugin.immich.ImmichMediaSyncStore
+import dev.zophop.plugin.immich.ImmichPushOutcome
+import dev.zophop.plugin.immich.pushChatMediaToImmich
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -557,12 +564,12 @@ fun ChatPhotoViewerDialog(
         withContext(Dispatchers.IO) {
             val sha1 =
                 runCatching {
-                    ImmichApiClient.computeSha1HexFrom { out ->
+                    ImmichClient.computeSha1HexFrom { out ->
                         ChatMediaStore.decryptToStream(context, mediaId, out)
                     }
                 }.getOrNull() ?: return@withContext
             val check =
-                ImmichApiClient
+                ImmichClient
                     .checkBulkUpload(
                         serverUrl = cfg.serverUrl,
                         apiKey = cfg.apiKey,
@@ -711,69 +718,23 @@ fun ChatPhotoViewerDialog(
                                         onClick = {
                                             if (isSavingToImmich) return@IconButton
                                             isSavingToImmich = true
-                                            val targetPayload = currentPayload
                                             scope.launch {
+                                                val pushRes =
+                                                    ImmichClient.pushChatMediaToImmich(
+                                                        context = context,
+                                                        config = immichConfig,
+                                                        payload = currentPayload,
+                                                    )
                                                 val resultMsg =
-                                                    withContext(Dispatchers.IO) {
-                                                        val sha1 =
-                                                            runCatching {
-                                                                ImmichApiClient.computeSha1HexFrom { out ->
-                                                                    ChatMediaStore.decryptToStream(context, targetPayload.mediaId, out)
-                                                                }
-                                                            }.getOrNull() ?: return@withContext "Media file unavailable"
-                                                        val bulkCheck =
-                                                            ImmichApiClient
-                                                                .checkBulkUpload(
-                                                                    serverUrl = immichConfig.serverUrl,
-                                                                    apiKey = immichConfig.apiKey,
-                                                                    items = listOf(ImmichBulkCheckItem(targetPayload.mediaId, sha1)),
-                                                                ).getOrNull()
-                                                                ?.firstOrNull()
-                                                        if (bulkCheck != null && bulkCheck.isDuplicate) {
-                                                            ImmichMediaSyncStore.markMediaSaved(
-                                                                context,
-                                                                targetPayload.mediaId,
-                                                                bulkCheck.assetId,
-                                                            )
-                                                            return@withContext "Already saved in Immich"
-                                                        }
-                                                        val stageDir = java.io.File(context.cacheDir, "immich_stage").apply { mkdirs() }
-                                                        val rawName = targetPayload.fileName.ifBlank { "${targetPayload.mediaId}.jpg" }
-                                                        val ext = rawName.substringAfterLast('.', "").takeIf { it.isNotBlank() && it.length <= 10 }
-                                                        val tempFile =
-                                                            java.io.File.createTempFile(
-                                                                "immich_",
-                                                                if (ext != null) ".$ext" else ".bin",
-                                                                stageDir,
-                                                            )
-                                                        try {
-                                                            if (!ChatMediaStore.decryptToFile(context, targetPayload.mediaId, tempFile)) {
-                                                                return@withContext "Media file unavailable"
+                                                    pushRes.fold(
+                                                        onSuccess = { outcome ->
+                                                            when (outcome) {
+                                                                ImmichPushOutcome.ALREADY_SAVED -> "Already saved in Immich"
+                                                                ImmichPushOutcome.SAVED -> "Saved to Immich"
                                                             }
-                                                            val uploadRes =
-                                                                ImmichApiClient.uploadAsset(
-                                                                    serverUrl = immichConfig.serverUrl,
-                                                                    apiKey = immichConfig.apiKey,
-                                                                    file = tempFile,
-                                                                    fileName = rawName,
-                                                                    mimeType = targetPayload.mimeType,
-                                                                    deviceAssetId = "zophop_${targetPayload.mediaId}",
-                                                                )
-                                                            uploadRes.fold(
-                                                                onSuccess = {
-                                                                    ImmichMediaSyncStore.markMediaSaved(
-                                                                        context,
-                                                                        targetPayload.mediaId,
-                                                                        it.assetId,
-                                                                    )
-                                                                    "Saved to Immich"
-                                                                },
-                                                                onFailure = { it.message ?: "Immich upload failed" },
-                                                            )
-                                                        } finally {
-                                                            tempFile.delete()
-                                                        }
-                                                    }
+                                                        },
+                                                        onFailure = { it.message ?: "Immich upload failed" },
+                                                    )
                                                 isSavingToImmich = false
                                                 Toast.makeText(context, resultMsg, Toast.LENGTH_SHORT).show()
                                             }

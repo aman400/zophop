@@ -58,7 +58,7 @@ import dev.zophop.ui.chats.ChatPdfViewerDialog
 import dev.zophop.ui.chats.ChatPhotoViewerDialog
 import dev.zophop.ui.chats.ChatReactionDetailsSheet
 import dev.zophop.ui.chats.ChatUnsupportedFileViewerDialog
-import dev.zophop.ui.chats.ImmichConnectionConfig
+import dev.zophop.plugin.immich.ImmichConnectionConfig
 import dev.zophop.ui.chats.PreparedMediaAttachment
 import dev.zophop.ui.chats.shareChatText
 

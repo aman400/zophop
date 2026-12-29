@@ -1,4 +1,4 @@
-package dev.zophop.ui.chats
+package dev.zophop.plugin.immich
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.dp
  * Vector-drawn 5-petal Immich brand mark for chat pickers and setup headers.
  */
 @Composable
-internal fun ImmichBrandIcon(
+fun ImmichBrandIcon(
     modifier: Modifier = Modifier,
     size: Dp = 24.dp,
 ) {

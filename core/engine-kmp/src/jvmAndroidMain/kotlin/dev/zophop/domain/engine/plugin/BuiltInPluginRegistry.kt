@@ -17,6 +17,7 @@ object BuiltInPluginRegistry {
             "dev.zophop.plugin.notification.NotificationPluginModule",
             "dev.zophop.plugin.ntfy.NtfyPluginModule",
             "dev.zophop.plugin.gotify.GotifyPluginModule",
+            "dev.zophop.plugin.immich.ImmichPluginModule",
             "dev.zophop.plugin.call.CallPluginModule",
             "dev.zophop.plugin.gps.GpsPluginModule",
             "dev.zophop.plugin.p2p.P2pPluginModule",

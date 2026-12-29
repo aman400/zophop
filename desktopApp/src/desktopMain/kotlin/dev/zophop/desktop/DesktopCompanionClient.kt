@@ -1,5 +1,7 @@
 package dev.zophop.desktop
 
+import dev.zophop.plugin.immich.ImmichClient
+
 import dev.zophop.data.AppSettings
 import dev.zophop.data.ChatDeliveryStatus
 import dev.zophop.data.ChatDirection
@@ -1113,7 +1115,7 @@ class DesktopCompanionClient(
             val blobToken = if (allowCreds) config.blobServerToken.trim() else ""
             val safeImmichUrl =
                 if (allowCreds) {
-                    DesktopImmichClient.normalizeServerUrl(config.immichServerUrl)
+                    ImmichClient.normalizeServerUrl(config.immichServerUrl)
                 } else {
                     null
                 }

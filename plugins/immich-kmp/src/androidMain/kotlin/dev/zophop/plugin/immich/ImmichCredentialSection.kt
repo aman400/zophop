@@ -1,4 +1,4 @@
-package dev.zophop.ui.credentials
+package dev.zophop.plugin.immich
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,15 +27,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import dev.zophop.BuildConfig
-import dev.zophop.ui.chats.ImmichApiClient
-import dev.zophop.ui.chats.ImmichUrlSecurity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun ImmichCredentialSection(credentialDataMap: Map<String, String>) {
+fun ImmichCredentialSection(
+    credentialDataMap: Map<String, String>,
+    allowDebugHttp: Boolean = false,
+) {
     val scope = rememberCoroutineScope()
     var isTesting by remember { mutableStateOf(false) }
     var testStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
@@ -44,7 +44,7 @@ fun ImmichCredentialSection(credentialDataMap: Map<String, String>) {
     val apiKey =
         credentialDataMap["apiKey"]?.trim()?.takeIf { it.isNotBlank() }
             ?: credentialDataMap["token"]?.trim().orEmpty()
-    val validUrl = ImmichUrlSecurity.normalizeAndValidate(rawUrl, allowDebugHttp = BuildConfig.DEBUG)
+    val validUrl = ImmichUrlSecurity.normalizeAndValidate(rawUrl, allowDebugHttp = allowDebugHttp)
 
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
@@ -113,7 +113,7 @@ fun ImmichCredentialSection(credentialDataMap: Map<String, String>) {
                     scope.launch {
                         val res =
                             withContext(Dispatchers.IO) {
-                                ImmichApiClient.verifyConnection(url, apiKey)
+                                ImmichClient.verifyConnection(url, apiKey)
                             }
                         isTesting = false
                         testStatus =

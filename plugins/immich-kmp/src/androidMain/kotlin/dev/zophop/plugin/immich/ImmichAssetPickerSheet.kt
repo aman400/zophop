@@ -1,4 +1,4 @@
-package dev.zophop.ui.chats
+package dev.zophop.plugin.immich
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -149,7 +149,7 @@ private object ImmichThumbnailCache {
     }
 }
 
-private fun formatImmichDuration(raw: String): String = ImmichApiClient.formatDuration(raw)
+private fun formatImmichDuration(raw: String): String = ImmichClient.formatDuration(raw)
 
 private fun groupAssetsByDate(assets: List<ImmichAssetItem>): List<ImmichDateGroup> {
     if (assets.isEmpty()) return emptyList()
@@ -182,7 +182,7 @@ private fun groupAssetsByDate(assets: List<ImmichAssetItem>): List<ImmichDateGro
 
 @Suppress("CyclomaticComplexMethod")
 @Composable
-internal fun ImmichAssetPickerSheet(
+fun ImmichAssetPickerSheet(
     config: ImmichConnectionConfig,
     maxSelection: Int = IMMICH_MAX_SELECTION_DEFAULT,
     onAssetsSelected: (List<ImmichAssetItem>) -> Unit,
@@ -226,7 +226,7 @@ internal fun ImmichAssetPickerSheet(
         hasMore = false
         val res =
             withContext(Dispatchers.IO) {
-                ImmichApiClient.listAssets(
+                ImmichClient.listAssets(
                     serverUrl = config.serverUrl,
                     apiKey = config.apiKey,
                     page = 1,
@@ -262,7 +262,7 @@ internal fun ImmichAssetPickerSheet(
         scope.launch {
             val res =
                 withContext(Dispatchers.IO) {
-                    ImmichApiClient.listAssets(
+                    ImmichClient.listAssets(
                         serverUrl = config.serverUrl,
                         apiKey = config.apiKey,
                         page = nextPage,
@@ -782,7 +782,7 @@ private fun ImmichAssetGridTile(
             val outcome =
                 withContext(Dispatchers.IO) {
                     immichThumbSemaphore.withPermit {
-                        ImmichApiClient
+                        ImmichClient
                             .getThumbnailResult(config.serverUrl, config.apiKey, asset.id)
                             .mapCatching { bytes ->
                                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, immichThumbDecodeOpts)?.asImageBitmap()

@@ -1,4 +1,4 @@
-package dev.zophop.ui.chats
+package dev.zophop.plugin.immich
 
 import com.sun.net.httpserver.HttpServer
 import dev.zophop.domain.model.Credential
@@ -14,7 +14,7 @@ import org.junit.Test
 import java.io.File
 import java.net.InetSocketAddress
 
-class ImmichApiClientTest {
+class ImmichClientTest {
     private lateinit var server: HttpServer
     private var baseUrl: String = ""
 
@@ -69,7 +69,7 @@ class ImmichApiClientTest {
                     dataMap = mapOf("serverUrl" to "https://immich2.example.com", "apiKey" to "key2"),
                 ),
             )
-        val resolved = ImmichApiClient.resolveConfig(creds, preferredCredentialId = "c2")
+        val resolved = ImmichClient.resolveConfig(creds, preferredCredentialId = "c2")
         assertNotNull(resolved)
         assertEquals("https://immich2.example.com", resolved?.serverUrl)
         assertEquals("key2", resolved?.apiKey)
@@ -83,7 +83,7 @@ class ImmichApiClientTest {
             exchange.sendResponseHeaders(200, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
         }
-        val res = ImmichApiClient.verifyConnection(baseUrl, "secret-key")
+        val res = ImmichClient.verifyConnection(baseUrl, "secret-key")
         assertTrue(res.isSuccess)
         assertEquals("Alice", res.getOrThrow().name)
         assertEquals("alice@example.com", res.getOrThrow().email)
@@ -108,7 +108,7 @@ class ImmichApiClientTest {
             exchange.responseBody.use { it.write(resp) }
         }
         val res =
-            ImmichApiClient.checkBulkUpload(
+            ImmichClient.checkBulkUpload(
                 serverUrl = baseUrl,
                 apiKey = "secret-key",
                 items =
@@ -140,7 +140,7 @@ class ImmichApiClientTest {
         try {
             tmp.writeBytes(byteArrayOf(1, 2, 3, 4))
             val res =
-                ImmichApiClient.uploadAsset(
+                ImmichClient.uploadAsset(
                     serverUrl = baseUrl,
                     apiKey = "secret-key",
                     file = tmp,
@@ -157,17 +157,17 @@ class ImmichApiClientTest {
 
     @Test
     fun formatDuration_supportsMillisecondsColonAndIsoFormats() {
-        assertEquals("", ImmichApiClient.formatDuration(""))
-        assertEquals("", ImmichApiClient.formatDuration("null"))
-        assertEquals("", ImmichApiClient.formatDuration("0"))
-        assertEquals("", ImmichApiClient.formatDuration("0:00:00.00000"))
-        assertEquals("0:01", ImmichApiClient.formatDuration("400"))
-        assertEquals("0:05", ImmichApiClient.formatDuration("5217"))
-        assertEquals("1:05", ImmichApiClient.formatDuration("65000"))
-        assertEquals("1:02:05", ImmichApiClient.formatDuration("3725000"))
-        assertEquals("0:13", ImmichApiClient.formatDuration("0:00:12.600000"))
-        assertEquals("2:04", ImmichApiClient.formatDuration("02:04"))
-        assertEquals("1:02:03", ImmichApiClient.formatDuration("PT1H2M3S"))
-        assertEquals("", ImmichApiClient.formatDuration("invalid"))
+        assertEquals("", ImmichClient.formatDuration(""))
+        assertEquals("", ImmichClient.formatDuration("null"))
+        assertEquals("", ImmichClient.formatDuration("0"))
+        assertEquals("", ImmichClient.formatDuration("0:00:00.00000"))
+        assertEquals("0:01", ImmichClient.formatDuration("400"))
+        assertEquals("0:05", ImmichClient.formatDuration("5217"))
+        assertEquals("1:05", ImmichClient.formatDuration("65000"))
+        assertEquals("1:02:05", ImmichClient.formatDuration("3725000"))
+        assertEquals("0:13", ImmichClient.formatDuration("0:00:12.600000"))
+        assertEquals("2:04", ImmichClient.formatDuration("02:04"))
+        assertEquals("1:02:03", ImmichClient.formatDuration("PT1H2M3S"))
+        assertEquals("", ImmichClient.formatDuration("invalid"))
     }
 }

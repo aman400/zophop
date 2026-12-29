@@ -171,6 +171,7 @@ dependencies {
     implementation(project(":plugins:gps"))
     implementation(project(":plugins:ntfy"))
     implementation(project(":plugins:gotify"))
+    implementation(project(":plugins:immich-kmp"))
     implementation(project(":plugins:notification"))
     implementation(project(":plugins:p2p"))
 

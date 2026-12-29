@@ -1088,42 +1088,17 @@ class CompanionHubManager
             cmd: CompanionCommandPacket,
         ): CompanionCommandAck {
             requireCap(caps, CompanionCapability.CHAT_SEND)
+            if (cmd.emoji.trim().isBlank()) {
+                return CompanionCommandAck(cmd.commandId, ok = false, error = "Emoji is required")
+            }
             val targetMsg =
                 chatRepository.getMessageById(cmd.messageId)
                     ?: return CompanionCommandAck(cmd.commandId, ok = false, error = "Message not found")
-            val existing = chatRepository.getReaction(cmd.messageId, ChatRichLimits.LOCAL_SELF_REACTOR_ID)
-            val isRemoving = existing != null && !existing.isRemoved && existing.emoji == cmd.emoji
-            val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
-            val reaction =
-                ChatReactionEntity(
-                    messageId = cmd.messageId,
-                    chatId = targetMsg.chatId,
-                    reactorPeerId = ChatRichLimits.LOCAL_SELF_REACTOR_ID,
-                    reactorName = identity.deviceName.ifBlank { "You" },
-                    emoji = cmd.emoji,
-                    isRemoved = isRemoving,
-                    updatedAt = System.currentTimeMillis(),
-                    pendingSync = true,
-                    lastEventId = "react_${UUID.randomUUID()}",
-                    targetPeerId = targetMsg.targetPeerId,
-                )
-            chatRepository.upsertReactionIfNewer(reaction)
-            val peer = P2pIdentityStore.findPeerByPeerId(credentialRepository, targetMsg.targetPeerId)
-            if (peer != null) {
-                val wire =
-                    ChatRichContentCodec.encodeReactionWireBody(
-                        targetMessageId = cmd.messageId,
-                        emoji = cmd.emoji,
-                        removed = isRemoving,
-                        updatedAt = reaction.updatedAt,
-                    )
-                p2pServiceManager.sendDirectChatMessage(
-                    peer = peer,
-                    body = wire,
-                    topic = ChatRichLimits.REACTION_TOPIC,
-                    messageId = reaction.lastEventId,
-                )
-            }
+            p2pServiceManager.toggleMessageReaction(
+                message = targetMsg,
+                emoji = cmd.emoji,
+                targetPeerId = targetMsg.targetPeerId,
+            )
             return CompanionCommandAck(cmd.commandId, ok = true, canonicalMessageId = cmd.messageId)
         }
 

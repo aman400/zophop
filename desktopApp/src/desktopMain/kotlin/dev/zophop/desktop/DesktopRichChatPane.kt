@@ -1,5 +1,10 @@
 package dev.zophop.desktop
 
+import dev.zophop.plugin.immich.ImmichClient
+import dev.zophop.plugin.immich.ImmichPushOutcome
+
+import dev.zophop.plugin.immich.DesktopImmichAssetPickerDialog
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -59,6 +64,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -561,7 +567,7 @@ fun DesktopChatsPane(
     var pendingMediaCaption by remember(activeChatId) { mutableStateOf("") }
     var pendingMediaHd by remember(activeChatId) { mutableStateOf(false) }
     var showImmichPicker by remember(activeChatId) { mutableStateOf(false) }
-    val immichConfigs = remember(credentials) { DesktopImmichClient.resolveConfigs(credentials) }
+    val immichConfigs = remember(credentials) { ImmichClient.resolveConfigs(credentials) }
     var isDragOverChatPane by remember(activeChatId) { mutableStateOf(false) }
     var processingDocument by remember(activeChatId) { mutableStateOf<DesktopPendingFileCopy?>(null) }
 
@@ -2346,6 +2352,64 @@ fun DesktopChatsPane(
                                                     onShowInfo = {
                                                         messageInfoTarget = item.anchorMessage
                                                     },
+                                                    onPushToImmich =
+                                                        immichConfigs.firstOrNull()?.let { activeImmichConfig ->
+                                                            val pushable =
+                                                                item.items.mapNotNull { (m, p) ->
+                                                                    val f =
+                                                                        p.mediaId.takeIf { it.isNotBlank() }?.let {
+                                                                            container.resolveMediaFile(it, p.fileName)
+                                                                        }?.takeIf { it.exists() }
+                                                                    if (f != null) Triple(m, p, f) else null
+                                                                }
+                                                            if (pushable.isEmpty()) {
+                                                                null
+                                                            } else {
+                                                                {
+                                                                    copyNotice =
+                                                                        if (pushable.size == 1) {
+                                                                            "Pushing to Immich…"
+                                                                        } else {
+                                                                            "Pushing ${pushable.size} items to Immich…"
+                                                                        }
+                                                                    scope.launch {
+                                                                        var saved = 0
+                                                                        var alreadySaved = 0
+                                                                        var failed = 0
+                                                                        pushable.forEach { (m, p, f) ->
+                                                                            val res =
+                                                                                ImmichClient.pushFileToImmich(
+                                                                                    config = activeImmichConfig,
+                                                                                    file = f,
+                                                                                    mediaId = p.mediaId,
+                                                                                    fileName = p.fileName,
+                                                                                    mimeType = p.mimeType,
+                                                                                    createdAtMillis = m.timestamp,
+                                                                                )
+                                                                            res.fold(
+                                                                                onSuccess = { outcome ->
+                                                                                    if (outcome == ImmichPushOutcome.SAVED) {
+                                                                                        saved++
+                                                                                    } else {
+                                                                                        alreadySaved++
+                                                                                    }
+                                                                                },
+                                                                                onFailure = { failed++ },
+                                                                            )
+                                                                        }
+                                                                        copyNotice =
+                                                                            when {
+                                                                                pushable.size == 1 && saved == 1 -> "Saved to Immich"
+                                                                                pushable.size == 1 && alreadySaved == 1 -> "Already saved in Immich"
+                                                                                pushable.size == 1 -> "Failed to push to Immich"
+                                                                                failed == 0 && saved > 0 -> "Saved $saved to Immich"
+                                                                                failed == 0 -> "Already saved in Immich"
+                                                                                else -> "Immich: $saved saved, $failed failed"
+                                                                            }
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
                                                     onDelete = {
                                                         if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND)) {
                                                             pendingDeleteMessages = item.items.map { it.first } to peer
@@ -2526,6 +2590,46 @@ fun DesktopChatsPane(
                                                     onShowInfo = {
                                                         messageInfoTarget = msg
                                                     },
+                                                    onPushToImmich =
+                                                        immichConfigs.firstOrNull()?.let { activeImmichConfig ->
+                                                            val isPhotoOrVideo =
+                                                                msg.messageType.equals(ChatMessageType.PHOTO, ignoreCase = true) ||
+                                                                    msg.messageType.equals(ChatMessageType.VIDEO, ignoreCase = true)
+                                                            val localFile =
+                                                                if (isPhotoOrVideo && parsedPayload != null && parsedPayload.mediaId.isNotBlank()) {
+                                                                    container.resolveMediaFile(parsedPayload.mediaId, parsedPayload.fileName)?.takeIf { it.exists() }
+                                                                } else {
+                                                                    null
+                                                                }
+                                                            if (localFile != null && parsedPayload != null) {
+                                                                {
+                                                                    copyNotice = "Pushing to Immich…"
+                                                                    scope.launch {
+                                                                        val res =
+                                                                            ImmichClient.pushFileToImmich(
+                                                                                config = activeImmichConfig,
+                                                                                file = localFile,
+                                                                                mediaId = parsedPayload.mediaId,
+                                                                                fileName = parsedPayload.fileName,
+                                                                                mimeType = parsedPayload.mimeType,
+                                                                                createdAtMillis = msg.timestamp,
+                                                                            )
+                                                                        copyNotice =
+                                                                            res.fold(
+                                                                                onSuccess = { outcome ->
+                                                                                    when (outcome) {
+                                                                                        ImmichPushOutcome.SAVED -> "Saved to Immich"
+                                                                                        ImmichPushOutcome.ALREADY_SAVED -> "Already saved in Immich"
+                                                                                    }
+                                                                                },
+                                                                                onFailure = { it.message ?: "Failed to push to Immich" },
+                                                                            )
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                null
+                                                            }
+                                                        },
                                                     onDelete = {
                                                         if (companionState.hasCapability(dev.zophop.plugin.p2p.CompanionCapability.CHAT_SEND)) {
                                                             pendingDeleteMessages = listOf(msg) to peer
@@ -2720,7 +2824,7 @@ fun DesktopChatsPane(
                                                         if (destFile.exists() && destFile.length() > 0L) {
                                                             true
                                                         } else {
-                                                            DesktopImmichClient.downloadOriginal(
+                                                            ImmichClient.downloadOriginal(
                                                                 serverUrl = selectedConfig.serverUrl,
                                                                 apiKey = selectedConfig.apiKey,
                                                                 assetId = asset.id,
@@ -3432,6 +3536,7 @@ private fun DesktopPhotoAlbumBubble(
     onToggleStar: () -> Unit,
     onForward: () -> Unit,
     onShowInfo: () -> Unit,
+    onPushToImmich: (() -> Unit)? = null,
     onDelete: () -> Unit,
     onRetry: (ChatMessageEntity) -> Unit,
 ) {
@@ -3541,7 +3646,10 @@ private fun DesktopPhotoAlbumBubble(
                             onTileClick = onTileClick,
                         )
                         Row(
-                            modifier = Modifier.align(Alignment.End),
+                            modifier =
+                                Modifier
+                                    .align(Alignment.End)
+                                    .padding(bottom = if (reactions.isNotEmpty()) 6.dp else 0.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -3575,6 +3683,7 @@ private fun DesktopPhotoAlbumBubble(
                             onToggleStar = onToggleStar,
                             onForward = onForward,
                             onShowInfo = onShowInfo,
+                            onPushToImmich = onPushToImmich,
                             onDelete = onDelete,
                             modifier =
                                 Modifier
@@ -3600,12 +3709,20 @@ private fun DesktopPhotoAlbumBubble(
             }
         }
         if (reactions.isNotEmpty()) {
-            DesktopReactionChipsRow(
-                reactions = reactions,
-                palette = palette,
-                selfPeerId = selfPeerId,
-                onReact = onReact,
-            )
+            Box(
+                modifier =
+                    Modifier.offset(
+                        x = if (isOut) -(10.dp + BUBBLE_TAIL_WIDTH) else (10.dp + BUBBLE_TAIL_WIDTH),
+                        y = (-6).dp,
+                    ),
+            ) {
+                DesktopReactionChipsRow(
+                    reactions = reactions,
+                    palette = palette,
+                    selfPeerId = selfPeerId,
+                    onReact = onReact,
+                )
+            }
         }
         failedMsgs.firstOrNull()?.let { failed ->
             DesktopFailedRetryRow(errorMessage = failed.errorMessage, onRetry = { onRetry(failed) })
@@ -3651,6 +3768,7 @@ private fun DesktopMessageBubble(
     onToggleStar: () -> Unit,
     onForward: () -> Unit,
     onShowInfo: () -> Unit,
+    onPushToImmich: (() -> Unit)? = null,
     onDelete: () -> Unit,
     onRetry: () -> Unit,
 ) {
@@ -3847,7 +3965,13 @@ private fun DesktopMessageBubble(
                             )
                         }
                         Row(
-                            modifier = Modifier.align(Alignment.End).padding(top = 1.dp),
+                            modifier =
+                                Modifier
+                                    .align(Alignment.End)
+                                    .padding(
+                                        top = 1.dp,
+                                        bottom = if (!msg.isDeleted && reactions.isNotEmpty()) 6.dp else 0.dp,
+                                    ),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -3891,6 +4015,7 @@ private fun DesktopMessageBubble(
                             onToggleStar = onToggleStar,
                             onForward = onForward,
                             onShowInfo = onShowInfo,
+                            onPushToImmich = onPushToImmich,
                             onDelete = onDelete,
                             modifier =
                                 Modifier
@@ -3916,12 +4041,20 @@ private fun DesktopMessageBubble(
             }
         }
         if (reactions.isNotEmpty() && !msg.isDeleted) {
-            DesktopReactionChipsRow(
-                reactions = reactions,
-                palette = palette,
-                selfPeerId = selfPeerId,
-                onReact = onReact,
-            )
+            Box(
+                modifier =
+                    Modifier.offset(
+                        x = if (isOut) -(10.dp + BUBBLE_TAIL_WIDTH) else (10.dp + BUBBLE_TAIL_WIDTH),
+                        y = (-6).dp,
+                    ),
+            ) {
+                DesktopReactionChipsRow(
+                    reactions = reactions,
+                    palette = palette,
+                    selfPeerId = selfPeerId,
+                    onReact = onReact,
+                )
+            }
         }
         if (isOut && !msg.isDeleted && msg.deliveryStatus == ChatDeliveryStatus.FAILED) {
             DesktopFailedRetryRow(errorMessage = msg.errorMessage, onRetry = onRetry)
@@ -3939,7 +4072,7 @@ private fun DesktopReactionChipsRow(
 ) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.padding(top = 3.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         reactions.groupBy { it.emoji }.forEach { (emoji, list) ->
             val hasSelf =
@@ -3952,10 +4085,10 @@ private fun DesktopReactionChipsRow(
                 color = if (hasSelf) MaterialTheme.colorScheme.primaryContainer else palette.composerFieldBg,
                 border =
                     BorderStroke(
-                        width = 0.8.dp,
+                        width = 1.dp,
                         color = if (hasSelf) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else palette.incomingBorder,
                     ),
-                shadowElevation = 1.dp,
+                shadowElevation = 2.dp,
                 modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable { onReact(emoji) },
             ) {
                 Row(
@@ -3998,6 +4131,7 @@ private fun DesktopBubbleChevronAnchor(
     onToggleStar: () -> Unit,
     onForward: () -> Unit,
     onShowInfo: () -> Unit,
+    onPushToImmich: (() -> Unit)? = null,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -4030,6 +4164,7 @@ private fun DesktopBubbleChevronAnchor(
                 onToggleStar = onToggleStar,
                 onForward = onForward,
                 onShowInfo = onShowInfo,
+                onPushToImmich = onPushToImmich,
                 onDelete = onDelete,
             )
         }
@@ -4049,6 +4184,7 @@ private fun DesktopMessageActionsMenu(
     onToggleStar: () -> Unit,
     onForward: () -> Unit,
     onShowInfo: () -> Unit,
+    onPushToImmich: (() -> Unit)? = null,
     onDelete: () -> Unit,
 ) {
     DropdownMenu(
@@ -4113,6 +4249,16 @@ private fun DesktopMessageActionsMenu(
                 onToggleStar()
             },
         )
+        if (onPushToImmich != null) {
+            DropdownMenuItem(
+                text = { Text("Push to Immich") },
+                leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = {
+                    onDismiss()
+                    onPushToImmich()
+                },
+            )
+        }
         HorizontalDivider()
         DropdownMenuItem(
             text = { Text("Delete", color = MaterialTheme.colorScheme.error) },

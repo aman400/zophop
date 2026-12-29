@@ -1,5 +1,13 @@
 package dev.zophop.ui.chats
 
+import dev.zophop.plugin.immich.ImmichAssetItem
+import dev.zophop.plugin.immich.ImmichClient
+import dev.zophop.plugin.immich.ImmichConnectionConfig
+import dev.zophop.plugin.immich.ImmichPushOutcome
+import dev.zophop.plugin.immich.pushChatMediaToImmich
+
+import dev.zophop.plugin.immich.ImmichAssetPickerSheet
+
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -1586,6 +1594,50 @@ fun ChatDetailScreen(
                             }
                             selectedMessageIds = emptySet()
                         },
+                        onPushToImmich =
+                            immichConfig?.let { activeImmichConfig ->
+                                { items ->
+                                    selectedMessageIds = emptySet()
+                                    Toast.makeText(
+                                        context,
+                                        if (items.size == 1) "Pushing to Immich…" else "Pushing ${items.size} items to Immich…",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    coroutineScope.launch {
+                                        var savedCount = 0
+                                        var alreadySavedCount = 0
+                                        var failedCount = 0
+                                        items.forEach { (msg, payload) ->
+                                            val res =
+                                                ImmichClient.pushChatMediaToImmich(
+                                                    context = context,
+                                                    config = activeImmichConfig,
+                                                    payload = payload,
+                                                    createdAtMillis = msg.timestamp,
+                                                )
+                                            res.fold(
+                                                onSuccess = { outcome ->
+                                                    when (outcome) {
+                                                        ImmichPushOutcome.SAVED -> savedCount++
+                                                        ImmichPushOutcome.ALREADY_SAVED -> alreadySavedCount++
+                                                    }
+                                                },
+                                                onFailure = { failedCount++ },
+                                            )
+                                        }
+                                        val msg =
+                                            when {
+                                                items.size == 1 && savedCount == 1 -> "Saved to Immich"
+                                                items.size == 1 && alreadySavedCount == 1 -> "Already saved in Immich"
+                                                items.size == 1 -> "Failed to push to Immich"
+                                                failedCount == 0 && savedCount > 0 -> "Saved $savedCount to Immich"
+                                                failedCount == 0 -> "Already saved in Immich"
+                                                else -> "Immich: $savedCount saved, $failedCount failed"
+                                            }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
                         onRetryMessage = { id ->
                             onRetryMessage(id)
                             selectedMessageIds = emptySet()
@@ -2489,7 +2541,7 @@ fun ChatDetailScreen(
                                 val destFile = File(dir, "${asset.id}_$safeName")
                                 val ok =
                                     withContext(Dispatchers.IO) {
-                                        ImmichApiClient.downloadOriginal(
+                                        ImmichClient.downloadOriginal(
                                             serverUrl = activeImmichConfig.serverUrl,
                                             apiKey = activeImmichConfig.apiKey,
                                             assetId = asset.id,

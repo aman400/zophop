@@ -1,8 +1,10 @@
-package dev.zophop.ui.chats
+package dev.zophop.plugin.immich
 
 import dev.zophop.domain.model.AppJson
 import dev.zophop.domain.model.Credential
 import dev.zophop.domain.model.CredentialType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -54,8 +56,7 @@ data class ImmichAssetItem(
     val height: Int = 0,
 ) {
     val isVideo: Boolean
-        get() = type.equals("VIDEO", ignoreCase = true) ||
-            originalMimeType.startsWith("video/", ignoreCase = true)
+        get() = type.equals("VIDEO", ignoreCase = true)
 }
 
 data class ImmichBulkCheckItem(
@@ -70,8 +71,7 @@ data class ImmichBulkCheckResult(
     val assetId: String,
 ) {
     val isDuplicate: Boolean
-        get() = action.equals("reject", ignoreCase = true) &&
-            reason.equals("duplicate", ignoreCase = true)
+        get() = action.equals("reject", ignoreCase = true) && reason.equals("duplicate", ignoreCase = true)
 }
 
 data class ImmichUploadResult(
@@ -79,90 +79,106 @@ data class ImmichUploadResult(
     val status: String,
 )
 
-object ImmichUrlSecurity {
-    private val PRIVATE_IPV4_REGEX =
-        Regex(
-            "^(10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3}|172\\.(1[6-9]|2\\d|3[0-1])\\.\\d{1,3}\\.\\d{1,3}|100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3})$",
-        )
+enum class ImmichPushOutcome {
+    SAVED,
+    ALREADY_SAVED,
+}
 
+object ImmichUrlSecurity {
     fun normalizeAndValidate(
         rawUrl: String,
         allowDebugHttp: Boolean = false,
     ): String? {
         val trimmed = rawUrl.trim().trimEnd('/')
-        val uri = if (trimmed.isBlank()) null else runCatching { URI.create(trimmed) }.getOrNull()
-        val scheme = uri?.scheme?.lowercase(Locale.ROOT).orEmpty()
-        val host = uri?.host?.lowercase(Locale.ROOT).orEmpty()
-        val isLocalHost = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
-        val isPrivateHost =
-            host.endsWith(".local") ||
-                host.endsWith(".ts.net") ||
-                PRIVATE_IPV4_REGEX.matches(host)
-        return when {
-            uri == null || host.isBlank() -> null
-            scheme == "https" -> trimmed
-            scheme == "http" && isLocalHost -> trimmed
-            allowDebugHttp && scheme == "http" && isPrivateHost -> trimmed
-            else -> null
-        }
+        if (trimmed.isBlank()) return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+        if (scheme == "https") return trimmed
+        if (scheme != "http") return null
+        val isLocalhost = host == "localhost" || host == "127.0.0.1" || host == "::1"
+        if (isLocalhost) return trimmed
+        if (!allowDebugHttp) return null
+        val isTailscale =
+            host.endsWith(".ts.net") ||
+                runCatching {
+                    val parts = host.split(".")
+                    parts.size == 4 &&
+                        parts[0].toInt() == 100 &&
+                        parts[1].toInt() in 64..127
+                }.getOrDefault(false)
+        return if (isTailscale) trimmed else null
     }
 }
 
-object ImmichApiClient {
+/**
+ * Shared Immich REST API client used by both ZopHop workflow actions and chat media features
+ * across Android and Desktop.
+ */
+object ImmichClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
 
-    private val client: OkHttpClient by lazy {
+    private val defaultClient: OkHttpClient by lazy {
         OkHttpClient
             .Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(3, TimeUnit.MINUTES)
+            .writeTimeout(60, TimeUnit.SECONDS)
             .build()
     }
+
+    fun normalizeServerUrl(
+        rawUrl: String,
+        allowPrivateHttp: Boolean = true,
+    ): String? {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        if (trimmed.isBlank()) return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        if (scheme != "https" && !(allowPrivateHttp && scheme == "http")) return null
+        if (uri.host.isNullOrBlank()) return null
+        return trimmed
+    }
+
+    fun resolveConfigs(
+        credentials: List<Credential>,
+        allowPrivateHttp: Boolean = true,
+    ): List<ImmichConnectionConfig> =
+        credentials
+            .filter { it.type.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) }
+            .mapNotNull { cred ->
+                val url = normalizeServerUrl(cred.dataMap["serverUrl"].orEmpty(), allowPrivateHttp) ?: return@mapNotNull null
+                val apiKey =
+                    cred.dataMap["apiKey"]?.trim()?.takeIf { it.isNotBlank() }
+                        ?: cred.dataMap["token"]?.trim()?.takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                ImmichConnectionConfig(
+                    credentialId = cred.id,
+                    name = cred.name.ifBlank { "Immich" },
+                    serverUrl = url,
+                    apiKey = apiKey,
+                )
+            }
 
     fun resolveConfig(
         credentials: List<Credential>,
         preferredCredentialId: String = "",
-        allowDebugHttp: Boolean = false,
+        allowPrivateHttp: Boolean = true,
     ): ImmichConnectionConfig? {
-        val immichCreds =
-            credentials.filter {
-                it.type.equals(CredentialType.IMMICH_AUTH, ignoreCase = true)
-            }
-        val selected =
-            preferredCredentialId
-                .trim()
-                .takeIf { it.isNotBlank() }
-                ?.let { id -> immichCreds.firstOrNull { it.id == id } }
-                ?: immichCreds.firstOrNull()
-        val serverUrl =
-            selected?.let { cred ->
-                ImmichUrlSecurity.normalizeAndValidate(
-                    cred.dataMap["serverUrl"].orEmpty(),
-                    allowDebugHttp = allowDebugHttp,
-                )
-            }
-        val apiKey =
-            selected?.let { cred ->
-                cred.dataMap["apiKey"]?.trim()?.takeIf { it.isNotBlank() }
-                    ?: cred.dataMap["token"]?.trim()?.takeIf { it.isNotBlank() }
-            }
-        return if (selected != null && serverUrl != null && apiKey != null) {
-            ImmichConnectionConfig(
-                credentialId = selected.id,
-                name = selected.name,
-                serverUrl = serverUrl,
-                apiKey = apiKey,
-            )
+        val configs = resolveConfigs(credentials, allowPrivateHttp)
+        if (configs.isEmpty()) return null
+        val preferred = preferredCredentialId.trim()
+        return if (preferred.isNotBlank()) {
+            configs.firstOrNull { it.credentialId == preferred } ?: configs.first()
         } else {
-            null
+            configs.first()
         }
     }
 
     fun verifyConnection(
         serverUrl: String,
         apiKey: String,
-        httpClient: OkHttpClient = client,
+        httpClient: OkHttpClient = defaultClient,
     ): Result<ImmichUserInfo> =
         runCatching {
             val cleanUrl = serverUrl.trim().trimEnd('/')
@@ -194,7 +210,7 @@ object ImmichApiClient {
         size: Int = 60,
         query: String = "",
         type: String? = null,
-        httpClient: OkHttpClient = client,
+        httpClient: OkHttpClient = defaultClient,
     ): Result<List<ImmichAssetItem>> =
         runCatching {
             val cleanUrl = serverUrl.trim().trimEnd('/')
@@ -258,7 +274,7 @@ object ImmichApiClient {
         serverUrl: String,
         apiKey: String,
         assetId: String,
-        httpClient: OkHttpClient = client,
+        httpClient: OkHttpClient = defaultClient,
     ): Result<ByteArray> =
         runCatching {
             val cleanUrl = serverUrl.trim().trimEnd('/')
@@ -290,7 +306,7 @@ object ImmichApiClient {
         serverUrl: String,
         apiKey: String,
         assetId: String,
-        httpClient: OkHttpClient = client,
+        httpClient: OkHttpClient = defaultClient,
     ): ByteArray? = getThumbnailResult(serverUrl, apiKey, assetId, httpClient).getOrNull()
 
     fun downloadOriginal(
@@ -298,7 +314,7 @@ object ImmichApiClient {
         apiKey: String,
         assetId: String,
         destFile: File,
-        httpClient: OkHttpClient = client,
+        httpClient: OkHttpClient = defaultClient,
         onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
     ): Boolean =
         runCatching {
@@ -344,7 +360,7 @@ object ImmichApiClient {
         serverUrl: String,
         apiKey: String,
         items: List<ImmichBulkCheckItem>,
-        httpClient: OkHttpClient = client,
+        httpClient: OkHttpClient = defaultClient,
     ): Result<List<ImmichBulkCheckResult>> =
         runCatching {
             if (items.isEmpty()) return@runCatching emptyList()
@@ -404,7 +420,7 @@ object ImmichApiClient {
         deviceAssetId: String,
         deviceId: String = "ZopHop",
         createdAtMillis: Long = System.currentTimeMillis(),
-        httpClient: OkHttpClient = client,
+        httpClient: OkHttpClient = defaultClient,
     ): Result<ImmichUploadResult> =
         runCatching {
             val cleanUrl = serverUrl.trim().trimEnd('/')
@@ -444,22 +460,65 @@ object ImmichApiClient {
             }
         }
 
-    fun computeSha1Hex(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-1")
-        val buf = ByteArray(64 * 1024)
-        FileInputStream(file).use { input ->
-            while (true) {
-                val read = input.read(buf)
-                if (read <= 0) break
-                digest.update(buf, 0, read)
+    suspend fun pushFileToImmich(
+        config: ImmichConnectionConfig,
+        file: File,
+        mediaId: String,
+        fileName: String,
+        mimeType: String,
+        deviceId: String = "ZopHop",
+        createdAtMillis: Long = System.currentTimeMillis(),
+        httpClient: OkHttpClient = defaultClient,
+    ): Result<ImmichPushOutcome> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                    error("Media file unavailable locally")
+                }
+                val idKey = mediaId.ifBlank { file.name }
+                val sha1 = computeSha1Hex(file) ?: error("Failed to hash media file")
+                val bulkCheck =
+                    checkBulkUpload(
+                        serverUrl = config.serverUrl,
+                        apiKey = config.apiKey,
+                        items = listOf(ImmichBulkCheckItem(idKey, sha1)),
+                        httpClient = httpClient,
+                    ).getOrNull()?.firstOrNull()
+                if (bulkCheck != null && bulkCheck.isDuplicate) {
+                    return@runCatching ImmichPushOutcome.ALREADY_SAVED
+                }
+                uploadAsset(
+                    serverUrl = config.serverUrl,
+                    apiKey = config.apiKey,
+                    file = file,
+                    fileName = fileName.ifBlank { file.name },
+                    mimeType = mimeType,
+                    deviceAssetId = "zophop_$idKey",
+                    deviceId = deviceId,
+                    createdAtMillis = createdAtMillis,
+                    httpClient = httpClient,
+                ).getOrThrow()
+                ImmichPushOutcome.SAVED
             }
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
 
-    fun computeSha1HexFrom(writeTo: (OutputStream) -> Boolean): String? {
+    fun computeSha1Hex(file: File): String? =
+        runCatching {
+            val digest = MessageDigest.getInstance("SHA-1")
+            val buf = ByteArray(64 * 1024)
+            FileInputStream(file).use { input ->
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    digest.update(buf, 0, read)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+
+    inline fun computeSha1HexFrom(writeToStream: (OutputStream) -> Boolean): String? {
         val digest = MessageDigest.getInstance("SHA-1")
-        val sink =
+        val digestStream =
             object : OutputStream() {
                 override fun write(b: Int) {
                     digest.update(b.toByte())
@@ -473,76 +532,65 @@ object ImmichApiClient {
                     digest.update(b, off, len)
                 }
             }
-        if (!writeTo(sink)) return null
+        if (!writeToStream(digestStream)) return null
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    /**
-     * Formats an Immich asset duration into `M:SS` or `H:MM:SS`.
-     * Supports numeric milliseconds (Immich `AssetResponseDto` standard),
-     * colon-separated `H:MM:SS(.frac)` / `MM:SS(.frac)` strings, and ISO-8601 `PT...` strings.
-     */
     fun formatDuration(raw: String): String {
         val trimmed = raw.trim()
-        val totalSeconds =
-            trimmed
-                .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                ?.let(::parseDurationSeconds)
-                ?.takeIf { it > 0L }
-                ?: return ""
+        if (trimmed.isBlank() || trimmed.equals("null", ignoreCase = true)) return ""
+        val totalSeconds = parseDurationSeconds(trimmed) ?: return ""
+        if (totalSeconds <= 0L) return ""
         val h = totalSeconds / 3600L
         val m = (totalSeconds % 3600L) / 60L
         val s = totalSeconds % 60L
         return if (h > 0L) {
-            "%d:%02d:%02d".format(java.util.Locale.US, h, m, s)
+            "%d:%02d:%02d".format(Locale.US, h, m, s)
         } else {
-            "%d:%02d".format(java.util.Locale.US, m, s)
+            "%d:%02d".format(Locale.US, m, s)
         }
     }
 
     private fun parseDurationSeconds(value: String): Long? {
-        val seconds: Double? =
-            when {
-                value.toDoubleOrNull()?.isFinite() == true -> value.toDouble() / 1000.0
-                value.contains(':') -> parseColonDurationSeconds(value)
-                value.startsWith("P", ignoreCase = true) -> parseIsoDurationSeconds(value)
-                else -> null
-            }
-        return seconds?.let { sec ->
-            if (sec <= 0.0) 0L else maxOf(1L, kotlin.math.round(sec).toLong())
+        val numericMs = value.toDoubleOrNull()
+        if (numericMs != null && numericMs.isFinite()) {
+            return if (numericMs <= 0.0) 0L else maxOf(1L, kotlin.math.round(numericMs / 1000.0).toLong())
         }
-    }
-
-    private fun parseColonDurationSeconds(value: String): Double? {
-        val parts = value.substringBefore('.').split(':')
-        val frac =
-            value
-                .substringAfter('.', "")
-                .takeIf { it.isNotEmpty() }
-                ?.let { "0.$it".toDoubleOrNull() ?: 0.0 }
-                ?: 0.0
-        val nums = parts.mapNotNull { it.toLongOrNull() }
-        val wholeSeconds =
-            if (nums.size != parts.size) {
-                null
-            } else {
-                when (nums.size) {
-                    3 -> nums[0] * 3600L + nums[1] * 60L + nums[2]
-                    2 -> nums[0] * 60L + nums[1]
-                    else -> null
+        if (value.contains(':')) {
+            val withoutMillis = value.substringBefore('.')
+            val parts = withoutMillis.split(':')
+            val frac = value.substringAfter('.', "").let { if (it.isNotEmpty()) ("0.$it".toDoubleOrNull() ?: 0.0) else 0.0 }
+            val wholeSeconds =
+                when (parts.size) {
+                    3 -> {
+                        val h = parts[0].toLongOrNull() ?: return null
+                        val m = parts[1].toLongOrNull() ?: return null
+                        val s = parts[2].toLongOrNull() ?: return null
+                        h * 3600L + m * 60L + s
+                    }
+                    2 -> {
+                        val m = parts[0].toLongOrNull() ?: return null
+                        val s = parts[1].toLongOrNull() ?: return null
+                        m * 60L + s
+                    }
+                    else -> return null
                 }
-            }
-        return wholeSeconds?.let { it + frac }
+            val exact = wholeSeconds + frac
+            return if (exact <= 0.0) 0L else maxOf(1L, kotlin.math.round(exact).toLong())
+        }
+        if (value.startsWith("P", ignoreCase = true)) {
+            val seconds =
+                runCatching {
+                    val d = java.time.Duration.parse(value)
+                    d.seconds + d.nano / 1_000_000_000.0
+                }.getOrNull() ?: return null
+            return if (seconds <= 0.0) 0L else maxOf(1L, kotlin.math.round(seconds).toLong())
+        }
+        return null
     }
-
-    private fun parseIsoDurationSeconds(value: String): Double? =
-        runCatching {
-            val d = java.time.Duration.parse(value)
-            d.seconds + d.nano / 1_000_000_000.0
-        }.getOrNull()
 
     private fun JsonObject.optString(
         key: String,
-        fallback: String = "",
-    ): String = this[key]?.jsonPrimitive?.contentOrNull ?: fallback
+        default: String = "",
+    ): String = this[key]?.jsonPrimitive?.contentOrNull ?: default
 }

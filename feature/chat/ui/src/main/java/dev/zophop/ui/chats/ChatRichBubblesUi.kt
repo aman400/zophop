@@ -1213,7 +1213,7 @@ private fun ChatFileBubbleContent(
         key2 = hasThumb,
         key3 = isPdf,
     ) {
-        if (!isPdf) {
+        if (!isPdf || (payload.mediaId.isBlank() && !hasThumb)) {
             value = null
         } else if (value == null) {
             value =
@@ -1230,9 +1230,13 @@ private fun ChatFileBubbleContent(
                         }
                     val rendered =
                         decodedThumb
-                            ?: ChatAttachmentHelper
-                                .renderPdfFirstPageBitmap(context, payload.mediaId)
-                                ?.asImageBitmap()
+                            ?: if (payload.mediaId.isNotBlank()) {
+                                ChatAttachmentHelper
+                                    .renderPdfFirstPageBitmap(context, payload.mediaId)
+                                    ?.asImageBitmap()
+                            } else {
+                                null
+                            }
                     if (rendered != null && payload.mediaId.isNotBlank()) {
                         ChatMediaBitmapCache.cacheBitmap(
                             payload.mediaId,

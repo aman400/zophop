@@ -12,6 +12,7 @@ import dev.zophop.data.ChatRichContentCodec
 import dev.zophop.data.ChatRichContentFormatter
 import dev.zophop.data.ChatRichLimits
 import dev.zophop.data.ChatRichPayload
+import dev.zophop.data.ChatTransferState
 import dev.zophop.data.DecodedChatWire
 import dev.zophop.data.EncryptedSettingsRepository
 import dev.zophop.data.JvmSettingsStorage
@@ -43,6 +44,7 @@ import dev.zophop.feature.calls.domain.P2pCallMediaType
 import dev.zophop.feature.calls.domain.P2pCallSignalPacket
 import dev.zophop.plugin.api.ExecutionContext
 import dev.zophop.plugin.gotify.GotifyPluginModule
+import dev.zophop.plugin.immich.ImmichPluginModule
 import dev.zophop.plugin.ntfy.NtfyPluginModule
 import dev.zophop.plugin.p2p.ActivePairingValidationResult
 import dev.zophop.plugin.p2p.CompanionCallEventPacket
@@ -83,11 +85,13 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import okhttp3.Call
 import java.io.File
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val TYPING_STATE_TTL_MS = 4000L
@@ -175,6 +179,15 @@ class DesktopAppContainer(
     private val _remoteTypingState = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val remoteTypingState: StateFlow<Map<String, Boolean>> = _remoteTypingState.asStateFlow()
 
+    private class ActiveBlobDownload(
+        val callRef: AtomicReference<Call?> = AtomicReference(null),
+        @Volatile var job: Job? = null,
+        @Volatile var pauseRequested: Boolean = false,
+        @Volatile var cancelRequested: Boolean = false,
+    )
+
+    private val activeBlobDownloads = ConcurrentHashMap<String, ActiveBlobDownload>()
+
     @Volatile
     private var activePairingSession: PairingSession? = null
 
@@ -216,6 +229,7 @@ class DesktopAppContainer(
         BuiltInPluginRegistry.registerModule(P2pPluginModule)
         BuiltInPluginRegistry.registerModule(NtfyPluginModule)
         BuiltInPluginRegistry.registerModule(GotifyPluginModule)
+        BuiltInPluginRegistry.registerModule(ImmichPluginModule)
 
         p2pClient = P2pClient()
         preconditionEvaluator =
@@ -1386,11 +1400,196 @@ class DesktopAppContainer(
         )
     }
 
+    fun startBlobDownload(
+        message: ChatMessageEntity,
+        peer: P2pPeerConfig? = null,
+    ) {
+        val parsedPayload = ChatRichContentCodec.parsePayload(message.payloadJson) ?: return
+        if (parsedPayload.blobId.isBlank() ||
+            parsedPayload.blobEncryptionKey.isBlank() ||
+            parsedPayload.mediaId.isBlank()
+        ) {
+            return
+        }
+        if (resolveMediaFile(parsedPayload.mediaId, parsedPayload.fileName)?.exists() == true) {
+            return
+        }
+        val handle = ActiveBlobDownload()
+        if (activeBlobDownloads.putIfAbsent(message.id, handle) != null) {
+            return
+        }
+        handle.job =
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val resolvedPeer =
+                        peer ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, message.targetPeerId)
+                    val peerBlobUrl = resolvedPeer?.blobServerUrl.orEmpty()
+                    val blobConfig = DesktopBlobTransferClient.resolveBlobConfig(credentialRepository, peerBlobUrl)
+                    if (blobConfig == null) {
+                        val failedJson =
+                            ChatRichContentCodec.encodePayload(
+                                parsedPayload.copy(
+                                    transferMode = "BLOB_SERVER",
+                                    transferStatus = ChatTransferState.FAILED,
+                                ),
+                            )
+                        chatRepository.updateMessagePayloadJson(message.id, failedJson)
+                        return@launch
+                    }
+                    val targetFile = mediaTargetFile(parsedPayload.mediaId, parsedPayload.fileName)
+                    val stagingDir = File(appDirRoot, "blob_tmp")
+                    var latestPayload =
+                        parsedPayload.copy(
+                            transferMode = "BLOB_SERVER",
+                            transferStatus = ChatTransferState.DOWNLOADING,
+                            completedChunks = 0,
+                            totalChunks = 100,
+                        )
+                    chatRepository.updateMessagePayloadJson(
+                        message.id,
+                        ChatRichContentCodec.encodePayload(latestPayload),
+                    )
+                    var lastProgressUpdateMs = 0L
+                    var lastPct = 0
+                    val result =
+                        DesktopBlobTransferClient.downloadAndDecryptFile(
+                            blobId = parsedPayload.blobId,
+                            config = blobConfig,
+                            transferKeyBase64 = parsedPayload.blobEncryptionKey,
+                            expectedSha256 = parsedPayload.sha256,
+                            targetFile = targetFile,
+                            stagingDir = stagingDir,
+                            onProgress = { downloaded, total ->
+                                val denom = if (total > 0L) total else parsedPayload.sizeBytes
+                                val pct =
+                                    if (denom > 0L) {
+                                        ((downloaded * 100L) / denom).toInt().coerceIn(0, 99)
+                                    } else {
+                                        0
+                                    }
+                                val now = System.currentTimeMillis()
+                                if ((pct >= lastPct + 2 || now - lastProgressUpdateMs >= 250L) &&
+                                    !handle.pauseRequested &&
+                                    !handle.cancelRequested
+                                ) {
+                                    lastPct = pct
+                                    lastProgressUpdateMs = now
+                                    latestPayload =
+                                        latestPayload.copy(
+                                            completedChunks = pct,
+                                            totalChunks = 100,
+                                            transferStatus = ChatTransferState.DOWNLOADING,
+                                        )
+                                    scope.launch(Dispatchers.IO) {
+                                        chatRepository.updateMessagePayloadJson(
+                                            message.id,
+                                            ChatRichContentCodec.encodePayload(latestPayload),
+                                        )
+                                    }
+                                }
+                            },
+                            activeCallRef = handle.callRef,
+                            preservePartialOnCancel = { handle.pauseRequested },
+                        )
+                    val finalPayload =
+                        when {
+                            result.isSuccess ->
+                                latestPayload.copy(
+                                    transferStatus = ChatTransferState.COMPLETED,
+                                    completedChunks = 0,
+                                    totalChunks = 0,
+                                )
+                            handle.pauseRequested ->
+                                latestPayload.copy(
+                                    transferStatus = ChatTransferState.PAUSED,
+                                )
+                            handle.cancelRequested ->
+                                latestPayload.copy(
+                                    transferStatus = ChatTransferState.CANCELLED,
+                                    completedChunks = 0,
+                                    totalChunks = 0,
+                                )
+                            else ->
+                                latestPayload.copy(
+                                    transferStatus = ChatTransferState.FAILED,
+                                )
+                        }
+                    chatRepository.updateMessagePayloadJson(
+                        message.id,
+                        ChatRichContentCodec.encodePayload(finalPayload),
+                    )
+                } finally {
+                    activeBlobDownloads.remove(message.id)
+                }
+            }
+    }
+
+    fun pauseBlobDownload(message: ChatMessageEntity) {
+        val handle = activeBlobDownloads[message.id]
+        if (handle != null) {
+            handle.pauseRequested = true
+            handle.cancelRequested = false
+            handle.callRef.get()?.cancel()
+            handle.job?.cancel()
+        }
+        val parsedPayload = ChatRichContentCodec.parsePayload(message.payloadJson) ?: return
+        scope.launch(Dispatchers.IO) {
+            chatRepository.updateMessagePayloadJson(
+                message.id,
+                ChatRichContentCodec.encodePayload(
+                    parsedPayload.copy(
+                        transferMode = "BLOB_SERVER",
+                        transferStatus = ChatTransferState.PAUSED,
+                    ),
+                ),
+            )
+        }
+    }
+
+    fun cancelBlobDownload(message: ChatMessageEntity) {
+        val handle = activeBlobDownloads[message.id]
+        if (handle != null) {
+            handle.cancelRequested = true
+            handle.pauseRequested = false
+            handle.callRef.get()?.cancel()
+            handle.job?.cancel()
+        }
+        val parsedPayload = ChatRichContentCodec.parsePayload(message.payloadJson) ?: return
+        scope.launch(Dispatchers.IO) {
+            if (parsedPayload.blobId.isNotBlank()) {
+                runCatching { File(File(appDirRoot, "blob_tmp"), "${parsedPayload.blobId}.dl").delete() }
+            }
+            chatRepository.updateMessagePayloadJson(
+                message.id,
+                ChatRichContentCodec.encodePayload(
+                    parsedPayload.copy(
+                        transferMode = "BLOB_SERVER",
+                        transferStatus = ChatTransferState.CANCELLED,
+                        completedChunks = 0,
+                        totalChunks = 0,
+                    ),
+                ),
+            )
+        }
+    }
+
     suspend fun toggleReaction(
         message: ChatMessageEntity,
         emoji: String,
         peer: P2pPeerConfig? = null,
     ) = withContext(Dispatchers.IO) {
+        if (companionClient.isCompanionMode()) {
+            companionClient.sendCommand(
+                CompanionCommandPacket(
+                    commandType = CompanionCommandType.TOGGLE_REACTION,
+                    chatId = message.chatId,
+                    targetPeerId = message.targetPeerId,
+                    messageId = message.id,
+                    emoji = emoji,
+                ),
+            )
+            return@withContext
+        }
         val identity = P2pIdentityStore.ensureLocalIdentity(credentialRepository)
         val existing = chatRepository.getReaction(message.id, identity.peerId)
         val remove = existing != null && !existing.isRemoved && existing.emoji == emoji
@@ -1408,20 +1607,6 @@ class DesktopAppContainer(
                 targetPeerId = message.targetPeerId,
             ),
         )
-        if (companionClient.isCompanionMode()) {
-            scope.launch {
-                companionClient.sendCommand(
-                    CompanionCommandPacket(
-                        commandType = CompanionCommandType.TOGGLE_REACTION,
-                        chatId = message.chatId,
-                        targetPeerId = message.targetPeerId,
-                        messageId = message.id,
-                        emoji = emoji,
-                    ),
-                )
-            }
-            return@withContext
-        }
         val targetPeer = peer ?: P2pIdentityStore.findPeerByPeerId(credentialRepository, message.targetPeerId)
         if (targetPeer != null) {
             val wire =

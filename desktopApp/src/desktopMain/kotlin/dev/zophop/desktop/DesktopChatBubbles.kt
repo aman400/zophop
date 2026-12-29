@@ -61,6 +61,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -1881,6 +1882,7 @@ internal fun DesktopRichBubbleContent(
         ChatMessageType.PHOTO ->
             DesktopPhotoBubbleContent(
                 container = container,
+                message = message,
                 payload = payload,
                 caption = message.body,
                 textColor = textColor,
@@ -1891,6 +1893,7 @@ internal fun DesktopRichBubbleContent(
         ChatMessageType.VIDEO ->
             DesktopVideoBubbleContent(
                 container = container,
+                message = message,
                 payload = payload,
                 caption = message.body,
                 textColor = textColor,
@@ -1907,6 +1910,7 @@ internal fun DesktopRichBubbleContent(
         ChatMessageType.FILE ->
             DesktopFileBubbleContent(
                 container = container,
+                message = message,
                 payload = payload,
                 caption = message.body,
                 textColor = textColor,
@@ -1924,6 +1928,7 @@ internal fun DesktopRichBubbleContent(
         ChatMessageType.AUDIO ->
             DesktopAudioBubbleContent(
                 container = container,
+                message = message,
                 payload = payload,
                 textColor = textColor,
                 metaColor = metaColor,
@@ -1986,6 +1991,7 @@ internal fun DesktopRichBubbleContent(
 @Composable
 private fun DesktopPhotoBubbleContent(
     container: DesktopAppContainer,
+    message: ChatMessageEntity,
     payload: ChatRichPayload,
     caption: String,
     textColor: Color,
@@ -1993,11 +1999,20 @@ private fun DesktopPhotoBubbleContent(
     linkColor: Color,
     onOpenViewer: () -> Unit,
 ) {
+    val hasLocalFile =
+        remember(payload.mediaId, payload.fileName, payload.transferStatus) {
+            payload.mediaId.isNotBlank() && container.resolveMediaFile(payload.mediaId, payload.fileName)?.exists() == true
+        }
+    val canDownloadInP2p =
+        !container.isCompanionMode &&
+            !hasLocalFile &&
+            payload.blobId.isNotBlank() &&
+            payload.blobEncryptionKey.isNotBlank()
     val hasThumb = payload.thumbnailBase64.isNotEmpty()
     val cachedBitmap = remember(payload.mediaId) { DesktopMediaHelper.getCachedPayloadBitmap(payload) }
     val bitmap by
-        produceState<ImageBitmap?>(initialValue = cachedBitmap, key1 = payload.mediaId, key2 = hasThumb) {
-            if (value == null) {
+        produceState<ImageBitmap?>(initialValue = cachedBitmap, key1 = payload.mediaId, key2 = hasThumb, key3 = hasLocalFile) {
+            if (value == null || hasLocalFile) {
                 value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
             }
         }
@@ -2017,7 +2032,13 @@ private fun DesktopPhotoBubbleContent(
                     .heightIn(max = 260.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable(onClick = onOpenViewer),
+                    .clickable {
+                        if (canDownloadInP2p && !ChatTransferState.isActiveTransfer(payload)) {
+                            container.startBlobDownload(message)
+                        } else {
+                            onOpenViewer()
+                        }
+                    },
             contentAlignment = Alignment.Center,
         ) {
             if (bitmap != null) {
@@ -2040,7 +2061,15 @@ private fun DesktopPhotoBubbleContent(
                     )
                 }
             }
-            if (ChatTransferState.isActiveTransfer(payload) || ChatTransferState.isFailed(payload)) {
+            if (canDownloadInP2p) {
+                DesktopBlobTransferOverlay(
+                    payload = payload,
+                    onStartOrResume = { container.startBlobDownload(message) },
+                    onPause = { container.pauseBlobDownload(message) },
+                    onCancel = { container.cancelBlobDownload(message) },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                )
+            } else if (ChatTransferState.isActiveTransfer(payload) || ChatTransferState.isFailed(payload)) {
                 DesktopTransferBadge(
                     payload = payload,
                     modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
@@ -2229,6 +2258,7 @@ private fun DesktopAlbumPhotoTile(
 @Composable
 private fun DesktopVideoBubbleContent(
     container: DesktopAppContainer,
+    message: ChatMessageEntity,
     payload: ChatRichPayload,
     caption: String,
     textColor: Color,
@@ -2236,11 +2266,20 @@ private fun DesktopVideoBubbleContent(
     linkColor: Color,
     onOpenVideo: () -> Unit,
 ) {
+    val hasLocalFile =
+        remember(payload.mediaId, payload.fileName, payload.transferStatus) {
+            payload.mediaId.isNotBlank() && container.resolveMediaFile(payload.mediaId, payload.fileName)?.exists() == true
+        }
+    val canDownloadInP2p =
+        !container.isCompanionMode &&
+            !hasLocalFile &&
+            payload.blobId.isNotBlank() &&
+            payload.blobEncryptionKey.isNotBlank()
     val hasThumb = payload.thumbnailBase64.isNotEmpty()
     val cachedThumb = remember(payload.mediaId) { DesktopMediaHelper.getCachedPayloadBitmap(payload) }
     val thumb by
-        produceState<ImageBitmap?>(initialValue = cachedThumb, key1 = payload.mediaId, key2 = hasThumb) {
-            if (value == null) {
+        produceState<ImageBitmap?>(initialValue = cachedThumb, key1 = payload.mediaId, key2 = hasThumb, key3 = hasLocalFile) {
+            if (value == null || hasLocalFile) {
                 value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
             }
         }
@@ -2252,7 +2291,13 @@ private fun DesktopVideoBubbleContent(
                     .height(190.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color.Black)
-                    .clickable(onClick = onOpenVideo),
+                    .clickable {
+                        if (canDownloadInP2p && !ChatTransferState.isActiveTransfer(payload)) {
+                            container.startBlobDownload(message)
+                        } else {
+                            onOpenVideo()
+                        }
+                    },
             contentAlignment = Alignment.Center,
         ) {
             if (thumb != null) {
@@ -2264,7 +2309,12 @@ private fun DesktopVideoBubbleContent(
                 modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.58f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.PlayArrow, contentDescription = "Play video", tint = Color.White, modifier = Modifier.size(28.dp))
+                Icon(
+                    if (canDownloadInP2p && !ChatTransferState.isActiveTransfer(payload)) Icons.Default.Download else Icons.Default.PlayArrow,
+                    contentDescription = if (canDownloadInP2p) "Download video" else "Play video",
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp),
+                )
             }
             Row(
                 modifier =
@@ -2286,7 +2336,15 @@ private fun DesktopVideoBubbleContent(
                     }.ifBlank { payload.fileName.ifBlank { "Video" } }
                 Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White)
             }
-            if (ChatTransferState.isActiveTransfer(payload) || ChatTransferState.isFailed(payload)) {
+            if (canDownloadInP2p) {
+                DesktopBlobTransferOverlay(
+                    payload = payload,
+                    onStartOrResume = { container.startBlobDownload(message) },
+                    onPause = { container.pauseBlobDownload(message) },
+                    onCancel = { container.cancelBlobDownload(message) },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                )
+            } else if (ChatTransferState.isActiveTransfer(payload) || ChatTransferState.isFailed(payload)) {
                 DesktopTransferBadge(payload = payload, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp))
             }
         }
@@ -2301,6 +2359,7 @@ private fun DesktopVideoBubbleContent(
 @Composable
 private fun DesktopFileBubbleContent(
     container: DesktopAppContainer,
+    message: ChatMessageEntity,
     payload: ChatRichPayload,
     caption: String,
     textColor: Color,
@@ -2314,6 +2373,25 @@ private fun DesktopFileBubbleContent(
     val isPdf =
         payload.mimeType.equals("application/pdf", ignoreCase = true) ||
             payload.fileName.endsWith(".pdf", ignoreCase = true)
+    val hasLocalFile =
+        remember(payload.mediaId, payload.fileName, payload.transferStatus) {
+            payload.mediaId.isNotBlank() && container.resolveMediaFile(payload.mediaId, payload.fileName)?.exists() == true
+        }
+    val canDownloadInP2p =
+        !container.isCompanionMode &&
+            !hasLocalFile &&
+            payload.blobId.isNotBlank() &&
+            payload.blobEncryptionKey.isNotBlank()
+    val isDownloading = canDownloadInP2p && ChatTransferState.isActiveTransfer(payload)
+    val isPaused = canDownloadInP2p && ChatTransferState.isPaused(payload)
+    val isCancelled = canDownloadInP2p && ChatTransferState.isCancelled(payload)
+    val isFailed = canDownloadInP2p && ChatTransferState.isFailed(payload)
+    val pct =
+        if (payload.totalChunks > 0) {
+            ((payload.completedChunks * 100f) / payload.totalChunks.toFloat()).toInt().coerceIn(0, 100)
+        } else {
+            0
+        }
     val ext = payload.fileName.substringAfterLast('.', "").uppercase(Locale.ROOT).take(5).ifBlank { if (isPdf) "PDF" else "FILE" }
     val cardBg =
         if (isOutgoing) {
@@ -2330,12 +2408,18 @@ private fun DesktopFileBubbleContent(
                 append(" • ")
                 append("${payload.pageCount} ${if (payload.pageCount == 1) "page" else "pages"}")
             }
+            when {
+                isDownloading -> append(" • Downloading $pct%")
+                isPaused -> append(" • Paused ($pct%)")
+                isCancelled -> append(" • Cancelled")
+                isFailed -> append(" • Failed")
+            }
         }
     val hasThumb = payload.thumbnailBase64.isNotEmpty()
     val cachedPdfThumb = remember(payload.mediaId, isPdf) { if (isPdf) DesktopMediaHelper.getCachedPayloadBitmap(payload) else null }
     val pdfThumb by
         produceState<ImageBitmap?>(initialValue = cachedPdfThumb, key1 = payload.mediaId, key2 = hasThumb, key3 = isPdf) {
-            if (value == null && isPdf && hasThumb) {
+            if (value == null && isPdf && (hasThumb || hasLocalFile)) {
                 value = withContext(Dispatchers.IO) { DesktopMediaHelper.loadPayloadBitmap(container, payload) }
             }
         }
@@ -2344,7 +2428,17 @@ private fun DesktopFileBubbleContent(
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = cardBg,
-            modifier = Modifier.widthIn(min = 240.dp, max = 340.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onOpenFile),
+            modifier =
+                Modifier
+                    .widthIn(min = 240.dp, max = 340.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        if (canDownloadInP2p) {
+                            if (!isDownloading) container.startBlobDownload(message)
+                        } else {
+                            onOpenFile()
+                        }
+                    },
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (isPdf) {
@@ -2401,12 +2495,71 @@ private fun DesktopFileBubbleContent(
                         )
                         Text(metaLabel, style = MaterialTheme.typography.labelSmall, color = metaColor)
                     }
-                    IconButton(
-                        onClick = { DesktopMediaHelper.saveMediaAs(container, payload) },
-                        modifier = Modifier.size(30.dp),
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = "Save file", tint = metaColor, modifier = Modifier.size(18.dp))
+                    if (canDownloadInP2p) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            when {
+                                isDownloading -> {
+                                    IconButton(
+                                        onClick = { container.pauseBlobDownload(message) },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(Icons.Default.Pause, contentDescription = "Pause download", tint = accentColor, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { container.cancelBlobDownload(message) },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "Cancel download", tint = metaColor, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                isPaused -> {
+                                    IconButton(
+                                        onClick = { container.startBlobDownload(message) },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = "Resume download", tint = accentColor, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { container.cancelBlobDownload(message) },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "Cancel download", tint = metaColor, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                else -> {
+                                    IconButton(
+                                        onClick = { container.startBlobDownload(message) },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Download,
+                                            contentDescription = if (isCancelled || isFailed) "Retry download" else "Download file",
+                                            tint = accentColor,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        IconButton(
+                            onClick = { DesktopMediaHelper.saveMediaAs(container, payload) },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = "Save file", tint = metaColor, modifier = Modifier.size(18.dp))
+                        }
                     }
+                }
+                if (isDownloading || isPaused) {
+                    LinearProgressIndicator(
+                        progress = { (pct / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                        color = accentColor,
+                        trackColor = metaColor.copy(alpha = 0.22f),
+                    )
                 }
             }
         }
@@ -2419,6 +2572,7 @@ private fun DesktopFileBubbleContent(
 @Composable
 private fun DesktopAudioBubbleContent(
     container: DesktopAppContainer,
+    message: ChatMessageEntity,
     payload: ChatRichPayload,
     textColor: Color,
     metaColor: Color,
@@ -2456,6 +2610,23 @@ private fun DesktopAudioBubbleContent(
                 listOf(25, 45, 70, 50, 30, 80, 65, 40, 55, 75, 35, 60, 45, 25, 70, 50, 35, 65, 80, 40, 30, 55, 45, 25)
             }
         }
+    val hasLocalFile =
+        remember(payload.mediaId, payload.fileName, payload.transferStatus) {
+            payload.mediaId.isNotBlank() && container.resolveMediaFile(payload.mediaId, payload.fileName)?.exists() == true
+        }
+    val canDownloadInP2p =
+        !container.isCompanionMode &&
+            !hasLocalFile &&
+            payload.blobId.isNotBlank() &&
+            payload.blobEncryptionKey.isNotBlank()
+    val isDownloading = canDownloadInP2p && ChatTransferState.isActiveTransfer(payload)
+    val isPaused = canDownloadInP2p && ChatTransferState.isPaused(payload)
+    val pct =
+        if (payload.totalChunks > 0) {
+            ((payload.completedChunks * 100f) / payload.totalChunks.toFloat()).toInt().coerceIn(0, 100)
+        } else {
+            0
+        }
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = cardBg,
@@ -2474,6 +2645,14 @@ private fun DesktopAudioBubbleContent(
                         .size(40.dp)
                         .clip(CircleShape)
                         .clickable(enabled = !isLoadingAudio) {
+                            if (canDownloadInP2p) {
+                                if (isDownloading) {
+                                    container.pauseBlobDownload(message)
+                                } else {
+                                    container.startBlobDownload(message)
+                                }
+                                return@clickable
+                            }
                             if (isPlaying) {
                                 runCatching { activeClip?.stop() }
                                 jfxPlayer?.pause()
@@ -2554,6 +2733,22 @@ private fun DesktopAudioBubbleContent(
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(18.dp),
                         )
+                    } else if (canDownloadInP2p) {
+                        Icon(
+                            when {
+                                isDownloading -> Icons.Default.Pause
+                                isPaused -> Icons.Default.PlayArrow
+                                else -> Icons.Default.Download
+                            },
+                            contentDescription =
+                                when {
+                                    isDownloading -> "Pause download"
+                                    isPaused -> "Resume download"
+                                    else -> "Download audio"
+                                },
+                            tint = accentColor,
+                            modifier = Modifier.size(22.dp),
+                        )
                     } else {
                         Icon(
                             if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -2585,7 +2780,11 @@ private fun DesktopAudioBubbleContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        ChatRichContentFormatter.formatAudioDuration(payload.durationMs),
+                        when {
+                            isDownloading -> "Downloading $pct%"
+                            isPaused -> "Paused ($pct%)"
+                            else -> ChatRichContentFormatter.formatAudioDuration(payload.durationMs)
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = textColor.copy(alpha = 0.85f),
                     )
@@ -2596,6 +2795,14 @@ private fun DesktopAudioBubbleContent(
                             color = metaColor,
                         )
                     }
+                }
+            }
+            if (canDownloadInP2p && (isDownloading || isPaused)) {
+                IconButton(
+                    onClick = { container.cancelBlobDownload(message) },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Cancel download", tint = metaColor, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -2912,6 +3119,88 @@ private fun DesktopCallBubbleContent(
                     tint = accentColor,
                     modifier = Modifier.size(18.dp),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopBlobTransferOverlay(
+    payload: ChatRichPayload,
+    onStartOrResume: () -> Unit,
+    onPause: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isDownloading = ChatTransferState.isActiveTransfer(payload)
+    val isPaused = ChatTransferState.isPaused(payload)
+    val isCancelledOrFailed = ChatTransferState.isCancelledOrFailed(payload)
+    val pct =
+        if (payload.totalChunks > 0) {
+            ((payload.completedChunks * 100f) / payload.totalChunks.toFloat()).toInt().coerceIn(0, 100)
+        } else {
+            0
+        }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color.Black.copy(alpha = 0.72f),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            when {
+                isDownloading -> {
+                    Text("$pct%", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    Icon(
+                        Icons.Default.Pause,
+                        contentDescription = "Pause download",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp).clickable(onClick = onPause),
+                    )
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Cancel download",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp).clickable(onClick = onCancel),
+                    )
+                }
+                isPaused -> {
+                    Text("Paused $pct%", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = "Resume download",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp).clickable(onClick = onStartOrResume),
+                    )
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Cancel download",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp).clickable(onClick = onCancel),
+                    )
+                }
+                else -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.clickable(onClick = onStartOrResume),
+                    ) {
+                        Icon(
+                            Icons.Default.Download,
+                            contentDescription = if (isCancelledOrFailed) "Retry download" else "Download",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            if (isCancelledOrFailed) "Retry" else "Download",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
+                    }
+                }
             }
         }
     }

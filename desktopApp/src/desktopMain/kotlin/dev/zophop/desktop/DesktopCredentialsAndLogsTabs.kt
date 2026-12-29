@@ -1,5 +1,7 @@
 package dev.zophop.desktop
 
+import dev.zophop.plugin.immich.ImmichClient
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
@@ -961,7 +963,7 @@ private fun DesktopImmichCredentialSection(credentialDataMap: Map<String, String
     val apiKey =
         credentialDataMap["apiKey"]?.trim()?.takeIf { it.isNotBlank() }
             ?: credentialDataMap["token"]?.trim().orEmpty()
-    val validUrl = DesktopImmichClient.normalizeServerUrl(rawUrl)
+    val validUrl = ImmichClient.normalizeServerUrl(rawUrl)
 
     OutlinedCard(
         shape = RoundedCornerShape(16.dp),
@@ -1031,7 +1033,7 @@ private fun DesktopImmichCredentialSection(credentialDataMap: Map<String, String
                     scope.launch {
                         val res =
                             withContext(Dispatchers.IO) {
-                                DesktopImmichClient.verifyConnection(url, apiKey)
+                                ImmichClient.verifyConnection(url, apiKey)
                             }
                         isTesting = false
                         testStatus =

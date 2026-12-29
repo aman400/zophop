@@ -56,7 +56,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -865,34 +867,40 @@ object ChatAttachmentHelper {
         withTempPdfRenderer(context, "pdf_thumb_", bytes, ::extractPdfMetadata)
             ?: PdfAttachmentMetadata()
 
+    private val pdfRenderMutex = Mutex()
+
     suspend fun renderPdfFirstPageBitmap(
         context: Context,
         mediaId: String,
         targetWidthPx: Int = PDF_THUMBNAIL_MAX_WIDTH_PX,
-    ): Bitmap? =
-        withContext(Dispatchers.IO) {
-            val tempFile = File(context.cacheDir, "pdf_page_${UUID.randomUUID()}.pdf")
-            try {
-                if (!ChatMediaStore.decryptToFile(context, mediaId, tempFile)) {
-                    return@withContext null
-                }
-                ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                    PdfRenderer(pfd).use { renderer ->
-                        if (renderer.pageCount <= 0) {
-                            null
-                        } else {
-                            renderer.openPage(0).use { page ->
-                                renderPdfPageToBitmap(page, targetWidthPx)
+    ): Bitmap? {
+        if (mediaId.isBlank()) return null
+        return withContext(Dispatchers.IO) {
+            pdfRenderMutex.withLock {
+                val tempFile = File(context.cacheDir, "pdf_page_${UUID.randomUUID()}.pdf")
+                try {
+                    if (!ChatMediaStore.decryptToFile(context, mediaId, tempFile)) {
+                        return@withLock null
+                    }
+                    ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                        PdfRenderer(pfd).use { renderer ->
+                            if (renderer.pageCount <= 0) {
+                                null
+                            } else {
+                                renderer.openPage(0).use { page ->
+                                    renderPdfPageToBitmap(page, targetWidthPx)
+                                }
                             }
                         }
                     }
+                } catch (_: Throwable) {
+                    null
+                } finally {
+                    runCatching { tempFile.delete() }
                 }
-            } catch (_: Throwable) {
-                null
-            } finally {
-                runCatching { tempFile.delete() }
             }
         }
+    }
 
     fun openPdfViewerSession(
         context: Context,

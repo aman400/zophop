@@ -1,5 +1,7 @@
 package dev.zophop.feature.chat.ui
 
+import dev.zophop.plugin.immich.resolveValidatedConfig
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -266,7 +268,7 @@ fun ChatDetailRoute(
         }
     val immichConfig =
         remember(credentials, isDebugBuild) {
-            dev.zophop.ui.chats.ImmichApiClient.resolveConfig(
+            dev.zophop.plugin.immich.ImmichClient.resolveValidatedConfig(
                 credentials = credentials,
                 allowDebugHttp = isDebugBuild,
             )

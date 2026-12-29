@@ -1,5 +1,8 @@
 package dev.zophop.ui.credentials
 
+import dev.zophop.BuildConfig
+import dev.zophop.plugin.immich.ImmichCredentialSection
+
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -522,7 +525,7 @@ fun CredentialsScreen(
                         )
                     }
                     selectedTypeId.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) -> {
-                        ImmichCredentialSection(credentialDataMap = dataMap)
+                        ImmichCredentialSection(credentialDataMap = dataMap, allowDebugHttp = BuildConfig.DEBUG)
                     }
                 }
             },
@@ -620,7 +623,7 @@ fun CredentialsScreen(
                         )
                     }
                     selectedTypeId.equals(CredentialType.IMMICH_AUTH, ignoreCase = true) -> {
-                        ImmichCredentialSection(credentialDataMap = dataMap)
+                        ImmichCredentialSection(credentialDataMap = dataMap, allowDebugHttp = BuildConfig.DEBUG)
                     }
                 }
             },

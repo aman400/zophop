@@ -1,4 +1,4 @@
-package dev.zophop.ui.chats
+package dev.zophop.plugin.immich
 
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
